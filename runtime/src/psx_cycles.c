@@ -1,6 +1,7 @@
 /* psx_cycles.c — PSX guest CPU cycle clock. */
 
 #include "psx_cycles.h"
+#include "psx_board.h"
 #include "psx_native_idle_wait.h"
 #include "psx_cycle_freeze.h"
 #include "cpu_state.h"
@@ -216,6 +217,9 @@ void psx_event_step_conservative_env_init(void) {
 
 static void advance_devices(uint32_t c) {
     psx_cycle_count += (uint64_t)c;
+#if PSX_BOARD_EXTERNAL
+    psx_board_advance(psx_cycle_count);
+#endif
     sio_advance(c);
     cdrom_advance(c);
     dma_advance(c);
@@ -328,6 +332,13 @@ static uint32_t devices_cycles_to_next_internal_event(unsigned *source) {
     uint32_t d = dma_cycles_to_internal_event();    if (d < best) {best=d;PSX_HR_SET(reason,PSX_HR_DEADLINE_DMA);}
     uint32_t s = sio_cycles_to_irq(0xFFFFFFFFu);     if (s < best) {best=s;PSX_HR_SET(reason,PSX_HR_DEADLINE_SIO);}
     uint32_t a = psx_spu_sample_event_cycles_to_next(); if (a < best) {best=a;PSX_HR_SET(reason,PSX_HR_DEADLINE_SPU);}
+#if PSX_BOARD_EXTERNAL
+    {
+        const uint64_t event = psx_board_next_event();
+        const uint64_t delta = event > psx_cycle_count ? event - psx_cycle_count : 1u;
+        if (delta < best) best = (uint32_t)delta;
+    }
+#endif
     if (best == 0) best = 1;    /* due/overdue: process within one cycle */
     if(source)PSX_HR_SET(*source,reason);
     (void)reason;
@@ -353,6 +364,9 @@ static uint32_t devices_cycles_to_next_idle_event(void) {
         const uint64_t at = observation_due(i, i_mask);
         if (at < best) best = at;
     }
+#if PSX_BOARD_EXTERNAL
+    if (psx_board_next_event() < best) best = psx_board_next_event();
+#endif
     if (best <= psx_cycle_count) return 1u;
     const uint64_t distance = best - psx_cycle_count;
     return distance > UINT32_MAX ? UINT32_MAX : (uint32_t)distance;
@@ -369,6 +383,13 @@ static uint32_t devices_cycles_to_next_idle_event(void) {
     if (i_mask & (1u << IRQ_SPU)) {
         uint32_t a = psx_spu_sample_event_cycles_to_next(); if (a < best) best = a;
     }
+#if PSX_BOARD_EXTERNAL
+    {
+        const uint64_t event = psx_board_next_event();
+        const uint64_t delta = event > psx_cycle_count ? event - psx_cycle_count : 1u;
+        if (delta < best) best = (uint32_t)delta;
+    }
+#endif
     if (best == 0) best = 1;
     return best;
 #endif
@@ -417,6 +438,13 @@ static void psx_devices_recompute_deadline(void) {
     }
     psx_next_service_cycle = psx_cycle_count + (uint64_t)next;
 #endif
+#if PSX_BOARD_EXTERNAL
+    {
+        const uint64_t event = psx_board_next_event();
+        if (event > psx_cycle_count && event < psx_next_service_cycle)
+            psx_next_service_cycle = event;
+    }
+#endif
 }
 
 static void psx_devices_service_mask(unsigned request, unsigned observed) {
@@ -441,6 +469,9 @@ static void psx_devices_service_mask(unsigned request, unsigned observed) {
     uint64_t target = psx_cycle_count;
 #if defined(PSX_OBSERVATION_TIME) && PSX_OBSERVATION_TIME
     observation_catch_up(target, observed);
+#if PSX_BOARD_EXTERNAL
+    psx_board_advance(target);
+#endif
 #else
     (void)observed;
     if (s_devices_synced_cycle < target) {

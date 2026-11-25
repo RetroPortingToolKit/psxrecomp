@@ -778,6 +778,27 @@ def make_psxexe(load_addr: int, entry_pc: int, data: bytes, *,
     return bytes(header) + data
 
 
+def write_module_input(path: str, load_addr: int, entry_pc: int, data: bytes, *,
+                       guard_bytes: int) -> tuple[str, list[str]]:
+    """Keep retail RAM captures unchanged; mapped ROM modules use raw bytes.
+
+    The explicit raw input reuses the decoder/analysis/emitter without asking
+    the retail PS-X EXE parser to accept a non-RAM executable.
+    """
+    if (load_addr & PHYS_MASK) >= 0x800000:
+        path = os.path.splitext(path)[0] + '.bin'
+        payload = data
+        flags = ['--raw-module-base', hex(load_addr),
+                 '--raw-module-entry', hex(entry_pc),
+                 '--raw-module-guard-bytes', str(guard_bytes)]
+    else:
+        payload = make_psxexe(load_addr, entry_pc, data, guard_bytes=guard_bytes)
+        flags = []
+    with open(path, 'wb') as output:
+        output.write(payload)
+    return path, flags
+
+
 # ---------------------------------------------------------------------------
 # Overlay seed and generated-C audits
 # ---------------------------------------------------------------------------
@@ -855,17 +876,19 @@ def recompiler_project_root_args(args) -> list:
     only the fields their recipe needs, so a missing attribute must degrade to
     "pass no flag" — today's behaviour — never raise.
     """
+    profile = getattr(args, 'bios_profile', None)
+    prefix = ['--bios-profile', os.path.abspath(profile)] if profile else []
     explicit = getattr(args, 'project_root', None)
     if explicit:
-        return ['--project-root', os.path.abspath(explicit)]
+        return prefix + ['--project-root', os.path.abspath(explicit)]
     runtime_include = getattr(args, 'runtime_include', None)
     if not runtime_include:
-        return []
+        return prefix
     derived = os.path.abspath(
         os.path.join(os.path.abspath(runtime_include), '..', '..'))
     if os.path.isfile(os.path.join(derived, 'bios', 'SCPH1001.toml')):
-        return ['--project-root', derived]
-    return []
+        return prefix + ['--project-root', derived]
+    return prefix
 
 
 BIOS_RESIDENT_PRODUCER = 'bios_resident_manifest'
@@ -4916,9 +4939,8 @@ def generate_interior_fragment_static(interior: int, data: bytes,
     else (recompiler exit, missing output) is not."""
     with tempfile.TemporaryDirectory() as tmp:
         psx = os.path.join(tmp, 'frag.psx')
-        with open(psx, 'wb') as f:
-            f.write(make_psxexe(load_addr, interior, data,
-                                guard_bytes=guard_bytes))
+        psx, raw_flags = write_module_input(psx, load_addr, interior, data,
+                                            guard_bytes=guard_bytes)
         seeds_path = os.path.join(tmp, 'seeds.txt')
         with open(seeds_path, 'w') as f:
             f.write(f'dispatch_root 0x{interior:08X}\n')
@@ -4927,7 +4949,7 @@ def generate_interior_fragment_static(interior: int, data: bytes,
         cmd = [args.recompiler, psx, '--seeds', seeds_path,
                '--out-dir', out_dir_tmp, '--overlay',
                '--ws-config', os.path.abspath(args.game_toml)]
-        cmd += recompiler_project_root_args(args)
+        cmd += raw_flags + recompiler_project_root_args(args)
         sub_env = dict(os.environ)
         if args.cps:
             sub_env['PSX_CPS'] = '1'
@@ -5903,9 +5925,8 @@ def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
         first_entry = requested[0]
     with tempfile.TemporaryDirectory() as tmp:
         psx = os.path.join(tmp, 'frag.psx')
-        with open(psx, 'wb') as f:
-            f.write(make_psxexe(load_addr, first_entry, data,
-                                guard_bytes=guard_bytes))
+        psx, raw_flags = write_module_input(psx, load_addr, first_entry, data,
+                                            guard_bytes=guard_bytes)
         seeds_path = os.path.join(tmp, 'seeds.txt')
         with open(seeds_path, 'w') as f:
             for range_lo, range_hi in producer_ranges:
@@ -5943,7 +5964,7 @@ def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
         cmd = [args.recompiler, psx, '--seeds', seeds_path,
                '--out-dir', out_dir_tmp, '--overlay',
                '--ws-config', os.path.abspath(args.game_toml)]
-        cmd += recompiler_project_root_args(args)
+        cmd += raw_flags + recompiler_project_root_args(args)
         r = subprocess.run(cmd, capture_output=True, text=True,
                            cwd=os.path.dirname(os.path.abspath(args.game_toml)),
                            env=sub_env)
@@ -7568,9 +7589,8 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
         # recompiler, so it must be a walk-root seed, never an interior one.
         entry_pc = int(root_seeds[0].split()[-1], 16)
         psx_path = os.path.join(tmp, f'overlay_{load_addr:08X}.psx')
-        with open(psx_path, 'wb') as f:
-            f.write(make_psxexe(load_addr, entry_pc, data,
-                                guard_bytes=guard_bytes))
+        psx_path, raw_flags = write_module_input(psx_path, load_addr, entry_pc, data,
+                                                guard_bytes=guard_bytes)
         seeds_path = os.path.join(tmp, 'seeds.txt')
         with open(seeds_path, 'w') as f:
             for seed in seeds:
@@ -7586,7 +7606,7 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
                '--out-dir', out_dir_tmp,
                '--overlay',
                '--ws-config', os.path.abspath(args.game_toml)]
-        cmd += recompiler_project_root_args(args)
+        cmd += raw_flags + recompiler_project_root_args(args)
         print(f'  recompile: {args.recompiler} ...{" [CPS]" if args.cps else ""}')
         toml_dir = os.path.dirname(os.path.abspath(args.game_toml))
         sub_env = dict(os.environ)
@@ -7807,6 +7827,8 @@ def main():
                          'for manual/offline invocation.')
     ap.add_argument('--game-toml',       required=True,
                     help='game.toml (for game_id)')
+    ap.add_argument('--bios-profile', default=None,
+                    help='explicit BIOS profile for static board modules; otherwise keep the existing project/profile lookup')
     ap.add_argument('--recompiler',      required=True,
                     help='path to psxrecomp-game.exe')
     ap.add_argument('--runtime-include', required=True,
@@ -7894,6 +7916,8 @@ def main():
                          'call evidence (default: [game] exe resolved against '
                          'the game.toml directory, then --project-root)')
     args = ap.parse_args()
+    if args.bios_profile and not args.static:
+        ap.error('--bios-profile currently requires --static; dynamic cache identities are PS1-profile-specific')
     object_cache = None
     if args.release_object_cache:
         from pathlib import Path
@@ -8260,9 +8284,8 @@ def main():
             # one. Root seed lines are either '0x...' or 'dispatch_root 0x...'.
             entry_pc = int(root_seeds[0].split()[-1], 16)
             psx_path = os.path.join(tmp, f'overlay_{load_addr:08X}.psx')
-            with open(psx_path, 'wb') as f:
-                f.write(make_psxexe(load_addr, entry_pc, data,
-                                    guard_bytes=guard_bytes))
+            psx_path, raw_flags = write_module_input(psx_path, load_addr, entry_pc, data,
+                                                    guard_bytes=guard_bytes)
 
             # Write seeds file
             seeds_path = os.path.join(tmp, 'seeds.txt')
@@ -8288,7 +8311,7 @@ def main():
                    # sites that resolve into overlay code) are applied. --ws-config
                    # only adopts the widescreen lists, not the game's exe/paths.
                    '--ws-config', os.path.abspath(args.game_toml)]
-            cmd += recompiler_project_root_args(args)
+            cmd += raw_flags + recompiler_project_root_args(args)
             print(f'  recompile: {args.recompiler} ...{" [CPS]" if args.cps else ""}')
             toml_dir = os.path.dirname(os.path.abspath(args.game_toml))
             sub_env = dict(os.environ)

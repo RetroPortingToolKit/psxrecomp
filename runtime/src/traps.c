@@ -6,6 +6,7 @@
 
 #include "cpu_state.h"
 #include "psx_memory.h"
+#include "psx_board.h"
 #include "interrupts.h"
 #include "mod_runtime.h"
 #include "psx_bss.h"
@@ -834,6 +835,14 @@ void psx_hle_scheduler_set_default(int on)
 
 int psx_hle_scheduler_enabled(void)
 {
+#if PSX_BOARD_EXTERNAL
+    /* The PS1 TCB layout is not a hardware contract for an external board's
+     * original firmware. A host scheduler needs its own qualified provider. */
+    const char *requested = getenv("PSX_HLE_SCHEDULER");
+    if (requested && requested[0] && requested[0] != '0')
+        psx_fatal_halt("PS1 thread-scheduler HLE is unsupported for this board");
+    return 0;
+#else
     static int s_mode = -1;
     if (s_mode < 0) {
         const char* e = getenv("PSX_HLE_SCHEDULER");
@@ -841,6 +850,7 @@ int psx_hle_scheduler_enabled(void)
         else           s_mode = s_hle_sched_default;
     }
     return s_mode;
+#endif
 }
 
 static int psx_change_thread(CPUState* cpu, uint32_t target_tcb)
@@ -1357,6 +1367,34 @@ void psx_unknown_dispatch(CPUState* cpu, uint32_t addr, uint32_t phys) {
         }
     }
 
+    /* External firmware does not share PS1-specific instruction rescues or
+     * kernel-address no-ops. Keep native module lookup, then reject the unknown
+     * PC before any opcode-pattern fallback can execute guest behavior. */
+#if PSX_BOARD_EXTERNAL
+    {
+        extern int dirty_ram_dispatch(CPUState *, uint32_t, uint32_t);
+        static char reason[128];
+        if (phys < PSX_MAIN_RAM_WINDOW_BYTES && dirty_ram_dispatch(cpu, addr, 0)) return;
+#ifdef PSX_HAS_OVERLAY_DISPATCH
+        if (phys >= PSX_MAIN_RAM_WINDOW_BYTES) {
+            extern int psx_overlay_dispatch(CPUState *, uint32_t);
+            extern int g_exec_phase;
+            size_t available;
+            if (psx_board_image(phys, &available)) {
+                const int previous_phase = g_exec_phase;
+                g_exec_phase = 3;
+                const int handled = psx_overlay_dispatch(cpu, addr);
+                g_exec_phase = previous_phase;
+                if (handled) return;
+            }
+        }
+#endif
+        cpu->pc = addr;
+        snprintf(reason, sizeof reason, "board_unknown_native_dispatch_at_%08X", addr);
+        psx_fatal_halt(reason);
+        return;
+    }
+#endif
     /* Exception handler chain-walk continuation: 0xBFC10910 (phys 0x00000E10)
      * is the return address set by jalr $s1 in the exception handler chain
      * walker.  In the merged exception handler function, the continuation

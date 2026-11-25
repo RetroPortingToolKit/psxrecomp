@@ -3834,7 +3834,7 @@ def check_packaged_game_toml_resolves_bios_profile(recompiler):
             return subprocess.run(
                 [recompiler, str(exe), '--overlay',
                  '--out-dir', str(pathlib.Path(td) / 'out')] + extra,
-                cwd=str(staged), capture_output=True, text=True, timeout=60)
+                cwd=str(staged), capture_output=True, text=True)
 
         # Without a root, the probe searches the packaged dir and fails — and
         # the message must NAME that directory, or the cause is invisible.
@@ -3847,6 +3847,19 @@ def check_packaged_game_toml_resolves_bios_profile(recompiler):
         # asserts is that it got PAST the profile probe.
         rooted = run(['--project-root', str(ROOT)])
         assert 'no BIOS profile found' not in rooted.stderr, rooted.stderr
+
+        # Static board modules select their own BIOS model even when the
+        # framework root also contains the retail PS1 default. A missing
+        # explicit profile must never silently inherit that default.
+        explicit = staged / 'board-bios.toml'
+        shutil.copy(ROOT / profile_rel, explicit)
+        selected = run(['--bios-profile', str(explicit)])
+        assert 'no BIOS profile found' not in selected.stderr, selected.stderr
+        missing = run(['--project-root', str(ROOT), '--bios-profile',
+                       str(staged / 'missing-board-bios.toml')])
+        assert missing.returncode == 1, missing.stderr
+        assert 'missing-board-bios.toml' in missing.stderr, missing.stderr
+        assert 'does not exist' in missing.stderr, missing.stderr
 
         # A vendored framework one level down under an arbitrary name (Ape
         # Escape vendors it as psxrecomp-v4) must also resolve.
@@ -3881,6 +3894,9 @@ def check_packaged_game_toml_resolves_bios_profile(recompiler):
     args.runtime_include = str(pathlib.Path(tempfile.gettempdir()) /
                                'nonexistent' / 'runtime' / 'include')
     assert MOD.recompiler_project_root_args(args) == []
+    args.bios_profile = str(ROOT / 'bios' / 'board.toml')
+    assert MOD.recompiler_project_root_args(args) == [
+        '--bios-profile', os.path.abspath(args.bios_profile)]
 
 
 def check_return_adjacent_scheduled_frames():

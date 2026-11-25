@@ -8,6 +8,7 @@
 #define PSXRECOMP_GPU_H
 
 #include <stdint.h>
+#include "psx_board_config.h"
 
 typedef struct CPUState CPUState;
 

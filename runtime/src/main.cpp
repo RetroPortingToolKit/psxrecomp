@@ -19541,6 +19541,7 @@ int main(int argc, char** argv) {
 
     const char* bios_path = PSX_DEFAULT_BIOS_PATH;
     const char* game_config_path = nullptr;
+    bool        bios_only = false;  /* Explicit firmware diagnostic; no title config. */
     const char* disc_override_path = nullptr;
     bool        bios_from_cli = false;  /* CLI --bios/positional wins over settings.toml */
     /* Did the PLAYER choose this BIOS (CLI or settings), as opposed to it
@@ -19626,6 +19627,9 @@ int main(int argc, char** argv) {
             g_replay_cli_verdict = argv[++i];
         } else if (std::strcmp(argv[i], "--replay-fast") == 0) {
             g_replay_cli_fast = true;
+        } else if (std::strcmp(argv[i], "--bios-only") == 0) {
+            bios_only = true;
+            force_no_launcher = true;
         } else if (std::strcmp(argv[i], "--bios") == 0 && i + 1 < argc) {
             bios_path = consume_path_arg(i);
             bios_from_cli = true;
@@ -19740,41 +19744,47 @@ int main(int argc, char** argv) {
     }
 
     std::string default_game_config_storage;
-    if (!disc_override_path && !PSXRecompV4::regional::selected_disc.empty())
-        disc_override_path = PSXRecompV4::regional::selected_disc.c_str();
-    if (!game_config_path) {
-        /* A catalog backend must own its config. Never inherit another
-         * regional profile from cwd or a parent if its config is missing. */
-        if (!PSXRecompV4::regional::profiles.empty()) {
-            const auto own = PSXRecompV4::regional::self.parent_path() / "game.toml";
-            if (!std::filesystem::is_regular_file(own)) {
-                std::fprintf(stderr, "Missing regional backend game.toml\n");
-                return 1;
-            }
-            default_game_config_storage = own.string();
-            game_config_path = default_game_config_storage.c_str();
-        }
+    if (bios_only && (game_config_path || disc_override_path)) {
+        std::fprintf(stderr, "--bios-only cannot be combined with --game or --disc\n");
+        return 2;
     }
-    if (!game_config_path) {
-        /* This exe's own config wins over the build's default name. */
-        std::filesystem::path default_game_config = exe_specific_game_config(argv[0]);
-        if (default_game_config.empty())
-            default_game_config =
-                resolve_existing_runtime_path(PSX_DEFAULT_GAME_CONFIG_PATH, argv[0]);
-        if (!default_game_config.empty()) {
-            default_game_config_storage = default_game_config.string();
-            game_config_path = default_game_config_storage.c_str();
+    if (!bios_only) {
+        if (!disc_override_path && !PSXRecompV4::regional::selected_disc.empty())
+            disc_override_path = PSXRecompV4::regional::selected_disc.c_str();
+        if (!game_config_path) {
+            /* A catalog backend must own its config. Never inherit another
+             * regional profile from cwd or a parent if its config is missing. */
+            if (!PSXRecompV4::regional::profiles.empty()) {
+                const auto own = PSXRecompV4::regional::self.parent_path() / "game.toml";
+                if (!std::filesystem::is_regular_file(own)) {
+                    std::fprintf(stderr, "Missing regional backend game.toml\n");
+                    return 1;
+                }
+                default_game_config_storage = own.string();
+                game_config_path = default_game_config_storage.c_str();
+            }
         }
-    } else if (!PSXRecompV4::host_path_is_absolute(std::filesystem::path(game_config_path))) {
-        // An explicit --game with a relative path must ALSO anchor on the exe
-        // dir, never cwd — otherwise the disc / memcard_dir / game_options.toml
-        // that resolve against this file's parent silently point at cwd. Resolve
-        // it the same way the default path is resolved.
-        std::filesystem::path resolved =
-            resolve_existing_runtime_path(game_config_path, argv[0]);
-        if (!resolved.empty()) {
-            default_game_config_storage = resolved.string();
-            game_config_path = default_game_config_storage.c_str();
+        if (!game_config_path) {
+            /* This exe's own config wins over the build's default name. */
+            std::filesystem::path default_game_config = exe_specific_game_config(argv[0]);
+            if (default_game_config.empty())
+                default_game_config =
+                    resolve_existing_runtime_path(PSX_DEFAULT_GAME_CONFIG_PATH, argv[0]);
+            if (!default_game_config.empty()) {
+                default_game_config_storage = default_game_config.string();
+                game_config_path = default_game_config_storage.c_str();
+            }
+        } else if (!PSXRecompV4::host_path_is_absolute(std::filesystem::path(game_config_path))) {
+            // An explicit --game with a relative path must ALSO anchor on the exe
+            // dir, never cwd — otherwise the disc / memcard_dir / game_options.toml
+            // that resolve against this file's parent silently point at cwd. Resolve
+            // it the same way the default path is resolved.
+            std::filesystem::path resolved =
+                resolve_existing_runtime_path(game_config_path, argv[0]);
+            if (!resolved.empty()) {
+                default_game_config_storage = resolved.string();
+                game_config_path = default_game_config_storage.c_str();
+            }
         }
     }
     /* Record the resolved config path for the TCP fmv_state report (observability:
