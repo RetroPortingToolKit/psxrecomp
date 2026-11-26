@@ -20731,7 +20731,6 @@ int main(int argc, char** argv) {
     std::string settings_bios_storage;  /* must outlive resolve_bios_for_runtime */
     std::string netplay_player_name;     /* [netplay] player_name from settings.toml */
     bool has_netplay_player_name = false;
-    bool user_settings_has_renderer = false;
     {
         std::filesystem::path settings_path =
             exe_dir_from_argv(argv[0]) / "settings.toml";
@@ -20753,7 +20752,6 @@ int main(int argc, char** argv) {
         PSXRecompV4::UserSettings us =
             PSXRecompV4::load_user_settings(settings_path);
         if (us.has_volume) host_volume_set(us.volume);
-        user_settings_has_renderer = us.has_renderer;
         g_player_title_select_allowed=g_title_select_shortcuts;
         apply_extra_player_settings(us,bios_hle_keep_intro,resolved_audio_buffer_ms);
         if (us.parse_error) {
@@ -21676,12 +21674,9 @@ int main(int argc, char** argv) {
              * below). Sourced 1:1 from PSXRecompV4::UserSettings (config_loader.h). */
             ls.window_width      = seed.window_width;
             ls.renderer           = seed.renderer;
-            /* Fresh / invalid seed → OpenGL (DEFAULT_VIDEO_RENDERER), never
-             * Software — unless the user explicitly saved software. */
+            /* Preserve valid selections from the title, CLI or player file.
+             * Fresh profiles already start with DEFAULT_VIDEO_RENDERER. */
             if (ls.renderer < 0 || ls.renderer > (vulkan_offered ? 2 : 1))
-                ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
-            if (ls.renderer == 0 && !user_settings_has_renderer &&
-                PSXRecompV4::DEFAULT_VIDEO_RENDERER != 0)
                 ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
 #if defined(RECOMP_LAUNCHER_HAS_RENDER_PIPELINE)
             ls.render_thread    = seed.render_thread ? 1 : 0;
