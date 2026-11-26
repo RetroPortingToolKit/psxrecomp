@@ -2117,17 +2117,30 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         host.end_addr = host_end;
         final_walks.push_back({host, std::move(wr)});
     }
+    std::set<uint32_t> final_reachable;
+    for (const auto& item : final_walks)
+        final_reachable.insert(item.second.visited.begin(), item.second.visited.end());
     for (uint32_t target : derived_entries) {
         if (final_starts.count(target)) continue;
+        if (target >= exe_.header.load_address + 4u) {
+            auto prev = exe_.read_word(target - 4u);
+            if (prev.has_value() && is_branch_or_jump(*prev)) continue;
+        }
         for (const auto& [host, wr] : final_walks) {
             if (!wr.visited.count(target)) continue;
             auto evidence = derived_evidence.find(target);
             if (evidence == derived_evidence.end()) break;
-            // A named reference: Apple clang 15 refuses a structured binding in a capture.
-            const auto& host_visited = wr.visited;
+            // The transfer may originate in another final root (e.g. a
+            // coroutine resume fragment branching back into its scheduler).
+            // Both endpoints must remain reachable in the final partition,
+            // within the same producer. Do not require the source to belong
+            // to the destination's host or export arbitrary interior words.
             auto source = std::find_if(
                 evidence->second.begin(), evidence->second.end(),
-                [&host_visited](const auto& item) { return host_visited.count(item.first); });
+                [&](const auto& item) {
+                    return final_reachable.count(item.first) &&
+                           producer_for(item.first) == producer_for(target);
+                });
             if (source == evidence->second.end()) break;
             result.absorbed_entries.push_back(
                 {target, host.start_addr, host.end_addr,

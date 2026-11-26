@@ -51,6 +51,39 @@ def main():
             assert result.returncode==0,result.stdout+result.stderr
             split_source='\n'.join(p.read_text(encoding='utf8') for p in split_out.glob('*_full.c'))
             assert 'void func_1FB80020(' in split_source,'Escaping CPS destination was not published'
+        # A reachable resume fragment branches BACK into a non-leader word
+        # already owned by another root. Its source need not be inside that
+        # destination host; this still needs a byte-guarded alias entry.
+        resume_seeds = work/'resume-seeds.txt'
+        resume_seeds.write_text('dispatch_root 0x1fb80020\n', encoding='utf8')
+        resume = bytearray(0x60)
+        for offset, word in ((0,0x27BDFFF0),(4,0x24020001),
+                             (0xC,0x3C088001),(0x10,0x01000008),
+                             (0x20,0x1440FFFA),(0x28,0x03E00008)):
+            struct.pack_into('<I', resume, offset, word)
+        resume_image = work/'resume.bin'
+        def has_resume(image, seeds=resume_seeds):
+            resume_image.write_bytes(image)
+            result, output = run(resume_image, flags+['--seeds',str(seeds)])
+            assert result.returncode == 0, result.stdout+result.stderr
+            source = '\n'.join(p.read_text(encoding='utf8') for p in output.glob('*_full.c'))
+            assert 'void func_1FB80008(' not in source, 'An unreferenced instruction became callable'
+            return 'void func_1FB8000C(' in source
+        assert has_resume(resume), 'Reachable cross-root backward interior was not published'
+        # Never make a branch delay slot a new leader.
+        delay = bytearray(resume)
+        struct.pack_into('<I', delay, 8, 0x01000008)
+        assert not has_resume(delay), 'Delay-slot interior became a callable alias'
+        # A raw opcode after the incoming fragment's return is not evidence.
+        dead = bytearray(resume)
+        struct.pack_into('<I', dead, 0x20, 0x03E00008)
+        struct.pack_into('<I', dead, 0x28, 0x1440FFF8)
+        assert not has_resume(dead), 'Unreachable branch manufactured an alias'
+        producer_seeds = work/'producer-resume-seeds.txt'
+        producer_seeds.write_text('dispatch_root 0x1fb80020\n'
+            'producer_range 0x1fb80000 0x1fb80020\n'
+            'producer_range 0x1fb80020 0x1fb80060\n', encoding='utf8')
+        assert not has_resume(resume, producer_seeds), 'Cross-producer interior was exported'
         guarded,_=run(raw,flags+['--raw-module-guard-bytes','4'])
         assert guarded.returncode==0,guarded.stdout+guarded.stderr
         assert '0x1FB80008' in guarded.stdout and 'Analysis End:' in guarded.stdout
