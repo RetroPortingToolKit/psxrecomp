@@ -82,6 +82,20 @@ uint8_t *psx_board_image(uint32_t a, size_t *contiguous) {
     *contiguous = size;
     return image;
 }
+int psx_board_write_image(uint32_t address,uint32_t value,unsigned width) {
+    uint8_t *target[4];
+    const uint32_t physical=address&0x1fffffffu;
+    if (address>=0xc0000000u || (width!=1 && width!=2 && width!=4)) return 0;
+    for (unsigned i=0;i<width;++i) {
+        size_t bytes=0;
+        target[i]=psx_board_image(physical+i,&bytes);
+        if (!target[i] || !bytes) return 0;
+    }
+    const PsxBoardDescriptor *board=psx_board_get();
+    if (board->prepare_image_write && !board->prepare_image_write(physical,width)) return -1;
+    for (unsigned i=0;i<width;++i) *target[i]=(uint8_t)(value>>(i*8u));
+    return 1;
+}
 void psx_board_advance(uint64_t t) { if (psx_board_get()->advance) psx_board_get()->advance(t); }
 uint64_t psx_board_next_event(void) {
     return psx_board_get()->next_event ? psx_board_get()->next_event() : UINT64_MAX;

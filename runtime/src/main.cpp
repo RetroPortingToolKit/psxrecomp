@@ -2934,6 +2934,22 @@ static void load_host_keymap(const char *argv0) {
  * a Leon exe and a Claire exe) gives each exe its own game config this way,
  * while settings, key binds and saves stay shared. A folder with one program
  * has no such file and uses the build's default config name as before. */
+static const PsxBoardFrontend* s_board_inputs=nullptr;
+static bool board_input_role(int role,PsxBoardInputInfo* out) {
+    if (!s_board_inputs || !out) return false;
+    for (int i=0;i<s_board_inputs->input_count();++i)
+        if (s_board_inputs->input_info(i,out) && out->role==role) return true;
+    return false;
+}
+static bool board_select_input(int role,const char* path,PsxBoardInputInfo* out) {
+    if (!board_input_role(role,out)) return false;
+    if (path && path[0] && std::strcmp(path,out->path)) {
+        s_board_inputs->set_input(out->id,path);
+        board_input_role(role,out);
+    }
+    return out->verified!=0;
+}
+
 static std::filesystem::path exe_specific_game_config(const char* argv0) {
     namespace fs = std::filesystem;
     std::string name;
@@ -10272,10 +10288,14 @@ extern "C" void replay_host_settings_capture(char *out, size_t cap) {
 }
 extern "C" int replay_host_cards_capture(uint8_t *images, uint32_t *mask) {
     *mask = 0;
+#if PSX_BOARD_EXTERNAL
+    (void)images;return 1; /* Board-native NVRAM belongs to the required snapshot. */
+#else
     for (int card = 0; card < 2; ++card)
         if (memcard_export_raw(card, images + (size_t)card * MEMCARD_SIZE) == 0)
             *mask |= 1u << card;
     return 1;
+#endif
 }
 
 /* <save root>/replays/<serial>-boot-<UTC time>.psxrpl; empty when there is
@@ -10345,6 +10365,7 @@ extern "C" void replay_host_exit(int status, const char *origin) { replay_exit(s
 static void replay_frame_boundary(int override) {
     if (!replay_frontend_configured()) {
         ReplayFrontendConfig c{};
+        c.record_boot_anchor = PSX_BOARD_EXTERNAL ? 1 : 0;
         c.play_path = g_replay_cli_path ? g_replay_cli_path : std::getenv("PSX_REPLAY_FILE");
         c.verdict_path = g_replay_cli_verdict ? g_replay_cli_verdict : std::getenv("PSX_REPLAY_VERDICT");
         c.record_path = std::getenv("PSX_REPLAY_RECORD_FILE");
@@ -12502,9 +12523,46 @@ namespace {
      * and must never answer a BIOS pick with "Generate & rebuild". */
     bool        g_lnch_can_regen     = false;
 
+#if PSX_BOARD_EXTERNAL
+#ifndef RECOMP_LAUNCHER_HAS_SYSTEM_FILES
+#error External board setup requires recomp-ui system-file support
+#endif
+    static int board_aux_count(void*) {
+        int count=0;PsxBoardInputInfo input{};
+        if (s_board_inputs) for (int i=0;i<s_board_inputs->input_count();++i)
+            if (s_board_inputs->input_info(i,&input) && input.role==PSX_BOARD_INPUT_AUX) ++count;
+        return count;
+    }
+    static int board_aux_get(void*,int index,RecompLauncherCSystemFile* out) {
+        PsxBoardInputInfo input{};
+        if (!out || index<0 || !s_board_inputs) return 0;
+        for (int i=0;i<s_board_inputs->input_count();++i)
+            if (s_board_inputs->input_info(i,&input) && input.role==PSX_BOARD_INPUT_AUX && index--==0) {
+                std::memset(out,0,sizeof *out);
+                std::snprintf(out->id,sizeof out->id,"%s",input.id);
+                std::snprintf(out->label,sizeof out->label,"%s",input.label);
+                std::snprintf(out->path,sizeof out->path,"%s",input.path);
+                std::snprintf(out->status,sizeof out->status,"%s",input.status);
+                std::snprintf(out->file_patterns,sizeof out->file_patterns,"%s",input.patterns);
+                out->required=1;out->verified=input.verified;return 1;
+            }
+        return 0;
+    }
+    static int board_aux_set(void*,const char* id,const char* path) {
+        return s_board_inputs?s_board_inputs->set_input(id,path):0;
+    }
+    static const RecompLauncherCSystemFiles board_aux_files={nullptr,board_aux_count,board_aux_get,board_aux_set};
+
+#endif
+
     int ae_bios_verify(const char* bios_path, RecompLauncherCBiosVerify* out) {
         if (!out) return 0;
         std::memset(out, 0, sizeof(*out));
+        if (s_board_inputs) {
+            PsxBoardInputInfo input{};
+            out->ok=board_select_input(PSX_BOARD_INPUT_BIOS,bios_path,&input)?1:0;
+            std::snprintf(out->detail,sizeof(out->detail),"%s",input.status?input.status:"");return 1;
+        }
         /* What this row says goes into the run report at every way out: a
          * launcher that blocks Play ends as "launcher closed". */
         struct RowNote {
@@ -12791,6 +12849,13 @@ namespace {
         if (!disc_path || !disc_path[0] || !out) return 0;
         g_launcher_disc_path = disc_path;
         std::memset(out, 0, sizeof(*out));
+        if (s_board_inputs) {
+            PsxBoardInputInfo input{};
+            out->verdict=board_select_input(PSX_BOARD_INPUT_GAME,disc_path,&input)?1:3;
+            out->iso_ok=out->verdict==1;
+            std::snprintf(out->netplay_detail,sizeof(out->netplay_detail),"%s",input.status?input.status:"");
+            return 1;
+        }
         const int profile_route = fntrace_is_game_started() ? 0 : PSXRecompV4::regional::picked(disc_path);
         if (profile_route != 0) {
             out->verdict = profile_route > 0 ? 1 : 3;
@@ -18394,6 +18459,28 @@ namespace {
 #endif
         gi->mods = player_settings_provider(PSXRecompV4::mod_runtime_launcher_provider());
         gi->bios_verify = ae_bios_verify;
+#if PSX_BOARD_EXTERNAL
+        if (s_board_inputs) {
+            static const char* archives[]={"*.zip"};
+            PsxBoardInputInfo bios{};
+            board_input_role(PSX_BOARD_INPUT_BIOS,&bios);
+            gi->platform="CAPCOM ZN-2";gi->rom_noun="Game archive";
+            gi->rom_patterns=archives;gi->num_rom_patterns=1;gi->rom_filter_desc="Original game ZIP archive";
+            gi->bios_name=bios.label;gi->bios_patterns=archives;gi->num_bios_patterns=1;
+            gi->bios_filter_desc="Original BIOS ZIP archive";
+            gi->has_bios=1;gi->has_turbo_loads=0;gi->has_renderer=0;
+            gi->pad_mode_supported=0;
+#if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
+            gi->has_native_mouse=0;
+#endif
+            gi->setup_wizard_supported=1;gi->host_persists_paths=1;
+            gi->system_files=&board_aux_files;
+#if defined(RECOMP_LAUNCHER_HAS_SBI_STATUS)
+            gi->import_sbi=nullptr;
+#endif
+        }
+
+#endif
         /* Launcher window icon: the SAME file psx_apply_window_icon() puts on
          * the game window (assets/psxrecomp.png beside the exe, which
          * runtime.cmake stages from APP_ICON's directory). Resolved through
@@ -19553,6 +19640,10 @@ int main(int argc, char** argv) {
 
     const char* bios_path = PSX_DEFAULT_BIOS_PATH;
     const char* game_config_path = nullptr;
+    std::vector<std::pair<std::string,std::string>> board_cli_inputs;
+    std::string board_manifest_path;
+    std::string board_bios_original;
+    std::string board_bios_runtime;
     bool        bios_only = false;  /* Explicit firmware diagnostic; no title config. */
     const char* disc_override_path = nullptr;
     bool        bios_from_cli = false;  /* CLI --bios/positional wins over settings.toml */
@@ -19639,6 +19730,12 @@ int main(int argc, char** argv) {
             g_replay_cli_verdict = argv[++i];
         } else if (std::strcmp(argv[i], "--replay-fast") == 0) {
             g_replay_cli_fast = true;
+        } else if (std::strcmp(argv[i], "--board-input") == 0 && i+1<argc) {
+            std::string value=argv[++i];const auto equals=value.find('=');
+            if (equals==std::string::npos || !equals || equals+1==value.size()) {
+                std::fprintf(stderr,"--board-input requires id=original-path\n");return 2;
+            }
+            board_cli_inputs.emplace_back(value.substr(0,equals),value.substr(equals+1));
         } else if (std::strcmp(argv[i], "--bios-only") == 0) {
             bios_only = true;
             force_no_launcher = true;
@@ -19924,6 +20021,13 @@ int main(int argc, char** argv) {
     if (game_config_path) {
         try {
             auto gc = PSXRecompV4::load_game_config(game_config_path);
+            if (!gc.board_id.empty()) {
+                if (!PSX_BOARD_EXTERNAL || gc.board_id!=PSX_BOARD_ID)
+                    throw std::runtime_error("The game config requires a different compiled board");
+                board_manifest_path=gc.board_manifest.string();
+            } else if (PSX_BOARD_EXTERNAL) {
+                throw std::runtime_error("This ROM-board build requires an explicit [board] manifest");
+            }
             game_name = gc.name;
             game_id   = gc.id;
             game_region = gc.region;
@@ -20988,6 +21092,26 @@ int main(int argc, char** argv) {
      * the launcher can introspect the real card files. The same default is used
      * by the runtime below. */
     if (memcard_dir.empty()) memcard_dir = default_memcard_dir(argv[0]);
+    if (!board_manifest_path.empty()) {
+        s_board_inputs=psx_board_get()->frontend;
+        const auto input_directory=memcard_dir/".inputs";
+        if (!s_board_inputs || !s_board_inputs->configure(board_manifest_path.c_str(),input_directory.u8string().c_str())) {
+            std::fprintf(stderr,"board input configuration failed: %s\n",s_board_inputs?s_board_inputs->error():"missing provider");return 1;
+        }
+        for (const auto& input:board_cli_inputs)
+            if (!s_board_inputs->set_input(input.first.c_str(),input.second.c_str())) {
+                std::fprintf(stderr,"board input refused: %s\n",s_board_inputs->error());return 1;
+            }
+        PsxBoardInputInfo selected{};
+        if (board_input_role(PSX_BOARD_INPUT_GAME,&selected) && selected.path[0])
+            resolved_disc=std::filesystem::u8path(selected.path);
+        if (board_input_role(PSX_BOARD_INPUT_BIOS,&selected) && selected.path[0]) {
+            board_bios_original=selected.path;bios_path=board_bios_original.c_str();bios_explicit=true;
+        }
+    } else if (!board_cli_inputs.empty()) {
+        std::fprintf(stderr,"--board-input requires a ROM-board game config\n");return 2;
+    }
+
 
     /* The game's OWN native OPTION settings (game_options.toml, next to
      * game.toml) — persisted across launches, kept separate from game.toml
@@ -22301,7 +22425,15 @@ int main(int argc, char** argv) {
         timing.success();
     }
 
-    if (game_config_path || disc_override_path || !resolved_disc.empty()) {
+    if (s_board_inputs) {
+        PsxBoardInputInfo selected{};
+        if (!board_select_input(PSX_BOARD_INPUT_GAME,resolved_disc.string().c_str(),&selected) ||
+            !s_board_inputs->prepare()) {
+            return refuse_start("board_inputs","Original inputs required",s_board_inputs->error());
+        }
+        board_bios_runtime=s_board_inputs->bios_path();
+        bios_path=board_bios_runtime.c_str();bios_explicit=true;
+    } else if (game_config_path || disc_override_path || !resolved_disc.empty()) {
         /* The disc check shows its own box for an image it cannot open or
          * that lacks its .sbi; a cancelled picker shows none. */
         const unsigned disc_messages = s_player_message_seq;
@@ -22511,7 +22643,7 @@ int main(int argc, char** argv) {
 
     std::string bios_path_str    = resolved_bios.string();
     std::string memcard_dir_str  = memcard_dir.string();
-    std::string disc_path_str = session_disc_path(resolved_disc);
+    std::string disc_path_str = s_board_inputs?std::string{}:session_disc_path(resolved_disc);
 
     struct DiscMenuSession {
         int *selected;
@@ -23114,11 +23246,22 @@ session_reboot:
         s_replay_product_hashed = s_replay_bios_crc_ok = false;
         s_replay_exe_sha256.clear();
     }
+#if PSX_BOARD_EXTERNAL
+    {
+        uint8_t digest[32];const auto* board=psx_board_get();
+        if (!board->input_digest || !board->input_digest(digest) ||
+            !replay_identity_set_board(board->id,game_id.c_str(),bios_path_str.c_str(),digest))
+            return refuse_start("board_identity","Board input identity unavailable","Original board inputs could not be identified");
+        s_replay_serial=std::string(board->id)+":"+game_id;
+        s_replay_bios_file=bios_path_str;
+        s_replay_product_hashed=s_replay_bios_crc_ok=false;s_replay_exe_sha256.clear();
+    }
+#endif
     gpu_set_power_on_video_mode(power_on_pal);
     sync_guest_cadence_to_video_standard();
     /* Arm the text-image guard now that both possible sources are resolved:
      * the local EXE file (dev checkouts) and the disc image (every install). */
-    if (game_config_path)
+    if (game_config_path && !PSX_BOARD_EXTERNAL)
         arm_text_image_guard(text_guard_exe_path, text_guard_load_addr,
                              disc_path_str);
     /* Executable/overlay patches from enabled mods, applied once the guard is
@@ -23176,8 +23319,8 @@ session_reboot:
          * whatever settings.toml or the launcher stored. */
         const bool slot2_on = memcard2_enabled && PSX_MEMCARD_SLOTS >= 2;
         const MemcardSlotConfig slots[2] = {
-            { mc1.empty() ? nullptr : mc1.c_str(), memcard1_enabled ? 1 : 0 },
-            { mc2.empty() ? nullptr : mc2.c_str(), slot2_on ? 1 : 0 },
+            { mc1.empty() ? nullptr : mc1.c_str(), !PSX_BOARD_EXTERNAL && memcard1_enabled ? 1 : 0 },
+            { mc2.empty() ? nullptr : mc2.c_str(), !PSX_BOARD_EXTERNAL && slot2_on ? 1 : 0 },
         };
         memcard_init_slots(memcard_dir_str.c_str(), slots);
     }

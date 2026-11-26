@@ -454,8 +454,13 @@ int psx_scheduler_lle_restore_safe(void) {
  * threads already have their architectural registers in guest TCB memory. */
 static void psx_lle_finish_restore(void) {
     for (size_t i=0;i<sizeof(s_host_threads)/sizeof(s_host_threads[0]);++i)
-        if (s_host_threads[i].used && s_host_threads[i].owned && s_host_threads[i].fiber)
-            psx_fiber_destroy(s_host_threads[i].fiber);
+        if (s_host_threads[i].used && s_host_threads[i].owned && s_host_threads[i].fiber) {
+            const psx_fiber_t retired=s_host_threads[i].fiber;
+            psx_fiber_destroy(retired);
+            /* A reused guest TCB may alias the same native continuation. */
+            for (size_t j=i;j<sizeof(s_host_threads)/sizeof(s_host_threads[0]);++j)
+                if (s_host_threads[j].fiber==retired) s_host_threads[j].fiber=NULL;
+        }
     memset(s_host_threads,0,sizeof s_host_threads);
     s_lle_restore_pending=0;
     g_exception_owner_fiber=NULL;

@@ -2962,16 +2962,31 @@ void psx_write_byte(uint32_t addr, uint8_t val) {
 /* Host stores: the same paths as a guest store, but never cache-isolated
  * (cpu_store_isolated). */
 void psx_host_write_word(uint32_t addr, uint32_t val) {
+#if PSX_BOARD_EXTERNAL
+    int image=psx_board_write_image(addr,val,4);
+    if (image>0) return;
+    if (image<0) {psx_fatal_halt("board_image_write_preparation_failed");return;}
+#endif
     g_host_store_depth++;
     psx_write_word(addr, val);
     g_host_store_depth--;
 }
 void psx_host_write_half(uint32_t addr, uint16_t val) {
+#if PSX_BOARD_EXTERNAL
+    int image=psx_board_write_image(addr,val,2);
+    if (image>0) return;
+    if (image<0) {psx_fatal_halt("board_image_write_preparation_failed");return;}
+#endif
     g_host_store_depth++;
     psx_write_half(addr, val);
     g_host_store_depth--;
 }
 void psx_host_write_byte(uint32_t addr, uint8_t val) {
+#if PSX_BOARD_EXTERNAL
+    int image=psx_board_write_image(addr,val,1);
+    if (image>0) return;
+    if (image<0) {psx_fatal_halt("board_image_write_preparation_failed");return;}
+#endif
     g_host_store_depth++;
     psx_write_byte(addr, val);
     g_host_store_depth--;

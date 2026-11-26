@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "psx_board_config.h"
+#include "psx_board_frontend.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -53,6 +54,13 @@ typedef struct PsxBoardDescriptor {
      * UTF-8 host paths never enter serialized guest/device state. */
     int (*bind_save_directory)(const char *);
     int (*flush_saves)(void);
+    const PsxBoardFrontend *frontend;
+    /* Immutable original loaded input identity, independent of archive names
+     * and subsequent guarded in-memory image patches. */
+    int (*input_digest)(uint8_t out[32]);
+    /* Reserve/remember original loaded-image bytes before a host mod store.
+     * No guest bus write is implied. Return 0 before mutation on failure. */
+    int (*prepare_image_write)(uint32_t physical_address,unsigned width);
 } PsxBoardDescriptor;
 
 /* External providers export this one immutable descriptor only in an explicit
@@ -69,6 +77,9 @@ void psx_board_destroy(void);
 PsxBoardBusResult psx_board_read(uint32_t, unsigned, uint32_t *, uint64_t);
 PsxBoardBusResult psx_board_write(uint32_t, unsigned, uint32_t, uint64_t);
 uint8_t *psx_board_image(uint32_t, size_t *contiguous);
+/* Atomic little-endian host store into loaded image views (1/2/4 bytes).
+ * 1 success, 0 not fully image-backed, -1 preparation failure; never MMIO. */
+int psx_board_write_image(uint32_t address,uint32_t value,unsigned width);
 void psx_board_advance(uint64_t cycles);
 uint64_t psx_board_next_event(void);
 uint32_t psx_board_state_bytes(void);

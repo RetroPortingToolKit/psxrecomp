@@ -10201,8 +10201,8 @@ static void handle_savestate(int id, const char *json)
     }
     if (!staged) {
         /* Refused: bad slot, not configured, load on LLE, or netplay busy. */
-        send_err(id, "savestate request refused (LLE run cannot load states; "
-                     "check slot / configuration / netplay host)");
+        send_err(id, "savestate request refused (check safe restore context, "
+                     "slot, configuration and netplay host)");
         return;
     }
     send_fmt("{\"id\":%d,\"ok\":true,\"op\":\"%s\",\"slot\":%d}", id, op, slot);

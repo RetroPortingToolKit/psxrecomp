@@ -117,7 +117,8 @@ const char *replay_file_read(FILE *f, ReplayFileInfo *info, ReplayStep *steps, u
             if (s->id.disc_digest_kind) { error = "duplicate identity tag"; break; }
             if (length != 36 || fread(small, 1, 36, f) != 36) { error = "disc digest length"; break; }
             s->id.disc_digest_kind = small[0];
-            if ((small[0] != REPLAY_DISC_DIGEST_CUE && small[0] != REPLAY_DISC_DIGEST_FILE) ||
+            if ((small[0] != REPLAY_DISC_DIGEST_CUE && small[0] != REPLAY_DISC_DIGEST_FILE &&
+                 small[0] != REPLAY_DISC_DIGEST_ROM_BOARD) ||
                 small[1] || small[2] || small[3]) error = "disc digest kind";
             memcpy(s->id.disc_digest, small + 4, 32);
             identity |= 16u;
