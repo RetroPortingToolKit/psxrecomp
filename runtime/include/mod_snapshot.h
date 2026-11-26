@@ -44,6 +44,11 @@ typedef struct PSXModSnapshotProvider {
  * or '_', without a leading/trailing '.'. Registration cannot be replaced. */
 int psx_mod_register_snapshot_provider(const char *package_id,
                                       const PSXModSnapshotProvider *provider);
+/* Required executable-owned system/device state. Uses the same checked wire
+ * and restore lifecycle, participates regardless of enabled mod packages, and
+ * cannot be disabled by presentation or enhancement settings. */
+int psx_register_system_snapshot_provider(const char *system_id,
+                                         const PSXModSnapshotProvider *provider);
 /* A native-RAM-only mod can guard a live host stack without inventing host
  * state. New snapshots omit these guards, so enabling/disabling them does not
  * change the layout. An optional legacy schema/validator accepts and discards

@@ -18,6 +18,7 @@ typedef struct SnapshotRegistration {
     char id[SNAPSHOT_MAX_ID + 1u];
     PSXModSnapshotProvider provider;
     int stateless_guard;
+    int required_system;
 } SnapshotRegistration;
 
 typedef struct SnapshotRecord {
@@ -74,8 +75,8 @@ int psx_mod_register_snapshot_guard(const char *id, int (*ready)(void),
     return 1;
 }
 
-int psx_mod_register_snapshot_provider(const char *id,
-                                      const PSXModSnapshotProvider *provider) {
+static int register_provider(const char *id, const PSXModSnapshotProvider *provider,
+                             int required_system) {
     uint32_t len, at = 0;
     if (!valid_id(id, &len) || !provider || !provider->version ||
         !provider->bytes || !provider->write || !provider->validate ||
@@ -88,8 +89,20 @@ int psx_mod_register_snapshot_provider(const char *id,
     memcpy(s_registry[at].id, id, len + 1u);
     s_registry[at].provider = *provider;
     s_registry[at].stateless_guard = 0;
+    s_registry[at].required_system = required_system;
     ++s_registry_count;
     return 1;
+}
+int psx_mod_register_snapshot_provider(const char *id,
+                                      const PSXModSnapshotProvider *provider) {
+    return register_provider(id, provider, 0);
+}
+int psx_register_system_snapshot_provider(const char *id,
+                                         const PSXModSnapshotProvider *provider) {
+    return register_provider(id, provider, 1);
+}
+static int registration_active(const SnapshotRegistration *entry) {
+    return entry->required_system || mod_runtime_snapshot_package_active(entry->id);
 }
 
 int psx_mod_register_snapshot_loaded_observer(const char *id,
@@ -123,7 +136,7 @@ static uint32_t active_registrations(const SnapshotRegistration **active) {
     uint32_t count = 0;
     for (uint32_t i = 0; i < s_registry_count; ++i) {
         if (!s_registry[i].stateless_guard &&
-            mod_runtime_snapshot_package_active(s_registry[i].id)) {
+            registration_active(&s_registry[i])) {
             if (active) active[count] = &s_registry[i];
             ++count;
         }
@@ -134,7 +147,7 @@ static uint32_t active_registrations(const SnapshotRegistration **active) {
 int psx_mod_snapshot_ready(void) {
     for (uint32_t i = 0; i < s_registry_count; ++i)
         if (s_registry[i].provider.ready &&
-            mod_runtime_snapshot_package_active(s_registry[i].id) &&
+            registration_active(&s_registry[i]) &&
             !s_registry[i].provider.ready()) return 0;
     return 1;
 }
@@ -146,7 +159,7 @@ static uint32_t layout_cookie(uint32_t legacy_mask) {
         if (entry->stateless_guard) {
             if (!entry->provider.version) continue;
             if (!(legacy_mask & (1u << legacy_bit++))) continue;
-        } else if (!mod_runtime_snapshot_package_active(entry->id)) continue;
+        } else if (!registration_active(entry)) continue;
         ++count;
         const char *id = entry->id;
         do { hash = (hash ^ (uint8_t)*id) * 16777619u; } while (*id++);
@@ -193,7 +206,7 @@ static int parse_records(const uint8_t *data, uint32_t len,
             (previous && strcmp(previous->id, entry->id) >= 0)) return 0;
         previous = entry;
         if (!entry->stateless_guard) {
-            if (!mod_runtime_snapshot_package_active(entry->id)) return 0;
+            if (!registration_active(entry)) return 0;
             ++required_seen;
         }
         r.p += id_len;

@@ -426,10 +426,51 @@ typedef struct HostThreadFiber {
     int used;
     int owned;
     int closed;
+    int context_saved;
 } HostThreadFiber;
 
 static HostThreadFiber s_host_threads[32];
 static psx_fiber_t s_main_fiber;
+static int s_lle_restore_pending;
+extern void *g_exception_owner_fiber;
+extern int g_pending_exception_longjmp;
+int psx_scheduler_lle_restore_safe(void) {
+    if (psx_get_in_exception() || g_pending_exception_longjmp) return 0;
+    if (!s_main_fiber) return 1;
+    const psx_fiber_t current=psx_fiber_current();
+    int current_known=current==s_main_fiber, owner_waiting=0;
+    for (size_t i=0;i<sizeof(s_host_threads)/sizeof(s_host_threads[0]);++i)
+        if (s_host_threads[i].used) {
+            const HostThreadFiber *slot=&s_host_threads[i];
+            if (slot->fiber==current) current_known=1;
+            else if (!slot->closed && !slot->context_saved) return 0;
+            if (slot->fiber==s_main_fiber && slot->context_saved) owner_waiting=1;
+        }
+    return current_known && (current==s_main_fiber || owner_waiting);
+}
+
+/* Guest thread selection still runs through the original LLE BIOS. Only
+ * disposable native continuations are rebuilt after a state load. Suspended
+ * threads already have their architectural registers in guest TCB memory. */
+static void psx_lle_finish_restore(void) {
+    for (size_t i=0;i<sizeof(s_host_threads)/sizeof(s_host_threads[0]);++i)
+        if (s_host_threads[i].used && s_host_threads[i].owned && s_host_threads[i].fiber)
+            psx_fiber_destroy(s_host_threads[i].fiber);
+    memset(s_host_threads,0,sizeof s_host_threads);
+    s_lle_restore_pending=0;
+    g_exception_owner_fiber=NULL;
+    g_pending_exception_longjmp=0;
+    longjmp(g_scheduler_jmpbuf,1);
+}
+static void psx_lle_unwind_for_restore(void) {
+    if (s_main_fiber && psx_fiber_current()!=s_main_fiber) {
+        s_lle_restore_pending=1;
+        psx_fiber_switch(s_main_fiber);
+        /* The owning fiber must unwind, never return to this discarded stack. */
+        abort();
+    }
+    psx_lle_finish_restore();
+}
 
 static uint32_t psx_tcb_state(CPUState* cpu, uint32_t tcb)
 {
@@ -484,6 +525,7 @@ static HostThreadFiber* psx_bind_current_host_thread(CPUState* cpu, uint32_t tcb
     slot->used = 1;
     slot->owned = (fiber != s_main_fiber);
     slot->closed = 0;
+    slot->context_saved = 0;
     return slot;
 }
 
@@ -524,6 +566,7 @@ static void psx_thread_fiber_entry(void* param)
             (void)psx_restore_context_from_tcb(cpu, slot->return_tcb);
         }
         debug_server_log_thread_event(12, cpu, slot->tcb, slot->return_tcb, 0);
+        slot->context_saved=1;
         psx_fiber_switch(slot->return_fiber);
     }
 
@@ -633,7 +676,13 @@ static int psx_change_thread_fiber(CPUState* cpu, uint32_t target_tcb)
     psx_set_current_tcb(cpu, target_tcb);
     (void)psx_restore_context_from_tcb(cpu, target_tcb);
     debug_server_log_thread_event(8, cpu, current_tcb, target_tcb, 0);
+    current->context_saved=outgoing_state==0x4000u || outgoing_state==0x1000u;
     psx_fiber_switch(target->fiber);
+
+    /* A restore from the other stack has already replaced CPUState/RAM.
+     * Honor it before any old TCB restore or native epilogue can overwrite it. */
+    if (s_lle_restore_pending) psx_lle_finish_restore();
+    current->context_saved=0;
 
     /* The switch returns on the original native stack, but CPUState is
      * shared globally and still contains the fiber that just yielded back.
@@ -790,6 +839,9 @@ void psx_scheduler_resume_at(uint32_t resume_pc)
         extern void psx_irq_arm_compiled_resume_pc(uint32_t pc);
         psx_irq_arm_compiled_resume_pc(resume_pc);
     }
+#if PSX_BOARD_EXTERNAL && PSX_BOARD_LLE_STATE_RESTORE
+    if (!psx_hle_scheduler_enabled()) psx_lle_unwind_for_restore();
+#endif
     longjmp(g_scheduler_jmpbuf, 1); /* unwind to psx_scheduler_run; never returns */
 }
 

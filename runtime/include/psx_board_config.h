@@ -6,6 +6,9 @@
 #ifndef PSX_BOARD_EXTERNAL
 #define PSX_BOARD_EXTERNAL 0
 #endif
+#ifndef PSX_BOARD_LLE_STATE_RESTORE
+#define PSX_BOARD_LLE_STATE_RESTORE 0
+#endif
 #ifndef PSX_BOARD_ID
 #define PSX_BOARD_ID "PS1_RETAIL"
 #endif

@@ -19882,6 +19882,13 @@ int main(int argc, char** argv) {
     int        instant_rate  = 0;   /* 0 = cdrom.c built-in default */
     std::vector<PSXRecompV4::RuntimeConfig::WarmCdRoute> warm_cd_routes;
     uint32_t   game_entry_pc = 0;
+#if PSX_BOARD_EXTERNAL && defined(PSX_BOARD_GAME_ENTRY_PC)
+    /* ROM-board consumers supply title identity without inventing a PS1 disc
+     * executable. The original BIOS still loads and enters the game. */
+    game_entry_pc = PSX_BOARD_GAME_ENTRY_PC;
+    game_id = PSX_BOARD_GAME_ID;
+    game_name = PSX_BOARD_GAME_NAME;
+#endif
     bool       fast_boot     = false;  /* DEPRECATED alias: HLE boot-skip only */
     bool       bios_hle      = false;  /* HLE kernel-service tier (bios_hle.c) */
     bool       bios_hle_keep_intro = false;
@@ -23936,6 +23943,10 @@ session_reboot:
         savestate_bios_token_for_image(psx_bios_image.image_id,
                                        psx_bios_image.image_bundled,
                                        bios_token, sizeof(bios_token));
+#if PSX_BOARD_EXTERNAL
+        std::snprintf(bios_token, sizeof(bios_token), "%s",
+            psx_bios_image.image_id ? psx_bios_image.image_id : PSX_BOARD_ID);
+#endif
         uint32_t openbios_ws = 0;
         if (const PsxBiosBackend* bundled = psx_bios_bundled()) {
             if (bundled->image)
