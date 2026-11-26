@@ -1159,7 +1159,7 @@ bool resolve_exact_bounded_jump_table(
     }
 
     // Exact guards: sltiu; beq; nop; sll, or sltiu; beq; lui; addiu; sll.
-    // The latter schedules the table's LUI in the bounds branch's delay slot.
+    // The base pair may also follow an independent branch delay instruction.
     // Keep both forms in parity with the Python capture verifier.
     if (sll_pc < entry + 12u) return false;
     uint32_t guard_pc = sll_pc - 8u;
@@ -1167,6 +1167,7 @@ bool resolve_exact_bounded_jump_table(
     auto before_scale = read(sll_pc - 4u);
     if (!before_scale.has_value()) return false;
     bool scheduled_base = *before_scale != 0u;
+    bool base_after_delay = false;
     const bool guard_protected = scheduled_base || late_base_reg != 0u;
     if (scheduled_base) {
         // R3000 JR would see the old target register without this load delay.
@@ -1184,6 +1185,18 @@ bool resolve_exact_bounded_jump_table(
             ((*before_scale >> 16) & 0x1Fu) != base_reg ||
             upper_reg == index_reg || base_reg == index_reg) {
             return false;
+        }
+        auto candidate_guard = read(guard_pc);
+        if (!candidate_guard.has_value()) return false;
+        if ((*candidate_guard >> 26) != 0x04u) {
+            // SLTIU; BEQ; independent delay; LUI; ADDIU; SLL. The
+            // delay cannot change the checked index or transfer control.
+            if (sll_pc < entry + 20u || !exact_is_valid_mips_word(*candidate_guard) ||
+                is_control(guard_pc, *candidate_guard) ||
+                exact_instruction_writes_gpr(*candidate_guard, index_reg)) return false;
+            guard_pc -= 4u;
+            bound_pc -= 4u;
+            base_after_delay = true;
         }
     }
     auto guard_word_opt = read(guard_pc);
@@ -1262,7 +1275,8 @@ bool resolve_exact_bounded_jump_table(
             break;
         }
     }
-    if (scheduled_base && (lui_pc != guard_pc + 4u || low_pc != sll_pc - 4u))
+    if (scheduled_base && (lui_pc != guard_pc + (base_after_delay ? 8u : 4u) ||
+                           low_pc != sll_pc - 4u))
         return false;
     if (lui_pc == 0u || (in_delay_slot(lui_pc) && !scheduled_base) ||
         (low_pc != 0u && in_delay_slot(low_pc)) ||

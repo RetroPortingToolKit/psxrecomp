@@ -1316,6 +1316,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     sltiu_pc = sll_pc - 12
     branch_pc = sll_pc - 8
     scheduled_base = _word_at(data, load_addr, sll_pc - 4) != 0
+    base_after_delay = False
     guard_protected = scheduled_base or bool(late_base_reg)
     if scheduled_base:
         # R3000 load delay: JR must not consume the immediately preceding LW.
@@ -1332,6 +1333,18 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
                 ((upper >> 16) & 31) != ((lower >> 21) & 31) or
                 index_reg in (table_reg, (upper >> 16) & 31)):
             return set()
+        candidate_guard = _word_at(data, load_addr, branch_pc)
+        if candidate_guard is None:
+            return set()
+        if candidate_guard >> 26 != 0x04:
+            # SLTIU; BEQ; independent delay; LUI; ADDIU; SLL.
+            if (sll_pc < entry + 20 or not _is_valid_mips_word(candidate_guard) or
+                    _is_control_flow(candidate_guard) or
+                    _instruction_writes_gpr(candidate_guard, index_reg)):
+                return set()
+            branch_pc -= 4
+            sltiu_pc -= 4
+            base_after_delay = True
     if sltiu_pc < entry or (sltiu_pc >= entry + 4 and
             _is_control_flow(_word_at(data, load_addr, sltiu_pc - 4))):
         return set()
@@ -1392,7 +1405,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     else:
         return set()
 
-    if scheduled_base and (constant_pc != branch_pc + 4 or
+    if scheduled_base and (constant_pc != branch_pc + (8 if base_after_delay else 4) or
                            table_def_pc != sll_pc - 4):
         return set()
 
