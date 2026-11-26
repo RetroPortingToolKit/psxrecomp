@@ -1771,6 +1771,14 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                 if (in_function(delay)) wr.visited.insert(delay);
                 if (in_function(pc + 8u)) work.push(pc + 8u);
                 if (in_function(cf.target)) work.push(cf.target);
+                else if (in_exe(cf.target) &&
+                         callable_direct_jal_target(pc, cf.target)) {
+                    // CPS dispatches an escaping taken branch just like a
+                    // tail transfer. A separate intervening root may cap
+                    // this walk, but must not orphan its proven destination.
+                    wr.direct_jal_targets.insert(cf.target);
+                    wr.transfer_sources[cf.target].insert({pc, false});
+                }
                 break;
             case ExactCfKind::BranchNever:
                 if (in_function(delay)) wr.visited.insert(delay);
@@ -1782,6 +1790,11 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
             case ExactCfKind::Jump:
                 if (in_function(delay)) wr.visited.insert(delay);
                 if (in_function(cf.target)) work.push(cf.target);
+                else if (in_exe(cf.target) &&
+                         callable_direct_jal_target(pc, cf.target)) {
+                    wr.direct_jal_targets.insert(cf.target);
+                    wr.transfer_sources[cf.target].insert({pc, false});
+                }
                 break;
             case ExactCfKind::Jal:
                 if (in_function(delay)) wr.visited.insert(delay);

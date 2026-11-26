@@ -35,6 +35,22 @@ def main():
         generated='\n'.join(p.read_text(encoding='utf8') for p in out.glob('*_full.c'))
         assert 'func_1FB80000' in generated
         assert list(out.glob('*_full.ranges'))
+        # An unrelated callable root splits the walk before a branch's shared
+        # return tail. CPS returns to that tail, so it needs a real dispatch
+        # entry even though it has neither a prologue nor an explicit seed.
+        branch_seeds=work/'split-seeds.txt'
+        branch_seeds.write_text('0x1fb80010\n',encoding='utf8')
+        for transfer in (0x10800007,0x08000000|((0x1fb80020>>2)&0x3ffffff)):
+            split=bytearray(0x2c)
+            for offset,word in ((0,transfer),(8,0x03e00008),(0x10,0x03e00008),
+                                (0x20,0x24020007),(0x24,0x03e00008)):
+                struct.pack_into('<I',split,offset,word)
+            split_image=work/'split.bin'
+            split_image.write_bytes(split)
+            result,split_out=run(split_image,flags+['--seeds',str(branch_seeds)])
+            assert result.returncode==0,result.stdout+result.stderr
+            split_source='\n'.join(p.read_text(encoding='utf8') for p in split_out.glob('*_full.c'))
+            assert 'void func_1FB80020(' in split_source,'Escaping CPS destination was not published'
         guarded,_=run(raw,flags+['--raw-module-guard-bytes','4'])
         assert guarded.returncode==0,guarded.stdout+guarded.stderr
         assert '0x1FB80008' in guarded.stdout and 'Analysis End:' in guarded.stdout
