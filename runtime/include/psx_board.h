@@ -48,6 +48,11 @@ typedef struct PsxBoardDescriptor {
     /* Independent board DACs add to the 44.1 kHz host block after the SPU
      * model, before presentation mods/mute. Called on the emulation thread. */
     void (*mix_audio)(int16_t *, uint32_t);
+    /* Optional board-native saves use the launcher's resolved per-game save
+     * directory. Called after initialization/reset, before guest execution.
+     * UTF-8 host paths never enter serialized guest/device state. */
+    int (*bind_save_directory)(const char *);
+    int (*flush_saves)(void);
 } PsxBoardDescriptor;
 
 /* External providers export this one immutable descriptor only in an explicit
@@ -70,6 +75,8 @@ uint32_t psx_board_state_bytes(void);
 int psx_board_save(uint8_t *, uint32_t);
 int psx_board_load(const uint8_t *, uint32_t);
 void psx_board_mix_audio(int16_t *, uint32_t);
+int psx_board_bind_save_directory(const char *);
+int psx_board_flush_saves(void);
 
 #ifdef __cplusplus
 }

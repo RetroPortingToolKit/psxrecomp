@@ -90,6 +90,14 @@ uint32_t psx_board_state_bytes(void) { return psx_board_get()->state_bytes; }
 void psx_board_mix_audio(int16_t *stereo,uint32_t frames) {
     if (psx_board_get()->mix_audio) psx_board_get()->mix_audio(stereo,frames);
 }
+int psx_board_bind_save_directory(const char *directory) {
+    const PsxBoardDescriptor *b = psx_board_get();
+    return b->bind_save_directory ? b->bind_save_directory(directory) : 1;
+}
+int psx_board_flush_saves(void) {
+    const PsxBoardDescriptor *b = psx_board_get();
+    return b->flush_saves ? b->flush_saves() : 1;
+}
 int psx_board_save(uint8_t *out, uint32_t bytes) {
     const PsxBoardDescriptor *b = psx_board_get();
     if (bytes != b->state_bytes || (bytes && !out)) return 0;

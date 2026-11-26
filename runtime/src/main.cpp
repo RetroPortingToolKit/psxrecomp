@@ -9,6 +9,7 @@
  */
 
 #include "cpu_state.h"
+#include "psx_board.h"
 #include "mod_netplay.h"
 #include "netplay_host_startup.hpp"
 #include "mod_memory.h"
@@ -4451,6 +4452,10 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
 }
 
 static void shutdown_runtime(void) {
+#if PSX_BOARD_EXTERNAL
+    if (!psx_board_flush_saves())
+        std::fprintf(stderr, "psxrecomp: board native saves could not be written; prior files preserved\n");
+#endif
     psx_capture_finish();
     if (s_replay_terminal_boundary)
         replay_session_checkpoint_at_boundary();
@@ -4487,6 +4492,10 @@ static void shutdown_runtime(void) {
 /* Tear down the game window/GL/audio after a lobby soft-return. Leaves SDL
  * subsystems and the lobby WebSocket intact for the next launcher session. */
 static void teardown_game_session_keep_lobby(void) {
+#if PSX_BOARD_EXTERNAL
+    if (!psx_board_flush_saves())
+        std::fprintf(stderr, "psxrecomp: board native saves could not be written; prior files preserved\n");
+#endif
     autocompile_shutdown();
     (void)code_provider_session_end_interpreted();
     netplay_host_present_restore();
@@ -22581,6 +22590,16 @@ session_reboot:
         std::fflush(stdout);
     }
     memory_init(bios_path_str.c_str());
+#if PSX_BOARD_EXTERNAL
+    {
+        std::error_code board_save_ec;
+        std::filesystem::create_directories(memcard_dir, board_save_ec);
+        if (board_save_ec || !psx_board_bind_save_directory(memcard_dir.u8string().c_str()))
+            return refuse_start("board_native_save", "Game saves unavailable",
+                "The game's native save file could not be loaded. Check the saves folder. "
+                "Existing files have been preserved.", s_player_message_seq);
+    }
+#endif
     if (g_headless_opengl) g_video_renderer = 1;
     if (net_cfg.enabled && !psx_mod_netplay_renderer_allowed(g_video_renderer)) {
         std::fprintf(stderr, "psxrecomp: this title's netplay profile requires OpenGL "
