@@ -2515,7 +2515,9 @@ static void software_present_capture(SDL_Renderer *renderer) {
      * capture misses. Reading back costs a GPU sync, so it only runs when a
      * shot was explicitly requested. */
     char shot_path[512];
-    if (present_shot_take(shot_path, (int)sizeof(shot_path))) {
+    const bool shot_requested = present_shot_take(shot_path, (int)sizeof(shot_path)) != 0;
+    const bool capture_requested = psx_capture_wants_readback() != 0;
+    if (shot_requested || capture_requested) {
         int ow = 0, oh = 0;
         uint8_t *packed = NULL;
 #if defined(PSX_SDL3)
@@ -2559,7 +2561,8 @@ static void software_present_capture(SDL_Renderer *renderer) {
         }
 #endif
         int wrote = 0;
-        if (packed && ow > 0 && oh > 0) {
+        if (capture_requested) psx_capture_store_frame(packed, ow, oh);
+        if (shot_requested && packed && ow > 0 && oh > 0) {
             FILE *pf = std::fopen(shot_path, "wb");
             if (pf) {
                 wrote = png_write_rgb(pf, packed, (uint32_t)ow, (uint32_t)oh);
@@ -2567,7 +2570,7 @@ static void software_present_capture(SDL_Renderer *renderer) {
             }
         }
         std::free(packed);
-        present_shot_done(wrote);
+        if (shot_requested) present_shot_done(wrote);
     }
 }
 #endif
@@ -19741,6 +19744,10 @@ int main(int argc, char** argv) {
         g_hidden_window = 1;
         force_no_launcher = true;
         if (cli_renderer < 0) cli_renderer = 1;
+        if (cli_renderer == 2) {
+            std::fprintf(stderr, "psxrecomp: unattended Vulkan capture is unavailable; select software or OpenGL\n");
+            return 2;
+        }
     }
     /* The settings file is not read yet; its skip_launcher is added below. */
     s_start_interactive =
@@ -22461,7 +22468,7 @@ int main(int argc, char** argv) {
     if (cli_renderer   >= 0) g_video_renderer = cli_renderer;
     if (psx_capture_requested()) {
         /* Deterministic single-thread presentation, driver vsync off. */
-        g_video_renderer = 1;
+        /* The capture default is GL; an explicit software selection wins. */
         g_render_thread = 0;
         g_present_thread = 0;
         g_present_thread_pref = 0;
