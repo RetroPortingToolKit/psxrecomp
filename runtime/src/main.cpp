@@ -1634,6 +1634,8 @@ static_assert((int)PSX_MOD_CONTROLLER_DIGITAL ==
 static double        g_host_refresh_hz = 0.0;
 static double        g_host_refresh_max_hz = 0.0;   /* panel maximum (VRR) */
 static constexpr double PSX_FRAME_PERIOD_MS = 1000.0 / 59.94;
+/* PAL host cadence: the guest VBlank rate (psx_video_timing.h), ~49.75 Hz. */
+static constexpr double PSX_PAL_FRAME_HZ = 33868800.0 / PSX_VBLANK_CYCLES_PAL;
 static double        g_guest_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static double        g_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static int           g_host_refresh_display_idx = -2;
@@ -4033,7 +4035,7 @@ static void refresh_host_display_cadence(int force_log, int force_probe) {
 static uint32_t g_video_timing_generation_seen = 0;
 
 static double guest_video_standard_hz(void) {
-    return psx_video_timing_is_pal() ? 50.0 : 1000.0 / PSX_FRAME_PERIOD_MS;
+    return psx_video_timing_is_pal() ? PSX_PAL_FRAME_HZ : 1000.0 / PSX_FRAME_PERIOD_MS;
 }
 
 static void sync_guest_cadence_to_video_standard(void) {
@@ -4044,7 +4046,7 @@ static void sync_guest_cadence_to_video_standard(void) {
     if (g_mod_native_vblank_rate)
         return;
     const double period_ms = psx_video_timing_is_pal()
-        ? 1000.0 / 50.0
+        ? 1000.0 / PSX_PAL_FRAME_HZ
         : PSX_FRAME_PERIOD_MS;
     if (period_ms == g_guest_frame_period_ms)
         return;
