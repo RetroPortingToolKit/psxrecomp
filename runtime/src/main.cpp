@@ -9333,6 +9333,14 @@ static void runtime_menu_host_loop(void) {
     savestate_input_guard_arm();
 }
 
+/* The rewind and save-state pause loops drain SDL themselves. A pad button
+ * released there still goes to the in-game menu provider (host_overlay.h P3);
+ * otherwise it stays held there and Select+L3 later fires on L3 alone.
+ * Presses stay with the pause loop. */
+static void host_pause_forward_pad_release(const SDL_Event& ev) {
+    if (ev.type == SDL_CONTROLLERBUTTONUP) (void)psx_host_input_sink_dispatch(&ev);
+}
+
 /* Freeze guest in vblank present while the rewind filmstrip is open. */
 static void rewind_host_pause_loop(void) {
     jogcon_ffb_neutral_all();   /* the wheel goes slack while paused */
@@ -9356,6 +9364,7 @@ static void rewind_host_pause_loop(void) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             (void)psx_local_mouse_event(ev);
+            host_pause_forward_pad_release(ev);
             if (ev.type == SDL_QUIT) {
                 psx_crash_trace_set_exit_origin("sdl_window_close");
                 shutdown_runtime();
@@ -9544,6 +9553,7 @@ static void savestate_menu_host_pause_loop(void) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             (void)psx_local_mouse_event(ev);
+            host_pause_forward_pad_release(ev);
             if (ev.type == SDL_QUIT) {
                 psx_crash_trace_set_exit_origin("sdl_window_close");
                 shutdown_runtime();
