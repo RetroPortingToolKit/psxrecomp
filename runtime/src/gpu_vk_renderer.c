@@ -381,7 +381,89 @@ static uint32_t perf_elapsed_us(uint64_t start) {
     return frequency ? (uint32_t)(ticks * 1000000u / frequency) : 0;
 }
 
+/* Test-build stderr summary of the perf ring (debug server is compiled out of
+ * public builds): one line per ~5 s window, sums plus the worst frame. */
+static void perf_log_window(const VkPerf *f) {
+    static uint64_t win_start; static uint32_t n, slow;
+    static uint64_t wait, acq, pres, subs, syncs, blits, copies, geo, tex, wide, allocs, oneshots, uploads;
+    static uint32_t worst_ms, worst_wait, worst_syncs, worst_copies, worst_tex;
+    uint64_t now = SDL_GetTicks();
+    if (!win_start) win_start = now;
+    uint32_t total_ms = (f->wait_us + f->acquire_us + f->present_us) / 1000u;
+    n++; wait += f->wait_us; acq += f->acquire_us; pres += f->present_us; subs += f->submits;
+    syncs += f->syncs; blits += f->blits; copies += f->copy_rects; geo += f->geo_flushes;
+    tex += f->tex_flushes; wide += f->wide_passes; allocs += f->allocs; oneshots += f->oneshots;
+    uploads += f->upload_blocks;
+    if (total_ms > 30) slow++;
+    if (total_ms >= worst_ms) { worst_ms = total_ms; worst_wait = f->wait_us / 1000u;
+        worst_syncs = f->syncs; worst_copies = f->copy_rects; worst_tex = f->tex_flushes; }
+    if (now - win_start < 5000) return;
+    fprintf(stderr, "[vkperf] t=%.1fs presents=%u slow>30ms=%u per-present: wait=%.2fms acquire=%.2fms present=%.2fms "
+        "submits=%.1f syncs=%.1f blits=%.1f copy_rects=%.1f geo=%.1f tex=%.1f wide=%.1f allocs=%.1f oneshots=%.1f uploads=%.1f | "
+        "worst=%ums (wait %ums syncs %u copies %u tex %u)\n",
+        now / 1000.0, n, slow, wait / 1000.0 / n, acq / 1000.0 / n, pres / 1000.0 / n,
+        (double)subs / n, (double)syncs / n, (double)blits / n, (double)copies / n, (double)geo / n,
+        (double)tex / n, (double)wide / n, (double)allocs / n, (double)oneshots / n, (double)uploads / n,
+        worst_ms, worst_wait, worst_syncs, worst_copies, worst_tex);
+    fflush(stderr);
+    win_start = now; n = slow = 0; wait = acq = pres = subs = syncs = blits = copies = geo = tex = wide = allocs = oneshots = uploads = 0;
+    worst_ms = worst_wait = worst_syncs = worst_copies = worst_tex = 0;
+}
+
+/* Test-build diagnostics: per-present histogram of flush_tex_batch call sites
+ * (source line; +100000 = gpu_vk_geometry.inc) and batch sizes. A present with
+ * a burst (>= VK_TEX_BURST flushes) prints its top sites, at most one line per
+ * second, so a burst names its trigger without flooding the log. */
+#define VK_TEX_SITES 32
+#define VK_TEX_BURST 300
+static struct { int site; uint32_t flushes, verts; } s_tex_sites[VK_TEX_SITES];
+static int s_tex_site_n;
+static uint32_t s_tex_site_other;
+static void perf_tex_site(int site, uint32_t verts) {
+    for (int i = 0; i < s_tex_site_n; ++i)
+        if (s_tex_sites[i].site == site) { s_tex_sites[i].flushes++; s_tex_sites[i].verts += verts; return; }
+    if (s_tex_site_n < VK_TEX_SITES) {
+        s_tex_sites[s_tex_site_n].site = site; s_tex_sites[s_tex_site_n].flushes = 1;
+        s_tex_sites[s_tex_site_n].verts = verts; s_tex_site_n++;
+    } else s_tex_site_other++;
+}
+/* semi prims per present that started a new batch / joined an open one */
+static uint32_t s_semi_joined, s_semi_isolated;
+/* Test-build [frameslow] diagnostics: session totals read by main.cpp at each
+ * frame boundary (same thread as the renderer calls). Log only. */
+uint64_t g_diag_vk_wait_us_total;
+uint64_t g_diag_vk_tex_flushes_total;
+static void perf_tex_burst_report(const VkPerf *f) {
+    static uint64_t last_ms;
+    if (f->tex_flushes >= VK_TEX_BURST) {
+        const uint64_t now = SDL_GetTicks();
+        if (now - last_ms >= 1000) {
+            last_ms = now;
+            fprintf(stderr, "[vkburst] t=%.3fs present=%u tex=%u geo=%u wait=%.2fms syncs=%u packs=%u uploads=%u copies=%u sites:",
+                    now / 1000.0, s_present_idx, f->tex_flushes, f->geo_flushes, f->wait_us / 1000.0,
+                    f->syncs, f->pack_flushes, f->upload_blocks, f->copy_rects);
+            for (int k = 0; k < 6; ++k) {   /* top 6 by flush count */
+                int best = -1;
+                for (int i = 0; i < s_tex_site_n; ++i)
+                    if (s_tex_sites[i].flushes && (best < 0 || s_tex_sites[i].flushes > s_tex_sites[best].flushes)) best = i;
+                if (best < 0) break;
+                fprintf(stderr, " L%d=%u(avg %u verts)", s_tex_sites[best].site, s_tex_sites[best].flushes,
+                        s_tex_sites[best].verts / s_tex_sites[best].flushes);
+                s_tex_sites[best].flushes = 0;
+            }
+            if (s_tex_site_other) fprintf(stderr, " other=%u", s_tex_site_other);
+            fprintf(stderr, " | semi new_batch=%u joined=%u", s_semi_isolated, s_semi_joined);
+            fputc('\n', stderr);
+            fflush(stderr);
+        }
+    }
+    s_tex_site_n = 0; s_tex_site_other = 0;
+    s_semi_joined = 0; s_semi_isolated = 0;
+}
+
 static void perf_snapshot_present(void) {
+    perf_tex_burst_report(&s_perf_cur);
+    perf_log_window(&s_perf_cur);
     s_perf_cur.present_idx = s_present_idx++;
     s_perf_cur.present_qpc = SDL_GetPerformanceCounter();
     s_perf_ring[s_perf_head % VK_PERF_RING] = s_perf_cur;
@@ -454,7 +536,12 @@ static int            s_tb_semi = -2, s_tb_mask = 0, s_tb_check = 0, s_tb_filter
 static int            s_tb_twin[4] = {0,0,0,0};
 
 static void flush_geometry(void);         /* commit pending untextured batch */
-static void flush_tex_batch(void);        /* commit pending textured batch */
+static void flush_tex_batch_at(int site); /* commit pending textured batch */
+/* Test-build diagnostics: every caller is tagged with its source line so a
+ * texture-flush burst can name what triggered it. Lines in gpu_vk_geometry.inc
+ * are offset by VK_SITE_BASE (100000) to keep the two files apart. */
+#define VK_SITE_BASE 0
+#define flush_tex_batch() flush_tex_batch_at(VK_SITE_BASE + __LINE__)
 static void flush_cpu_upload(void);       /* pending CPU writes -> GPU images */
 static void pack_flush(void);             /* hr -> raw mirror (dirty rect) */
 static void flush_pack_if_sampling(int tpx, int tpy, int depth, int clx, int cly);
@@ -751,7 +838,11 @@ static void vk_gpu_sync_internal(void) {
     if (s_work_pending) {
         uint64_t wait_start = SDL_GetPerformanceCounter();
         p_vkQueueWaitIdle(s_queue);
-        s_perf_cur.wait_us += perf_elapsed_us(wait_start);
+        {
+            const uint64_t waited_us = perf_elapsed_us(wait_start);
+            s_perf_cur.wait_us += waited_us;
+            g_diag_vk_wait_us_total += waited_us;   /* diagnostics */
+        }
         /* RELEASE_RESOURCES so the per-op command buffers allocated since the
          * last sync are actually freed (a plain reset only recycles them, and
          * begin_oneshot always allocates fresh -> unbounded growth). */
@@ -1607,11 +1698,45 @@ static int vk_geometry_source(int x, int y, int w, int h, int force_4_3,
                               VkImageLayout **layout);
 void vk_renderer_shutdown(void) {
     if (!s_dev) return;
-    p_vkDeviceWaitIdle(s_dev);
+    /* Test-build shutdown trace: a GPU timeout follows some closes by ~6 s. */
+    const uint64_t sd_t0 = SDL_GetPerformanceCounter();
+    fprintf(stderr, "[vkshutdown] t=%.3fs enter work_pending=%d pending_staging=%d open_cb=%d\n",
+            SDL_GetTicks() / 1000.0, (int)s_work_pending, (int)s_pending_n,
+            s_work_cb != VK_NULL_HANDLE);
+    fflush(stderr);
+    /* Submit and drain the still-open work command buffer BEFORE anything is
+     * destroyed. It used to be submitted only after vk_geometry_shutdown() had
+     * freed images/framebuffer it may reference (snapshot copy, geometry pass):
+     * the GPU then executed freed resources -> TDR a few seconds after exit. */
+    {
+        const uint64_t sd_sync0 = SDL_GetPerformanceCounter();
+        vk_gpu_sync_internal();
+        fprintf(stderr, "[vkshutdown] early sync (submit open cb + QueueWaitIdle) after %ums\n",
+                perf_elapsed_us(sd_sync0) / 1000u);
+        fflush(stderr);
+    }
+    const VkResult sd_idle = p_vkDeviceWaitIdle(s_dev);
+    fprintf(stderr, "[vkshutdown] vkDeviceWaitIdle=%d after %ums\n", (int)sd_idle,
+            perf_elapsed_us(sd_t0) / 1000u);
+    fflush(stderr);
     vk_geometry_shutdown();
-    destroy_driver_pipeline_cache(s_ctx_ok);
+    {
+        const uint64_t sd_pc0 = SDL_GetPerformanceCounter();
+        destroy_driver_pipeline_cache(s_ctx_ok);
+        fprintf(stderr, "[vkshutdown] pipeline cache save+destroy %ums\n",
+                perf_elapsed_us(sd_pc0) / 1000u);
+    }
     pp_destroy_all();
-    vk_gpu_sync_internal();   /* reclaim deferred staging before tearing down */
+    {
+        /* Should find nothing to submit now; open_cb=1 here would mean work
+         * was recorded during teardown (a new bug). */
+        const int late_open = s_work_cb != VK_NULL_HANDLE, late_pending = (int)s_work_pending;
+        const uint64_t sd_ls0 = SDL_GetPerformanceCounter();
+        vk_gpu_sync_internal();   /* reclaim deferred staging before tearing down */
+        fprintf(stderr, "[vkshutdown] late sync open_cb=%d work_pending=%d %ums\n",
+                late_open, late_pending, perf_elapsed_us(sd_ls0) / 1000u);
+        fflush(stderr);
+    }
     cpres_cache_free();       /* FMV CPU-present cached image + staging */
     osd_staging_free();       /* host toast OSD staging */
     for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
@@ -1671,6 +1796,8 @@ void vk_renderer_shutdown(void) {
     if (s_surface) p_vkDestroySurfaceKHR(s_instance, s_surface, NULL);
     if (s_instance) p_vkDestroyInstance(s_instance, NULL);
     s_ctx_ok = 0;
+    fprintf(stderr, "[vkshutdown] done after %ums\n", perf_elapsed_us(sd_t0) / 1000u);
+    fflush(stderr);
 }
 
 void vk_renderer_set_present_mode(int mode) { s_present_mode_req = mode; }
@@ -3378,9 +3505,11 @@ static void vkb_draw_shaded_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_
  * semi-transparent texels with PS1 blending). Per-prim texture state rode in the
  * vertex; the batch keys (semi/mask/twin/filter) drive the push constants and
  * pipeline. The raw mirror was made coherent at append time (flush_pack_if_sampling). */
-static void flush_tex_batch(void) {
+static void flush_tex_batch_at(int site) {
     if (s_tcount == 0 || !s_ready) return;
     s_perf_cur.tex_flushes++;
+    g_diag_vk_tex_flushes_total++;   /* diagnostics */
+    perf_tex_site(site, s_tcount);
     uint32_t base = s_tbase, n = s_tcount;
     s_tbase += n; s_tcount = 0;   /* consumed region stays untouched until gpu_sync */
     int semi = s_tb_semi, blend = (semi < 0) ? 0 : (semi + 1);
@@ -3461,6 +3590,93 @@ static void flush_tex_batch(void) {
  * implementation for GL/VK/SW, see gpu_uv.h. */
 #include "gpu_uv.h"
 
+/* ---- Batching of NON-OVERLAPPING semi-transparent prims (test build) ------
+ * A semi prim draws in two passes (STP=0 texels opaque, then STP=1 texels
+ * blended). Two semi prims may share one batch only when no pixel can be
+ * written by both: every pixel then sees exactly one prim in both passes, so
+ * the result is identical to drawing them one at a time (no painter's-order
+ * question exists for a pixel only one prim touches). Disjointness is proven
+ * either by a separating line with a margin (separating-axis test over the
+ * edge normals of both triangles), or by an exactly shared edge (identical
+ * endpoint coordinates, third vertices strictly on opposite sides): the
+ * rasterizer's fill rule gives every sample on a shared edge to exactly one
+ * side. Anything else (overlap, touching, near-touching, degenerate) keeps
+ * the old behaviour: the prim is isolated in its own batch.
+ * PSX_VK_SEMI_BATCH=0 restores one-semi-prim-per-batch everywhere. */
+#define VK_SEMI_BATCH_MAX 128
+#define VK_SEMI_SEP_MARGIN (1.0f / 64.0f)   /* PS1 pixels */
+typedef struct { float x[3], y[3], bx0, by0, bx1, by1; } SemiTri;
+static SemiTri  s_semi_tris[VK_SEMI_BATCH_MAX];
+static int      s_semi_n;                 /* semi prims in the open batch */
+static int      s_semi_batch_on = -1;
+
+static int semi_batch_enabled(void) {
+    if (s_semi_batch_on < 0) {
+        const char *e = getenv("PSX_VK_SEMI_BATCH");
+        s_semi_batch_on = !(e && e[0] == '0');
+        fprintf(stderr, "[vksemi] batching of non-overlapping semi-transparent prims %s\n",
+                s_semi_batch_on ? "ON" : "OFF (PSX_VK_SEMI_BATCH=0)");
+        fflush(stderr);
+    }
+    return s_semi_batch_on;
+}
+
+static void semi_tri_make(SemiTri *t, const float *x, const float *y) {
+    t->bx0 = t->bx1 = x[0]; t->by0 = t->by1 = y[0];
+    for (int i = 0; i < 3; i++) {
+        t->x[i] = x[i]; t->y[i] = y[i];
+        if (x[i] < t->bx0) t->bx0 = x[i];
+        if (x[i] > t->bx1) t->bx1 = x[i];
+        if (y[i] < t->by0) t->by0 = y[i];
+        if (y[i] > t->by1) t->by1 = y[i];
+    }
+}
+
+static float semi_tri_area2(const SemiTri *t) {
+    return (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->y[1] - t->y[0]) * (t->x[2] - t->x[0]);
+}
+
+/* 1 = proven that no pixel can be covered by both triangles. */
+static int semi_tris_disjoint(const SemiTri *a, const SemiTri *b) {
+    const float m = VK_SEMI_SEP_MARGIN;
+    if (a->bx1 + m < b->bx0 || b->bx1 + m < a->bx0 ||
+        a->by1 + m < b->by0 || b->by1 + m < a->by0) return 1;
+    if (fabsf(semi_tri_area2(a)) < 1e-6f || fabsf(semi_tri_area2(b)) < 1e-6f) return 0;
+    for (int t = 0; t < 2; t++) {               /* separating-axis test */
+        const SemiTri *p = t ? b : a, *q = t ? a : b;
+        for (int e = 0; e < 3; e++) {
+            int i = e, j = (e + 1) % 3;
+            float ex = p->x[j] - p->x[i], ey = p->y[j] - p->y[i];
+            float len = sqrtf(ex * ex + ey * ey);
+            if (len <= 0.0f) continue;
+            float nx = -ey / len, ny = ex / len;
+            float pmn = 1e30f, pmx = -1e30f, qmn = 1e30f, qmx = -1e30f;
+            for (int k = 0; k < 3; k++) {
+                float dp = p->x[k] * nx + p->y[k] * ny, dq = q->x[k] * nx + q->y[k] * ny;
+                if (dp < pmn) pmn = dp;
+                if (dp > pmx) pmx = dp;
+                if (dq < qmn) qmn = dq;
+                if (dq > qmx) qmx = dq;
+            }
+            if (pmx + m < qmn || qmx + m < pmn) return 1;
+        }
+    }
+    for (int e = 0; e < 3; e++) {               /* exactly shared edge */
+        int i = e, j = (e + 1) % 3, k = (e + 2) % 3;
+        for (int f = 0; f < 3; f++) {
+            int u = f, v = (f + 1) % 3, w = (f + 2) % 3;
+            int same = (a->x[i] == b->x[u] && a->y[i] == b->y[u] && a->x[j] == b->x[v] && a->y[j] == b->y[v]) ||
+                       (a->x[i] == b->x[v] && a->y[i] == b->y[v] && a->x[j] == b->x[u] && a->y[j] == b->y[u]);
+            if (!same) continue;
+            float ex = a->x[j] - a->x[i], ey = a->y[j] - a->y[i];
+            float sa = ex * (a->y[k] - a->y[i]) - ey * (a->x[k] - a->x[i]);
+            float sb = ex * (b->y[w] - a->y[i]) - ey * (b->x[w] - a->x[i]);
+            if ((sa > 0.0f && sb < 0.0f) || (sa < 0.0f && sb > 0.0f)) return 1;
+        }
+    }
+    return 0;
+}
+
 /* Append a textured triangle to the batch (per-prim state in the vertex; flush
  * first if the batch keys differ or the raw mirror needs packing). col = 3x RGB
  * modulation per vertex; lim = uv bounds (NULL -> derive). */
@@ -3495,6 +3711,25 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
      * see flush_tex_batch). It drains the open batch and draws alone; the next
      * append flushes it out again. Opaque prims keep batching. */
     int isolate = (semi >= 0);
+    SemiTri semi_cand;
+    if (semi >= 0) {
+        float fx[3], fy[3];
+        for (int i = 0; i < 3; i++) {
+            fx[i] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+            fy[i] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+        }
+        semi_tri_make(&semi_cand, fx, fy);
+        /* Join the open batch only if it holds semi prims of the same mode
+         * (the other batch keys are still compared below) and this prim is
+         * proven disjoint from every one of them. */
+        if (semi_batch_enabled() && s_tcount > 0 && s_tb_semi == semi &&
+            s_semi_n > 0 && s_semi_n < VK_SEMI_BATCH_MAX) {
+            int ok = 1;
+            for (int i = 0; i < s_semi_n && ok; i++)
+                ok = semi_tris_disjoint(&s_semi_tris[i], &semi_cand);
+            isolate = !ok;
+        }
+    }
     if (s_tcount > 0 &&
         (isolate || semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
          s_texfilter != s_tb_filter ||
@@ -3508,6 +3743,11 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     if (s_tcount == 0) {
         s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
         s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
+        s_semi_n = 0;
+    }
+    if (semi >= 0) {
+        if (s_tcount == 0) s_semi_isolated++; else s_semi_joined++;   /* diagnostics */
+        if (s_semi_n < VK_SEMI_BATCH_MAX) s_semi_tris[s_semi_n++] = semi_cand;
     }
     int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];
     for (int i = 0; i < 3; i++) {
@@ -3859,6 +4099,8 @@ static const GpuRenderBackend VK_BACKEND = {
  * failure main.cpp switches the facade back to software. */
 const GpuRenderBackend *vk_backend_get(void) { return &VK_BACKEND; }
 
+#undef VK_SITE_BASE
+#define VK_SITE_BASE 100000   /* flush sites inside gpu_vk_geometry.inc */
 #include "gpu_vk_geometry.inc"
 
 #endif /* PSX_HAVE_VULKAN */

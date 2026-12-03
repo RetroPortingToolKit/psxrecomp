@@ -124,6 +124,24 @@ void rab_get_stats(const rab_bridge *b, rab_stats *out);
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
+#include <time.h>
+
+/* ---- Test-build audio diagnostics (LOG ONLY; no behaviour change) ----------
+ * [audiodiag] lines on stderr for: device request gaps > 30 ms (consumer
+ * thread), underrun begin / playback resume with silence duration (consumer
+ * thread), and overflow drops (producer thread). Each event kind keeps its
+ * state on the one thread that touches it. rab_diag_clock_s, when set by the
+ * host, supplies the same clock as the other "t=" logs (SDL ticks, seconds). */
+double (*rab_diag_clock_s)(void) = NULL;
+double (*rab_diag_clock_ms)(void) = NULL;   /* host: high-resolution ms clock */
+static double rab__diag_ms(void) {
+    return rab_diag_clock_ms ? rab_diag_clock_ms()
+                             : (double)clock() * 1000.0 / CLOCKS_PER_SEC;
+}
+static double rab__diag_t(void) {
+    return rab_diag_clock_s ? rab_diag_clock_s() : rab__diag_ms() / 1000.0;
+}
 
 #ifndef RAB_PI
 #define RAB_PI 3.14159265358979323846
@@ -249,6 +267,8 @@ void rab_push(rab_bridge *b, const int16_t *in, int frames) {
      * recompute sat under SDL_LockAudioDevice for every SPU sample and
      * correlated with MotK's post-XA FPS cliff. */
     double fill = (double)b->in_count - b->out_pos;
+    const uint64_t diag_drops_before = b->stats.overflow_drops;   /* diagnostics */
+    const double diag_fill_before_ms = rab_fill_ms(b);
     const double cap_lim = (double)(b->cap - 1);
     for (int f = 0; f < frames; ++f) {
         if (fill >= cap_lim) {
@@ -274,6 +294,26 @@ void rab_push(rab_bridge *b, const int16_t *in, int frames) {
         fill += 1.0;
     }
     b->stats.pushed_frames += (uint64_t)frames;
+    {
+        /* Diagnostics (producer thread): one line per push that dropped frames,
+         * at most 4/s; drops in suppressed pushes are carried into the next line. */
+        static double last_log_ms = -1.0e9;
+        static uint64_t pending_drops = 0, pending_pushes = 0;
+        const uint64_t dropped = b->stats.overflow_drops - diag_drops_before;
+        if (dropped) {
+            pending_drops += dropped; ++pending_pushes;
+            const double now = rab__diag_ms();
+            if (now - last_log_ms >= 250.0) {
+                fprintf(stderr, "[audiodiag] t=%.3fs overflow dropped=%llu frames (%.1f ms) in %llu push(es); "
+                        "fill before=%.1f ms after=%.1f ms push=%d frames\n",
+                        rab__diag_t(), (unsigned long long)pending_drops,
+                        (double)pending_drops * 1000.0 / b->cfg.source_rate,
+                        (unsigned long long)pending_pushes, diag_fill_before_ms, rab_fill_ms(b), frames);
+                fflush(stderr);
+                last_log_ms = now; pending_drops = 0; pending_pushes = 0;
+            }
+        }
+    }
 }
 
 static void rab__update_controller(rab_bridge *b, int pull_frames) {
@@ -348,7 +388,41 @@ void rab_resume_after_sink(rab_bridge *b) {
 
 void rab_pull(rab_bridge *b, int16_t *out, int frames) {
     int ch = b->cfg.channels;
+    /* Diagnostics (consumer thread only): request gaps + underrun/resume. */
+    static double diag_last_pull_ms = 0.0, diag_last_gap_log_ms = -1.0e9;
+    static unsigned diag_gaps_suppressed = 0;
+    static int diag_in_underrun = 0;
+    static double diag_ur_start_ms = 0.0, diag_ur_start_t = 0.0, diag_ur_fill_ms = 0.0;
+    const double diag_now_ms = rab__diag_ms();
+    {
+        const double period_ms = (double)frames * 1000.0 / b->cfg.host_rate;
+        const double gap = diag_last_pull_ms > 0.0 ? diag_now_ms - diag_last_pull_ms : 0.0;
+        if (gap > 30.0 && gap > 1.5 * period_ms) {
+            if (diag_now_ms - diag_last_gap_log_ms >= 250.0) {
+                fprintf(stderr, "[audiodiag] t=%.3fs device request gap=%.1f ms (normal %.1f ms) "
+                        "fill=%.1f ms request=%d frames primed=%d suppressed_since_last=%u\n",
+                        rab__diag_t(), gap, period_ms, rab_fill_ms(b), frames, b->primed,
+                        diag_gaps_suppressed);
+                fflush(stderr);
+                diag_last_gap_log_ms = diag_now_ms; diag_gaps_suppressed = 0;
+            } else {
+                ++diag_gaps_suppressed;
+            }
+        }
+        diag_last_pull_ms = diag_now_ms;
+    }
+    const int diag_was_primed = b->primed;
     rab__update_controller(b, frames);
+    if (diag_in_underrun && !diag_was_primed && b->primed) {
+        fprintf(stderr, "[audiodiag] t=%.3fs playback resumed after underrun: silence=%.1f ms "
+                "(began t=%.3fs) fill at start=%.1f ms fill now=%.1f ms\n",
+                rab__diag_t(), diag_now_ms - diag_ur_start_ms, diag_ur_start_t,
+                diag_ur_fill_ms, rab_fill_ms(b));
+        fflush(stderr);
+        diag_in_underrun = 0;
+    }
+    int diag_underrun_now = 0;
+    double diag_fill_at_pull = rab_fill_ms(b);
 
     double gstep = 1.0 / (b->cfg.host_rate * 0.003); /* ~3ms fade in/out */
     double step  = b->cur_step;
@@ -386,6 +460,7 @@ void rab_pull(rab_bridge *b, int16_t *out, int frames) {
                  * intentional startup/refill silence is not another underrun. */
                 b->stats.underrun_events++;
                 b->primed = 0;
+                diag_underrun_now = 1;   /* diagnostics */
             }
         }
 
@@ -405,6 +480,15 @@ void rab_pull(rab_bridge *b, int16_t *out, int frames) {
         }
     }
     b->stats.pulled_frames += (uint64_t)frames;
+    if (diag_underrun_now) {
+        diag_in_underrun = 1;
+        diag_ur_start_ms = diag_now_ms; diag_ur_start_t = rab__diag_t();
+        diag_ur_fill_ms = diag_fill_at_pull;
+        fprintf(stderr, "[audiodiag] t=%.3fs underrun BEGIN: ring ran dry during a %d-frame request; "
+                "fill at request=%.1f ms; output fades to silence until fill reaches %.0f ms\n",
+                diag_ur_start_t, frames, diag_fill_at_pull, b->cfg.target_ms);
+        fflush(stderr);
+    }
 }
 
 void rab_get_stats(const rab_bridge *b, rab_stats *out) { *out = b->stats; }

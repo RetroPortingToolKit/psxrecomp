@@ -4899,10 +4899,124 @@ static void runtime_perf_bench_tick(uint64_t now) {
     }
 }
 
+/* ---- Test-build [frameslow] diagnostics (log only) -------------------------
+ * Tracks how far the host has fallen behind real time ("behind" = sum of
+ * (frame interval - frame period), floored at 0: while the pacer can wait,
+ * frames stay on period and it stays ~0). Once behind > 50 ms, prints at most
+ * one line per second breaking the frames since the previous line into:
+ * interval, guest work (everything except present span + pacer wait), the
+ * Geometry Interpolation part of guest work (snapshot + preparation, reported
+ * by the plugin), Vulkan queue waits, present span, pacer wait, texture
+ * flushes. An "end" line closes the episode. Nothing here changes timing. */
+extern "C" {
+extern uint64_t g_diag_vk_wait_us_total;
+extern uint64_t g_diag_vk_tex_flushes_total;
+static std::atomic<uint64_t> g_diag_interp_ns_total{0};
+/* Called by the Geometry Interpolation plugin with the duration of each
+ * snapshot call (which includes its nested preparation on Vulkan). */
+void psx_diag_frame_add_interp_ns(uint64_t ns) { g_diag_interp_ns_total += ns; }
+}
+
+static void frameslow_tick(double t, double c, double p, uint64_t now_ticks) {
+    struct Rec { float t, work, interp, vkw, canon, pacer; uint32_t tex; };
+    static std::vector<Rec> recs;
+    static uint64_t prev_interp = 0, prev_wait = 0, prev_tex = 0;
+    static double behind = 0.0, ep_max = 0.0, ep_start_s = 0.0;
+    static bool in_episode = false;
+    static uint64_t last_print = 0;
+    const uint64_t interp_ns = g_diag_interp_ns_total.load(), wait_us = g_diag_vk_wait_us_total,
+                   tex = g_diag_vk_tex_flushes_total;
+    Rec r;
+    r.t = (float)t; r.canon = (float)c; r.pacer = (float)p; r.work = (float)(t - c - p);
+    r.interp = (float)((interp_ns - prev_interp) / 1.0e6);
+    r.vkw = (float)((wait_us - prev_wait) / 1000.0);
+    r.tex = (uint32_t)(tex - prev_tex);
+    prev_interp = interp_ns; prev_wait = wait_us; prev_tex = tex;
+
+    const double period = g_frame_period_ms > 0.0 ? g_frame_period_ms : PSX_FRAME_PERIOD_MS;
+    behind += t - period;
+    if (behind < 0.0) behind = 0.0;
+    if (behind > 1000.0) behind = 1000.0;   /* the pacer forgives beyond ~200 ms anyway */
+    recs.push_back(r);
+    if (recs.size() > 240) recs.erase(recs.begin(), recs.begin() + 120);
+
+    const double now_s = SDL_GetTicks() / 1000.0;
+    const double freq_ms = (double)g_runtime_perf.frequency / 1000.0;
+    if (!in_episode && behind > 50.0) {
+        in_episode = true; ep_max = behind; ep_start_s = now_s; last_print = 0;
+    }
+    if (!in_episode) { if (recs.size() > 120) recs.erase(recs.begin(), recs.end() - 120); return; }
+    if (behind > ep_max) ep_max = behind;
+    const bool ending = behind < 5.0;
+    if (!ending && last_print && (now_ticks - last_print) / freq_ms < 1000.0) return;
+
+    /* summarize the frames since the previous line (up to the last 120) */
+    const size_t n = recs.size() > 120 ? 120 : recs.size();
+    double s_t = 0, s_w = 0, s_i = 0, s_v = 0, s_c = 0, s_p = 0, m_t = 0, m_w = 0, m_i = 0, m_v = 0;
+    uint64_t s_x = 0; uint32_t m_x = 0; size_t over = 0;
+    for (size_t k = recs.size() - n; k < recs.size(); ++k) {
+        const Rec &q = recs[k];
+        s_t += q.t; s_w += q.work; s_i += q.interp; s_v += q.vkw; s_c += q.canon; s_p += q.pacer; s_x += q.tex;
+        if (q.t > m_t) m_t = q.t;
+        if (q.work > m_w) m_w = q.work;
+        if (q.interp > m_i) m_i = q.interp;
+        if (q.vkw > m_v) m_v = q.vkw;
+        if (q.tex > m_x) m_x = q.tex;
+        over += q.t > period + 0.5;
+    }
+    const double dn = (double)(n ? n : 1);
+    std::fprintf(stderr,
+        "[frameslow] t=%.3fs %s behind=%.1fms (episode max %.1f, since t=%.1fs) | %zu frames: interval avg %.2f max %.1f "
+        "(over period %zu) | guest_work avg %.2f max %.1f [of which interp avg %.2f max %.1f -> emu+other %.2f] "
+        "| vk_wait avg %.2f max %.1f | present_span avg %.2f | pacer_wait avg %.2f | tex_flushes avg %.0f max %u\n",
+        now_s, ending ? "END" : "SLOW", behind, ep_max, ep_start_s, n, s_t / dn, m_t, over,
+        s_w / dn, m_w, s_i / dn, m_i, (s_w - s_i) / dn, s_v / dn, m_v, s_c / dn, s_p / dn, (double)s_x / dn, m_x);
+    std::fflush(stderr);
+    recs.clear();
+    last_print = now_ticks;
+    if (ending) in_episode = false;
+}
+
+/* Test-build per-frame split (PSX_RUNTIME_PERF_DIAG=1): the 5 s averages hide
+ * alternating long/short frames, so keep per-frame guest work, present span
+ * and pacer wait and print p50/p90/max per window on stderr ([frametime]). */
+static void frametime_window_tick(uint64_t now) {
+    static uint64_t prev_begin = 0, prev_canon = 0, prev_pacer = 0, win_start = 0;
+    static std::vector<float> work, canon, pacer, total;
+    const double f = (double)g_runtime_perf.frequency / 1000.0;
+    if (prev_begin) {
+        const double t = (now - prev_begin) / f;
+        const double c = (g_runtime_perf.canonical_ticks - prev_canon) / f;
+        const double p = (g_runtime_perf.pacer_ticks - prev_pacer) / f;
+        total.push_back((float)t); canon.push_back((float)c); pacer.push_back((float)p);
+        work.push_back((float)(t - c - p));
+        frameslow_tick(t, c, p, now);   /* [frameslow] diagnostics, log only */
+    }
+    prev_begin = now; prev_canon = g_runtime_perf.canonical_ticks; prev_pacer = g_runtime_perf.pacer_ticks;
+    if (!win_start) win_start = now;
+    if ((now - win_start) / f < 5000.0 || total.empty()) return;
+    auto stat = [](std::vector<float> &v, double out[3]) {
+        std::sort(v.begin(), v.end());
+        out[0] = v[v.size() / 2]; out[1] = v[v.size() * 9 / 10]; out[2] = v.back();
+    };
+    size_t over20 = 0, over25 = 0, over34 = 0;
+    for (float t : total) { over20 += t > 20.f; over25 += t > 25.f; over34 += t > 34.f; }
+    double a[3], b[3], c[3], d[3];
+    const size_t n = total.size();
+    stat(total, a); stat(work, b); stat(canon, c); stat(pacer, d);
+    std::fprintf(stderr, "[frametime] t=%.1fs frames=%zu interval p50/p90/max=%.1f/%.1f/%.1f >20ms=%zu >25ms=%zu >34ms=%zu | "
+        "guest_work %.1f/%.1f/%.1f | present_span %.1f/%.1f/%.1f | pacer_wait %.1f/%.1f/%.1f\n",
+        SDL_GetTicks() / 1000.0, n, a[0], a[1], a[2], over20, over25, over34,
+        b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+    std::fflush(stderr);
+    total.clear(); work.clear(); canon.clear(); pacer.clear(); win_start = now;
+}
+
 static void runtime_perf_frame_begin() {
     runtime_perf_init();
     if (!g_runtime_perf.enabled) return;
     uint64_t now = SDL_GetPerformanceCounter();
+    frametime_window_tick(now);
     if (g_runtime_perf.last_frame_exit_counter &&
         now >= g_runtime_perf.last_frame_exit_counter) {
         g_runtime_perf.guest_work_ticks +=
@@ -22628,6 +22742,14 @@ session_reboot:
                 cfg.source_rate = 44100.0;            /* SPU render rate */
                 cfg.host_rate   = (double)have.freq;  /* actual device rate */
                 cfg.target_ms   = (double)resolved_audio_buffer_ms;
+                /* Test-build [audiodiag] clocks: "t=" matches the other logs
+                 * (SDL ticks); gaps use the high-resolution counter. Log only. */
+                rab_diag_clock_s  = []() -> double { return SDL_GetTicks() / 1000.0; };
+                rab_diag_clock_ms = []() -> double {
+                    return (double)SDL_GetPerformanceCounter() * 1000.0 /
+                           (double)SDL_GetPerformanceFrequency(); };
+                fprintf(stderr, "[audiodiag] bridge init: device %d Hz, %d frames/request, target %.0f ms\n",
+                        have.freq, (int)have.samples, cfg.target_ms);
                 if (rab_init(&s_drc, &cfg) == 0) { s_drc_ready = true; ++audio_bridge_inits; }
             }
             g_audio_host_rate = have.freq;
