@@ -55,7 +55,7 @@ function(psxrecomp_generate_openbios out_dir)
         return()
     endif()
 
-    set(PSXRECOMP_BIOS_EMITTER_BUILD_DIR "${PSXRECOMP_ROOT}/recompiler/build" CACHE PATH
+    set(PSXRECOMP_BIOS_EMITTER_BUILD_DIR "${CMAKE_BINARY_DIR}/bios-emitter" CACHE PATH
         "Build tree for the BIOS emitter (shared with local disc generation)")
     set(_build "${PSXRECOMP_BIOS_EMITTER_BUILD_DIR}")
     message(STATUS "Generating stable OpenBIOS in ${out_dir}")

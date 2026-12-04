@@ -2157,6 +2157,17 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         "-DPSXRECOMP_ALLOW_NO_BIOS=OFF",
         "-DPSXRECOMP_REQUIRE_GAME_C=ON",
     ]
+    # Generate already built these tools. Reuse that configured tree when
+    # available; a direct runtime configure owns an isolated emitter tree.
+    try:
+        bios_emitter = find_psxrecomp_bios(project_root)
+    except FileNotFoundError:
+        pass
+    else:
+        for emitter_build in (bios_emitter.parent, bios_emitter.parent.parent):
+            if (emitter_build / "CMakeCache.txt").is_file():
+                cmake_extra.append(f"-DPSXRECOMP_BIOS_EMITTER_BUILD_DIR={emitter_build}")
+                break
     user_extra = list(args.cmake_extra or [])
 
     clamped = clamp_future_mtimes(project_root, skip=build_dir)
