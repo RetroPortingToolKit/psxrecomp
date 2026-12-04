@@ -2613,7 +2613,7 @@ static bool prepare_profile_content(const PSXModNetplayProfile* profile,
         return false;
     }
     if (!prepare_resources(disc_path, error, true, &selected)) return false;
-    ModResolution shared = selected.resolve(s.game_id, s.exe_sha256, s.disc_sha256);
+    ModResolution shared = resolve_with_disc_files(selected, s);
     if (!shared.ok) {
         if (error) *error = shared.errors.empty() ? "Invalid title netplay content" : shared.errors.front();
         return false;
