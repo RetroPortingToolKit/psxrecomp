@@ -15,11 +15,24 @@ function(psxrecomp_generate_openbios out_dir)
         file(READ "${out_dir}/OpenBIOS.emitter.sha" _saved)
         string(STRIP "${_saved}" _saved)
     endif()
-    # Make subsequent source/seed changes trigger configure and the stamp check.
-    file(GLOB_RECURSE _inputs CONFIGURE_DEPENDS
-        "${PSXRECOMP_ROOT}/recompiler/src/*.cpp"
-        "${PSXRECOMP_ROOT}/recompiler/src/*.h"
-        "${PSXRECOMP_ROOT}/recompiler/include/*.h")
+    # Use the fingerprint's own inventory, including shared decoder and runtime
+    # cycle headers, so no second hand-maintained input list can drift.
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${PSXRECOMP_ROOT}"
+        "-DPROFILE=${_profile}" "-DRECOMP_SHARED_CORE_ROOT=${RECOMP_SHARED_CORE_ROOT}"
+        -DFP_LIST=ON -P "${_fingerprint}"
+        OUTPUT_VARIABLE _inventory RESULT_VARIABLE _result ERROR_VARIABLE _error)
+    if(NOT _result EQUAL 0)
+        message(FATAL_ERROR "Cannot list OpenBIOS emitter inputs: ${_error}")
+    endif()
+    string(REPLACE "\r" "" _inventory "${_inventory}")
+    string(REPLACE "\n" ";" _inventory "${_inventory}")
+    set(_inputs "")
+    foreach(_line IN LISTS _inventory)
+        if(_line MATCHES "^[^\t]+\t[^\t]+\t(.+)$")
+            get_filename_component(_input "${CMAKE_MATCH_1}" ABSOLUTE BASE_DIR "${PSXRECOMP_ROOT}")
+            list(APPEND _inputs "${_input}")
+        endif()
+    endforeach()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         ${_inputs} "${_profile}" "${_fingerprint}"
         "${PSXRECOMP_ROOT}/recompiler/CMakeLists.txt"
