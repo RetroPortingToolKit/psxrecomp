@@ -758,13 +758,10 @@ int dirty_ram_text_native_ok(uint32_t phys) {
         g_text_native_blocked++;
         return 0;
     }
-    if (text_diverged_bitmap[page >> 5] & bit) {
-        g_text_native_blocked++;
-        return 0;
-    }
     /* Fast path: a page never touched by a guarded write AND not runtime-dirty
      * still holds the pristine compiled image — native is safe with no compare. */
-    if (!(text_modified_bitmap[page >> 5] & bit) && !dirty_ram_is_dirty(phys))
+    if (!((text_modified_bitmap[page >> 5] | text_diverged_bitmap[page >> 5]) & bit)
+        && !dirty_ram_is_dirty(phys))
         return 1;
 
     /* Flagged (a guarded write that differed, an overlay-dirty page, or an
@@ -780,8 +777,11 @@ int dirty_ram_text_native_ok(uint32_t phys) {
     if (memcmp(ram + phys, text_ref_image + (phys - g_psx_text_write_lo), n) == 0)
         return 1;
 
-    text_diverged_bitmap[page >> 5] |= bit;
-    g_text_diverged_pages++;
+    /* Page history is diagnostic; only the target bytes decide native safety. */
+    if (!(text_diverged_bitmap[page >> 5] & bit)) {
+        text_diverged_bitmap[page >> 5] |= bit;
+        g_text_diverged_pages++;
+    }
     g_text_native_blocked++;
     return 0;
 }
