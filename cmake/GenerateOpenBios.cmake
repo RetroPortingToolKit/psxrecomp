@@ -2,6 +2,18 @@
 function(psxrecomp_generate_openbios out_dir)
     set(_profile "${PSXRECOMP_ROOT}/bios/OpenBIOS.toml")
     set(_fingerprint "${PSXRECOMP_ROOT}/tools/bios_emitter_fingerprint.cmake")
+    # The fingerprint uses the profile's image pin. Verify the actual bundled
+    # image even on a cache hit, before reusing its compiled backend.
+    file(STRINGS "${_profile}" _image_pin REGEX "^[ \t]*sha256[ \t]*=")
+    list(LENGTH _image_pin _pin_count)
+    if(NOT _pin_count EQUAL 1)
+        message(FATAL_ERROR "OpenBIOS profile must declare one image SHA-256 pin")
+    endif()
+    string(REGEX REPLACE "^[ \t]*sha256[ \t]*=[ \t]*\"([0-9a-fA-F]+)\".*$" "\\1" _expected "${_image_pin}")
+    file(SHA256 "${PSXRECOMP_ROOT}/bios/openbios.bin" _actual)
+    if(NOT _actual STREQUAL _expected)
+        message(FATAL_ERROR "Bundled OpenBIOS image does not match its profile pin")
+    endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${PSXRECOMP_ROOT}"
         "-DPROFILE=${_profile}" "-DRECOMP_SHARED_CORE_ROOT=${RECOMP_SHARED_CORE_ROOT}"
         -P "${_fingerprint}"
