@@ -23,7 +23,7 @@ on the player's machine.
 |------|--------|
 | `generated/<boot>_dispatch.c`, `generated/<boot>_full_*.c`, `generated/<boot>_decls.h`, `.ranges` | **Committed.** `psxrecomp_cli.py generate` writes them; commit after every regenerate. Shards are ~1.4 MB each, far under GitHub's blob limit. |
 | `generated/overlays_static*.c`, `AOT_STATIC_AUDIT.json` | **Committed** when the AOT profile declares `static_output` (`docs/AOT_SHARDING.md`). This is the overlay coverage a release links. |
-| `psxrecomp/generated/{OpenBIOS,SCPH1001}_{full,dispatch}.c` + `.emitter.sha` | **Committed in the framework** (decision 2026-09-30: the recompiled BIOS carries the same risk as the recompiled game). A title just pins a psxrecomp that carries them. CI's `PSXRECOMP_BIOS_STALE_FATAL=ON` refuses a stamp that predates the emitter. |
+| `<runtime-build>/bios/OpenBIOS_{full,dispatch}.c` + `.emitter.sha` | Generated automatically from the framework's pinned MIT image during runtime configure. Never committed. The emitter stamp is checked before compilation; retail output remains local and optional. |
 | Disc images, BIOS dumps | Never. The zip carries only the OpenBIOS image; a retail backend still needs the player's own dump at run time. |
 
 `.gitignore` must not carry `/generated/`; the scaffold (`gitignore.in`,
@@ -162,7 +162,7 @@ python3 psxrecomp/tools/migrate_bundled_release.py . --push      # and push
 
 In order: bump `psxrecomp` and `recomp-ui` to `--psxrecomp-ref` /
 `--recomp-ui-ref` (default `origin/master`, refused if that ref lacks the
-template or the committed BIOS backends), un-ignore `generated/`, ensure
+template or the OpenBIOS generation inputs), un-ignore `generated/`, ensure
 `[runtime] overlay_cache = true`, write `scripts/package_release.sh` (retiring
 the setup-host wrapper) and `release.yml` from the pinned template, rebuild the
 emitters and regenerate the game C from the disc (`--disc`, else `disc.cfg`,

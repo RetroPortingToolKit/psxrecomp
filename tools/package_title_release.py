@@ -524,29 +524,11 @@ def build_emitters(ctx):
 
 
 def ensure_openbios(ctx):
-    if (FRAMEWORK / 'generated/OpenBIOS_dispatch.c').is_file():
-        return
-    log('Recompiled OpenBIOS backend missing; generating it')
-    if not getattr(ctx, 'recompiler_dir', None):
-        build_emitters(ctx)
-    rel_build = os.path.relpath(ctx.recompiler_dir, FRAMEWORK).replace(os.sep, '/')
-    if ctx.platform == 'windows':
-        bash = Path(r'C:\msys64\usr\bin\bash.exe')
-        if not bash.is_file():
-            fail('OpenBIOS C is missing and MSYS2 bash is not installed to regenerate it')
-        posix = lambda p: run([str(bash.parent / 'cygpath.exe'), '-u', str(p)], 'cygpath',
-                              capture=True).strip()
-        script = ("export PATH='%s':/usr/bin:$PATH; cd '%s' && PSXRECOMP_BIOS_BUILD='%s' "
-                  "tools/regen_bios.sh --config bios/OpenBIOS.toml"
-                  % (posix(ctx.tc.bin), posix(FRAMEWORK), rel_build))
-        run([bash, '-c', script], 'regen_bios OpenBIOS', env=ctx.tc.env)
-    else:
-        env = dict(ctx.tc.env, PSXRECOMP_BIOS_BUILD=rel_build)
-        run(['bash', 'tools/regen_bios.sh', '--config', 'bios/OpenBIOS.toml'],
-            'regen_bios OpenBIOS', cwd=FRAMEWORK, env=env)
-    # regen_bios.sh has exited 0 on failure before; check the product.
-    if not (FRAMEWORK / 'generated/OpenBIOS_dispatch.c').is_file():
-        fail('regen_bios produced no generated/OpenBIOS_dispatch.c')
+    # Runtime configure owns generation and emitter-stamp validation. A clean
+    # source checkout carries the stable image, profile and MIT notice only.
+    for name in ('openbios.bin', 'OpenBIOS.toml', 'OpenBIOS.LICENSE'):
+        if not (FRAMEWORK / 'bios' / name).is_file():
+            fail('OpenBIOS generation input is missing: bios/' + name)
 
 
 def prepare_sources(ctx):
@@ -766,6 +748,8 @@ def configure_and_build(ctx):
         'PSX_RUNTIME_IPO': 'OFF', 'PSX_PGO': '',
         'CMAKE_EXPORT_COMPILE_COMMANDS': 'ON',
     }
+    if getattr(ctx, 'recompiler_dir', None):
+        owned['PSXRECOMP_BIOS_EMITTER_BUILD_DIR'] = ctx.recompiler_dir.as_posix()
     # CMake 3.28 treats a defined empty project include as a directory, not
     # as no hook. Remove any previous generate/use hook from the baseline.
     args = (['-D%s=%s' % kv for kv in owned.items()] +

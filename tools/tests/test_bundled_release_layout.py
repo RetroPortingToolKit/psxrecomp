@@ -220,14 +220,14 @@ class CheckGeneratedScript(unittest.TestCase):
             r = self.run_check(root)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_fails_when_framework_bios_backend_is_missing(self):
+    def test_fails_when_framework_bios_inputs_are_missing(self):
         with tempfile.TemporaryDirectory() as td:
             root = _fixture_title(Path(td) / "t")
             (root / "psxrecomp" / "generated").mkdir(parents=True)
             (root / "psxrecomp" / "generated" / "OpenBIOS_full.c").write_text("x", encoding="utf-8")
             r = self.run_check(root)
             self.assertNotEqual(r.returncode, 0)
-            self.assertRegex(r.stderr, r"psxrecomp/generated/OpenBIOS_(dispatch\.c is missing|full\.c exists but is not tracked)")
+            self.assertIn("psxrecomp/bios/openbios.bin is missing", r.stderr)
 
 
 class ProjectStudioContract(unittest.TestCase):

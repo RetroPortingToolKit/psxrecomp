@@ -112,18 +112,9 @@ Two CMake trees: the recompiler (a tool) and the runtime (the engine).
 cmake -S recompiler -B recompiler/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build recompiler/build
 
-# 2. REQUIRED before the first runtime build: generate a BIOS backend.
-#    Step 3 configures psx-runtime from generated/OpenBIOS_full.c. If generated/
-#    is empty, CMake does NOT fall back -- it fails at configure time with
-#    "Cannot find source file: .../generated/OpenBIOS_full.c" followed by
-#    "No SOURCES given to target: psx-runtime". Re-run this step whenever the
-#    recompiler emitter changes; a stale generated/ raises a fingerprint-mismatch
-#    warning from runtime.cmake.
-#
-#    OpenBIOS can always be regenerated from the tracked image. Regenerating
-#    the retail backend requires your own bios/SCPH1001.BIN dump and is genuinely
-#    optional -- OpenBIOS alone is enough to build and boot.
-bash tools/regen_bios.sh --config bios/OpenBIOS.toml
+# 2. Optional retail backend, from your own dump.
+#    OpenBIOS is generated automatically under the runtime build's bios/
+#    directory. Generated BIOS C and emitter stamps must never be committed.
 bash tools/regen_bios.sh --config bios/SCPH1001.toml   # optional, needs your own dump
 
 # 3. Runtime → produces psx-runtime (BIOS-only for this repo)

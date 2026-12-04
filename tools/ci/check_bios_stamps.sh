@@ -1,30 +1,38 @@
 #!/usr/bin/env bash
-# Compare every committed BIOS backend's emitter stamp with the fingerprint
+# Compare each locally generated BIOS backend's stamp with the fingerprint
 # computed on THIS machine, and on mismatch print the per-input digests so the
 # disagreement is attributable (which file, not just "stale"). runtime.cmake
 # performs the same comparison at configure (PSXRECOMP_BIOS_STALE_FATAL in
 # CI); this runs first so the failure is readable.
 #
 # Usage: check_bios_stamps.sh [--framework psxrecomp] [stem...]
-# Default: every stem that has a generated/<stem>.emitter.sha. Retail backends
+# Default: every stem that has a build/bios/<stem>.emitter.sha. Retail backends
 # (SCPH1001, ...) are gitignored -- generated from a dump, never committed -- so
-# a CI checkout carries only the OpenBIOS stamp and must not demand the others.
+# a clean CI checkout checks inputs and runtime configure generates its stamp.
 # Name a stem explicitly to require it.
 set -euo pipefail
 FRAMEWORK="psxrecomp"
 if [[ "${1:-}" == "--framework" ]]; then FRAMEWORK="${2:?}"; shift 2; fi
 FRAMEWORK="$(cd "${FRAMEWORK}" && pwd)"
+GENERATED="${FRAMEWORK}/build/bios"
+if [[ "${1:-}" == "--generated-dir" ]]; then GENERATED="${2:?}"; shift 2; fi
 STEMS=("$@")
 if [[ ${#STEMS[@]} -eq 0 ]]; then
-  for f in "${FRAMEWORK}"/generated/*.emitter.sha; do
+  for f in "${GENERATED}"/*.emitter.sha; do
     [[ -f "${f}" ]] || continue
     b="$(basename "${f}")"; STEMS+=("${b%.emitter.sha}")
   done
-  [[ ${#STEMS[@]} -gt 0 ]] || { echo "error: no generated/*.emitter.sha in ${FRAMEWORK}" >&2; exit 1; }
+  if [[ ${#STEMS[@]} -eq 0 ]]; then
+    # A clean checkout has inputs, not recompiler output. Runtime configure
+    # generates the backend and checks its stamp before compiling it.
+    (cd "${FRAMEWORK}" && bash tools/bios_emitter_fingerprint.sh bios/OpenBIOS.toml)
+    echo "OpenBIOS: inputs readable; generation and stamp check occur in the runtime build tree"
+    exit 0
+  fi
 fi
 rc=0
 for stem in "${STEMS[@]}"; do
-  stamp_file="${FRAMEWORK}/generated/${stem}.emitter.sha"
+  stamp_file="${GENERATED}/${stem}.emitter.sha"
   profile="bios/${stem}.toml"
   if [[ ! -f "${stamp_file}" ]]; then echo "error: ${stamp_file} missing" >&2; rc=1; continue; fi
   stamp="$(tr -d '[:space:]' < "${stamp_file}")"

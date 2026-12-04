@@ -816,6 +816,12 @@ set(PSXRECOMP_BIOS_STEM "${PSXRECOMP_BIOS_STEM_PRIMARY}" CACHE STRING
     "Primary recompiled BIOS stem (staleness stamp; see PSXRECOMP_BIOS_STEMS)")
 set(PSXRECOMP_BIOS_PROFILE "${PSXRECOMP_ROOT}/bios/${PSXRECOMP_BIOS_STEM}.toml" CACHE FILEPATH
     "BIOS profile TOML this build regenerates from (staleness stamp input)")
+set(PSXRECOMP_BIOS_GENERATED_DIR "${CMAKE_BINARY_DIR}/bios" CACHE PATH
+    "Build-tree directory for generated bundled BIOS sources and emitter stamps")
+include("${PSXRECOMP_ROOT}/cmake/GenerateOpenBios.cmake")
+if("OpenBIOS" IN_LIST PSXRECOMP_BIOS_STEMS)
+    psxrecomp_generate_openbios("${PSXRECOMP_BIOS_GENERATED_DIR}")
+endif()
 
 # The setup host must test the same requested backends as the linker, including
 # a relocated framework checkout. Keep the path relative for portable kits.
@@ -847,6 +853,11 @@ set(_psxrt_registry_entries "")
 set(_psxrt_bios_linked "")
 set(_psxrt_bios_skipped "")
 foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
+    set(_bios_dir "${PSXRECOMP_ROOT}/generated")
+    if(_stem STREQUAL "OpenBIOS")
+        set(_bios_dir "${PSXRECOMP_BIOS_GENERATED_DIR}")
+    endif()
+    set(_psxrt_bios_dir_${_stem} "${_bios_dir}")
     # Presence is not enough: a generated/ tree left over from before the
     # backend-descriptor mechanism has both files but defines no descriptor,
     # which links fine at configure time and then fails at link with an
@@ -854,14 +865,14 @@ foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
     # <stem>_dispatch.c (~1MB), never the multi-megabyte <stem>_full.c, so
     # this scan stays cheap.
     set(_psxrt_desc "")
-    if(EXISTS "${PSXRECOMP_ROOT}/generated/${_stem}_dispatch.c")
-        file(STRINGS "${PSXRECOMP_ROOT}/generated/${_stem}_dispatch.c" _psxrt_desc
+    if(EXISTS "${_bios_dir}/${_stem}_dispatch.c")
+        file(STRINGS "${_bios_dir}/${_stem}_dispatch.c" _psxrt_desc
              REGEX "${_stem}_psx_bios_backend" LIMIT_COUNT 1)
     endif()
-    if(EXISTS "${PSXRECOMP_ROOT}/generated/${_stem}_full.c" AND _psxrt_desc)
+    if(EXISTS "${_bios_dir}/${_stem}_full.c" AND _psxrt_desc)
         list(APPEND PSXRECOMP_BIOS_GENERATED
-            ${PSXRECOMP_ROOT}/generated/${_stem}_full.c
-            ${PSXRECOMP_ROOT}/generated/${_stem}_dispatch.c)
+            "${_bios_dir}/${_stem}_full.c"
+            "${_bios_dir}/${_stem}_dispatch.c")
         string(APPEND _psxrt_registry_externs
             "extern const PsxBiosBackend ${_stem}_psx_bios_backend;
 ")
@@ -947,7 +958,7 @@ list(APPEND PSXRECOMP_BIOS_GENERATED "${_psxrt_registry_c}")
 # argument as regen_bios.sh passes) and WARN on a mismatch so the staleness is
 # impossible to miss. Non-fatal by default: a stale-but-consistent BIOS still
 # builds; opt out with -DPSXRECOMP_SKIP_BIOS_STALE_CHECK=ON. Release CI passes
-# -DPSXRECOMP_BIOS_STALE_FATAL=ON: the BIOS C is COMMITTED in generated/, so a
+# -DPSXRECOMP_BIOS_STALE_FATAL=ON: a generated BIOS must match its emitter, so a
 # stamp that predates the emitter means a release would link C the current
 # emitter did not produce (the 2026-09-30 descriptor drift was exactly that,
 # caught only at compile). Every LINKED stem is checked, not just the primary.
@@ -960,7 +971,7 @@ option(PSXRECOMP_BIOS_STALE_FATAL
 if(NOT PSXRECOMP_SKIP_BIOS_STALE_CHECK AND _psxrt_bios_linked)
     if(EXISTS "${PSXRECOMP_ROOT}/tools/bios_emitter_fingerprint.cmake")
         foreach(_psxrt_chk_stem IN LISTS _psxrt_bios_linked)
-            set(_psxrt_stamp "${PSXRECOMP_ROOT}/generated/${_psxrt_chk_stem}.emitter.sha")
+            set(_psxrt_stamp "${_psxrt_bios_dir_${_psxrt_chk_stem}}/${_psxrt_chk_stem}.emitter.sha")
             set(_psxrt_chk_profile "${PSXRECOMP_ROOT}/bios/${_psxrt_chk_stem}.toml")
             if(NOT EXISTS "${_psxrt_chk_profile}")
                 continue()
@@ -990,14 +1001,14 @@ if(NOT PSXRECOMP_SKIP_BIOS_STALE_CHECK AND _psxrt_bios_linked)
                             "Retail dump/generated outputs stay local and gitignored; do not commit them.")
                     else()
                         set(_psxrt_stale_publish
-                            "Commit the regenerated ${_psxrt_chk_stem}_*.c and .emitter.sha together.")
+                            "Generated sources and stamps stay in the build tree; never commit them.")
                     endif()
                     message(${_psxrt_stale_sev}
                         "BIOS generated/${_psxrt_chk_stem}_*.c is STALE vs the recompiler "
                         "emitter (fingerprint mismatch).\n"
                         "  stamp ${_psxrt_saved_fp}\n"
                         "  now   ${_psxrt_cur_fp}\n"
-                        "  The committed C may not match the current emitter source, "
+                        "  The generated C may not match the current emitter source, "
                         "seeds or profile.\n"
                         "  Fix:  tools/regen_bios.sh --config bios/${_psxrt_chk_stem}.toml "
                         "\n  ${_psxrt_stale_publish}\n"

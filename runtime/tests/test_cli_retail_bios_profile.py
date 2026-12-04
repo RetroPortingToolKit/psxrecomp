@@ -58,7 +58,7 @@ class RetailBiosProfileTests(unittest.TestCase):
             fw = Path(temporary)
             (fw / "bios").mkdir()
             (fw / "bios/OpenBIOS.toml").write_text(
-                '[recompiler]\nout_dir = "generated"\nout_stem = "OpenBIOS"\n', encoding="utf-8")
+                '[recompiler]\nout_dir = "build/bios"\nout_stem = "OpenBIOS"\n', encoding="utf-8")
             with patch.object(cli, "framework_root", return_value=fw), \
                  patch.object(cli, "find_psxrecomp_bios", return_value=fw / "bios-tool"), \
                  patch.object(cli.shutil, "which", return_value="cmake"), \
@@ -66,7 +66,7 @@ class RetailBiosProfileTests(unittest.TestCase):
                 run.side_effect = [subprocess.CompletedProcess([], 0, "", ""),
                                    subprocess.CompletedProcess([], 0, "abc123\n", "")]
                 cli.regen_bios_profile(fw, "bios/OpenBIOS.toml", progress=Mock())
-            self.assertEqual((fw / "generated/OpenBIOS.emitter.sha").read_text(encoding="utf-8"),
+            self.assertEqual((fw / "build/bios/OpenBIOS.emitter.sha").read_text(encoding="utf-8"),
                              "abc123\n")
 
 
