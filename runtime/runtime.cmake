@@ -816,7 +816,7 @@ set(PSXRECOMP_BIOS_STEM "${PSXRECOMP_BIOS_STEM_PRIMARY}" CACHE STRING
     "Primary recompiled BIOS stem (staleness stamp; see PSXRECOMP_BIOS_STEMS)")
 set(PSXRECOMP_BIOS_PROFILE "${PSXRECOMP_ROOT}/bios/${PSXRECOMP_BIOS_STEM}.toml" CACHE FILEPATH
     "BIOS profile TOML this build regenerates from (staleness stamp input)")
-set(PSXRECOMP_BIOS_GENERATED_DIR "${CMAKE_BINARY_DIR}/bios" CACHE PATH
+set(PSXRECOMP_BIOS_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated/bios" CACHE PATH
     "Build-tree directory for generated bundled BIOS sources and emitter stamps")
 include("${PSXRECOMP_ROOT}/cmake/GenerateOpenBios.cmake")
 if("OpenBIOS" IN_LIST PSXRECOMP_BIOS_STEMS)

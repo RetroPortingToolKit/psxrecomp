@@ -113,7 +113,7 @@ cmake -S recompiler -B recompiler/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build recompiler/build
 
 # 2. Optional retail backend, from your own dump.
-#    OpenBIOS is generated automatically under the runtime build's bios/
+#    OpenBIOS is generated automatically under the runtime build's generated/bios/
 #    directory. Generated BIOS C and emitter stamps must never be committed.
 bash tools/regen_bios.sh --config bios/SCPH1001.toml   # optional, needs your own dump
 

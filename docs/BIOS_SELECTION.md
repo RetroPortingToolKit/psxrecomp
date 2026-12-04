@@ -13,7 +13,7 @@ is decided when the game launches, not when it is built.
 
 **Bundled releases use the stable compiled OpenBIOS by default.** Runtime
 configure builds the emitter and generates `OpenBIOS_*.c` plus its emitter
-stamp under `<runtime-build>/bios/`, from the pinned `bios/openbios.bin`.
+stamp under `<runtime-build>/generated/bios/`, from the pinned `bios/openbios.bin`.
 Changed emitter inputs regenerate that output before compilation. The stamp
 check remains available, including `PSXRECOMP_BIOS_STALE_FATAL=ON` in CI.
 Generated C and stamps are local build output and must never be committed.

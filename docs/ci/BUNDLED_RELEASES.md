@@ -23,7 +23,7 @@ on the player's machine.
 |------|--------|
 | `generated/<boot>_dispatch.c`, `generated/<boot>_full_*.c`, `generated/<boot>_decls.h`, `.ranges` | **Committed.** `psxrecomp_cli.py generate` writes them; commit after every regenerate. Shards are ~1.4 MB each, far under GitHub's blob limit. |
 | `generated/overlays_static*.c`, `AOT_STATIC_AUDIT.json` | **Committed** when the AOT profile declares `static_output` (`docs/AOT_SHARDING.md`). This is the overlay coverage a release links. |
-| `<runtime-build>/bios/OpenBIOS_{full,dispatch}.c` + `.emitter.sha` | Generated automatically from the framework's pinned MIT image during runtime configure. Never committed. The emitter stamp is checked before compilation; retail output remains local and optional. |
+| `<runtime-build>/generated/bios/OpenBIOS_{full,dispatch}.c` + `.emitter.sha` | Generated automatically from the framework's pinned MIT image during runtime configure. Never committed. The emitter stamp is checked before compilation; retail output remains local and optional. |
 | Disc images, BIOS dumps | Never. The zip carries only the OpenBIOS image; a retail backend still needs the player's own dump at run time. |
 
 `.gitignore` must not carry `/generated/`; the scaffold (`gitignore.in`,
