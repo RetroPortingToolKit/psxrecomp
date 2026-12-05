@@ -93,9 +93,9 @@ static int32_t gte_divide(uint16_t H, uint16_t SZ3, uint32_t& FLAG) {
 }
 
 // lm (bit 10) selects the lower clamp bound of every IR write in the
-// lighting/depth-cue ops: 0 → -0x8000, 1 → 0. sf (bit 19) selects the
+// lighting/depth-cue ops: 0 â†’ -0x8000, 1 â†’ 0. sf (bit 19) selects the
 // accumulator shift. Hardware takes BOTH from the instruction word; these
-// helpers used to hardcode lm=1, which zeroed every negative component —
+// helpers used to hardcode lm=1, which zeroed every negative component â€”
 // Crash Bash lerps signed VERTICES through INTPL (lm=0), so its characters
 // collapsed onto their anchor point on every tween frame (menu strobe bug).
 static inline bool gte_instr_lm(uint32_t instr) { return (instr & (1u << 10)) != 0; }
@@ -119,7 +119,7 @@ static void gte_store_mac_ir(GTEState* gte, int mac_num, int64_t value,
     if (mac_num == 3) { gte->MAC3 = mac; gte->IR3 = gte->saturate_ir(mac, 3, lm); }
 }
 
-// Transform a vertex by Light matrix → IR1/IR2/IR3 (step 1 of lighting)
+// Transform a vertex by Light matrix â†’ IR1/IR2/IR3 (step 1 of lighting)
 static void light_transform(GTEState* gte, int16_t* V, uint32_t instr) {
     const bool lm = gte_instr_lm(instr);
     const int shift = gte_instr_sf(instr);
@@ -132,7 +132,7 @@ static void light_transform(GTEState* gte, int16_t* V, uint32_t instr) {
     }
 }
 
-// Apply light color matrix + background color to IR → IR (step 2 of lighting)
+// Apply light color matrix + background color to IR â†’ IR (step 2 of lighting)
 static void light_color(GTEState* gte, uint32_t instr) {
     const bool lm = gte_instr_lm(instr);
     const int shift = gte_instr_sf(instr);
@@ -202,18 +202,18 @@ static void depth_cue_from_ir(GTEState* gte, uint32_t instr) {
 // Widescreen X-squash (verified-enhancement, default off = identity).
 //
 // For a display aspect wider than the native 4:3, screen-space X is scaled by
-// (4*den)/(3*num) around the projection centre OFX — e.g. 3/4 for 16:9 — and
+// (4*den)/(3*num) around the projection centre OFX â€” e.g. 3/4 for 16:9 â€” and
 // the present path stretches the 4:3 frame to the wide aspect, netting a wider
 // horizontal field of view (the DuckStation/Beetle "widescreen hack", but
-// applied in our GTE library so every RTPS/RTPT caller — generated code,
-// interpreter, overlay DLLs — sees it). Only the IR1*h/sz term is scaled, NOT
+// applied in our GTE library so every RTPS/RTPT caller â€” generated code,
+// interpreter, overlay DLLs â€” sees it). Only the IR1*h/sz term is scaled, NOT
 // OFX, so the squash is centred on the game's own projection centre and
 // games' post-projection screen-bounds culls (which read SXY back from us)
 // stay aligned with the visible frame.
 // ---------------------------------------------------------------------------
 static int32_t s_ws_xnum = 1, s_ws_xden = 1;
-extern "C" int gpu_ws_present_native_43(void);  /* gpu.c — suppress on 4:3 frames */
-extern "C" void psx_ws_note_gte_project(int nverts);  /* gpu.c — gte_game_mode stamp */
+extern "C" int gpu_ws_present_native_43(void);  /* gpu.c â€” suppress on 4:3 frames */
+extern "C" void psx_ws_note_gte_project(int nverts);  /* gpu.c â€” gte_game_mode stamp */
 static int s_gte_replay_sandbox = 0;
 
 /* Optional visual-only geometry precision cache. The PS1-visible SXY FIFO
@@ -242,7 +242,7 @@ static GeomVertex *s_geom_cache = nullptr;
 static uint32_t s_geom_generation = 1;
 static int s_geom_enabled = 0;
 static uint32_t s_geom_hits = 0;
-/* Lookup outcome census — this is what says whether coverage is limited by the
+/* Lookup outcome census â€” this is what says whether coverage is limited by the
  * cache or by projections never reaching the packet in a matchable form. */
 static uint32_t s_geom_lookups = 0;      /* lookups attempted                  */
 static uint32_t s_geom_miss_unrec = 0;   /* nothing was ever recorded here     */
@@ -253,7 +253,7 @@ static uint32_t s_geom_miss_ambig = 0;   /* recorded, but not unambiguously    *
  * register shadows, validated on read (docs/ENHANCEMENTS.md G1.2/G1.3). The
  * gte_precision_* entry points below are kept as the stable emit/ABI surface
  * (v14 swc2 sites, tests) and forward into that engine. The hashed
- * s_precision_store table and the s_precise_sxy FIFO it fed are retired —
+ * s_precision_store table and the s_precise_sxy FIFO it fed are retired â€”
  * the GTE register shadows ARE the FIFO now. */
 static uint32_t s_speculative_depth = 0;
 static int s_speculative_timeline_invalidated = 0;
@@ -356,7 +356,7 @@ extern "C" void gte_geometry_correction_set(int enabled) {
 }
 
 /* Lookup census for the debug server: attempted, hit, and the two miss classes.
- * "unrecorded" means no projection was ever cached at that screen position —
+ * "unrecorded" means no projection was ever cached at that screen position â€”
  * with an exact table that is a genuine coverage gap, not a cache artifact. */
 extern "C" void gte_geometry_correction_stats(uint32_t *lookups, uint32_t *hits,
                                               uint32_t *miss_unrecorded,
@@ -499,7 +499,7 @@ static inline void geom_note(uint32_t packed, int64_t x16, int64_t y16) {
     geom_ck_note(&entry);
     if (entry.generation == s_geom_generation) {
         /* Already occupied this generation: only flag ambiguity if the stored
-         * sub-pixel position actually DIFFERS — re-projecting the same vertex
+         * sub-pixel position actually DIFFERS â€” re-projecting the same vertex
          * to the same place is not ambiguous. */
         if (entry.x16 != (int32_t)x16 || entry.y16 != (int32_t)y16)
             entry.ambiguous = 1;
@@ -544,10 +544,10 @@ extern "C" void gte_ws_get_sz_stats(int* mn, int* mx, unsigned* n, unsigned* far
 // ---- Native-wide sky-DOME expand ------------------------------------------
 // In native-wide (mode 2) the GTE is fed identity (no squash) so the world
 // fills the wider FOV via the cull widening. But a sky DOME is a FINITE mesh
-// authored to fill 4:3 — its curved edge falls short of the wider frame corners
+// authored to fill 4:3 â€” its curved edge falls short of the wider frame corners
 // (black corners). Fix: scale the FAR-depth vertices' projected X OUTWARD from
-// the projection centre (OFX) by the frame-widening ratio (3*num)/(4*den) — the
-// inverse of the squash — so the dome grows to cover the wider FOV. DEPTH-GATED
+// the projection centre (OFX) by the frame-widening ratio (3*num)/(4*den) â€” the
+// inverse of the squash â€” so the dome grows to cover the wider FOV. DEPTH-GATED
 // (SZ >= s_ws_far_threshold) so only the farthest layer (the sky) expands while
 // nearer world geometry stays put. On + ratio set from main.cpp when native-
 // wide engages; threshold tuned live via ws_far_threshold. Off => identity.
@@ -564,7 +564,7 @@ extern "C" void gte_ws_set_dome_expand(int on, int aspect_num, int aspect_den) {
 // ---- Dome-locate probe -----------------------------------------------------
 // Tally which guest function (g_debug_current_func_addr, set at dispatch)
 // projects FAR (SZ >= threshold) vertices, so the sky-dome draw function can be
-// identified as the top far-vertex emitter — the target for the per-function
+// identified as the top far-vertex emitter â€” the target for the per-function
 // dome-expand bracket (the clean alternative to the scene-dependent depth gate).
 extern "C" { extern uint32_t g_debug_current_func_addr; }
 static uint32_t s_gte_caller_ra = 0;   /* guest ra at gte_execute = return into the GAME fn that issued the projection (not the libgte leaf) */
@@ -619,7 +619,7 @@ extern "C" int gte_dome_probe_dump(uint32_t* funcs, uint32_t* counts, int32_t* m
 }
 
 // ---------------------------------------------------------------------------
-// GTE projection ring (ALWAYS-ON) — records each RTPS/RTPT's inputs (vertex,
+// GTE projection ring (ALWAYS-ON) â€” records each RTPS/RTPT's inputs (vertex,
 // rotation matrix, translation, projection config) and outputs (screen XY / Z /
 // FLAG). A post-hoc probe queries this to find flattened/degenerate character
 // projections and decide whether the fault is in the INPUTS supplied by the
@@ -748,7 +748,7 @@ static void gte_rtp_record(const GTEState* g, uint32_t cmd) {
     s_gte_fstat[s_gte_fstat_head].nsat += sat;
     s_gte_fstat[s_gte_fstat_head].nflat += flat;
 
-    /* latch degenerate (saturated) projections — the "flat/absent" character */
+    /* latch degenerate (saturated) projections â€” the "flat/absent" character */
     if (sat) {
         if (!s_gte_latch) {
             s_gte_latch = (GteRtpRec*)calloc(GTE_LATCH_CAP, sizeof(GteRtpRec));
@@ -763,7 +763,7 @@ extern "C" uint64_t gte_rtp_ring_total(void) { return s_gte_rtp_seq; }
 extern "C" uint64_t gte_latch_total(void) { return s_gte_latch_seq; }
 
 // ---------------------------------------------------------------------------
-// GTE INTPL ring (ALWAYS-ON) — records each INTPL (0x11) vertex-lerp: inputs
+// GTE INTPL ring (ALWAYS-ON) â€” records each INTPL (0x11) vertex-lerp: inputs
 // (IR0 blend, IR1-3 pose-A vertex, FC pose-B vertex) snapshotted BEFORE the op
 // and outputs (MAC1-3 / IR1-3 / FLAG) after. Crash Bash tweens character
 // vertex animation through INTPL; this ring decides whether collapsed tween
@@ -801,7 +801,7 @@ static void gte_intpl_record(const GTEState* g,
     s_gte_intpl_seq++;
 
     /* per-frame stats (shares the fstat ring; nintpl_tiny = all outputs small
-     * while at least one input was not — the collapse signature) */
+     * while at least one input was not â€” the collapse signature) */
     uint32_t f=(uint32_t)s_frame_count;
     if (!s_gte_fstat_valid || s_gte_fstat[s_gte_fstat_head].frame != f) {
         s_gte_fstat_head = s_gte_fstat_valid ? (s_gte_fstat_head+1)%GTE_FSTAT_CAP : 0;
@@ -994,13 +994,13 @@ static int32_t gte_h_scaled(const GTEState* gte) {
 }
 
 // ---------------------------------------------------------------------------
-// RTPS — Perspective Transformation (internal, operates on given vertex V)
+// RTPS â€” Perspective Transformation (internal, operates on given vertex V)
 //
 // PSX-SPX geometrytransformationenginegte, "COP2 0180001h - 15 Cycles - RTPS":
 //   MAC1/2/3 = (TR*1000h + RT*V) SAR (sf*12)
 //   IR1/IR2  = limB(MAC, lm)
 //   IR3 FLAG = limB(MAC3_unshifted SAR 12, lm=0); stored IR3 = limB(MAC3, lm)
-//   SZ3      = limE(MAC3_unshifted SAR 12)   — always >>12, independent of sf
+//   SZ3      = limE(MAC3_unshifted SAR 12)   â€” always >>12, independent of sf
 // ---------------------------------------------------------------------------
 void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) {
     const int  shift = gte_instr_sf(instr);
@@ -1065,14 +1065,14 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
         gte->IR3 = static_cast<int16_t>(ir3);
     }
 
-    // Step 2: Push SZ FIFO — always unshifted>>12 (not MAC3 when sf=0).
+    // Step 2: Push SZ FIFO â€” always unshifted>>12 (not MAC3 when sf=0).
     gte->push_sz(static_cast<int32_t>(mac3 >> 12));
 
     // Step 3: Perspective division
     int32_t h_div_sz = gte_divide(gte_h_scaled(gte), gte->SZ[3], gte->FLAG);
 
     // Step 4: Project to screen coordinates. Squash X only when configured AND
-    // this frame is being stretched — never on a 4:3-presented frame (FMV /
+    // this frame is being stretched â€” never on a 4:3-presented frame (FMV /
     // full-2D screen), so content and present stay locked.
     int64_t xterm = (int64_t)gte->IR1 * h_div_sz;
     /* Horizontal factor applied to xterm below, for the exact-projection
@@ -1242,7 +1242,7 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
         pgxp_gte_set_projection(&p);
     }
 
-    // Step 5: Depth cueing (MAC0/IR0) — only for last vertex of RTPT or RTPS
+    // Step 5: Depth cueing (MAC0/IR0) â€” only for last vertex of RTPT or RTPS
     if (setMac0) {
         int64_t mac0 = (int64_t)gte->DQA * h_div_sz + gte->DQB;
         gte->check_mac0_overflow(mac0);
@@ -1251,14 +1251,14 @@ void gte_rtps_internal(GTEState* gte, int16_t* V, bool setMac0, uint32_t instr) 
     }
 }
 
-// RTPS (0x01) — single vertex, always sets MAC0
+// RTPS (0x01) â€” single vertex, always sets MAC0
 void gte_rtps(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
     gte_rtps_internal(gte, gte->V0, true, instr);
     gte->set_error_flag();
 }
 
-// RTPT (0x30) — triple vertex, only last sets MAC0
+// RTPT (0x30) â€” triple vertex, only last sets MAC0
 void gte_rtpt(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
     gte_rtps_internal(gte, gte->V0, false, instr);
@@ -1268,7 +1268,7 @@ void gte_rtpt(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// NCLIP (0x06) — Normal Clipping (2D cross product for backface culling)
+// NCLIP (0x06) â€” Normal Clipping (2D cross product for backface culling)
 // ---------------------------------------------------------------------------
 static uint64_t s_nclip_precise_hits = 0;
 static uint64_t s_nclip_fallbacks = 0;
@@ -1599,7 +1599,7 @@ void gte_nclip(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// AVSZ3 (0x2D) — Average Z (3 points)
+// AVSZ3 (0x2D) â€” Average Z (3 points)
 // ---------------------------------------------------------------------------
 // Hardware (PSX-SPX, "AVSZ3"): MAC0 keeps ZSF3*(SZ1+SZ2+SZ3); only OTZ
 // gets MAC0/1000h. CTR NdIntroWoodEmitHelper indexes the batch OT with
@@ -1618,7 +1618,7 @@ void gte_avsz3(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// AVSZ4 (0x2E) — Average Z (4 points)
+// AVSZ4 (0x2E) â€” Average Z (4 points)
 // ---------------------------------------------------------------------------
 void gte_avsz4(GTEState* gte, uint32_t instr) {
     (void)instr;
@@ -1633,7 +1633,7 @@ void gte_avsz4(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// NCCS (0x1B) — Normal Color Color Single
+// NCCS (0x1B) â€” Normal Color Color Single
 // ---------------------------------------------------------------------------
 void gte_nccs_internal(GTEState* gte, int16_t* V, uint32_t instr) {
     light_transform(gte, V, instr);
@@ -1648,7 +1648,7 @@ void gte_nccs(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// NCCT (0x3F) — Normal Color Color Triple
+// NCCT (0x3F) â€” Normal Color Color Triple
 // ---------------------------------------------------------------------------
 void gte_ncct(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1659,7 +1659,7 @@ void gte_ncct(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// NCDS (0x13) — Normal Color Depth Cue Single
+// NCDS (0x13) â€” Normal Color Depth Cue Single
 // ---------------------------------------------------------------------------
 void gte_ncds_internal(GTEState* gte, int16_t* V, uint32_t instr) {
     light_transform(gte, V, instr);
@@ -1682,7 +1682,7 @@ void gte_ncds(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// NCDT (0x16) — Normal Color Depth Cue Triple
+// NCDT (0x16) â€” Normal Color Depth Cue Triple
 // ---------------------------------------------------------------------------
 void gte_ncdt(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1693,7 +1693,7 @@ void gte_ncdt(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// NCS (0x1E) — Normal Color Single (no vertex color multiply)
+// NCS (0x1E) â€” Normal Color Single (no vertex color multiply)
 // ---------------------------------------------------------------------------
 void gte_ncs_internal(GTEState* gte, int16_t* V, uint32_t instr) {
     light_transform(gte, V, instr);
@@ -1712,7 +1712,7 @@ void gte_ncs(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// NCT (0x20) — Normal Color Triple
+// NCT (0x20) â€” Normal Color Triple
 // ---------------------------------------------------------------------------
 void gte_nct(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1723,7 +1723,7 @@ void gte_nct(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// DPCS (0x10) — Depth Cueing Single (from RGBC color)
+// DPCS (0x10) â€” Depth Cueing Single (from RGBC color)
 // ---------------------------------------------------------------------------
 void gte_dpcs(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1737,7 +1737,7 @@ void gte_dpcs(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// DPCT (0x2A) — Depth Cueing Triple (from RGB FIFO entries)
+// DPCT (0x2A) â€” Depth Cueing Triple (from RGB FIFO entries)
 // ---------------------------------------------------------------------------
 void gte_dpct(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1753,7 +1753,7 @@ void gte_dpct(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// DPCL (0x29) — Depth Cueing Light (from IR, uses existing lighting result)
+// DPCL (0x29) â€” Depth Cueing Light (from IR, uses existing lighting result)
 // ---------------------------------------------------------------------------
 void gte_dpcl(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1771,7 +1771,7 @@ void gte_dpcl(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// INTPL (0x11) — Interpolation (IR toward far color using IR0)
+// INTPL (0x11) â€” Interpolation (IR toward far color using IR0)
 // ---------------------------------------------------------------------------
 void gte_intpl(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1781,7 +1781,7 @@ void gte_intpl(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// CDP (0x14) — Color Depth Cue (light color + depth cue, no normal transform)
+// CDP (0x14) â€” Color Depth Cue (light color + depth cue, no normal transform)
 // ---------------------------------------------------------------------------
 void gte_cdp(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1800,7 +1800,7 @@ void gte_cdp(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// CC (0x1C) — Color Color (light color + vertex color, no depth cue)
+// CC (0x1C) â€” Color Color (light color + vertex color, no depth cue)
 // ---------------------------------------------------------------------------
 void gte_cc(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1810,7 +1810,7 @@ void gte_cc(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// MVMVA (0x12) — Matrix Vector Multiply Add
+// MVMVA (0x12) â€” Matrix Vector Multiply Add
 // Highly configurable: matrix, vector, and translation selected by bits
 // ---------------------------------------------------------------------------
 void gte_mvmva(GTEState* gte, uint32_t instr) {
@@ -1913,7 +1913,7 @@ void gte_mvmva(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// OP (0x0C) — Outer Product of two vectors (cross product)
+// OP (0x0C) â€” Outer Product of two vectors (cross product)
 // ---------------------------------------------------------------------------
 void gte_op(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1942,7 +1942,7 @@ void gte_op(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// SQR (0x28) — Square of IR vector
+// SQR (0x28) â€” Square of IR vector
 // ---------------------------------------------------------------------------
 void gte_sqr(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1967,7 +1967,7 @@ void gte_sqr(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// GPF (0x3D) — General Purpose Interpolation (IR0 * IR)
+// GPF (0x3D) â€” General Purpose Interpolation (IR0 * IR)
 // ---------------------------------------------------------------------------
 void gte_gpf(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -1997,7 +1997,7 @@ void gte_gpf(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// GPL (0x3E) — General Purpose Interpolation (MAC + IR0 * IR)
+// GPL (0x3E) â€” General Purpose Interpolation (MAC + IR0 * IR)
 // ---------------------------------------------------------------------------
 void gte_gpl(GTEState* gte, uint32_t instr) {
     gte->FLAG = 0;
@@ -2027,7 +2027,7 @@ void gte_gpl(GTEState* gte, uint32_t instr) {
 }
 
 // ---------------------------------------------------------------------------
-// MTC2 — Move To Coprocessor 2 (write GTE data register)
+// MTC2 â€” Move To Coprocessor 2 (write GTE data register)
 // ---------------------------------------------------------------------------
 void gte_mtc2(GTEState* gte, uint8_t reg, uint32_t value) {
     switch (reg) {
@@ -2046,7 +2046,7 @@ void gte_mtc2(GTEState* gte, uint8_t reg, uint32_t value) {
         case 12: gte->SXY[0] = value; break;
         case 13: gte->SXY[1] = value; break;
         case 14: gte->SXY[2] = value; gte->SXY[3] = value; break;
-        case 15: // SXYP — push to FIFO
+        case 15: // SXYP â€” push to FIFO
             gte->SXY[0] = gte->SXY[1]; gte->SXY[1] = gte->SXY[2];
             gte->SXY[2] = value; gte->SXY[3] = value; break;
         case 16: gte->SZ[0] = value & 0xFFFF; break;
@@ -2061,13 +2061,13 @@ void gte_mtc2(GTEState* gte, uint8_t reg, uint32_t value) {
         case 25: gte->MAC1 = value; break;
         case 26: gte->MAC2 = value; break;
         case 27: gte->MAC3 = value; break;
-        case 28: // IRGB — packed 5-bit RGB → IR1/IR2/IR3
+        case 28: // IRGB â€” packed 5-bit RGB â†’ IR1/IR2/IR3
             gte->IR1 = (value & 0x1F) << 7;
             gte->IR2 = ((value >> 5) & 0x1F) << 7;
             gte->IR3 = ((value >> 10) & 0x1F) << 7;
             break;
         case 29: break; // ORGB read-only
-        case 30: // LZCS — set source and compute LZCR
+        case 30: // LZCS â€” set source and compute LZCR
             gte->LZCS = static_cast<int32_t>(value);
             {
                 uint32_t v = value;
@@ -2084,7 +2084,7 @@ void gte_mtc2(GTEState* gte, uint8_t reg, uint32_t value) {
 }
 
 // ---------------------------------------------------------------------------
-// MFC2 — Move From Coprocessor 2 (read GTE data register)
+// MFC2 â€” Move From Coprocessor 2 (read GTE data register)
 // ---------------------------------------------------------------------------
 uint32_t gte_mfc2(GTEState* gte, uint8_t reg) {
     switch (reg) {
@@ -2129,7 +2129,7 @@ uint32_t gte_mfc2(GTEState* gte, uint8_t reg) {
 }
 
 // ---------------------------------------------------------------------------
-// CTC2 — Move To Coprocessor 2 Control (write GTE control register)
+// CTC2 â€” Move To Coprocessor 2 Control (write GTE control register)
 // ---------------------------------------------------------------------------
 void gte_ctc2(GTEState* gte, uint8_t reg, uint32_t value) {
     switch (reg) {
@@ -2173,7 +2173,7 @@ void gte_ctc2(GTEState* gte, uint8_t reg, uint32_t value) {
 }
 
 // ---------------------------------------------------------------------------
-// CFC2 — Move From Coprocessor 2 Control (read GTE control register)
+// CFC2 â€” Move From Coprocessor 2 Control (read GTE control register)
 // ---------------------------------------------------------------------------
 uint32_t gte_cfc2(GTEState* gte, uint8_t reg) {
     switch (reg) {
@@ -2218,7 +2218,7 @@ uint32_t gte_cfc2(GTEState* gte, uint8_t reg) {
 } // namespace PSXRecomp
 
 // ---------------------------------------------------------------------------
-// gte_execute — C-linkage bridge called from generated code
+// gte_execute â€” C-linkage bridge called from generated code
 // ---------------------------------------------------------------------------
 static uint64_t s_gte_exec_count = 0;
 extern "C" uint64_t gte_get_exec_count(void) { return s_gte_exec_count; }
@@ -2446,7 +2446,7 @@ static void gte_execute_impl(CPUState* cpu, uint32_t cmd, bool charge_latency) {
     uint8_t func = cmd & 0x3F;
     /* GTE-activity gameplay detector ([widescreen] gte_game_mode): note every
      * perspective projection so gpu.c can stamp real 3D frames as gameplay
-     * (no-op unless the game opts in — early-out on the config flag). */
+     * (no-op unless the game opts in â€” early-out on the config flag). */
     if (!s_gte_replay_sandbox && (func == 0x01 || func == 0x30))
         psx_ws_note_gte_project(func == 0x30 ? 3 : 1);
 #ifndef PSX_NO_DEBUG_TOOLS
@@ -2472,11 +2472,11 @@ static void gte_execute_impl(CPUState* cpu, uint32_t cmd, bool charge_latency) {
 
 #ifndef PSX_NO_DEBUG_TOOLS
     /* ND digit-rain: NdIntroSiblingFaceLoop (jal 0x80069CC4; $ra stays 69C3C..
-     * while FaceLoop runs). face_hi=0 → AddPrim at a3 (main OT last slot).
+     * while FaceLoop runs). face_hi=0 â†’ AddPrim at a3 (main OT last slot).
      * WoodEmit/glow: model+228 base + (MAC0>>17)*4 via 0x8006AD88.
      *
-     * Frame order on rain: WoodBatchSetup (all models, incl. CODE/GLOW) →
-     * sibling → WoodEmit. CODE model is stable at 0x800FF390.
+     * Frame order on rain: WoodBatchSetup (all models, incl. CODE/GLOW) â†’
+     * sibling â†’ WoodEmit. CODE model is stable at 0x800FF390.
      *
      * PSX_ND_SIB_OT_BATCH=1: $s2 = CODE/GLOW batch OT + index*4.
      * PSX_ND_SIB_OT_IDX=N: force index (else OTZ>>5 + PSX_ND_SIB_OT_BIAS).

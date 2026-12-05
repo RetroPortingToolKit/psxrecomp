@@ -585,7 +585,7 @@ int test_precise_sxy_invalidation() {
         gte_write_data(&cpu, reg, 0x12345678u);
         /* The PGXP shadow drops exactly the register(s) the guest wrote:
          * SXY0/SXY1 clear their own slot; SXY2 and SXYP clear both mirrors
-         * (regs 14+15). The untouched slots stay live — their register
+         * (regs 14+15). The untouched slots stay live â€” their register
          * values did not change (SXYP's hardware FIFO shift makes 12/13
          * stale in VALUE, which validate-on-read handles at use; liveness
          * alone is not a correctness claim). */
