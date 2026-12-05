@@ -10,7 +10,7 @@ release.yml that builds and ships the compiled game (docs/ci/BUNDLED_RELEASES.md
 What it does to the title, in order (each step is reported):
   1. bumps the psxrecomp (and recomp-ui) submodule to --psxrecomp-ref /
      --recomp-ui-ref (default origin/master) and refuses a pin that lacks
-     docs/ci/templates/game-release.yml or the committed BIOS backends
+     docs/ci/templates/game-release.yml or the OpenBIOS generation inputs
   2. un-ignores generated/, ensures [runtime] overlay_cache = true
   3. writes scripts/package_release.sh (retiring package_setup_release.sh)
      and .github/workflows/release.yml from the pinned framework's template
