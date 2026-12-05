@@ -269,6 +269,7 @@ apply the same helpers.
 | `bgez_sites` | `bgez SX, keep` (other vertices of a left chain) | taken while `SX >= -m` |
 | `clip_edge_x_load_sites` | `lh`/`lhu`/`lw` of a clip-rectangle X bound, to a nonzero register | a loaded `0` becomes `-m`, a loaded `clip_edge_width` becomes `W + m`; other values unchanged |
 | `branch_keep_sites` | a conditional reject branch (`beq`, `bne`, `blez`, `bgtz` or REGIMM) | not taken |
+| `sxy_read_sites` | `mfc2 rt, SXY0..SXYP` to a nonzero register | an X in `[-m, 0)` reads as `0`, one in `[W, W + m)` as `W - 1`; Y and other X unchanged |
 
 `bgez_sites` pairs with `bltz_sites`. A compiled renderer often tests the left
 edge as `bgez x0,keep; bgez x1,keep; bgez x2,keep; bltz x3,reject`: widening
@@ -293,10 +294,35 @@ clip_edge_x_load_sites = ["0x8005F5F4"]  # lh v0,0x70(a0)
 clip_edge_width = 320                    # optional; default screen_w_imms[0]
 ```
 
+`sxy_read_sites` covers a renderer that rejects a whole primitive by ANDing
+the packed `SXY` words of its vertices and testing the result against a mask
+of sign bits and bits at or above the screen width, on both sides:
+
+```
+mfc2  v0, SXY0
+mfc2  s3, SXY1
+mfc2  s4, SXY2
+and   v0, v0, s3
+and   v0, v0, s4
+and   v0, v0, fp        ; fp = 0xF3008600
+bne   v0, zero, reject  ; all left, all right (X >= 512) or all off vertically
+```
+
+The listed reads move an X in the revealed band onto the screen edge, so the
+guest's own test keeps a primitive with a vertex in the band and still rejects
+one whose vertices all lie past the band. Whatever the order of the fold and
+the bits in its mask, only the reads are listed. `[[widescreen.cull.sxy]]`
+(below) widens a fold whose mask comes first and only on the left edge. The
+read value must feed nothing but such a reject: a renderer that also draws
+from the register would see the edge instead of the vertex. `clip_edge_width`
+is the screen width `W` (`0x140` by default); Micro Maniacs (SLES-01921, 512
+wide) is the first user.
+
 The interpreter's copies of these lists are sorted and capped at 256 entries
-per key; a longer list is logged rather than silently truncated. `bgez_sites`
-and `clip_edge_x_load_sites` enter the overlay-cache identity only when they
-are non-empty, so titles that do not use them keep their caches.
+per key; a longer list is logged rather than silently truncated. `bgez_sites`,
+`clip_edge_x_load_sites` and `sxy_read_sites` enter the overlay-cache identity
+only when they are non-empty, so titles that do not use them keep their
+caches.
 
 `screen_x_sites` is the explicit form of the `auto_screen_x` compare, for a
 title whose width is not in `screen_w_imms` or whose function has no paired

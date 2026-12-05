@@ -1552,6 +1552,12 @@ struct GameConfig {
     // width+margin; interior bounds (mirrors, split-screen halves) stay
     // vanilla. Empty by default; identity at 4:3; regen required.
     std::vector<uint32_t> ws_cull_clip_edge_x_load_sites;
+    // [widescreen.cull] sxy_read_sites -- `mfc2 rt, SXY0..SXYP` whose packed
+    // word only feeds a trivial all-vertices screen-extent reject (an AND fold
+    // tested against sign / >= width bits). While revealed an X in [-m, 0)
+    // reads as 0 and one in [W, W+m) as W-1 (W = clip_edge_width). Empty by
+    // default; identity at 4:3; regen required.
+    std::vector<uint32_t> ws_cull_sxy_read_sites;
     // [widescreen.cull] clip_edge_width -- the screen width a right-edge clip
     // bound equals. 0 = the first screen_w_imms entry (0x140 by default).
     uint32_t ws_cull_clip_edge_width = 0;

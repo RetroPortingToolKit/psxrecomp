@@ -839,6 +839,8 @@ WS_EXPLICIT_LIST(bltz);
 WS_EXPLICIT_LIST(bgez);
 WS_EXPLICIT_LIST(branch_keep);
 WS_EXPLICIT_LIST(clip_edge_x_load);
+WS_EXPLICIT_LIST(sxy_read);
+static uint32_t ws_sxy_read_width = 320u;
 WS_EXPLICIT_LIST(screen_x);
 static uint32_t ws_clip_edge_width = 320;
 
@@ -998,6 +1000,15 @@ int psx_ws_is_cull_clip_edge_x_load_site(uint32_t pc) {
                             ws_explicit_clip_edge_x_load_n, pc);
 }
 uint32_t psx_ws_clip_edge_width(void) { return ws_clip_edge_width; }
+void gpu_ws_set_sxy_read_sites(const uint32_t *sites, int nsites, uint32_t width) {
+    ws_explicit_sxy_read_n = ws_explicit_store(
+        ws_explicit_sxy_read_sites, sites, nsites, "sxy_read_sites");
+    ws_sxy_read_width = width ? width : 320u;
+}
+int psx_ws_is_cull_sxy_read_site(uint32_t pc) {
+    return ws_explicit_site(ws_explicit_sxy_read_sites, ws_explicit_sxy_read_n, pc);
+}
+uint32_t psx_ws_sxy_read_width(void) { return ws_sxy_read_width; }
 /* [widescreen.cull] bgez_sites: `bgez SX, keep` keeps while SX >= -margin.
  * Returns the branch predicate. Identity at margin 0 (4:3). */
 int psx_ws_cull_bgez(uint32_t v) {
@@ -1008,6 +1019,10 @@ int psx_ws_cull_bgez(uint32_t v) {
  * becomes w+margin; interior bounds are unchanged. Identity at margin 0. */
 uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w) {
     return psx_ws_clip_edge_x_value(v, w, psx_ws_x_margin());
+}
+/* [widescreen.cull] sxy_read_sites: see ws_cull_edge.h. */
+uint32_t psx_ws_sxy_read_x(uint32_t sxy, uint32_t w) {
+    return psx_ws_sxy_read_x_value(sxy, w, psx_ws_x_margin());
 }
 /* [widescreen.cull] screen_x_sites on a screen X kept in the high half of a
  * register: `lui rt, W` becomes (W + margin) << 16, `bltz` is taken only

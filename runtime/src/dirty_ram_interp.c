@@ -2622,6 +2622,10 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
             psx_gte_read(cpu, rt);
 #endif
             cpu->gpr[rt] = gte_read_data(cpu, (uint8_t)rd);
+            /* [widescreen.cull] sxy_read_sites: same guard as the emitter
+             * (mfc2 of SXY0..SXYP at a listed PC). Identity at 4:3. */
+            if (rd >= 12 && rd <= 15 && psx_ws_is_cull_sxy_read_site(pc))
+                cpu->gpr[rt] = psx_ws_sxy_read_x(cpu->gpr[rt], psx_ws_sxy_read_width());
             psx_pgxp_cop2(cpu, insn, cpu->gpr[rt], 0);
             cpu->gpr[0] = 0;
             return 0;

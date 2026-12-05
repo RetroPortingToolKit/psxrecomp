@@ -150,6 +150,10 @@ uint32_t overlay_codegen_config_hash(const GameConfig& c) {
         h.words("cull_clip_edge_x_load", c.ws_cull_clip_edge_x_load_sites);
         h.u32(ws_cull_clip_edge_width(c));
     }
+    if (!c.ws_cull_sxy_read_sites.empty()) {
+        h.words("cull_sxy_read", c.ws_cull_sxy_read_sites);
+        h.u32(ws_cull_clip_edge_width(c));
+    }
     if (!c.netplay_local_viewport_width_sites.empty())
         h.words("local_viewport_width", c.netplay_local_viewport_width_sites);
 
@@ -2505,6 +2509,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     std::vector<uint32_t> ws_cull_branch_keep_sites;
     std::vector<uint32_t> ws_cull_bgez_sites;
     std::vector<uint32_t> ws_cull_clip_edge_x_load_sites;
+    std::vector<uint32_t> ws_cull_sxy_read_sites;
     uint32_t ws_cull_clip_edge_width = 0;
     std::vector<WidescreenCullKeepSite> ws_cull_keep_sites;
     std::vector<WidescreenSxyCullSite> ws_cull_sxy_sites;
@@ -2549,6 +2554,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
             load_sites("branch_keep_sites", ws_cull_branch_keep_sites);
             load_sites("bgez_sites", ws_cull_bgez_sites);
             load_sites("clip_edge_x_load_sites", ws_cull_clip_edge_x_load_sites);
+            load_sites("sxy_read_sites", ws_cull_sxy_read_sites);
             if (cull.contains("clip_edge_width")) {
                 const int64_t width = toml::find<int64_t>(cull, "clip_edge_width");
                 if (width <= 0 || width > 1024)
@@ -3154,6 +3160,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     loaded.ws_cull_bgez_sites = std::move(ws_cull_bgez_sites);
     loaded.ws_cull_clip_edge_x_load_sites =
         std::move(ws_cull_clip_edge_x_load_sites);
+    loaded.ws_cull_sxy_read_sites = std::move(ws_cull_sxy_read_sites);
     loaded.ws_cull_clip_edge_width = ws_cull_clip_edge_width;
     loaded.ws_cull_masked_reject_sites = std::move(ws_cull_masked_reject_sites);
     loaded.ws_cull_packed_x_sites = std::move(ws_cull_packed_x_sites);

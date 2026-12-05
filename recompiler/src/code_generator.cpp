@@ -1806,6 +1806,14 @@ std::string CodeGenerator::translate_instruction_core(uint32_t addr, uint32_t in
     // translator is not a block-ending branch (those go through
     // generate_branch_condition).
     check_explicit_branch_site(addr, instr);
+    // [widescreen.cull] sxy_read_sites must hold `mfc2` (the COP2 emitter
+    // widens it and checks rd/rt). Overlays may hold other code there.
+    if (config_.ws_cull_sxy_read_sites.count(addr) && !config_.overlay_mode &&
+        !((instr >> 26) == 0x12u && ((instr >> 21) & 31u) == 0u)) {
+        fmt::print(stderr, "ERROR: [widescreen.cull] sxy_read site 0x{:08X} "
+                   "is not mfc2 (0x{:08X})\n", addr, instr);
+        std::exit(1);
+    }
     // Screen-X clip-bound load ([widescreen.cull] clip_edge_x_load_sites):
     // lh/lhu/lw of a clip rectangle edge the renderer compares vertices
     // against. The loaded value (extended as the opcode does) goes through
@@ -2316,8 +2324,19 @@ std::string CodeGenerator::translate_instruction_core(uint32_t addr, uint32_t in
                             PSXRecompGTERegisters::data_read_needs_helper(static_cast<uint8_t>(rd))
                                 ? fmt::format("gte_read_data(cpu, {})", rd)
                                 : fmt::format("cpu->gte_data[{}]", rd);
+                        const bool sxy_read = config_.ws_cull_sxy_read_sites.count(addr) &&
+                                              rd >= 12 && rd <= 15 && rt != 0;
+                        if (config_.ws_cull_sxy_read_sites.count(addr) && !sxy_read &&
+                            !config_.overlay_mode) {
+                            fmt::print(stderr, "ERROR: [widescreen.cull] sxy_read site 0x{:08X} "
+                                       "is not mfc2 of SXY0..SXYP to a nonzero register\n", addr);
+                            std::exit(1);
+                        }
                         code = gte_read + (rt == 0
                             ? fmt::format("(void){};  /* mfc2 to $zero: read preserved, write discarded */", value)
+                            : sxy_read
+                            ? fmt::format("{} = psx_ws_sxy_read_x({}, {}u);  /* mfc2, ws cull sxy read */",
+                                          reg_name(rt), value, config_.ws_cull_clip_edge_width)
                             : fmt::format("{} = {};  /* mfc2 */", reg_name(rt), value));
                     } else if (cop_op == 0x02) { // CFC2 - move from COP2 control
                         const std::string value =
@@ -4652,6 +4671,7 @@ void CodeGenerator::emit_runtime_externs(std::ostream& ss) const {
     ss << "extern int  psx_ws_cull_bltz(uint32_t v);                  /* ws cull signed left edge (gpu.c) */\n";
     ss << "extern int  psx_ws_cull_bgez(uint32_t v);                  /* ws cull signed left keep (gpu.c) */\n";
     ss << "extern uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w); /* ws cull clip-edge bound load (gpu.c) */\n";
+    ss << "extern uint32_t psx_ws_sxy_read_x(uint32_t sxy, uint32_t w); /* ws cull sxy read (gpu.c) */\n";
     // Only for a config that lists screen_x_sites, so the declarations of
     // every other title stay byte-identical.
     if (!config_.ws_cull_screen_x_sites.empty()) {
