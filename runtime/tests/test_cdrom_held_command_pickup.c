@@ -170,14 +170,14 @@ static void snapshot_keeps_pickup_relative(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* An impossible window is rejected before the controller changes. */
-    memset(wire + size - CDROM_SNAP_CDF7_BYTES - 4, 0x7f, 4);
+    memset(wire + size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES - 4, 0x7f, 4);
     CHECK(!cdrom_snapshot_validate(wire, size));
     CHECK(!cdrom_snapshot_read(wire, size));
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* A CDF5 state (no window on the wire) still validates and loads. */
     memcpy(wire, after, size);
-    const uint32_t cdf5 = size - CDROM_SNAP_CDF7_BYTES - CDROM_SNAP_CDF6_BYTES;
+    const uint32_t cdf5 = size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES - CDROM_SNAP_CDF6_BYTES;
     CHECK(cdrom_snapshot_validate(wire, cdf5));
     setup();
     CHECK(cdrom_snapshot_read(wire, cdf5));
@@ -233,16 +233,16 @@ static void snapshot_keeps_command_latency(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* A latency longer than any command's is rejected. */
-    memset(wire + size - 4, 0x7f, 4);
+    memset(wire + size - CDROM_SNAP_CDF8_BYTES - 4, 0x7f, 4);
     CHECK(!cdrom_snapshot_validate(wire, size));
 
     /* A CDF6 state carries no latency: its queued command runs as soon as no
      * INT blocks it, as it did in the runtime that saved it. */
     memcpy(wire, after, size);
-    CHECK(cdrom_snapshot_validate(wire, size - CDROM_SNAP_CDF7_BYTES));
+    CHECK(cdrom_snapshot_validate(wire, size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES));
     setup();
     psx_cycle_count = 0;
-    CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF7_BYTES));
+    CHECK(cdrom_snapshot_read(wire, size - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES));
     CHECK(queued_cmd.pending && queued_due_cyc == 0);
     cdrom_advance(0);
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
