@@ -226,6 +226,12 @@ static uint64_t s_stream_generation = 1;
 static int     setloc_seek_far;
 static int     setloc_pending;   /* a Setloc has been issued and not consumed */
 
+/* Drive mechanism, for the seek time of a read: the sector under the pickup
+ * and whether the drive is in its pause state (Beetle PS_CDC CurSector and
+ * DriveStatus == DS_PAUSED). */
+static int     drive_head_lba;
+static uint8_t drive_paused;
+
 /* Read state */
 static int reading;
 static int read_min, read_sec, read_sect;
@@ -689,16 +695,6 @@ static int sector_delay_cycles(void) {
     int base = (mode_reg & 0x80)
         ? (CDROM_SINGLE_SPEED_SECTOR_CYCLES / 2)
         : CDROM_SINGLE_SPEED_SECTOR_CYCLES;
-    return apply_read_speed(base);
-}
-
-static int initial_read_delay_cycles(void) {
-    /* Beetle/PCSX model an additional read-start latency after ReadN/ReadS.
-     * In double-speed mode the first sector still waits one 1x sector period;
-     * subsequent sectors use the steady-state 2x cadence above. */
-    int base = (mode_reg & 0x80)
-        ? CDROM_SINGLE_SPEED_SECTOR_CYCLES
-        : (CDROM_SINGLE_SPEED_SECTOR_CYCLES * 2);
     return apply_read_speed(base);
 }
 
@@ -1565,6 +1561,7 @@ static int read_sector_at_with_raw(int min, int sec, int sect,
         }
     }
     last_sector_lba = lba;
+    drive_head_lba = lba + 1;
     read_seek_landed();
     last_sector_size = delivery.data_delivered ? wb->size : history_size;
     last_sector_frame = (uint32_t)s_frame_count;
@@ -1659,9 +1656,10 @@ static void cdrom_clear_pending_dataready(void) {
  *      the guest -- was wiped when the guest issued Setloc(125111)+ReadN
  *      ~10,800 cycles later. Its buffer then received 125111 instead, and the
  *      effect's palette (125112) was lost the same way.
- *   2. Every request pays initial_read_delay_cycles() again: 451,584 of the
- *      456,000-cycle gap before each individually requested sector. That is
- *      why this load takes 13 guest frames here and 2 on DuckStation.
+ *   2. Every request pays the read-start delay again (a flat 451,584 cycles
+ *      when this was measured): 451,584 of the 456,000-cycle gap before each
+ *      individually requested sector. That is why this load took 13 guest
+ *      frames here and 2 on DuckStation.
  *
  * The drive is left running and the command is ACKed, exactly as when it is
  * accepted -- the guest sees the same INT3, just without the restart. */
@@ -1680,6 +1678,47 @@ static void read_seek_landed(void) {
     if (last_sector_header_stale && (stat_reg & CDSTAT_SEEK))
         stat_reg = (uint8_t)((stat_reg & ~CDSTAT_SEEK) | CDSTAT_READ);
     last_sector_header_stale = 0;
+}
+
+/* Seek time before a ReadN/ReadS reaches its first sector, from the sector
+ * under the pickup to `target`. Beetle PS_CDC::CalcSeekTime (cdc.cpp):
+ *   - motor stopped: the pickup starts at sector 0, plus one second of
+ *     spin-up;
+ *   - travel: |distance| * 33868800 / (72*60*75) cycles (the whole disc in
+ *     about one second), at least 20000;
+ *   - a jump of 2250 sectors or more adds 0.3 s of sled settling; a shorter
+ *     one from the pause state adds Beetle's resume delay instead (1237952
+ *     cycles at double speed, twice that at single speed);
+ *   - PSX_GetRandU32(0, 25000) of jitter, taken at its midpoint so the
+ *     runtime stays deterministic (netplay lockstep, save-state replay). */
+#define CDROM_SEEK_JITTER_MID_CYCLES 12500
+static int read_seek_cycles(int target) {
+    const int64_t clk = 33868800;
+    int64_t from = drive_head_lba;
+    int64_t ret = 0;
+    if (!(stat_reg & CDSTAT_MOTOR)) {
+        from = 0;
+        ret += clk;
+    }
+    int64_t dist = from > target ? from - target : (int64_t)target - from;
+    int64_t travel = dist * clk / (72 * 60 * 75);
+    ret += travel < 20000 ? 20000 : travel;
+    if (dist >= 2250)
+        ret += clk * 300 / 1000;
+    else if (drive_paused)
+        ret += (mode_reg & 0x80) ? 1237952 : 1237952 * 2;
+    ret += CDROM_SEEK_JITTER_MID_CYCLES;
+    return (int)ret;
+}
+
+/* Delay from a ReadN/ReadS that (re)starts the drive to its first sector.
+ * Beetle ReadBase arms the seek (above); when the seek lands, the drive
+ * reads its first sector one sector period later, at the current speed. */
+static int read_start_delay_cycles(int target) {
+    int period = (mode_reg & 0x80)
+        ? (CDROM_SINGLE_SPEED_SECTOR_CYCLES / 2)
+        : CDROM_SINGLE_SPEED_SECTOR_CYCLES;
+    return apply_read_speed(read_seek_cycles(target) + period);
 }
 
 static void start_read_stream(uint8_t cmd) {
@@ -1709,7 +1748,14 @@ static void start_read_stream(uint8_t cmd) {
     setloc_pending = 0;
     read_cmd = cmd;
     s_resident_read_held = 0;
-    read_delay = initial_read_delay_cycles();
+    {
+        /* The motor state and the pickup position are read before this
+         * function sets the motor bit below. */
+        int target = msf_to_lba(read_min, read_sec, read_sect);
+        read_delay = read_start_delay_cycles(target);
+        drive_head_lba = target;
+        drive_paused = 0;
+    }
     s_cd_probe_read_start_count++;
     s_cd_probe_read_start_cycles += (uint64_t)read_delay;
     s_cd_timing_next_due = psx_cycle_count + (uint64_t)read_delay;
@@ -1902,6 +1948,8 @@ static int start_cdda_playback(int requested_track) {
     cdda_playing = 1;
     cdda_track = track;
     cdda_lba = lba;
+    drive_head_lba = (int)lba;
+    drive_paused = 0;
     cdda_delay = CDROM_SINGLE_SPEED_SECTOR_CYCLES;
     stat_reg = (stat_reg & ~(CDSTAT_SEEK | CDSTAT_READ)) |
                CDSTAT_MOTOR | CDSTAT_PLAY;
@@ -1940,6 +1988,7 @@ static void process_cdda_stream(uint32_t cycles) {
         trace_cdrom('d', 0, cdda_lba, (uint32_t)cdda_track);
 
         cdda_lba++;
+        drive_head_lba = (int)cdda_lba;
         delivered++;
         cdda_delay += CDROM_SINGLE_SPEED_SECTOR_CYCLES;
 
@@ -1951,6 +2000,7 @@ static void process_cdda_stream(uint32_t cycles) {
                 !iso_cdda_track_is_audio(iso_handle, next)) {
                 stop_cdda_playback();
                 cdda_data_end_pending = 1;
+                drive_paused = 1;   /* Beetle: end of play enters the pause state */
                 deliver_cdda_data_end();
             } else {
                 cdda_track = next;
@@ -2338,6 +2388,7 @@ static void exec_command(uint8_t cmd) {
             set_irq(CDIRQ_ERROR);
             break;
         }
+        drive_paused = 0;   /* Beetle Standby: DS_STANDBY */
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
         {
@@ -2363,6 +2414,7 @@ static void exec_command(uint8_t cmd) {
         xa_reset_decode();
         spu_cd_audio_reset();
         stat_reg &= ~(CDSTAT_READ | CDSTAT_PLAY | CDSTAT_SEEK);
+        drive_paused = 0;   /* Beetle Stop: DS_STOPPED */
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
         {
@@ -2383,6 +2435,9 @@ static void exec_command(uint8_t cmd) {
          * including a read's own, Pause fails with INT5(stat,80h). Here it always
          * succeeds and ends the seek too. */
         stat_reg &= ~(CDSTAT_READ | CDSTAT_PLAY | CDSTAT_SEEK);
+        /* Beetle Pause: DS_PAUSED, unless the drive is stopped. */
+        if (stat_reg & CDSTAT_MOTOR)
+            drive_paused = 1;
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
         pending_arm(0x09, complete_delay, 1);
@@ -2397,6 +2452,9 @@ static void exec_command(uint8_t cmd) {
         spu_cd_audio_reset();
         xa_reset_decode();
         stat_reg = has_disc() ? CDSTAT_MOTOR : CDSTAT_SHELL;
+        /* Beetle's reset completion: the pickup at sector 0, DS_PAUSED. */
+        drive_head_lba = 0;
+        drive_paused = 1;
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
         /* The old 1136000-cycle (34 ms) value was borrowed from Beetle's
@@ -2591,6 +2649,7 @@ static void exec_command(uint8_t cmd) {
                      * behavior without feeding data sectors to the SPU. */
                     stop_read_stream();
                     cdda_data_end_pending = 0;
+                    drive_paused = 0;
                     stat_reg = (stat_reg & ~(CDSTAT_SEEK | CDSTAT_READ)) |
                                CDSTAT_MOTOR | CDSTAT_PLAY;
                 } else {
@@ -2621,6 +2680,10 @@ static void exec_command(uint8_t cmd) {
         read_min = seek_min;
         read_sec = seek_sec;
         read_sect = seek_sect;
+        /* Beetle PreSeekHack moves the pickup to the target at once; the seek
+         * ends in DS_STANDBY. */
+        drive_head_lba = msf_to_lba(seek_min, seek_sec, seek_sect);
+        drive_paused = 0;
         stat_reg |= CDSTAT_SEEK;
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
@@ -2657,6 +2720,7 @@ static void exec_command(uint8_t cmd) {
         break;
 
     case 0x1E: /* ReadTOC */
+        drive_paused = 1;   /* Beetle ReadTOC ends in DS_PAUSED */
         response_push(stat_reg);
         set_irq(CDIRQ_ACK);
         /* Beetle PS_CDC::Command_ReadTOC: ~30M cycles (a near-second TOC
@@ -3016,6 +3080,9 @@ void cdrom_init(const char* cue_path) {
     response_read = 0;
     response_count = 0;
     last_sector_lba = -1;
+    /* Beetle: a disc spins up into DS_PAUSED with the pickup at sector 0. */
+    drive_head_lba = 0;
+    drive_paused = 1;
     last_sector_header_stale = 0;
     last_sector_size = 0;
     last_sector_frame = 0;
@@ -3590,6 +3657,7 @@ int cdrom_resident_complete_read(uint32_t lba, uint32_t sectors,
     request_reg |= CDROM_REQUEST_BFRD;
     memcpy(last_sector_buffer, slot->data, (size_t)slot->size);
     last_sector_lba = (int)last;
+    drive_head_lba = (int)(lba + sectors);
     read_seek_landed();
     last_sector_size = slot->size;
     last_sector_frame = (uint32_t)s_frame_count;
@@ -3803,6 +3871,8 @@ static int cdrom_snap_emit(PstW *w, int extended) {
         WU(0x38464443u); /* CDF8: command latency left on the queued command */
         WI(queued_cmd.pending && queued_due_cyc
            ? cycles_until_due(queued_due_cyc) + 1 : 0);
+        WU(0x39464443u); /* CDF9: pickup position and pause, for the next seek */
+        WI(drive_head_lba); W8(drive_paused);
     }
 
 #undef W8
@@ -3882,6 +3952,7 @@ static int cdrom_snap_parse(PstR *r) {
     RU(u); RI(i);
     queued_due_cyc = queued_cmd.pending && i > 0
         ? psx_cycle_count + (uint32_t)(i - 1) : 0;
+    RU(u); RI(drive_head_lba); R8(drive_paused);
 
 #undef R8
 #undef RI
@@ -3895,6 +3966,9 @@ static int cdrom_snap_parse(PstR *r) {
         pending.due_cyc = 0;
     return 1;
 }
+
+/* Highest LBA a disc can address (99:59:74). */
+#define CDROM_SNAP_MAX_HEAD_LBA (100 * 60 * 75)
 
 static uint32_t cdrom_snapshot_prefix_bytes(void) {
     PstW w;
@@ -3937,6 +4011,11 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
     if (!pst_r_u32(&r, &magic) || magic != 0x38464443u ||
         !pst_r_i32(&r, &delay) || delay < 0 ||
         delay > CDROM_CMD_LATENCY_MAX + 1) return 0;
+    int32_t head;
+    uint8_t paused;
+    if (!pst_r_u32(&r, &magic) || magic != 0x39464443u ||
+        !pst_r_i32(&r, &head) || head < 0 || head > CDROM_SNAP_MAX_HEAD_LBA ||
+        !pst_r_u8(&r, &paused) || paused > 1) return 0;
     return r.p == r.end;
 }
 
@@ -4076,6 +4155,8 @@ int cdrom_disc_select(int index_1based) {
     /* Buffered sectors and the seek position describe the old disc. */
     clear_sector_buffer();
     last_sector_lba = -1;
+    drive_head_lba = 0;
+    drive_paused = 1;
     last_sector_header_stale = 0;
     last_sector_size = 0;
     s_setloc_lba = -1;
