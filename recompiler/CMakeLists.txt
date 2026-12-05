@@ -1816,6 +1816,12 @@ endforeach()
 # project from whichever one is being configured. Placed before the collision
 # guard, which must stay last because it needs every target declared; this one
 # inspects files on disk and has no such ordering requirement.
+if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    add_test(NAME debug_transport COMMAND ${Python3_EXECUTABLE} -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_debug_transport.py")
+    add_test(NAME audited_region_cache COMMAND ${Python3_EXECUTABLE} -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_audited_region_cache.py")
+endif()
 include(${CMAKE_CURRENT_SOURCE_DIR}/../runtime/check_test_registration.cmake)
 psxrecomp_check_all_tests_registered()
 
