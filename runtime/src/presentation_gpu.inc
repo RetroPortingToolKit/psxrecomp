@@ -416,9 +416,24 @@ int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready,void 
 #if defined(PSX_HAVE_VULKAN)
     if (gr_backend() == GR_BACKEND_VULKAN) {
         if (!ready) return 0;
+        const uint64_t snap_t0 = SDL_GetPerformanceCounter();
         const uint64_t version = vk_geometry_snapshot();
         if (!version) return 0;
+        const uint64_t snap_t1 = SDL_GetPerformanceCounter();
         ready(user,version);
+        {   /* diag (PSX_RUNTIME_PERF_DIAG=1): snapshot vs ready-callback split, events >= 4 ms. */
+            static int enabled = -1;
+            if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
+            if (enabled) {
+                const double f = 1000.0 / (double)SDL_GetPerformanceFrequency();
+                const double snap = (snap_t1 - snap_t0) * f, cb = (SDL_GetPerformanceCounter() - snap_t1) * f;
+                if (snap + cb >= 4.0) {
+                    fprintf(stderr, "[snapready-event] t=%.3fs snapshot=%.2fms ready_cb=%.2fms\n",
+                            SDL_GetTicks() / 1000.0, snap, cb);
+                    fflush(stderr);
+                }
+            }
+        }
         return 1;
     }
 #endif

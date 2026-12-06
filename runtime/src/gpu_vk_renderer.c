@@ -862,7 +862,9 @@ static void destroy_driver_pipeline_cache(int save) {
     s_pipeline_cache_directory = NULL;
 }
 
+static uint32_t s_pipeline_creates;   /* diag: pipelines created at runtime (snapsplit) */
 static void trace_pipeline_creation(const char *kind, uint64_t start) {
+    ++s_pipeline_creates;
     if (s_trace_pipeline_creation)
         fprintf(stderr, "vk_pipeline_create kind=%s present=%u us=%u\n",
                 kind, s_present_idx, perf_elapsed_us(start));

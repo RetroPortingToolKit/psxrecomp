@@ -137,6 +137,49 @@ static VkGeometryTexture *geometry_texture(uint64_t id) {
     return NULL;
 }
 
+/* diag: snapshot split (PSX_RUNTIME_PERF_DIAG=1). One line per ~5 s window with the
+ * worst snapshot and its split, plus an event line for every snapshot >= 4 ms:
+ *   [snapsplit] t=..s n=N max=..ms [upload .. tex .. geo .. pack .. rec ..] d_allocs=.. d_syncs=.. ...
+ * Log only. */
+static uint64_t s_snap_rec[3];  /* diag: after begin_oneshot, after barriers, after copy */
+static int s_snap_rec_newcb;     /* diag: begin_oneshot allocated a new command buffer */
+static void vk_snap_split_log(uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, uint64_t t4,
+                              uint64_t t5, const VkPerf *p0, uint32_t pipes0) {
+    static int enabled = -1;
+    if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
+    if (!enabled) return;
+    const double f = 1000.0 / (double)SDL_GetPerformanceFrequency();
+    const double ms[5] = {(t1 - t0) * f, (t2 - t1) * f, (t3 - t2) * f, (t4 - t3) * f, (t5 - t4) * f};
+    const double total = (t5 - t0) * f;
+    const VkPerf *p1 = &s_perf_cur;
+    static uint64_t win_ms; static uint32_t n; static double worst, worst_ms[5], sum;
+    const uint64_t now = SDL_GetTicks();
+    if (!win_ms) win_ms = now;
+    ++n; sum += total;
+    if (total > worst) { worst = total; for (int i = 0; i < 5; ++i) worst_ms[i] = ms[i]; }
+    if (total >= 4.0) {
+        fprintf(stderr, "[snapsplit-event] t=%.3fs total=%.2fms upload=%.2f tex=%.2f geo=%.2f pack=%.2f rec=%.2f "
+                "d_allocs=%u d_alloc_kb=%u d_syncs=%u d_wait_us=%u d_submits=%u d_upload_blocks=%u d_copy_rects=%u "
+                "d_tex_flushes=%u d_geo_flushes=%u d_pipes=%u present=%u | rec: begin=%.2f%s barriers=%.2f copy=%.2f tail=%.2f\n",
+                now / 1000.0, total, ms[0], ms[1], ms[2], ms[3], ms[4],
+                p1->allocs - p0->allocs, p1->alloc_kb - p0->alloc_kb, p1->syncs - p0->syncs,
+                p1->wait_us - p0->wait_us, p1->submits - p0->submits,
+                p1->upload_blocks - p0->upload_blocks, p1->copy_rects - p0->copy_rects,
+                p1->tex_flushes - p0->tex_flushes, p1->geo_flushes - p0->geo_flushes,
+                s_pipeline_creates - pipes0, s_present_idx,
+                (s_snap_rec[0] - t4) * f, s_snap_rec_newcb ? "(new cb)" : "", (s_snap_rec[1] - s_snap_rec[0]) * f,
+                (s_snap_rec[2] - s_snap_rec[1]) * f, (t5 - s_snap_rec[2]) * f);
+        fflush(stderr);
+    }
+    if (now - win_ms >= 5000) {
+        fprintf(stderr, "[snapsplit] t=%.1fs n=%u avg=%.2fms max=%.2fms [upload %.2f tex %.2f geo %.2f pack %.2f rec %.2f] pipes_total=%u\n",
+                now / 1000.0, n, n ? sum / n : 0.0, worst, worst_ms[0], worst_ms[1], worst_ms[2],
+                worst_ms[3], worst_ms[4], s_pipeline_creates);
+        fflush(stderr);
+        win_ms = now; n = 0; sum = 0; worst = 0;
+    }
+}
+
 uint64_t vk_geometry_snapshot(void) {
     if (!create_geometry_resources()) return 0;
     VkGeometryTexture *texture = NULL;
@@ -144,25 +187,39 @@ uint64_t vk_geometry_snapshot(void) {
         if (!s_geometry.textures[i].references) { texture = &s_geometry.textures[i]; break; }
     }
     if (!texture) return 0;
+    /* diag (PSX_RUNTIME_PERF_DIAG=1): per-step split of the snapshot cost. */
+    const VkPerf snap_perf0 = s_perf_cur;
+    const uint32_t snap_pipes0 = s_pipeline_creates;
+    const uint64_t snap_t0 = SDL_GetPerformanceCounter();
     flush_cpu_upload();
+    const uint64_t snap_t1 = SDL_GetPerformanceCounter();
     flush_tex_batch();
+    const uint64_t snap_t2 = SDL_GetPerformanceCounter();
     flush_geometry();
+    const uint64_t snap_t3 = SDL_GetPerformanceCounter();
     pack_flush();
+    const uint64_t snap_t4 = SDL_GetPerformanceCounter();
+    s_snap_rec_newcb = s_work_cb == VK_NULL_HANDLE;
     VkCommandBuffer cb = begin_oneshot();
     if (!cb) return 0;
+    s_snap_rec[0] = SDL_GetPerformanceCounter();
     img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     img_to(cb, texture->image.image, &texture->image.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    s_snap_rec[1] = SDL_GetPerformanceCounter();
     VkImageCopy copy = {0};
     copy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     copy.srcSubresource.layerCount = 1;
     copy.dstSubresource = copy.srcSubresource;
     copy.extent = (VkExtent3D){VRAM_W, VRAM_H, 1};
     p_vkCmdCopyImage(cb, s_raw_img, s_raw_layout, texture->image.image, texture->image.layout, 1, &copy);
+    s_snap_rec[2] = SDL_GetPerformanceCounter();
     img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     img_to(cb, texture->image.image, &texture->image.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     end_oneshot(cb);
     texture->references = 1;
     texture->id = s_geometry_next_id++;
+    vk_snap_split_log(snap_t0, snap_t1, snap_t2, snap_t3, snap_t4, SDL_GetPerformanceCounter(),
+                      &snap_perf0, snap_pipes0);
     return texture->id;
 }
 
