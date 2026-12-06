@@ -1,20 +1,13 @@
-# Shared title release workflow
+# Shared title release tools
 
-Call `.github/workflows/title-release.yml` at an exact engine commit. The
-workflow checks out its release provider separately from the game's existing
-engine submodule, so release-tool updates do not change the runtime pin.
+Build title releases locally through the shared engine tools, including
+`tools/package_title_release.py`, from an exact default-branch engine commit.
+The unused hosted title-release workflow and its title callers have been
+removed. Keep runtime pins on the engine's default-branch history.
 
-The caller supplies product title, ZIP prefix, the existing platform matrix,
-`package-kind` (`prebuilt` or `setup`), and its package script. An optional
-second package script supports products with an additional lean package.
-Keep genuine title tests in `extra-check-script`; common dependency setup,
-emitter caches, configure/build, source checks, upload and publication stay
-in the engine workflow. `provider-ref` must match the workflow's commit.
-
-The caller keeps tag/dispatch triggers, concurrency and publication permissions.
-The shared workflow preserves Windows/MSYS2, Linux and both macOS architectures.
-`portable-linux` retains the pinned Ubuntu 20.04 build container and its SDK
-bootstrap. The caller's original platform matrix remains authoritative.
+Player packages contain compiled game and BIOS backends. Required retail data
+comes from the player's original disc image or BIOS selection in the normal
+launcher; generation and compilation stay in the developer build workflow.
 
 Regional products can use `package_title_release.py package-existing` with
 `[aot] mode = "audited-cache"`. Supply the exact Release build, original-disc

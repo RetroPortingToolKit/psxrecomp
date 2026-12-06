@@ -17,3 +17,5 @@ build, one game instance, and preserve the owner's sessions and personal saves.
 Commit messages use a subject only by default. Add a body only when the reason
 is not clear from the diff, and keep it to 1-3 lines. Do not add per-file
 changelogs or repeat the diff or PR description.
+
+Before pushing BIOS emitter input changes, regenerate the affected backends with `tools/regen_bios.sh` (use `--compare` for an expected output-neutral edit), refresh their verified stamps, and run `bash tools/ci/check_bios_stamps.sh --framework .`.
