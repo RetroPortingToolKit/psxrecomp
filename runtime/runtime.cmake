@@ -819,9 +819,9 @@ set(PSXRECOMP_BIOS_PROFILE "${PSXRECOMP_ROOT}/bios/${PSXRECOMP_BIOS_STEM}.toml" 
 set(PSXRECOMP_BIOS_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated/bios" CACHE PATH
     "Build-tree directory for generated bundled BIOS sources and emitter stamps")
 include("${PSXRECOMP_ROOT}/cmake/GenerateOpenBios.cmake")
-if("OpenBIOS" IN_LIST PSXRECOMP_BIOS_STEMS)
-    psxrecomp_generate_openbios("${PSXRECOMP_BIOS_GENERATED_DIR}")
-endif()
+foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
+    psxrecomp_generate_bios("${_stem}" "${PSXRECOMP_BIOS_GENERATED_DIR}")
+endforeach()
 
 # The setup host must test the same requested backends as the linker, including
 # a relocated framework checkout. Keep the path relative for portable kits.
@@ -853,10 +853,7 @@ set(_psxrt_registry_entries "")
 set(_psxrt_bios_linked "")
 set(_psxrt_bios_skipped "")
 foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
-    set(_bios_dir "${PSXRECOMP_ROOT}/generated")
-    if(_stem STREQUAL "OpenBIOS")
-        set(_bios_dir "${PSXRECOMP_BIOS_GENERATED_DIR}")
-    endif()
+    set(_bios_dir "${PSXRECOMP_BIOS_GENERATED_DIR}")
     set(_psxrt_bios_dir_${_stem} "${_bios_dir}")
     # Presence is not enough: a generated/ tree left over from before the
     # backend-descriptor mechanism has both files but defines no descriptor,
