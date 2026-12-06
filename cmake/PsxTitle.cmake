@@ -94,7 +94,7 @@ function(psxrecomp_add_title)
             "RECOMP_UI_ADVANCED_MOD_PREFIX=\"${PSXT_ADVANCED_MOD_PREFIX}\""
             "RECOMP_UI_ADVANCED_MOD_LABEL=\"${PSXT_ADVANCED_MOD_LABEL}\"")
     endif()
-    if(PSXT_LAUNCHER_ART)
+    if(PSXT_LAUNCHER_ART AND IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${PSXT_LAUNCHER_ART}")
         add_custom_command(TARGET psx-runtime POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/${PSXT_LAUNCHER_ART}"
