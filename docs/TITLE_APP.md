@@ -13,7 +13,7 @@ python psxrecomp/tools/title.py build --project-root . --disc ORIGINAL.cue
 `add` creates a new declaration from an original disc and runs generation;
 `generate` refreshes an existing declaration. Both use the existing original-disc
 preparation and AOT pipeline. Inputs are read only. Generated game code lives in
-`build/generated/game`, emitters in `build/emitters`, and app objects in
+`build/generated/game`, emitters in the shared engine's `recompiler/build`, and app objects in
 `build/<mode>`. The compiler, CMake and Ninja must be installed.
 
 Modes are `quick` (default), `release` (optimized), `debug` (diagnostic rings

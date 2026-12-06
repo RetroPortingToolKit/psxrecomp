@@ -47,14 +47,8 @@ def main():
             'include("${PSXRECOMP_ROOT}/cmake/PsxTitle.cmake")\npsxrecomp_add_title()\n', encoding="utf-8")
         (root / ".gitignore").write_text('build/\ndisc/\nsaves/\n*.mcr\n', encoding="utf-8")
     data = load_title(root)
-    emitters = root / "build/emitters"
-    run([args.cmake, "-S", ENGINE / "recompiler", "-B", emitters, "-G", "Ninja",
-         "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF"], root)
-    run([args.cmake, "--build", emitters, "--target", "psxrecomp-game", "psxrecomp-bios",
-         "--parallel", str(args.jobs)], root)
-    suffix = ".exe" if os.name == "nt" else ""
-    os.environ["PSXRECOMP_GAME"] = str(emitters / ("psxrecomp-game" + suffix))
-    os.environ["PSXRECOMP_BIOS"] = str(emitters / ("psxrecomp-bios" + suffix))
+    # generate already source-checks and incrementally builds the shared
+    # emitters. A second emitter tree here duplicates that compilation.
     os.environ["CMAKE_BUILD_PARALLEL_LEVEL"] = str(args.jobs)
     os.environ["PSXRECOMP_AOT_WORKERS"] = str(args.jobs)
     generation = [sys.executable, ENGINE / "psxrecomp_cli.py", "generate", "--project-root", root,
