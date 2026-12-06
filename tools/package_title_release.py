@@ -92,6 +92,7 @@ OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_BUILD_MODE', 'PSX_EXECUTION_PROFILE',
                'PSX_DEBUG_TOOLS', 'PSX_RELEASE_CHANNEL',
                'PSX_PUBLIC_RELEASE', 'PSXRECOMP_BIOS_STEMS', 'PSX_GAME_VERSION',
                'PSX_SOURCE_COMMIT', 'PSXRECOMP_ROOT', 'PSX_RUNTIME_IPO', 'PSX_PGO',
+               'PSXRECOMP_BIOS_EMITTER_BUILD_DIR',
                'CMAKE_EXPORT_COMPILE_COMMANDS', 'CMAKE_PROJECT_INCLUDE',
                'PSX_RUNTIME_HOT_PGO_MODE', 'PSX_RUNTIME_HOT_PGO_TARGET', 'PSX_NATIVE_KERNEL')
 
@@ -804,6 +805,7 @@ def configure_and_build(ctx):
         'PSX_SOURCE_COMMIT': ctx.prov['source_commit'],
         # The framework running this script is the framework that gets built.
         'PSXRECOMP_ROOT': FRAMEWORK.as_posix(),
+        'PSXRECOMP_BIOS_EMITTER_BUILD_DIR': ctx.recompiler_dir.as_posix(),
         'PSX_RUNTIME_IPO': 'OFF', 'PSX_PGO': '',
         'CMAKE_EXPORT_COMPILE_COMMANDS': 'ON',
     }
