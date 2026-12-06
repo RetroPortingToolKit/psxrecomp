@@ -18,4 +18,21 @@ Commit messages use a subject only by default. Add a body only when the reason
 is not clear from the diff, and keep it to 1-3 lines. Do not add per-file
 changelogs or repeat the diff or PR description.
 
-Before pushing BIOS emitter input changes, regenerate the affected backends with `tools/regen_bios.sh` (use `--compare` for an expected output-neutral edit), refresh their verified stamps, and run `bash tools/ci/check_bios_stamps.sh --framework .`.
+Before pushing a change to a BIOS emitter input (the files
+`bash tools/bios_emitter_fingerprint.sh --list bios/OpenBIOS.toml` lists),
+refresh the committed OpenBIOS backend from the framework root:
+
+```sh
+git submodule update --init -- external/shared-cores
+cmake -S recompiler -B recompiler/build -G Ninja -DCMAKE_BUILD_TYPE=Release  # once
+bash tools/regen_bios.sh --compare --config bios/OpenBIOS.toml  # output-neutral edit
+bash tools/regen_bios.sh --config bios/OpenBIOS.toml            # intended output change
+bash tools/ci/check_bios_stamps.sh --framework .
+```
+
+Run one of the two `regen_bios.sh` lines; each writes
+`generated/OpenBIOS.emitter.sha` itself (`--compare` only when the fresh output
+is byte-identical; otherwise it exits nonzero and leaves output and stamp). Commit the stamp,
+and `generated/OpenBIOS_full.c` / `OpenBIOS_dispatch.c` if they changed. Skipping
+this fails the `pr-bios-stamps` check with
+`error: OpenBIOS: stamp <a> != fingerprint <b> on this machine`.
