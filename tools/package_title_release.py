@@ -88,7 +88,8 @@ PUBLIC_FORBIDDEN_MODS = frozenset((
     'psx.enhancement.cd-speed', 'psx.enhancement.fast-loading'))
 
 # Flags the packager owns. A title's [build].cmake_args may not set them.
-OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_DEBUG_TOOLS', 'PSX_RELEASE_CHANNEL',
+OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_BUILD_MODE', 'PSX_EXECUTION_PROFILE',
+               'PSX_DEBUG_TOOLS', 'PSX_RELEASE_CHANNEL',
                'PSX_PUBLIC_RELEASE', 'PSXRECOMP_BIOS_STEMS', 'PSX_GAME_VERSION',
                'PSX_SOURCE_COMMIT', 'PSXRECOMP_ROOT', 'PSX_RUNTIME_IPO', 'PSX_PGO',
                'CMAKE_EXPORT_COMPILE_COMMANDS', 'CMAKE_PROJECT_INCLUDE',
@@ -530,14 +531,6 @@ def build_emitters(ctx):
     ctx.recompiler = build / ('psxrecomp-game' + ctx.tc.exe_suffix)
 
 
-def ensure_openbios(ctx):
-    # Runtime configure owns generation and emitter-stamp validation. A clean
-    # source checkout carries the stable image, profile and MIT notice only.
-    for name in ('openbios.bin', 'OpenBIOS.toml', 'OpenBIOS.LICENSE'):
-        if not (FRAMEWORK / 'bios' / name).is_file():
-            fail('OpenBIOS generation input is missing: bios/' + name)
-
-
 def prepare_sources(ctx):
     """Platform-independent source generation: game C and static AOT units."""
     config = ctx.config
@@ -744,6 +737,8 @@ def build_selective_pgo(ctx, args, cache):
 def configure_and_build(ctx):
     owned = {
         'CMAKE_BUILD_TYPE': 'Release',
+        'PSX_BUILD_MODE': 'release',
+        'PSX_EXECUTION_PROFILE': 'ENHANCED',
         'PSX_DEBUG_TOOLS': 'OFF',
         'PSX_NATIVE_KERNEL': 'OFF',
         'PSX_RELEASE_CHANNEL': ctx.channel,
@@ -755,18 +750,10 @@ def configure_and_build(ctx):
         'PSX_RUNTIME_IPO': 'OFF', 'PSX_PGO': '',
         'CMAKE_EXPORT_COMPILE_COMMANDS': 'ON',
     }
-    if getattr(ctx, 'recompiler_dir', None):
-        owned['PSXRECOMP_BIOS_EMITTER_BUILD_DIR'] = ctx.recompiler_dir.as_posix()
     # CMake 3.28 treats a defined empty project include as a directory, not
     # as no hook. Remove any previous generate/use hook from the baseline.
     args = (['-D%s=%s' % kv for kv in owned.items()] +
             ['-UCMAKE_PROJECT_INCLUDE'] + native_toolchain_args(ctx.tc))
-    if ctx.platform == 'windows':
-        # Shared image readers can discover zlib before runtime static-link
-        # selection. Re-resolve cached import libraries for portable releases.
-        owned['ZLIB_USE_STATIC_LIBS'] = 'ON'
-        args += ['-DZLIB_USE_STATIC_LIBS=ON', '-UZLIB_LIBRARY',
-                 '-UZLIB_LIBRARY_RELEASE', '-UZLIB_LIBRARY_DEBUG']
     args += ctx.config.cmake_args + ctx.config.platform_cmake_args[ctx.platform]
     if ctx.bios_input:
         args.append('-DPSXRECOMP_BIOS_SCPH1001_IMAGE=' + ctx.bios_input.as_posix())
@@ -1457,21 +1444,14 @@ def package_linux(ctx):
     desktop = meta / linux['desktop_file'].name
     desktop.write_text(render_template(linux['desktop_file'], tokens), encoding='utf-8', newline='\n')
     icon = meta / (desktop.stem + '.png')
-    icon_source = linux['icon']
-    square_png = False
-    if icon_source.suffix.lower() == '.png':
-        with icon_source.open('rb') as source:
-            header = source.read(24)
-        square_png = (len(header) == 24 and header.startswith(b'\x89PNG\r\n\x1a\n')
-                      and header[16:20] == header[20:24])
     convert = shutil.which('magick') or shutil.which('convert')
-    if square_png:
-        copy(icon_source, icon)
+    if linux['icon'].suffix.lower() == '.png':
+        copy(linux['icon'], icon)
     elif convert:
-        run([convert, icon_source, '-resize', '240x240', '-background', 'transparent',
+        run([convert, linux['icon'], '-resize', '240x240', '-background', 'transparent',
              '-gravity', 'center', '-extent', '256x256', icon], 'icon conversion')
     else:
-        fail('ImageMagick is required to convert %s to the AppImage PNG icon' % icon_source)
+        fail('ImageMagick is required to convert %s to the AppImage PNG icon' % linux['icon'])
     artifact = ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux')
     for stale in (artifact, Path(str(artifact) + '.sha256')):
         if stale.exists() or stale.is_symlink():
@@ -1695,7 +1675,6 @@ def package(args):
             ctx.work = ctx.work.parent / 'windows'
             ctx.runtime_build = ctx.work / 'runtime'
             build_emitters(ctx)
-            ensure_openbios(ctx)
             prepare_sources(ctx)
             run_in_wsl(args, ctx)
             artifacts.append(ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux'))
@@ -1740,7 +1719,6 @@ def package_platform(ctx, args):
                       ctx.config.aot_mode == 'cache')
     if needs_emitters:
         build_emitters(ctx)
-    ensure_openbios(ctx)
     if not args.sources_prepared:
         prepare_sources(ctx)
     configure_and_build(ctx)

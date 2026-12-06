@@ -2410,9 +2410,8 @@ function(psxrecomp_add_runtime_target target)
     if(PSXRECOMP_HAS_LOBBY_CLIENT)
         target_compile_definitions(${target} PRIVATE PSX_HAS_LOBBY_CLIENT=1)
     endif()
-    if(PSX_SETUP_WIZARD)
-        target_compile_definitions(${target} PRIVATE PSX_HAS_SETUP_WIZARD=1)
-    endif()
+    # The retired player SDK/wizard is never compiled into an application,
+    # including callers that still set its old option after this include.
 
     # First-divergence co-sim oracle (COSIM_ORACLE.md): the clean, deterministic build.
     # PSX_COSIM activates the cosim engine/hooks; PSX_NO_DEBUG_TOOLS strips ALL the laggy
