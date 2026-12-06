@@ -168,5 +168,45 @@
         "sha256": "ffcca38841adb694b6f380647e15f17c446a4d1656fed51a1e2041d064c94cc8"
       }
     ]
+  },
+  "8e553dbee2753ed85fb81f6f56b5afba98c407d45b65e7e270d766a174b43b32": {
+    "component": "recomp-ui PSX brand_psx.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/blob/41db92da418e48eebd8d6ff7bcbd83c87a219738/assets/consoles/psx/img/brand_psx.tga",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "eaae35b442f1e0b261af2ea632faef8cee6e47b43529b17b534df61e9fbcc22c": {
+    "component": "recomp-ui PSX memcard.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/blob/41db92da418e48eebd8d6ff7bcbd83c87a219738/assets/consoles/psx/img/memcard.tga",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "2b3e78ae4461cac14767f9bc36841fcdb4b59473c8b3cb3ce93aeadd24f7e628": {
+    "component": "recomp-ui PSX pad_analog.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/blob/41db92da418e48eebd8d6ff7bcbd83c87a219738/assets/consoles/psx/img/pad_analog.tga",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "7ae37918e16ec96ba4b52f6c6f578d1b2c459831b155984f34a1ddebfe34a893": {
+    "component": "recomp-ui PSX pad_digital.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/blob/41db92da418e48eebd8d6ff7bcbd83c87a219738/assets/consoles/psx/img/pad_digital.tga",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
   }
 }

@@ -66,32 +66,6 @@ def write_cmake(data: dict, output: Path) -> None:
                     " ".join(map(_quote, definitions)) + ")")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
-    title = data["title"]
-    marker = title["dispatch_relative"]
-    fields = dict(display_name=title["name"], project_root_env="PSX_PROJECT_ROOT",
-                  build_dir_env="PSX_BUILD_DIR", force_setup_env="PSX_FORCE_SETUP",
-                  psxrecomp_cli_relpath="psxrecomp/psxrecomp_cli.py",
-                  seed_cfg_relpath=title["game_config"], game_toml_relpath=title["game_config"],
-                  gen_marker_relpath=marker, build_dir_name="build/quick",
-                  cmake_target="psx-runtime", exe_basename=title["executable"],
-                  prepare_note="Select your original disc to prepare this game.",
-                  prepare_note_windows="Select your original disc to prepare this game.",
-                  prepare_note_no_cmake="Install the shared developer toolchain to prepare this game.")
-    setup = '#include "psxrecomp_codegen_host.h"\nstatic const PsxrecompCodegenHostConfig config = {\n'
-    setup += ''.join('    .' + key + ' = ' + json.dumps(value, ensure_ascii=True) + ',\n'
-                     for key, value in fields.items())
-    setup += '''};
-void psx_game_codegen_setup_apply(RecompLauncherCGameInfo* gi) {
-    psxrecomp_codegen_host_apply(gi, &config);
-}
-void psx_game_codegen_relaunch_or_exit(const char* disc) {
-    psxrecomp_codegen_host_relaunch_or_exit(disc);
-}
-void psx_game_codegen_forward_if_built(int argc, char** argv) {
-    psxrecomp_codegen_host_forward_if_built(&config, argc, argv);
-}
-'''
-    (output.parent / "setup.c").write_text(setup, encoding="utf-8", newline="\n")
 
 
 def main() -> None:

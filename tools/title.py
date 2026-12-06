@@ -21,6 +21,8 @@ def main():
     parser.add_argument("command", choices=("add", "generate", "build"))
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--disc", default="")
+    parser.add_argument("--bios", type=Path,
+                        help="Developer input: original SCPH-1001 v2.2 image used to compile its backend")
     parser.add_argument("--mode", choices=("quick", "release", "debug", "REFERENCE", "qa"), default="quick")
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     parser.add_argument("--jobs", type=int, default=min(8, max(1, (os.cpu_count() or 2) // 2)))
@@ -92,6 +94,8 @@ def main():
         options = ["-DPSXRECOMP_ROOT=" + ENGINE.as_posix(), "-DPSX_BUILD_MODE=" + args.mode,
                    "-DCMAKE_BUILD_TYPE=" + ("Release" if args.mode == "release" else "Debug"),
                    "-DPython3_EXECUTABLE=" + Path(sys.executable).as_posix(), *args.cmake_arg]
+        if args.bios:
+            options.append("-DPSXRECOMP_BIOS_SCPH1001_IMAGE=" + args.bios.resolve().as_posix())
         rebuild = [sys.executable, ENGINE / "psxrecomp_cli.py", "rebuild", "--project-root", root,
                    "--config", data["title"]["game_config"], "--build-dir", build, "--no-pgo"]
         if args.disc:

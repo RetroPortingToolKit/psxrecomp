@@ -2257,8 +2257,8 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     if exe is None:
         progress.error(exe_err, code=EXIT_ERROR)
         return EXIT_ERROR
-    progress.phase("overlays", pct=0.93, message="Staging overlay toolchain beside the product...")
-    stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
+    # Compilers and emitters belong to this developer workflow, never beside
+    # the resulting player application. Native overlays are prepared above.
 
     prune_raw = (getattr(args, "prune_after", None) or "").strip()
     if prune_raw:
