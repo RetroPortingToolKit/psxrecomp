@@ -19,8 +19,8 @@ note = "SYSTEM.CNF entry"
 ## Sync
 
 ```bash
-python3 tools/sync_symbols.py          # → psx_symbols.h (PSX_FN_*)
-python3 tools/sync_symbols.py --check  # CI / pre-commit drift check
+python3 psxrecomp/tools/new_project_layout/sync_symbols.py          # → psx_symbols.h (PSX_FN_*)
+python3 psxrecomp/tools/new_project_layout/sync_symbols.py --check  # CI / pre-commit drift check
 ```
 
 Use `PSX_FN_BootEntry` (or the `func_XXXXXXXX` alias) from host code. Keep

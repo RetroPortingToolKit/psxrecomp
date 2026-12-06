@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from title_project import load_title
+from package_title_release import render_template
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -47,6 +48,31 @@ def main():
             'include("${PSXRECOMP_ROOT}/cmake/PsxTitle.cmake")\npsxrecomp_add_title()\n', encoding="utf-8")
         (root / ".gitignore").write_text('build/\ndisc/\nsaves/\n*.mcr\n', encoding="utf-8")
     data = load_title(root)
+    if args.command == "add":
+        title = data["title"]
+        product = title["executable"]
+        tokens = dict(GAME_NAME=title["name"], ZIP_PREFIX=product,
+                      EXE_BASENAME=product, ENV_PREFIX="PSX_" + product.upper().replace("-", "_"),
+                      VERSION="0.1.0")
+        templates = ENGINE / "tools/new_project_layout/templates"
+        release = render_template(templates / "release.toml.in", tokens)
+        release = release.replace('icon = "assets/psxrecomp.png"',
+                                  'icon = "psxrecomp/assets/psxrecomp.png"')
+        files = {
+            "VERSION": "0.1.0\n",
+            "README.md": "# " + title["name"] + "\n\nSelect the original disc in the launcher.\n\n"
+                         "Build: `python psxrecomp/tools/title.py build --project-root . --disc <original-disc>`\n\n"
+                         "Release: `python psxrecomp/tools/package_title_release.py --root . --channel public`\n",
+            "packaging/release.toml": release,
+            "packaging/release/START_HERE.txt": render_template(templates / "START_HERE.txt.in", tokens),
+            "packaging/linux/" + product + ".desktop": render_template(templates / "app.desktop.in", tokens),
+        }
+        for relative, text in files.items():
+            path = root / relative
+            if path.exists():
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
     # generate already source-checks and incrementally builds the shared
     # emitters. A second emitter tree here duplicates that compilation.
     os.environ["CMAKE_BUILD_PARALLEL_LEVEL"] = str(args.jobs)

@@ -26,7 +26,6 @@ start_here = "packaging/release/START_HERE.txt"
 files = ["README.md"]
 
 [linux]
-app_run = "packaging/linux/AppRun"
 desktop_file = "packaging/linux/@ZIP_PREFIX@.desktop"
 icon = "assets/psxrecomp.png"
 payload_dir = "@ZIP_PREFIX@"

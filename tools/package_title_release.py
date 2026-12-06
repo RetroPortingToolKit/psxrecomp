@@ -283,12 +283,16 @@ class Config:
         linux = self._table(data, 'linux')
         self.linux = None
         if linux:
-            self.linux = dict(app_run=self._file(linux, 'app_run', required=True),
+            self.linux = dict(app_run=self._file(linux, 'app_run') or
+                              Path(__file__).resolve().parent / 'new_project_layout/templates/AppRun.in',
                               desktop_file=self._file(linux, 'desktop_file', required=True),
                               icon=self._file(linux, 'icon', required=True),
                               payload_dir=self._name(linux, 'payload_dir'),
-                              env_prefix=self._str(linux, 'env_prefix', ''),
+                              env_prefix=self._str(linux, 'env_prefix',
+                                                   'PSX_' + re.sub(r'[^A-Za-z0-9_]', '_', self.name).upper()),
                               prune_libs=self._bool(linux, 'prune_unreferenced_libs', False))
+            if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', self.linux['env_prefix']):
+                fail('%s: linux.env_prefix must be an environment variable prefix' % self.path)
 
         hooks = self._table(data, 'hooks')
         self.hooks = {}
