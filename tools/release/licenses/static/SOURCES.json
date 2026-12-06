@@ -160,6 +160,11 @@
         "file": "dear-imgui-LICENSE.txt",
         "sha256": "55e058cc5899e6077a819ad1005d6d1f4528f65ae100795c9692f9fa6525a8ce",
         "upstream": "https://github.com/ocornut/imgui/tree/v1.91.9b"
+      },
+      {
+        "file": "ProggyClean-MIT.txt",
+        "sha256": "15b1e028582fcf0313568e48c3b1ae50e33ba52043f70f87d02683b2c16de320",
+        "upstream": "https://github.com/ocornut/imgui/blob/v1.91.9b/imgui_draw.cpp"
       }
     ]
   },
