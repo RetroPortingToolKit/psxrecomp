@@ -49,6 +49,7 @@ void vk_renderer_set_present_mode(int m){(void)m;}
 void vk_renderer_set_display_aspect(int n,int d){(void)n;(void)d;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
+int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 
 #else  /* PSX_HAVE_VULKAN */
 
@@ -3619,6 +3620,16 @@ static int semi_batch_enabled(void) {
         fflush(stderr);
     }
     return s_semi_batch_on;
+}
+
+/* Live switch (PSX_LIVE_FILE: PSX_VK_SEMI_BATCH=0/1). Only gates whether the
+ * next semi prim may JOIN an open batch; the disjointness bookkeeping runs
+ * either way, so flipping between prims is safe. */
+int gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap) {
+    int was = semi_batch_enabled();
+    s_semi_batch_on = on ? 1 : 0;
+    snprintf(msg, cap, "semi batching %s (was %s)", on ? "ON" : "OFF", was ? "ON" : "OFF");
+    return 0;
 }
 
 static void semi_tri_make(SemiTri *t, const float *x, const float *y) {

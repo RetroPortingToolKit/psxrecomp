@@ -59,6 +59,7 @@
 #include "code_provider.h"
 #include "host_span_ring.h"
 #include "headroom_counters.h"
+#include "live_commands.h"
 #ifdef PSX_HAS_OVERLAY_DISPATCH
 extern "C" void psx_overlay_static_get_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *);
 #endif
@@ -4757,6 +4758,34 @@ static bool runtime_perf_parse_window(const char *text, uint64_t *start,
     *start = (uint64_t)first;
     *end = (uint64_t)last;
     return true;
+}
+
+/* ---- PSX_LIVE_FILE live commands (live_commands.h); OFF unless the env var is set ---- */
+extern "C" int gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap);
+
+static int live_set_semi_batch(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return gpu_vk_semi_batch_live_set(on, msg, cap);
+}
+
+static void live_request_quit() {
+    /* Same path as closing the window: drain_host_events() sees SDL_QUIT and
+     * runs shutdown_runtime() before exit. */
+    SDL_Event ev;
+    std::memset(&ev, 0, sizeof ev);
+    ev.type = SDL_QUIT;
+    SDL_PushEvent(&ev);
+}
+
+static void live_commands_tick() {
+    static bool registered = false;
+    if (!registered) {
+        registered = true;
+        psx_live_register("PSX_VK_SEMI_BATCH", live_set_semi_batch);
+        psx_live_set_quit_handler(live_request_quit);
+    }
+    psx_live_poll((uint64_t)SDL_GetTicks());
 }
 
 static void runtime_perf_init() {
@@ -10044,6 +10073,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         openxr_ready_report_tick(s_frame_count);
         frame_report_tick(s_frame_count);
     }
+    live_commands_tick();
     runtime_perf_frame_begin();
     RuntimePerfFrameScope runtime_perf_frame_scope;
     runtime_perf_diag_tick();

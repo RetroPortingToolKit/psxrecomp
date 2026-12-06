@@ -488,6 +488,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/traps.c
     ${PSXRECOMP_ROOT}/runtime/src/crash_trace.c
     ${PSXRECOMP_ROOT}/runtime/src/interp_report.c
+    ${PSXRECOMP_ROOT}/runtime/src/live_commands.c
     ${PSXRECOMP_ROOT}/runtime/src/bios_phase_report.c
     ${PSXRECOMP_ROOT}/runtime/src/freeze_dump_policy.c
     ${PSXRECOMP_ROOT}/runtime/src/freeze_heartbeat.c
@@ -1529,6 +1530,18 @@ function(psxrt_resolve_memcard_slots out_var value)
 endfunction()
 
 function(psxrecomp_add_runtime_target target)
+    # Live-command file unit test (live_commands.c), registered once per game
+    # build here because a title's own CMakeLists.txt is part of its execution
+    # identity (editing it would reject existing save states).
+    get_property(_live_test_done GLOBAL PROPERTY PSXRECOMP_LIVE_COMMANDS_TEST_ADDED)
+    if(BUILD_TESTING AND NOT _live_test_done)
+        set_property(GLOBAL PROPERTY PSXRECOMP_LIVE_COMMANDS_TEST_ADDED TRUE)
+        add_executable(live_commands_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_live_commands.c"
+            "${PSXRECOMP_ROOT}/runtime/src/live_commands.c")
+        target_include_directories(live_commands_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        add_test(NAME live_commands_test COMMAND live_commands_test "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
     # PGXP: build this target's objects with -DPSX_PGXP=1 so the PGXP_*()
     # hook macros the emitter writes into ALL generated C become real calls
     # into the value-propagation engine (pgxp_hooks.h; docs/ENHANCEMENTS.md G1.10),
