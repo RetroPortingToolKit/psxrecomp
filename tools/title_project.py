@@ -11,6 +11,17 @@ import tomllib
 def load_title(root: Path, manifest: str = "title.toml") -> dict:
     root = root.resolve()
     data = tomllib.loads((root / manifest).read_text(encoding="utf-8"))
+    if data.get("inherits"):
+        parent = root / data.pop("inherits")
+        if not parent.resolve().is_relative_to(root):
+            raise ValueError("Parent title data must remain in the title repository")
+        base = tomllib.loads(parent.read_text(encoding="utf-8"))
+        for section, values in data.items():
+            if isinstance(values, dict):
+                base.setdefault(section, {}).update(values)
+            else:
+                base[section] = values
+        data = base
     game_config = data.get("title", {}).get("game_config", "game.toml")
     game = tomllib.loads((root / game_config).read_text(encoding="utf-8"))
     title = data.setdefault("title", {})
@@ -22,10 +33,14 @@ def load_title(root: Path, manifest: str = "title.toml") -> dict:
     title.setdefault("game_config", game_config)
     title.setdefault("diagnostics_id", title["id"].lower() + ".diagnostics")
     title.setdefault("preloaded_mods", "mods/preloaded")
+    title.setdefault("version_file", "VERSION")
+    title.setdefault("target", "psx-runtime")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", title["target"]):
+        raise ValueError("Invalid title target name")
     generated = Path(game.get("recompiler", {}).get("out_dir", "build/generated/game"))
     if generated.is_absolute():
         raise ValueError("recompiler.out_dir must be relative to the title")
-    generated = (root / generated).resolve()
+    generated = ((root / game_config).parent / generated).resolve()
     if not generated.is_relative_to(root / "build"):
         raise ValueError("recompiler.out_dir must be inside the title's build tree")
     title["generated_dir"] = generated.as_posix()
@@ -38,6 +53,7 @@ def load_title(root: Path, manifest: str = "title.toml") -> dict:
     sources = set(build.get("hook_sources", []))
     for pattern in build.get("hook_globs", []):
         sources.update(p.relative_to(root).as_posix() for p in root.glob(pattern) if p.is_file())
+    sources.difference_update(build.get("exclude_hook_sources", []))
     build["hook_sources"] = sorted(sources)
     for value in build["hook_sources"] + build.get("include_directories", []):
         if not (root / value).resolve().is_relative_to(root):
@@ -56,14 +72,31 @@ def write_cmake(data: dict, output: Path) -> None:
     rows = []
     for section in ("title", "build"):
         for key, value in data[section].items():
-            if isinstance(value, dict):
+            if isinstance(value, dict) or (isinstance(value, list) and value and isinstance(value[0], dict)):
                 continue
             values = value if isinstance(value, list) else [value]
             values = ["ON" if v is True else "OFF" if v is False else v for v in values]
             rows.append("set(PSXT_" + key.upper() + " " + " ".join(map(_quote, values)) + ")")
+    implementations = data["build"].get("implementations", [])
+    rows.append("set(PSXT_IMPLEMENTATION_COUNT " + str(len(implementations)) + ")")
+    for index, implementation in enumerate(implementations):
+        for key, value in implementation.items():
+            values = value if isinstance(value, list) else [value]
+            rows.append("set(PSXT_IMPL_" + str(index) + "_" + key.upper() + " " +
+                        " ".join(map(_quote, values)) + ")")
+    guests = data['build'].get('guest_implementations', [])
+    rows.append('set(PSXT_GUEST_IMPLEMENTATION_COUNT ' + str(len(guests)) + ')')
+    for index, implementation in enumerate(guests):
+        for key, value in implementation.items():
+            values = value if isinstance(value, list) else [value]
+            rows.append('set(PSXT_GUEST_IMPL_' + str(index) + '_' + key.upper() + ' ' +
+                        ' '.join(map(_quote, values)) + ')')
     for path, definitions in data["build"].get("source_definitions", {}).items():
         rows.append("set_property(SOURCE " + _quote(path) + " APPEND PROPERTY COMPILE_DEFINITIONS " +
                     " ".join(map(_quote, definitions)) + ")")
+    for path, directories in data["build"].get("source_include_directories", {}).items():
+        rows.append("set_property(SOURCE " + _quote(path) + " APPEND PROPERTY INCLUDE_DIRECTORIES " +
+                    " ".join(map(_quote, directories)) + ")")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
 
@@ -73,9 +106,14 @@ def main() -> None:
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--manifest", default="title.toml")
     parser.add_argument("--cmake", type=Path)
+    parser.add_argument("--profile", choices=("ENHANCED", "REFERENCE"), default="ENHANCED")
+    parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args()
     data = load_title(args.project_root, args.manifest)
     if args.cmake:
+        from title_build_data import prepare
+        prepare(data, args.project_root.resolve(), args.cmake.resolve().parents[1], args.profile,
+                effects=args.prepare)
         write_cmake(data, args.cmake)
     else:
         print(json.dumps(data, indent=2))

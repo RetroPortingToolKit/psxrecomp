@@ -11,7 +11,7 @@ The CLI below is a developer source-build tool outside that player flow.
 Use the shared entry from a recursive clone:
 
 ```
-python psxrecomp/tools/title.py build --project-root . --disc ORIGINAL.cue --bios ORIGINAL_SCPH1001.BIN
+python psxrecomp/tools/title.py build --project-root . --mode release --disc ORIGINAL.cue --bios ORIGINAL_SCPH1001.BIN
 ```
 
 `add` creates a new declaration from an original disc and runs generation;
@@ -46,3 +46,22 @@ Exit reports begin with guest instruction counts and native/interpreted shares.
 Missed instructions are a subset of interpreted instructions. Native CFG spans
 are counted at block entry; full-function and reference interpreters count
 instruction dispatch. These are execution coverage counts, not elapsed time.
+
+Every build shown to a person must be optimized. Quick/Debug builds are for
+agent engineering checks only; a passing game never creates an exception.
+
+Regional declarations use `--manifest title_region.toml` and may inherit a base
+declaration. Sections merge shallowly: explicitly clear inherited hook lists,
+guest implementations and source properties when a region has different code.
+The build supports declared generators, source-boundary rewrites, hash headers,
+implementation choices, memory-card controls and merged mod catalogs. Generator
+inputs and outputs are explicit; unchanged fingerprints reuse existing outputs.
+`@TITLE@`, `@BUILD@`, `@GENERATED@` and `@ENGINE@` resolve to their actual roots.
+Generators emit into the build tree and retain title-specific data algorithms;
+generation, compilation, cache auditing and packaging stay in the engine.
+
+`prepare_disc.extra_files` declares any nested original-disc data a developer
+generator needs. Normal preparation validates the original image and extracts
+those files automatically. A generated AOT profile may use `@BUILD@/…` in the
+release declaration; the same generators materialize it before AOT compilation.
+Use `payload.build_trees` for declared directory payloads such as media workers.

@@ -198,7 +198,7 @@ class Config:
         'aot': {'mode', 'profile', 'cps'},
         'overlay_toolchain': {'ship'},
         'diagnostics': {'game_id', 'package_id', 'replay_helper', 'allow_hd_textures'},
-        'payload': {'start_here', 'files', 'build_files', 'game_options'},
+        'payload': {'start_here', 'files', 'build_files', 'build_trees', 'game_options'},
         'linux': {'app_run', 'desktop_file', 'icon', 'payload_dir', 'env_prefix',
                   'prune_unreferenced_libs'},
         'hooks': {'prepare', 'post_build', 'post_stage'},
@@ -253,7 +253,14 @@ class Config:
         self.aot_mode = self._str(aot, 'mode', 'none')
         if self.aot_mode not in AOT_MODES:
             fail('%s: [aot] mode must be one of %s' % (self.path, ', '.join(AOT_MODES)))
-        self.aot_profile = self._file(aot, 'profile', required=self.aot_mode in ('cache', 'static'))
+        profile = aot.get('profile', '')
+        if isinstance(profile, str) and profile.startswith('@BUILD@/'):
+            relative = Path(profile.removeprefix('@BUILD@/'))
+            if relative.is_absolute() or '..' in relative.parts:
+                fail('generated AOT profile must remain in the build tree')
+            self.aot_profile = Path(profile)
+        else:
+            self.aot_profile = self._file(aot, 'profile', required=self.aot_mode in ('cache', 'static'))
         self.aot_cps = self._bool(aot, 'cps', self.aot_mode == 'static')
 
         # Older declarations may still request the retired SDK payload.
@@ -283,6 +290,7 @@ class Config:
                 fail('%s: payload file not found: %s' % (self.path, item['from']))
             self.files.append((source, self._relpath(item.get('to', item['from']))))
         self.build_files = [self._relpath(p) for p in payload.get('build_files', [])]
+        self.build_trees = [self._relpath(p) for p in payload.get('build_trees', [])]
 
         linux = self._table(data, 'linux')
         self.linux = None
@@ -290,7 +298,8 @@ class Config:
             self.linux = dict(app_run=self._file(linux, 'app_run') or
                               Path(__file__).resolve().parent / 'new_project_layout/templates/AppRun.in',
                               desktop_file=self._file(linux, 'desktop_file', required=True),
-                              icon=self._file(linux, 'icon', required=True),
+                              icon=self._file(linux, 'icon') or
+                              Path(__file__).resolve().parents[1] / 'assets/psxrecomp.png',
                               payload_dir=self._name(linux, 'payload_dir'),
                               env_prefix=self._str(linux, 'env_prefix',
                                                    'PSX_' + re.sub(r'[^A-Za-z0-9_]', '_', self.name).upper()),
@@ -537,6 +546,16 @@ def prepare_sources(ctx):
     if config.regenerate:
         run([ctx.recompiler, '--config', config.game_toml], 'game C regeneration',
             cwd=ctx.root, env=ctx.tc.env)
+    # The same declared hook/profile generators serve direct builds and releases.
+    # Materialize them before static AOT consumes a generated profile.
+    from title_project import load_title
+    from title_build_data import prepare
+    manifest = 'title.toml'
+    for argument in config.cmake_args:
+        if argument.startswith('-DPSX_TITLE_MANIFEST='):
+            manifest = argument.split('=', 1)[1]
+    if (ctx.root / manifest).is_file():
+        prepare(load_title(ctx.root, manifest), ctx.root, ctx.runtime_build, 'ENHANCED', effects=True)
     if config.aot_mode == 'static':
         run([sys.executable, FRAMEWORK / 'tools/aot_overlay_pipeline.py', 'static',
              '--profile', config.aot_profile, '--game-toml', config.game_toml,
@@ -955,6 +974,11 @@ def stage_payload(ctx):
         if not (exe_dir / rel).is_file():
             fail('build file %s missing beside the executable' % rel)
         copy(exe_dir / rel, stage / rel)
+    for rel in config.build_trees:
+        source = exe_dir / rel
+        if not source.is_dir():
+            fail('build directory %s missing beside the executable' % rel)
+        shutil.copytree(source, stage / rel)
     if config.diagnostics and config.diagnostics['replay_helper']:
         helper = exe_dir / 'replay-diagnostics.py'
         if not helper.is_file():
@@ -1640,10 +1664,13 @@ def make_context(args, plat):
     ctx.jobs = args.jobs
     ctx.out_dir = Path(args.out_dir).resolve() if args.out_dir else ctx.root / 'dist'
     ctx.out_dir.mkdir(parents=True, exist_ok=True)
-    base = Path(args.work_dir).resolve() if args.work_dir else ctx.root / 'build-package'
+    base = Path(args.work_dir).resolve() if args.work_dir else ctx.root / 'build/package'
     ctx.work = base / plat
     ctx.work.mkdir(parents=True, exist_ok=True)
     ctx.runtime_build = ctx.work / 'runtime'
+    if ctx.config.aot_profile and str(ctx.config.aot_profile).replace('\\', '/').startswith('@BUILD@/'):
+        relative = str(ctx.config.aot_profile).replace('\\', '/').removeprefix('@BUILD@/')
+        ctx.config.aot_profile = ctx.runtime_build / relative
     shared_emitters = getattr(args, 'recompiler_build_dir', None)
     ctx.recompiler_build = Path(shared_emitters).resolve() if shared_emitters else None
     ctx.stage = ctx.work / 'stage'
