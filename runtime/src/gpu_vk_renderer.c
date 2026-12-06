@@ -1737,6 +1737,7 @@ int vk_renderer_init_context(SDL_Window *win) {
 static void cpres_cache_free(void);   /* fwd: CPU-present resource cache */
 static void osd_staging_free(void);
 static void vk_geometry_shutdown(void);
+static void fp_destroy(void);
 static int vk_geometry_source(int x, int y, int w, int h, int force_4_3,
                               int crop[4], VkImage *image, VkImageView *view,
                               VkImageLayout **layout);
@@ -1764,6 +1765,7 @@ void vk_renderer_shutdown(void) {
             perf_elapsed_us(sd_t0) / 1000u);
     fflush(stderr);
     vk_geometry_shutdown();
+    fp_destroy();
     {
         const uint64_t sd_pc0 = SDL_GetPerformanceCounter();
         destroy_driver_pipeline_cache(s_ctx_ok);
@@ -2264,6 +2266,165 @@ static int pp_draw(VkCommandBuffer cb, uint32_t idx, uint32_t fr, VkImageView sr
     return 1;
 }
 
+/* ---- PSX_X_VK_FENCE_PACE: per-frame fence instead of vkQueueWaitIdle ------
+ * OFF by default (env PSX_X_VK_FENCE_PACE=1, read once, logged ON/OFF).
+ *
+ * OFF: every present drains the queue (gpu_sync -> vkQueueWaitIdle): the CPU
+ * waits for the GPU to finish the whole frame it just submitted (1.6-5 ms per
+ * present at the test spots), then recycles the vertex buffers, the work
+ * command pool, deferred staging and the blit descriptor ring.
+ *
+ * ON: the per-frame resources exist twice ("sets"). A present submits the
+ * frame's work with the current set's fence and does NOT wait for it; it waits
+ * only for the PREVIOUS frame (its work fence + its present fence), which has
+ * normally finished long ago, reclaims that frame's set and makes it current.
+ * So the GPU runs frame N while the CPU emulates frame N+1, with at most one
+ * frame in flight. Mid-frame full syncs (buffer exhausted, readbacks, FMV)
+ * keep their vkQueueWaitIdle. */
+typedef struct FpSet {
+    VkBuffer vbuf; VkDeviceMemory vmem; Vert *vmap;
+    VkBuffer tbuf; VkDeviceMemory tmem; TexVert *tmap;
+    VkCommandPool pool;
+    VkDescriptorSet ring[BLIT_DESC_RING];
+    VkBuffer pbuf[PENDING_STAGING_MAX]; VkDeviceMemory pmem[PENDING_STAGING_MAX]; int pn;
+    VkFence fence; int submitted;
+} FpSet;
+static int s_fp_state;               /* 0 unread, 1 on (resources ready), -1 off/failed */
+static FpSet s_fp_parked;            /* the set of the frame in flight */
+static VkFence s_fp_cur_fence;       /* work fence of the current set */
+static VkDescriptorPool s_fp_dpool;
+static uint64_t s_fp_presents, s_fp_waits_over_1ms;
+static int create_buffer_mapped(VkDeviceSize size, VkBuffer *buf, VkDeviceMemory *mem, void **map);
+
+static void fp_destroy(void) {
+    FpSet *p = &s_fp_parked;
+    for (int i = 0; i < p->pn; i++) staging_release(p->pbuf[i], p->pmem[i]);
+    p->pn = 0;
+    if (p->pool) p_vkDestroyCommandPool(s_dev, p->pool, NULL);
+    if (p->vbuf) p_vkDestroyBuffer(s_dev, p->vbuf, NULL);
+    if (p->vmem) p_vkFreeMemory(s_dev, p->vmem, NULL);
+    if (p->tbuf) p_vkDestroyBuffer(s_dev, p->tbuf, NULL);
+    if (p->tmem) p_vkFreeMemory(s_dev, p->tmem, NULL);
+    if (p->fence) p_vkDestroyFence(s_dev, p->fence, NULL);
+    if (s_fp_cur_fence) p_vkDestroyFence(s_dev, s_fp_cur_fence, NULL);
+    if (s_fp_dpool) p_vkDestroyDescriptorPool(s_dev, s_fp_dpool, NULL);
+    memset(p, 0, sizeof *p);
+    s_fp_cur_fence = VK_NULL_HANDLE;
+    s_fp_dpool = VK_NULL_HANDLE;
+    if (s_fp_state == 1) s_fp_state = 0;   /* re-created on the next present */
+}
+
+static int fp_create(void) {
+    FpSet *p = &s_fp_parked;
+    memset(p, 0, sizeof *p);
+    VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    pi.queueFamilyIndex = s_qfam;
+    if (p_vkCreateCommandPool(s_dev, &pi, NULL, &p->pool) != VK_SUCCESS) return 0;
+    if (!create_buffer_mapped((VkDeviceSize)VK_VBUF_VERTS * sizeof(Vert),
+                              &p->vbuf, &p->vmem, (void **)&p->vmap)) return 0;
+    if (!create_buffer_mapped((VkDeviceSize)VK_TBUF_VERTS * sizeof(TexVert),
+                              &p->tbuf, &p->tmem, (void **)&p->tmap)) return 0;
+    VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, BLIT_DESC_RING };
+    VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    pci.maxSets = BLIT_DESC_RING; pci.poolSizeCount = 1; pci.pPoolSizes = &size;
+    if (p_vkCreateDescriptorPool(s_dev, &pci, NULL, &s_fp_dpool) != VK_SUCCESS) return 0;
+    for (int i = 0; i < BLIT_DESC_RING; i++) {
+        VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        ai.descriptorPool = s_fp_dpool; ai.descriptorSetCount = 1; ai.pSetLayouts = &s_dsl_blit;
+        if (p_vkAllocateDescriptorSets(s_dev, &ai, &p->ring[i]) != VK_SUCCESS) return 0;
+    }
+    VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    if (p_vkCreateFence(s_dev, &fi, NULL, &p->fence) != VK_SUCCESS) return 0;
+    if (p_vkCreateFence(s_dev, &fi, NULL, &s_fp_cur_fence) != VK_SUCCESS) return 0;
+    p->submitted = 0;
+    return 1;
+}
+
+static int fp_active(void) {
+    if (s_fp_state < 0) return 0;
+    if (s_fp_state == 0) {
+        static int logged;
+        const char *e = getenv("PSX_X_VK_FENCE_PACE");
+        const int want = e && e[0] && strcmp(e, "0") != 0;
+        if (!want) {
+            fprintf(stderr, "[x] PSX_X_VK_FENCE_PACE=OFF (per-present vkQueueWaitIdle)\n");
+            s_fp_state = -1;
+            return 0;
+        }
+        gpu_sync();   /* start from an idle queue: both sets free */
+        if (!fp_create()) {
+            fp_destroy();
+            fprintf(stderr, "[x] PSX_X_VK_FENCE_PACE=OFF (could not create the second resource set)\n");
+            s_fp_state = -1;
+            return 0;
+        }
+        if (!logged) {
+            fprintf(stderr, "[x] PSX_X_VK_FENCE_PACE=ON (per-frame fences, 1 frame in flight)\n");
+            logged = 1;
+        }
+        s_fp_state = 1;
+    }
+    return 1;
+}
+
+/* Replaces gpu_sync() at the end of a frame, right before acquire_present. */
+static void fp_present_sync(void) {
+    if (!fp_active()) { gpu_sync(); return; }
+    s_fp_presents++;
+    /* 1. Submit this frame's work under the current set's fence (an empty
+     *    submit when nothing was recorded, so the fence still marks the frame). */
+    p_vkResetFences(s_dev, 1, &s_fp_cur_fence);
+    if (s_work_cb) {
+        (void)submit_work(s_fp_cur_fence);
+    } else {
+        VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        p_vkQueueSubmit(s_queue, 1, &si, s_fp_cur_fence);
+    }
+    s_work_pending = 1;
+    /* 2. Wait for the previous frame only: its work fence and its present. */
+    const uint64_t wait_start = SDL_GetPerformanceCounter();
+    VkFence prev[2]; uint32_t nprev = 0;
+    if (s_fp_parked.submitted) prev[nprev++] = s_fp_parked.fence;
+    prev[nprev++] = s_fence[(s_frame_idx + VK_FRAMES - 1) % VK_FRAMES];
+    p_vkWaitForFences(s_dev, nprev, prev, VK_TRUE, UINT64_MAX);
+    {
+        const uint32_t waited_us = perf_elapsed_us(wait_start);
+        s_perf_cur.wait_us += waited_us;
+        g_diag_vk_wait_us_total += waited_us;
+        if (waited_us > 1000) s_fp_waits_over_1ms++;
+    }
+    /* 3. The previous frame's set is free: reclaim it. */
+    FpSet *p = &s_fp_parked;
+    p_vkResetCommandPool(s_dev, p->pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
+    for (int i = 0; i < p->pn; i++) staging_release(p->pbuf[i], p->pmem[i]);
+    p->pn = 0;
+    /* 4. Swap: this frame's resources are parked (in flight), the reclaimed
+     *    set becomes current. Batches were flushed by the caller. */
+    FpSet t;
+    t.vbuf = s_vbuf; t.vmem = s_vbuf_mem; t.vmap = s_vmap;
+    t.tbuf = s_tbuf; t.tmem = s_tbuf_mem; t.tmap = s_tmap;
+    t.pool = s_work_pool;
+    memcpy(t.ring, s_ds_blit_ring, sizeof t.ring);
+    memcpy(t.pbuf, s_pending_buf, sizeof(VkBuffer) * (size_t)s_pending_n);
+    memcpy(t.pmem, s_pending_mem, sizeof(VkDeviceMemory) * (size_t)s_pending_n);
+    t.pn = s_pending_n;
+    t.fence = s_fp_cur_fence; t.submitted = 1;
+
+    /* An open batch (should not happen: the caller flushed) moves with its
+     * vertices into the new current buffer at offset 0. */
+    if (s_vcount && p->vmap) memcpy(p->vmap, s_vmap + s_vbase, (size_t)s_vcount * sizeof(Vert));
+    if (s_tcount && p->tmap) memcpy(p->tmap, s_tmap + s_tbase, (size_t)s_tcount * sizeof(TexVert));
+    s_vbuf = p->vbuf; s_vbuf_mem = p->vmem; s_vmap = p->vmap;
+    s_tbuf = p->tbuf; s_tbuf_mem = p->tmem; s_tmap = p->tmap;
+    s_work_pool = p->pool;
+    memcpy(s_ds_blit_ring, p->ring, sizeof p->ring);
+    s_pending_n = 0;
+    s_fp_cur_fence = p->fence;
+    *p = t;
+    s_vbase = 0; s_tbase = 0; s_ds_blit_idx = 0;
+}
+
 int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
                              int linear, int force_4_3) {
     if (!s_ctx_ok) return 0;
@@ -2274,7 +2435,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     const int generated = vk_geometry_source(disp_x, disp_y, w, h, force_4_3,
                                               crop, &image, &view, &layout);
     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
-    flush_tex_batch(); flush_geometry(); gpu_sync();   /* drain all draws; VRAM in TRANSFER_SRC */
+    flush_tex_batch(); flush_geometry(); fp_present_sync();   /* drain (OFF) or fence (ON); VRAM in TRANSFER_SRC */
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1; /* frame skipped/recreated */
 
@@ -2448,7 +2609,7 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
         if (s_wide_img[k] && s_wide_base[k] == disp_x) { i = k; break; }
     if (i < 0) return 0;
     flush_cpu_upload();
-    flush_tex_batch(); flush_geometry(); gpu_sync();
+    flush_tex_batch(); flush_geometry(); fp_present_sync();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1;  /* frame skipped/recreated */
 
