@@ -82,6 +82,7 @@
 #include "psx_segment_miss.h"
 #include "psx_rewind.h"
 #include "psx_savestate_menu.h"
+#include "func_override.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11571,58 +11572,52 @@ static void handle_wide_full(int id, const char *json)
 }
 
 /* Function-override tier introspection (func_override.h): count + per-entry
- * {id, addr, calls, guard_misses}. calls == 0 = never reached (wrong address
- * or path never ran); guard_misses = consults declined by the residency
- * guard. */
+ * {id, addr, calls, handled, guard_misses, guarded, package, credit}.
+ * calls == 0 = never reached (wrong address or path never ran); calls counts
+ * declines too, handled only the calls the override took over;
+ * guard_misses = consults declined by the residency guard. The reply is
+ * sized to the inventory, so a title with hundreds of overrides gets all of
+ * them. */
 static void handle_func_override(int id, const char *json)
 {
-    extern int func_override_count(void);
-    extern int func_override_get_ex(int index, char *id_out, size_t id_cap,
-                                    uint32_t *addr_out, uint64_t *calls_out,
-                                    uint64_t *guard_misses_out,
-                                    int *guarded_out, int32_t *credit_out);
     (void)json;
-    char buf[16 * 1024];
-    int n = snprintf(buf, sizeof(buf),
+    const int count = func_override_count();
+    /* Worst case per entry: the id (FO_MAX_ID) plus fixed text and five
+     * 20-digit counters stays well under 384 bytes. */
+    const size_t cap = 128 + (size_t)count * 384;
+    char *buf = (char *)malloc(cap);
+    if (!buf) { send_err(id, "alloc failed"); return; }
+    size_t n = (size_t)snprintf(buf, cap,
                      "{\"id\":%d,\"ok\":true,\"count\":%d,\"overrides\":[",
-                     id, func_override_count());
-    for (int i = 0; i < func_override_count(); i++) {
-        char oid[64];
-        uint32_t addr = 0;
-        uint64_t calls = 0, misses = 0;
-        int guarded = 0;
-        int32_t credit = 0;
+                     id, count);
+    for (int i = 0; i < count; i++) {
+        FuncOverrideInfo info;
         char creditstr[16];
-        if (!func_override_get_ex(i, oid, sizeof(oid), &addr, &calls,
-                                  &misses, &guarded, &credit))
+        if (!func_override_get_info(i, &info))
             break;
         /* credit: the declared cycle policy — a number (fixed per-call
          * charge) or the string "self" (the body charges its own). */
-        if (credit < 0)
+        if (info.credit < 0)
             snprintf(creditstr, sizeof(creditstr), "\"self\"");
         else
-            snprintf(creditstr, sizeof(creditstr), "%d", credit);
-        /* Clamp before advancing: snprintf returns the length it WOULD have
-         * written, so on truncation an unclamped n exceeds sizeof(buf) and
-         * the next sizeof(buf) - n underflows to a huge size_t. The 256-byte
-         * headroom check below keeps that unreachable at today's caps, but
-         * raising FO_MAX_ID or FO_MAX_OVERRIDES must not silently turn this
-         * into an overflow. */
-        const int w = snprintf(buf + n, sizeof(buf) - (size_t)n,
+            snprintf(creditstr, sizeof(creditstr), "%d", info.credit);
+        const int w = snprintf(buf + n, cap - n,
                       "%s{\"id\":\"%s\",\"addr\":\"0x%08X\",\"calls\":%llu,"
-                      "\"guard_misses\":%llu,\"guarded\":%d,\"credit\":%s}",
-                      i ? "," : "", oid, addr,
-                      (unsigned long long)calls, (unsigned long long)misses,
-                      guarded, creditstr);
-        if (w < 0) break;
-        n += w;
-        if ((size_t)n >= sizeof(buf) - 256) {
-            n = (int)(sizeof(buf) - 256);
-            break;
-        }
+                      "\"handled\":%llu,\"guard_misses\":%llu,\"guarded\":%d,"
+                      "\"package\":%d,\"credit\":%s}",
+                      i ? "," : "", info.id, info.addr,
+                      (unsigned long long)info.calls,
+                      (unsigned long long)info.handled,
+                      (unsigned long long)info.guard_misses,
+                      info.guarded, info.package, creditstr);
+        /* Clamp on truncation: snprintf returns the length it WOULD have
+         * written, so an unclamped n would underflow cap - n. */
+        if (w < 0 || (size_t)w >= cap - n) break;
+        n += (size_t)w;
     }
-    snprintf(buf + n, sizeof(buf) - (size_t)n, "]}");
+    if (n + 3 <= cap) snprintf(buf + n, cap - n, "]}");
     send_fmt("%s", buf);
+    free(buf);
 }
 
 static void handle_vram_peek(int id, const char *json)
