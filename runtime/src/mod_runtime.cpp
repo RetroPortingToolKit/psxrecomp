@@ -3728,6 +3728,21 @@ extern "C" void mod_runtime_activate_plugins(void) {
             plugin.package_id.c_str(), plugin.feature_id.c_str());
         invoke_plugin_callback(s, &plugin, nullptr, false, [&]() {
             mod_invoke_activation_plugin(plugin.id);
+            /* The standard aspect option also works with a title's existing
+             * geometry/HUD plugin. Keep its hooks, then apply the chosen fixed
+             * ratio instead of duplicating those hooks for every preset. */
+            {
+                char aspect[16] = {};
+                if (psx_mod_option_value(plugin.package_id.c_str(), plugin.feature_id.c_str(),
+                                         "aspect", aspect, sizeof(aspect))) {
+                    if (std::string(aspect) == "16:9")
+                        (void)psx_mod_set_fixed_display_aspect(16u, 9u);
+                    else if (std::string(aspect) == "21:9")
+                        (void)psx_mod_set_fixed_display_aspect(21u, 9u);
+                    else if (std::string(aspect) == "32:9")
+                        (void)psx_mod_set_fixed_display_aspect(32u, 9u);
+                }
+            }
             return false;
         });
         plugin_timing.success();

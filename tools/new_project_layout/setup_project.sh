@@ -608,8 +608,6 @@ fill_template "$TEMPLATE_DIR/README.md.in" "$ROOT/README.md"
 fill_template "$TEMPLATE_DIR/symbols.toml.in" "$ROOT/symbols.toml"
 mkdir -p "$ROOT/seeds" "$ROOT/launcher_assets/img" "$ROOT/scripts" "$ROOT/tools" \
     "$ROOT/mods/preloaded/packages" "$ROOT/assets" "$ROOT/.github"
-cp "$SCRIPT_DIR/sync_symbols.py" "$ROOT/tools/sync_symbols.py"
-chmod +x "$ROOT/tools/sync_symbols.py"
 if [ -f "$TEMPLATE_DIR/raid-discord.png" ]; then
     cp "$TEMPLATE_DIR/raid-discord.png" "$ROOT/.github/raid-discord.png"
 fi
@@ -703,9 +701,8 @@ fill_template "$TEMPLATE_DIR/package_release.sh.in" \
 fill_template "$TEMPLATE_DIR/package_prebuilt_release.sh.in" "$ROOT/scripts/package_prebuilt_release.sh"
 fill_template "$TEMPLATE_DIR/release.toml.in" "$ROOT/packaging/release.toml"
 fill_template "$TEMPLATE_DIR/START_HERE.txt.in" "$ROOT/packaging/release/START_HERE.txt"
-fill_template "$TEMPLATE_DIR/AppRun.in" "$ROOT/packaging/linux/AppRun"
 fill_template "$TEMPLATE_DIR/app.desktop.in" "$ROOT/packaging/linux/$ZIP_PREFIX.desktop"
-chmod +x "$ROOT/scripts/package_release.sh" "$ROOT/scripts/package_prebuilt_release.sh" "$ROOT/packaging/linux/AppRun"
+chmod +x "$ROOT/scripts/package_release.sh" "$ROOT/scripts/package_prebuilt_release.sh"
 
 CI_WORKFLOW_OK=0
 if [ "$ENABLE_CI" -eq 1 ]; then
@@ -866,7 +863,7 @@ fi
 echo "== Sync symbols header =="
 (
     cd "$ROOT"
-    python3 tools/sync_symbols.py --game "$GAME_NAME" || true
+    python3 psxrecomp/tools/new_project_layout/sync_symbols.py --game "$GAME_NAME" || true
 )
 
 git add CMakeLists.txt game.toml codegen_setup.c codegen_setup.h .gitignore VERSION README.md seeds scripts tools mods framework_pins.txt symbols.toml psx_symbols.h || true
@@ -1131,7 +1128,7 @@ cat <<EOF
 Next steps:
   1. $STEP1
   2. $STEP2
-  3. Label symbols in symbols.toml → python3 tools/sync_symbols.py
+  3. Label symbols in symbols.toml → python3 psxrecomp/tools/new_project_layout/sync_symbols.py
   4. Soak offline boot → netplay QA (if enabled) → tag vX.Y.Z.
   5. $CI_NOTE
      Pins: submodule gitlinks (framework_pins.txt is an optional snapshot)

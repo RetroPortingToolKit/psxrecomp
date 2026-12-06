@@ -495,6 +495,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/cosim.c
     ${PSXRECOMP_ROOT}/runtime/src/traps.c
     ${PSXRECOMP_ROOT}/runtime/src/crash_trace.c
+    ${PSXRECOMP_ROOT}/runtime/src/execution_counts.c
     ${PSXRECOMP_ROOT}/runtime/src/interp_report.c
     ${PSXRECOMP_ROOT}/runtime/src/bios_phase_report.c
     ${PSXRECOMP_ROOT}/runtime/src/freeze_dump_policy.c
@@ -606,12 +607,9 @@ endif()
 # deps for games that can never use them. A multiplayer title opts in with
 # -DPSX_NETPLAY=ON (or sets it before including this file).
 option(PSX_NETPLAY "Link recomp-net delay-sync (opt-in; needs recomp-net)" OFF)
-# First-run setup wizard + Generate & rebuild (recomp-ui). OFF by default so
-# titles that have not tested the self-build flow do not advertise it. Opt in
-# with -DPSX_SETUP_WIZARD=ON (or ENABLE_SETUP_WIZARD on psxrecomp_add_game_runtime
-# after setting the cache before include, same pattern as PSX_NETPLAY).
-option(PSX_SETUP_WIZARD
-    "Advertise first-run setup wizard + Generate & rebuild in recomp-ui" OFF)
+# Player applications contain compiled code. Keep old caches and title
+# declarations from re-enabling the retired SDK/setup product surface.
+set(PSX_SETUP_WIZARD OFF CACHE BOOL "Deprecated player build wizard" FORCE)
 set(RECOMP_NET_ROOT "" CACHE PATH "Path to recomp-net; empty = auto-discover")
 if(PSX_NETPLAY AND NOT RECOMP_NET_ROOT)
     foreach(_cand
@@ -1775,6 +1773,7 @@ function(psxrecomp_add_runtime_target target)
     else()
         psxrecomp_execution_profile(${target} CONTRACT_FILES ${_execution_contract})
     endif()
+    target_compile_definitions(${target} PRIVATE PSX_EXECUTION_COUNTS=1)
     psxrecomp_native_idle_wait(${target} ${PSXRT_NATIVE_IDLE_WAIT_SITES})
     psxrecomp_present_images(${target})
     psxrecomp_host_pacing(${target})
@@ -2403,9 +2402,8 @@ function(psxrecomp_add_runtime_target target)
     if(PSXRECOMP_HAS_LOBBY_CLIENT)
         target_compile_definitions(${target} PRIVATE PSX_HAS_LOBBY_CLIENT=1)
     endif()
-    if(PSX_SETUP_WIZARD)
-        target_compile_definitions(${target} PRIVATE PSX_HAS_SETUP_WIZARD=1)
-    endif()
+    # The retired player SDK/wizard is never compiled into an application,
+    # including callers that still set its old option after this include.
 
     # First-divergence co-sim oracle (COSIM_ORACLE.md): the clean, deterministic build.
     # PSX_COSIM activates the cosim engine/hooks; PSX_NO_DEBUG_TOOLS strips ALL the laggy
@@ -2872,10 +2870,10 @@ function(psxrecomp_add_game_runtime target)
             "Set it to the psxrecomp submodule path before including runtime.cmake.")
     endif()
 
-    option(PSXRECOMP_FORCE_SETUP_HOST
-        "Build without linking game C even if generated/ exists" OFF)
-    option(PSXRECOMP_REQUIRE_GAME_C
-        "Fail configure if generated game C is missing" OFF)
+    if(PSXRECOMP_FORCE_SETUP_HOST OR BPE_FORCE_SETUP_HOST)
+        message(FATAL_ERROR "Setup-host builds are retired. Generate the game with the developer CLI, then build the compiled application.")
+    endif()
+    set(PSXRECOMP_REQUIRE_GAME_C ON CACHE BOOL "Player applications require compiled game code" FORCE)
 
     # Legacy BPE option name (CI / docs may still pass -DBPE_FORCE_SETUP_HOST=ON).
     if(BPE_FORCE_SETUP_HOST)
@@ -2984,15 +2982,9 @@ function(psxrecomp_add_game_runtime target)
             "Compile-time default lobby URL (ws://host:port)" FORCE)
     endif()
 
-    # Optional: advertise first-run wizard + Generate & rebuild.
-    # Prefer setting -DPSX_SETUP_WIZARD=ON before include(runtime.cmake) so the
-    # option() default does not stick OFF in an existing cache; this helper
-    # still forces ON when the title lists ENABLE_SETUP_WIZARD.
-    if(PSXG_ENABLE_SETUP_WIZARD)
-        set(PSX_SETUP_WIZARD ON CACHE BOOL
-            "Advertise first-run setup wizard + Generate & rebuild in recomp-ui"
-            FORCE)
-    endif()
+    # ENABLE_SETUP_WIZARD and CODEGEN_SETUP_SOURCES are accepted only so old
+    # title declarations can migrate; neither exposes or links a player SDK.
+    set(PSX_SETUP_WIZARD OFF CACHE BOOL "Deprecated player build wizard" FORCE)
 
     # Setup-host CI (-DPSXRECOMP_FORCE_SETUP_HOST=ON) without the wizard ships a
     # zip that never opens first-run / Generate & rebuild (BPE regression).
@@ -3022,27 +3014,16 @@ function(psxrecomp_add_game_runtime target)
     endif()
 
     if(NOT _psxg_has_game_c)
-        # Inferred policy belongs to this target only. Caching it made a later
-        # full-runtime reconfigure silently retain the setup host's allowance.
-        set(PSXRECOMP_ALLOW_NO_BIOS ON)
-    endif()
-
-    if(PSXRECOMP_REQUIRE_GAME_C AND NOT _psxg_has_game_c)
         message(FATAL_ERROR
-            "PSXRECOMP_REQUIRE_GAME_C=ON but ${_psxg_marker} is missing. "
-            "Generate with psxrecomp-game, or leave REQUIRE_GAME_C off to "
-            "build the setup host.")
+            "Compiled game input ${_psxg_marker} is missing. "
+            "Run the shared developer generation command before building. "
+            "Player setup-host applications are no longer supported.")
     endif()
 
     set(_psxg_extras)
     # psxrecomp_codegen_host.c unconditionally includes recomp_launcher.h, so
     # the title's setup host and the shared host implementation can only be
     # built alongside the recomp-ui submodule (PSX_RECOMP_UI).
-    if(PSX_RECOMP_UI AND PSXG_CODEGEN_SETUP_SOURCES)
-        list(APPEND _psxg_extras ${PSXG_CODEGEN_SETUP_SOURCES})
-        list(APPEND _psxg_extras
-            "${PSXRECOMP_ROOT}/host/psxrecomp_codegen_host.c")
-    endif()
     # The title's own sources, in every mode.
     list(APPEND _psxg_extras ${PSXG_EXTRAS_SOURCES})
 
@@ -3121,9 +3102,6 @@ function(psxrecomp_add_game_runtime target)
         # C is linked"): this only fires when a codegen_setup.c-style host was
         # actually provided, since that file needs recomp-ui/launcher headers
         # that a --no-recomp-ui build does not have.
-        if(PSX_RECOMP_UI AND PSXG_CODEGEN_SETUP_SOURCES)
-            target_compile_definitions(${_psxg_t} PRIVATE PSX_HAS_CODEGEN_SETUP_HOST=1)
-        endif()
 
         if(PSX_NET_LOBBY_DEFAULT_URL)
             # Stringify for C: PSX_NET_LOBBY_DEFAULT_URL="ws://..."

@@ -88,7 +88,8 @@ PUBLIC_FORBIDDEN_MODS = frozenset((
     'psx.enhancement.cd-speed', 'psx.enhancement.fast-loading'))
 
 # Flags the packager owns. A title's [build].cmake_args may not set them.
-OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_DEBUG_TOOLS', 'PSX_RELEASE_CHANNEL',
+OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_BUILD_MODE', 'PSX_EXECUTION_PROFILE',
+               'PSX_DEBUG_TOOLS', 'PSX_RELEASE_CHANNEL',
                'PSX_PUBLIC_RELEASE', 'PSXRECOMP_BIOS_STEMS', 'PSX_GAME_VERSION',
                'PSX_SOURCE_COMMIT', 'PSXRECOMP_ROOT', 'PSX_RUNTIME_IPO', 'PSX_PGO',
                'CMAKE_EXPORT_COMPILE_COMMANDS', 'CMAKE_PROJECT_INCLUDE',
@@ -109,7 +110,7 @@ PERSONAL_NAMES = {'settings.toml', 'disc.cfg', 'bios.cfg', 'rom.cfg', 'state.tom
                   'state.toml.tmp', 'keybinds.ini', 'overlay_captures.json',
                   'diagnostics-location.txt', 'psx_last_run_report.json',
                   'psx_crash.txt', 'psx_freeze_heartbeat.json'}
-BUILD_KIT = ('psxrecomp', 'recomp-ui', 'generated', 'seeds', 'src', 'disc', 'iso',
+BUILD_KIT = ('psxrecomp', 'recomp-ui', 'generated', 'seeds', 'src', 'disc', 'iso', 'overlay_toolchain',
              'saves', 'toolchain', 'CMakeLists.txt', 'codegen_setup.c',
              'codegen_setup.h', 'psxrecomp_cli.py', 'psxrecomp-game',
              'psxrecomp-game.exe', 'psxrecomp-bios', 'psxrecomp-bios.exe')
@@ -188,16 +189,17 @@ class Config:
 
     SCHEMA = {
         '': {'schema', 'product', 'build', 'aot', 'overlay_toolchain', 'diagnostics',
-             'payload', 'linux', 'hooks'},
+             'payload', 'linux', 'hooks', 'backend'},
         'product': {'name', 'display_name', 'exe_name', 'version_file', 'game_toml',
-                    'player_game_toml', 'runtime_target', 'zip_folder', 'launcher_boxart'},
+                    'player_game_toml', 'runtime_target', 'zip_folder', 'launcher_boxart',
+                    'backend_catalog'},
         'build': {'cmake_args', 'linux_cmake_args', 'windows_cmake_args', 'regenerate',
                   'binary_identity', 'selective_pgo', 'pgo_train_seconds', 'pgo_train_frames',
                   'pgo_train_headless'},
         'aot': {'mode', 'profile', 'cps'},
         'overlay_toolchain': {'ship'},
         'diagnostics': {'game_id', 'package_id', 'replay_helper', 'allow_hd_textures'},
-        'payload': {'start_here', 'files', 'build_files', 'game_options'},
+        'payload': {'start_here', 'files', 'build_files', 'build_trees', 'game_options'},
         'linux': {'app_run', 'desktop_file', 'icon', 'payload_dir', 'env_prefix',
                   'prune_unreferenced_libs'},
         'hooks': {'prepare', 'post_build', 'post_stage'},
@@ -230,6 +232,28 @@ class Config:
         if self.zip_folder:
             self._name(product, 'zip_folder')
         self.launcher_boxart = self._file(product, 'launcher_boxart')
+        self.backend_catalog = self._file(product, 'backend_catalog')
+        self.backends = []
+        backends = data.get('backend', [])
+        if not isinstance(backends, list):
+            fail('backend must be an array of recipe declarations')
+        destinations = []
+        for entry in backends:
+            if not isinstance(entry, dict) or set(entry) - {'config', 'destination', 'platforms'}:
+                fail('backend entries take config, destination and optional platforms')
+            destination = self._relpath(self._str(entry, 'destination', required=True))
+            relative = Path(destination)
+            if any(relative == old or relative in old.parents or old in relative.parents
+                   for old in destinations):
+                fail('backend destinations overlap')
+            destinations.append(relative)
+            platforms = entry.get('platforms', ['windows'])
+            if not isinstance(platforms, list) or not platforms or not set(platforms) <= {'windows'}:
+                fail('shipped backend handoff currently supports Windows packages')
+            self.backends.append(dict(config=self._file(entry, 'config', required=True),
+                                      destination=destination, platforms=platforms))
+        if self.backends and not self.backend_catalog:
+            fail('a backend package needs its matching backend_catalog')
 
         build = self._table(data, 'build')
         self.cmake_args = self._args(build, 'cmake_args')
@@ -252,10 +276,20 @@ class Config:
         self.aot_mode = self._str(aot, 'mode', 'none')
         if self.aot_mode not in AOT_MODES:
             fail('%s: [aot] mode must be one of %s' % (self.path, ', '.join(AOT_MODES)))
-        self.aot_profile = self._file(aot, 'profile', required=self.aot_mode in ('cache', 'static'))
+        profile = aot.get('profile', '')
+        if isinstance(profile, str) and profile.startswith('@BUILD@/'):
+            relative = Path(profile.removeprefix('@BUILD@/'))
+            if relative.is_absolute() or '..' in relative.parts:
+                fail('generated AOT profile must remain in the build tree')
+            self.aot_profile = Path(profile)
+        else:
+            self.aot_profile = self._file(aot, 'profile', required=self.aot_mode in ('cache', 'static'))
         self.aot_cps = self._bool(aot, 'cps', self.aot_mode == 'static')
 
-        self.ship_toolchain = self._bool(self._table(data, 'overlay_toolchain'), 'ship', False)
+        # Older declarations may still request the retired SDK payload.
+        # Never stage it, including for playtest packages.
+        self._bool(self._table(data, 'overlay_toolchain'), 'ship', False)
+        self.ship_toolchain = False
 
         diag = self._table(data, 'diagnostics')
         self.diagnostics = None
@@ -279,16 +313,22 @@ class Config:
                 fail('%s: payload file not found: %s' % (self.path, item['from']))
             self.files.append((source, self._relpath(item.get('to', item['from']))))
         self.build_files = [self._relpath(p) for p in payload.get('build_files', [])]
+        self.build_trees = [self._relpath(p) for p in payload.get('build_trees', [])]
 
         linux = self._table(data, 'linux')
         self.linux = None
         if linux:
-            self.linux = dict(app_run=self._file(linux, 'app_run', required=True),
+            self.linux = dict(app_run=self._file(linux, 'app_run') or
+                              Path(__file__).resolve().parent / 'new_project_layout/templates/AppRun.in',
                               desktop_file=self._file(linux, 'desktop_file', required=True),
-                              icon=self._file(linux, 'icon', required=True),
+                              icon=self._file(linux, 'icon') or
+                              Path(__file__).resolve().parents[1] / 'assets/psxrecomp.png',
                               payload_dir=self._name(linux, 'payload_dir'),
-                              env_prefix=self._str(linux, 'env_prefix', ''),
+                              env_prefix=self._str(linux, 'env_prefix',
+                                                   'PSX_' + re.sub(r'[^A-Za-z0-9_]', '_', self.name).upper()),
                               prune_libs=self._bool(linux, 'prune_unreferenced_libs', False))
+            if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', self.linux['env_prefix']):
+                fail('%s: linux.env_prefix must be an environment variable prefix' % self.path)
 
         hooks = self._table(data, 'hooks')
         self.hooks = {}
@@ -523,38 +563,22 @@ def build_emitters(ctx):
     ctx.recompiler = build / ('psxrecomp-game' + ctx.tc.exe_suffix)
 
 
-def ensure_openbios(ctx):
-    if (FRAMEWORK / 'generated/OpenBIOS_dispatch.c').is_file():
-        return
-    log('Recompiled OpenBIOS backend missing; generating it')
-    if not getattr(ctx, 'recompiler_dir', None):
-        build_emitters(ctx)
-    rel_build = os.path.relpath(ctx.recompiler_dir, FRAMEWORK).replace(os.sep, '/')
-    if ctx.platform == 'windows':
-        bash = Path(r'C:\msys64\usr\bin\bash.exe')
-        if not bash.is_file():
-            fail('OpenBIOS C is missing and MSYS2 bash is not installed to regenerate it')
-        posix = lambda p: run([str(bash.parent / 'cygpath.exe'), '-u', str(p)], 'cygpath',
-                              capture=True).strip()
-        script = ("export PATH='%s':/usr/bin:$PATH; cd '%s' && PSXRECOMP_BIOS_BUILD='%s' "
-                  "tools/regen_bios.sh --config bios/OpenBIOS.toml"
-                  % (posix(ctx.tc.bin), posix(FRAMEWORK), rel_build))
-        run([bash, '-c', script], 'regen_bios OpenBIOS', env=ctx.tc.env)
-    else:
-        env = dict(ctx.tc.env, PSXRECOMP_BIOS_BUILD=rel_build)
-        run(['bash', 'tools/regen_bios.sh', '--config', 'bios/OpenBIOS.toml'],
-            'regen_bios OpenBIOS', cwd=FRAMEWORK, env=env)
-    # regen_bios.sh has exited 0 on failure before; check the product.
-    if not (FRAMEWORK / 'generated/OpenBIOS_dispatch.c').is_file():
-        fail('regen_bios produced no generated/OpenBIOS_dispatch.c')
-
-
 def prepare_sources(ctx):
     """Platform-independent source generation: game C and static AOT units."""
     config = ctx.config
     if config.regenerate:
         run([ctx.recompiler, '--config', config.game_toml], 'game C regeneration',
             cwd=ctx.root, env=ctx.tc.env)
+    # The same declared hook/profile generators serve direct builds and releases.
+    # Materialize them before static AOT consumes a generated profile.
+    from title_project import load_title
+    from title_build_data import prepare
+    manifest = 'title.toml'
+    for argument in config.cmake_args:
+        if argument.startswith('-DPSX_TITLE_MANIFEST='):
+            manifest = argument.split('=', 1)[1]
+    if (ctx.root / manifest).is_file():
+        prepare(load_title(ctx.root, manifest), ctx.root, ctx.runtime_build, 'ENHANCED', effects=True)
     if config.aot_mode == 'static':
         run([sys.executable, FRAMEWORK / 'tools/aot_overlay_pipeline.py', 'static',
              '--profile', config.aot_profile, '--game-toml', config.game_toml,
@@ -755,10 +779,12 @@ def build_selective_pgo(ctx, args, cache):
 def configure_and_build(ctx):
     owned = {
         'CMAKE_BUILD_TYPE': 'Release',
+        'PSX_BUILD_MODE': 'release',
+        'PSX_EXECUTION_PROFILE': 'ENHANCED',
         'PSX_DEBUG_TOOLS': 'OFF',
         'PSX_NATIVE_KERNEL': 'OFF',
         'PSX_RELEASE_CHANNEL': ctx.channel,
-        'PSXRECOMP_BIOS_STEMS': 'OpenBIOS',
+        'PSXRECOMP_BIOS_STEMS': 'OpenBIOS;SCPH1001',
         'PSX_GAME_VERSION': ctx.version,
         'PSX_SOURCE_COMMIT': ctx.prov['source_commit'],
         # The framework running this script is the framework that gets built.
@@ -771,6 +797,8 @@ def configure_and_build(ctx):
     args = (['-D%s=%s' % kv for kv in owned.items()] +
             ['-UCMAKE_PROJECT_INCLUDE'] + native_toolchain_args(ctx.tc))
     args += ctx.config.cmake_args + ctx.config.platform_cmake_args[ctx.platform]
+    if ctx.bios_input:
+        args.append('-DPSXRECOMP_BIOS_SCPH1001_IMAGE=' + ctx.bios_input.as_posix())
     if ctx.platform == 'linux':
         # The interpreter running this script; WSL otherwise finds the Windows
         # pyenv shim first (beads-eio.3.299). --build-id=none keeps the ELF a
@@ -969,6 +997,11 @@ def stage_payload(ctx):
         if not (exe_dir / rel).is_file():
             fail('build file %s missing beside the executable' % rel)
         copy(exe_dir / rel, stage / rel)
+    for rel in config.build_trees:
+        source = exe_dir / rel
+        if not source.is_dir():
+            fail('build directory %s missing beside the executable' % rel)
+        shutil.copytree(source, stage / rel)
     if config.diagnostics and config.diagnostics['replay_helper']:
         helper = exe_dir / 'replay-diagnostics.py'
         if not helper.is_file():
@@ -1276,19 +1309,25 @@ def payload_gates(stage, plat, exe_name):
         rel = path.relative_to(stage).as_posix()
         lower, leaf = rel.lower(), path.name.lower()
         suffix = path.suffix.lower()
+        if (re.fullmatch(r'(?:python[0-9.]*|tcc|gcc|g\+\+|clang(?:\+\+)?|cmake|ninja|psxrecomp-(?:game|bios))(?:\.exe)?', leaf)
+                or leaf in ('compile_overlays.py', 'bios_module_build.py', 'psxrecomp_cli.py')):
+            fail('developer build tool in player package: %s' % rel)
         if (suffix in ('.gcda', '.gcno', '.profraw', '.profdata') or
                 (leaf.startswith('libgcov') and not lower.startswith('overlay_toolchain/'))):
             fail('compiler profile/training data in package: %s' % rel)
         if suffix in DISC_SUFFIXES:
             fail('disc/save data in package: %s' % rel)
-        if (suffix in ('.bin', '.rom') and lower != 'bios/openbios.bin' and
+        openbios = lower == 'bios/openbios.bin'
+        if lower.endswith('/bios/openbios.bin') and (stage / 'bios/openbios.bin').is_file():
+            openbios = sha256(path) == sha256(stage / 'bios/openbios.bin')
+        if (suffix in ('.bin', '.rom') and not openbios and
                 path.resolve() not in overlay_assets):
             fail('binary image in package (only bios/openbios.bin may ship): %s' % rel)
         if re.match(r'scph.*\.(bin|rom)', leaf):
             fail('retail BIOS image in package: %s' % rel)
         if leaf in PERSONAL_NAMES or lower.startswith(('mods/installed/', 'saves/', 'diagnostics/')):
             fail('personal/user state in package: %s' % rel)
-        if suffix in ('.c', '.cpp', '.cc') and not lower.startswith('overlay_toolchain/'):
+        if suffix in ('.c', '.cpp', '.cc'):
             fail('source code in package: %s' % rel)
         if plat == 'linux' and suffix in ('.dll', '.exe'):
             fail('Windows binary in a Linux package: %s' % rel)
@@ -1352,7 +1391,7 @@ def write_manifest(ctx, extra):
     manifest.update(extra)
     files = {}
     for path in sorted(stage.rglob('*')):
-        if path.is_file() and path.name != 'RELEASE_MANIFEST.json':
+        if path.is_file() and path != stage / 'RELEASE_MANIFEST.json':
             files[path.relative_to(stage).as_posix()] = sha256(path)
     manifest['files'] = files
     (stage / 'RELEASE_MANIFEST.json').write_text(json.dumps(manifest, indent=2) + '\n',
@@ -1382,10 +1421,28 @@ def diagnostics_audit(ctx, target):
 
 
 def package_windows(ctx):
+    from release.windows_notices import collect_windows_notices
+    from release.psx_notices import collect_assets, collect_vendor_toolchain
+    from release_stage import TOOLCHAIN_PINS
+    vendor = collect_vendor_toolchain(ctx.stage, ctx.dl_cache, TOOLCHAIN_PINS['win'])
+    collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor)
+    collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json')
+    # __FILE__/debug paths are mapped by the shared CMake entry. Reject any
+    # remaining literal build/config roots before making a player archive.
+    roots = {str(p.resolve()) for p in (ctx.root, FRAMEWORK, ctx.runtime_build, ctx.work)}
+    for binary in ctx.stage.rglob('*'):
+        if not binary.is_file() or binary.suffix.lower() not in ('.exe', '.dll', '.pyd'):
+            continue
+        content = binary.read_bytes().lower()
+        for root in roots:
+            for spelling in {root, root.replace('\\', '/'), root.replace('/', '\\')}:
+                if any(spelling.lower().encode(codec) in content for codec in ('utf-8', 'utf-16-le')):
+                    fail('build-machine path in %s' % binary.relative_to(ctx.stage))
     payload_gates(ctx.stage, 'windows', ctx.exe_name)
     imports = windows_imports(ctx.stage / ctx.exe_name, ctx.tc.objdump)
     log('Verified self-contained: %d imports, all system DLLs' % len(imports))
     sign_windows(ctx)
+    seal_backend_payloads(ctx)
     bind_execution(ctx, ctx.stage / ctx.exe_name,
                    ctx.stage / (Path(ctx.exe_name).stem + '.execution.json'))
     write_manifest(ctx, dict(system_dll_imports=imports))
@@ -1516,6 +1573,10 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
     if plat == 'linux':
         copy(exe_path, payload / exe_name)
     payload_gates(payload, plat, exe_name)
+    for backend in config.backends:
+        if plat in backend['platforms']:
+            child = Config(backend['config'], config.root)
+            verify_payload(payload / backend['destination'], None, child, channel, plat, child.version())
     return manifest
 
 
@@ -1607,6 +1668,8 @@ def run_in_wsl(args, ctx):
             '--out-dir', to_wsl_path(ctx.out_dir), '--sources-prepared']
     if args.work_dir:
         argv += ['--work-dir', to_wsl_path(Path(args.work_dir))]
+    if args.bios:
+        argv += ['--bios', to_wsl_path(Path(args.bios))]
     if args.allow_dirty:
         argv.append('--allow-dirty')
     env = {'PSX_RELEASE_SOURCE_COMMIT': ctx.prov['source_commit'],
@@ -1622,6 +1685,7 @@ def run_in_wsl(args, ctx):
 
 def make_context(args, plat):
     ctx = Context()
+    ctx.bios_input = Path(args.bios).resolve() if args.bios else None
     ctx.root = Path(args.root).resolve()
     ctx.config = Config(Path(args.config) if Path(args.config).is_absolute()
                         else ctx.root / args.config, ctx.root)
@@ -1631,10 +1695,13 @@ def make_context(args, plat):
     ctx.jobs = args.jobs
     ctx.out_dir = Path(args.out_dir).resolve() if args.out_dir else ctx.root / 'dist'
     ctx.out_dir.mkdir(parents=True, exist_ok=True)
-    base = Path(args.work_dir).resolve() if args.work_dir else ctx.root / 'build-package'
+    base = Path(args.work_dir).resolve() if args.work_dir else ctx.root / 'build/package'
     ctx.work = base / plat
     ctx.work.mkdir(parents=True, exist_ok=True)
     ctx.runtime_build = ctx.work / 'runtime'
+    if ctx.config.aot_profile and str(ctx.config.aot_profile).replace('\\', '/').startswith('@BUILD@/'):
+        relative = str(ctx.config.aot_profile).replace('\\', '/').removeprefix('@BUILD@/')
+        ctx.config.aot_profile = ctx.runtime_build / relative
     shared_emitters = getattr(args, 'recompiler_build_dir', None)
     ctx.recompiler_build = Path(shared_emitters).resolve() if shared_emitters else None
     ctx.stage = ctx.work / 'stage'
@@ -1666,7 +1733,6 @@ def package(args):
             ctx.work = ctx.work.parent / 'windows'
             ctx.runtime_build = ctx.work / 'runtime'
             build_emitters(ctx)
-            ensure_openbios(ctx)
             prepare_sources(ctx)
             run_in_wsl(args, ctx)
             artifacts.append(ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux'))
@@ -1702,21 +1768,74 @@ def package(args):
     return 0
 
 
-def package_platform(ctx, args):
+def stage_compiled_payload(ctx, args, *, shared_emitters=None):
     plat = ctx.platform
     epoch = os.environ.get('SOURCE_DATE_EPOCH')
     ctx.source_date_epoch = (int(epoch) if epoch and epoch.isdigit()
                              else ctx.prov['source_date_epoch'])
     needs_emitters = (not args.sources_prepared or ctx.config.ship_toolchain or
-                      ctx.config.aot_mode == 'cache')
-    if needs_emitters:
+                      ctx.config.aot_mode == 'cache' or
+                      any(plat in entry['platforms'] for entry in ctx.config.backends))
+    if shared_emitters is not None:
+        ctx.recompiler = shared_emitters.recompiler
+        ctx.recompiler_dir = shared_emitters.recompiler_dir
+    elif needs_emitters:
         build_emitters(ctx)
-    ensure_openbios(ctx)
     if not args.sources_prepared:
         prepare_sources(ctx)
     configure_and_build(ctx)
     check_build_outputs(ctx)
     stage_payload(ctx)
+
+
+def stage_backend_payloads(ctx, args):
+    import copy as copy_module
+    ctx.backend_contexts = []
+    for index, backend in enumerate(ctx.config.backends):
+        if ctx.platform not in backend['platforms']:
+            continue
+        child = copy_module.copy(ctx)
+        child.config = Config(backend['config'], ctx.root)
+        if child.config.backends:
+            fail('backend recipes must describe one compiled player')
+        if child.config.aot_mode == 'audited-cache':
+            fail('backend recipes must build their own original-disc native caches')
+        child.version = child.config.version()
+        child.work = ctx.work / ('backend-' + str(index))
+        child.runtime_build = child.work / 'runtime'
+        child.stage = child.work / 'stage'
+        child.backend_contexts = []
+        child.work.mkdir(parents=True, exist_ok=True)
+        if child.config.aot_profile and str(child.config.aot_profile).replace('\\', '/').startswith('@BUILD@/'):
+            relative = str(child.config.aot_profile).replace('\\', '/').removeprefix('@BUILD@/')
+            child.config.aot_profile = child.runtime_build / relative
+        for attribute in ('static_audit', 'runtime_pgo'):
+            child.__dict__.pop(attribute, None)
+        stage_compiled_payload(child, args, shared_emitters=ctx)
+        destination = ctx.stage / backend['destination']
+        if destination.exists():
+            fail('backend would overwrite staged content: ' + backend['destination'])
+        shutil.copytree(child.stage, destination)
+        child.stage = destination
+        ctx.backend_contexts.append(child)
+    if ctx.backend_contexts:
+        copy(ctx.config.backend_catalog, ctx.stage / 'regional-launch.toml')
+
+
+def seal_backend_payloads(ctx):
+    for child in getattr(ctx, 'backend_contexts', []):
+        payload_gates(child.stage, child.platform, child.exe_name)
+        diagnostics_audit(child, child.stage)
+        imports = windows_imports(child.stage / child.exe_name, child.tc.objdump)
+        bind_execution(child, child.stage / child.exe_name,
+                       child.stage / (Path(child.exe_name).stem + '.execution.json'))
+        write_manifest(child, dict(system_dll_imports=imports))
+
+
+def package_platform(ctx, args):
+    plat = ctx.platform
+    stage_compiled_payload(ctx, args)
+    stage_backend_payloads(ctx, args)
     artifact = package_windows(ctx) if plat == 'windows' else package_linux(ctx)
     verify_artifact(artifact, ctx.config, ctx.channel, ctx.version,
                     objdump=ctx.tc.objdump if plat == 'windows' else None,
@@ -1766,6 +1885,7 @@ def parse_args(argv):
         p.add_argument('--config', default='packaging/release.toml',
                        help='title release config, relative to --root')
         p.add_argument('--root', default='.', help='title repository root (default: cwd)')
+        p.add_argument('--bios', help='developer input: original SCPH-1001 v2.2 image; only compiled code ships')
         p.add_argument('--toolchain-bin', default=r'C:\msys64\mingw64\bin',
                        help='Windows: MinGW-w64 bin with cmake/ninja/gcc/objdump')
 

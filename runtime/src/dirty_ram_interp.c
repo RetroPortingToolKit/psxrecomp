@@ -29,6 +29,7 @@
 #include "debug_server.h"
 #include "interrupts.h"
 #include "psx_cycles.h"
+#include "crash_trace.h"
 #include "psx_cycle_freeze.h"
 #include "psx_icache.h"
 #include "psx_instr_cost.h"  /* psx_instr_base_cycles — single-source cycle cost */
@@ -3627,6 +3628,12 @@ static int dirty_ram_dispatch_inner(CPUState* cpu, uint32_t addr, uint32_t stop_
         if (!forced && psx_mod_try_function_replacement(cpu, addr)) OV_FPLOG_RET1();
     }
 
+#ifdef PSX_QA_STOP_ON_MISS
+    /* Explicit developer QA build only; ordinary builds execute valid live
+     * RAM/image modifications through the fallback and report their counts. */
+    fprintf(stderr, "[QA] Native coverage miss at %08X (RA=%08X)\n", addr, cpu->gpr[31]);
+    psx_fatal_halt("qa_native_coverage_miss");
+#endif
     /* Per-PC entry counter (visible via dirty_ram_stats). */
     DirtyRamPcEntry *pc_entry = forced ? NULL : pc_table_get_or_insert(phys);
     if (pc_entry) pc_entry->hits++;
