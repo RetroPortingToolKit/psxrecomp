@@ -221,7 +221,7 @@ note        = "Why this game-owned instruction change is required" # optional
 
 Game-only `main_codegen_config` may name a separate TOML file for primary
 code generation when the boot executable and later overlays reuse addresses.
-It resolves relative to this config and must declare the same game ID,
+It resolves relative to the project root and must declare the same game ID,
 executable and output directory, without another redirect. Runtime loading and
 overlay `--ws-config` continue using the original config, including its
 overlay-specific widescreen sites.
