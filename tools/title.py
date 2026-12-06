@@ -21,6 +21,7 @@ def main():
     parser.add_argument("command", choices=("add", "generate", "build"))
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--disc", default="")
+    parser.add_argument("--manifest", default="title.toml", help="Title data, including a regional declaration")
     parser.add_argument("--bios", type=Path,
                         help="Developer input: original SCPH-1001 v2.2 image used to compile its backend")
     parser.add_argument("--mode", choices=("quick", "release", "debug", "REFERENCE", "qa"), default="quick")
@@ -50,7 +51,7 @@ def main():
             'set(PSXRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp" CACHE PATH "Shared engine")\n'
             'include("${PSXRECOMP_ROOT}/cmake/PsxTitle.cmake")\npsxrecomp_add_title()\n', encoding="utf-8")
         (root / ".gitignore").write_text('build/\ndisc/\nsaves/\n*.mcr\n', encoding="utf-8")
-    data = load_title(root)
+    data = load_title(root, args.manifest)
     if args.command == "add":
         title = data["title"]
         product = title["executable"]
@@ -66,7 +67,7 @@ def main():
         files = {
             "VERSION": "0.1.0\n",
             "README.md": "# " + title["name"] + "\n\nSelect the original disc in the launcher.\n\n"
-                         "Build: `python psxrecomp/tools/title.py build --project-root . --disc <original-disc> --bios <original-SCPH1001-image>`\n\n"
+                         "Build: `python psxrecomp/tools/title.py build --project-root . --mode release --disc <original-disc> --bios <original-SCPH1001-image>`\n\n"
                          "Release: `python psxrecomp/tools/package_title_release.py --root . --channel public --bios <original-SCPH1001-image>`\n",
             "packaging/release.toml": release,
             "packaging/release/START_HERE.txt": render_template(templates / "START_HERE.txt.in", tokens),
@@ -92,6 +93,7 @@ def main():
     if args.command == "build":
         build = root / "build" / args.mode
         options = ["-DPSXRECOMP_ROOT=" + ENGINE.as_posix(), "-DPSX_BUILD_MODE=" + args.mode,
+                   "-DPSX_TITLE_MANIFEST=" + args.manifest,
                    "-DCMAKE_BUILD_TYPE=" + ("Release" if args.mode == "release" else "Debug"),
                    "-DPython3_EXECUTABLE=" + Path(sys.executable).as_posix(), *args.cmake_arg]
         if args.bios:
