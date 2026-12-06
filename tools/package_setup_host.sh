@@ -138,6 +138,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Whether the caller chose the project paths. Captured before the mods
+# catalog is appended to PROJECT_DIRS below, so that append cannot disable
+# the default title file list (game.toml, CMakeLists.txt, ...).
+CALLER_PROJECT_PATHS=$(( ${#PROJECT_FILES[@]} + ${#PROJECT_DIRS[@]} ))
+
 if [[ -z "${BIOS_HINT}" ]]; then
   if [[ "${OMIT_OPENBIOS}" -eq 1 ]]; then
     BIOS_HINT="a legal retail SCPH-1001 BIOS dump (required)"
@@ -193,7 +198,7 @@ fi
 
 # Defaults for a typical title if caller passed none.
 # Codegen host sources live in psxrecomp/host/ (copied with the framework tree).
-if [[ ${#PROJECT_FILES[@]} -eq 0 && ${#PROJECT_DIRS[@]} -eq 0 ]]; then
+if [[ "${CALLER_PROJECT_PATHS}" -eq 0 ]]; then
   PROJECT_FILES=(CMakeLists.txt game.toml VERSION)
   for d in seeds launcher_assets; do
     if [[ -e "${ROOT}/${d}" ]]; then
@@ -475,10 +480,14 @@ if [[ ! -d "${ROOT}/recomp-ui" ]]; then
   exit 1
 fi
 
+# '/generated' is anchored: only the framework's own top-level generated/
+# (BIOS C, regenerated locally) is dropped. Vendored sources keep theirs
+# (recompiler/lib/rabbitizer/include/generated), or a player's emitter
+# rebuild fails on missing headers.
 copy_tree_filtered "${ROOT}/psxrecomp" "${STAGE}/psxrecomp" \
   --exclude '.git' \
   --exclude 'recompiler/build' \
-  --exclude 'generated' \
+  --exclude '/generated' \
   --exclude '__pycache__' \
   --exclude 'build' \
   --exclude 'build-*'
@@ -608,11 +617,15 @@ if [[ -f "${STAGE}/CMakeLists.txt" ]]; then
   while IFS= read -r rel; do
     [[ -z "${rel}" ]] && continue
     case "${rel}" in *"*"*|*"?"*|*'$'*) continue ;; esac
+    # generated/ is removed from the stage above and written by the player's
+    # first-run Generate, so a reference into it can never be staged.
+    case "${rel}" in generated/*) continue ;; esac
     if [[ -n "${guarded}" ]] && grep -qxF -- "${rel}" <<<"${guarded}"; then
       continue
     fi
     [[ -e "${STAGE}/${rel}" ]] || missing_refs+=("${rel}")
-  done < <(grep -oE '\$\{CMAKE_CURRENT_SOURCE_DIR\}/[^"]+' "${cml}" \
+  done < <(grep -vE '^[[:space:]]*#' "${cml}" \
+             | grep -oE '\$\{CMAKE_CURRENT_SOURCE_DIR\}/[^"]+' \
              | sed 's|^\${CMAKE_CURRENT_SOURCE_DIR}/||' | sort -u)
   if (( ${#missing_refs[@]} )); then
     echo "error: CMakeLists.txt references paths that are not staged in the zip:" >&2
