@@ -278,7 +278,8 @@ function(_psxrecomp_add_title_target manifest)
     if(_mods STREQUAL "NONE")
         # A deliberate reference build may omit the title's product catalog.
     elseif(PSXT_DIAGNOSTICS_CUSTOM)
-        psxrecomp_playtest_diagnostics_defaults(${_target} MOD_ID "${PSXT_DIAGNOSTICS_ID}")
+        psxrecomp_playtest_diagnostics_defaults(${_target} MOD_ID "${PSXT_DIAGNOSTICS_ID}"
+            RECORDING_FEATURE "${PSXT_DIAGNOSTICS_RECORDING_FEATURE}")
     else()
         psxrecomp_add_playtest_diagnostics(${_target} GAME_ID "${PSXT_ID}"
             MOD_ID "${PSXT_DIAGNOSTICS_ID}" ${_diagnostic_options})
