@@ -679,11 +679,23 @@ def wait_training_guest_frames(process, stdout_path, frames):
 
 def train_release_pgo(ctx, generated):
     """One isolated real boot for build profiles, not a gameplay QA/gain claim."""
-    directory = ctx.runtime_build / 'runtime-hot-pgo' / ctx.config.runtime_target
+    attempt = ctx.pgo_attempt
+    directory = runtime_hot_pgo.phase_directory(ctx.runtime_build, ctx.config.runtime_target, attempt)
     receipt = directory / 'training.json'
-    private = ctx.work / 'pgo-training'
-    if receipt.exists() or private.exists():
-        fail('Preserve existing PGO training; choose a fresh --work-dir')
+    private = ctx.work / ('pgo-training-' + attempt)
+    if receipt.exists():
+        retained = json.loads(read_text(receipt))
+        if (retained['status'] != 'trained-boot-only' or
+                retained['generate_receipt_sha256'] != sha256(directory / 'generate.json') or
+                retained['config_sha256'] != sha256(ctx.config.game_toml) or
+                retained['binary_sha256'] != generated['artifacts'][0]['sha256'] or
+                runtime_hot_pgo.profiles(ctx.runtime_build, ctx.config.runtime_target,
+                                         generated['commands'], attempt) != retained['profiles']):
+            fail('Retained PGO training changed; preserve it and select a new attempt')
+        log('Reused verified boot training; original receipt and profiles preserved')
+        return retained
+    if private.exists():
+        fail('Preserve incomplete PGO training; select a new attempt')
     private.mkdir()
     for name in ('state', 'resident-cache', 'temp', 'userdata'):
         (private / name).mkdir()
@@ -733,7 +745,7 @@ def train_release_pgo(ctx, generated):
             record['elapsed_seconds'] = time.monotonic() - started
         runtime_hot_pgo.verify_inputs(generated)
         record['profiles'] = runtime_hot_pgo.profiles(
-            ctx.runtime_build, ctx.config.runtime_target, generated['commands'])
+            ctx.runtime_build, ctx.config.runtime_target, generated['commands'], attempt)
         if sha256(exe) != record['binary_sha256'] or sha256(ctx.config.game_toml) != record['config_sha256']:
             fail('PGO training binary/configuration changed')
         record['status'] = 'trained-boot-only'
@@ -753,6 +765,56 @@ def train_release_pgo(ctx, generated):
     return record
 
 
+def release_pgo_attempt(ctx, recipe):
+    """Select compatible retained work, leaving every older attempt immutable."""
+    recipes = ctx.work / 'runtime-pgo-attempts'
+    recipes.mkdir(exist_ok=True)
+    for path in sorted(recipes.glob('a[0-9][0-9][0-9][0-9].json')):
+        saved = json.loads(read_text(path))
+        attempt = saved.pop('attempt')
+        if saved != recipe:
+            continue
+        directory = runtime_hot_pgo.phase_directory(ctx.runtime_build, ctx.config.runtime_target, attempt)
+        try:
+            for phase in ('baseline', 'generate', 'use'):
+                receipt = directory / (phase + '.json')
+                if receipt.is_file():
+                    record = json.loads(read_text(receipt))
+                    if record['status'] != 'built':
+                        raise RuntimeError('incomplete phase receipt')
+                    runtime_hot_pgo.verify_inputs(record)
+                    runtime_hot_pgo.verify_artifacts(record)
+                elif (directory / 'artifacts' / phase).exists():
+                    raise RuntimeError('incomplete retained artifacts')
+            training = directory / 'training.json'
+            if training.is_file():
+                record = json.loads(read_text(training))
+                generated = json.loads(read_text(directory / 'generate.json'))
+                if (record['status'] != 'trained-boot-only' or
+                        runtime_hot_pgo.profiles(ctx.runtime_build, ctx.config.runtime_target,
+                                                 generated['commands'], attempt) != record['profiles']):
+                    raise RuntimeError('incompatible retained training')
+            elif (ctx.work / ('pgo-training-' + attempt)).exists() or (directory / 'data').exists():
+                raise RuntimeError('interrupted training retained')
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            log('Preserving PGO %s; starting another attempt: %s' % (attempt, error))
+            continue
+        ctx.pgo_attempt = attempt
+        return path
+    for index in range(1, 10000):
+        attempt = 'a%04d' % index
+        path = recipes / (attempt + '.json')
+        directory = runtime_hot_pgo.phase_directory(ctx.runtime_build, ctx.config.runtime_target, attempt)
+        if path.exists() or directory.exists() or (ctx.work / ('pgo-training-' + attempt)).exists():
+            continue
+        with path.open('x', encoding='utf-8', newline='\n') as stream:
+            json.dump(dict(recipe, attempt=attempt), stream, indent=2)
+            stream.write('\n')
+        ctx.pgo_attempt = attempt
+        return path
+    fail('No unused PGO attempt namespace remains; preserve the retained history')
+
+
 def build_selective_pgo(ctx, args, cache):
     """Delegate strict three-TU phases to the qualified shared workflow."""
     marker = ctx.runtime_build / ('psxrecomp_exe_name-%s.txt' % ctx.config.runtime_target)
@@ -767,22 +829,27 @@ def build_selective_pgo(ctx, args, cache):
                   cmake=cache['CMAKE_COMMAND'], target=ctx.config.runtime_target, binary=binary,
                   companions=[basename + '.execution.json'],
                   configure_args=['-G', cache['CMAKE_GENERATOR']] + configure_args)
-    recipe_path = ctx.work / 'runtime-pgo-recipe.json'
-    if recipe_path.exists():
-        fail('Preserve existing PGO recipe; choose a fresh --work-dir')
-    recipe_path.write_text(json.dumps(recipe, indent=2) + '\n', encoding='utf-8', newline='\n')
-    directory = ctx.runtime_build / 'runtime-hot-pgo' / ctx.config.runtime_target
+    commands = json.loads(read_text(ctx.runtime_build / 'compile_commands.json'))
+    normalized = [re.sub(r'(?:"-fprofile-[^"]+"|-fprofile-\S+|-Werror=(?:missing-profile|coverage-mismatch))', '', row['command'])
+                  for row in commands]
+    recipe['source_binding'] = dict(source=ctx.prov['source_commit'], framework=ctx.prov['framework_commit'],
+        ui=ctx.prov['recomp_ui_commit'], release_config=sha256(ctx.config.path),
+        game_config=sha256(ctx.config.game_toml),
+        compile_commands=hashlib.sha256(json.dumps([' '.join(row.split()) for row in normalized]).encode()).hexdigest())
+    recipe_path = release_pgo_attempt(ctx, recipe)
+    directory = runtime_hot_pgo.phase_directory(ctx.runtime_build, ctx.config.runtime_target, ctx.pgo_attempt)
     for phase in ('baseline', 'generate'):
         run([sys.executable, TOOLS / 'runtime_hot_pgo.py', phase, '--config', recipe_path,
-             '--jobs', min(2, ctx.jobs)], 'selective PGO ' + phase, cwd=ctx.root, env=ctx.tc.env)
+             '--jobs', ctx.jobs], 'selective PGO ' + phase, cwd=ctx.root, env=ctx.tc.env)
     generated = json.loads(read_text(directory / 'generate.json'))
     training = train_release_pgo(ctx, generated)
     run([sys.executable, TOOLS / 'runtime_hot_pgo.py', 'use', '--config', recipe_path,
-         '--jobs', min(2, ctx.jobs)], 'strict selective PGO use', cwd=ctx.root, env=ctx.tc.env)
+         '--jobs', ctx.jobs], 'strict selective PGO use', cwd=ctx.root, env=ctx.tc.env)
     used = json.loads(read_text(directory / 'use.json'))
     if used['status'] != 'built' or used['profiles'] != training['profiles']:
         fail('Strict PGO use did not retain the actual boot training profiles')
     ctx.runtime_pgo = dict(status='selective-use', training_scope='boot-only; not gameplay QA or a per-title gain claim',
+                           attempt=ctx.pgo_attempt,
                            frame_completion=training['frame_completion'],
                            selected_sources=used['selected_sources'], profiles=used['profiles'],
                            receipts={phase: sha256(directory / (phase + '.json'))
