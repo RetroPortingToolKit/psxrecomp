@@ -1353,6 +1353,13 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
                  (unsigned)h.magic, (unsigned)BOOT_STATE_MAGIC);
         boot_state_append_reason(reason, reason_cap, part);
     }
+    if (h.version < BOOT_STATE_VERSION_MIN_READ || h.version > BOOT_STATE_VERSION) {
+        snprintf(part, sizeof(part), "Save state belongs to another build (version %u; expected %u..%u)",
+                 (unsigned)h.version, (unsigned)BOOT_STATE_VERSION_MIN_READ,
+                 (unsigned)BOOT_STATE_VERSION);
+        boot_state_append_reason(reason, reason_cap, part);
+        return 0;
+    }
     const uint32_t non_provider_cookie = boot_state_layout_cookie() ^
                                         psx_mod_snapshot_layout_cookie();
     if (!psx_mod_snapshot_layout_cookie_matches(h.reserved ^ non_provider_cookie)) {
@@ -1365,13 +1372,6 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
             boot_state_append_reason(reason, reason_cap, "enhancement_memory_layout_or_execution_profile_or_host_provider");
         }
         return 0;
-    }
-    if (h.version < BOOT_STATE_VERSION_MIN_READ ||
-        h.version > BOOT_STATE_VERSION) {
-        snprintf(part, sizeof(part), "version=%u(want %u..%u)",
-                 (unsigned)h.version, (unsigned)BOOT_STATE_VERSION_MIN_READ,
-                 (unsigned)BOOT_STATE_VERSION);
-        boot_state_append_reason(reason, reason_cap, part);
     }
     if (h.bios_checksum != bios_checksum) {
         snprintf(part, sizeof(part), "bios=%08X(want %08X)",
