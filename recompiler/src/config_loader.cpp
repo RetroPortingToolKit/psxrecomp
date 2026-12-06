@@ -1068,6 +1068,19 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             else throw std::runtime_error(fmt::format(
                 "[video] dithering must be \"on\", \"fine\" or \"off\": {}", mode));
         }
+        if (video.contains("upscaler")) {
+            const auto mode = toml::find<std::string>(video, "upscaler");
+            if (mode == "off")       rt.video_upscaler = 0;
+            else if (mode == "fsr1") rt.video_upscaler = 1;
+            else throw std::runtime_error(fmt::format(
+                "[video] upscaler must be \"off\" or \"fsr1\": {}", mode));
+        }
+        if (video.contains("fsr_sharpness")) {
+            const int64_t v = toml::find<int64_t>(video, "fsr_sharpness");
+            if (v < 0 || v > 100) throw std::runtime_error(fmt::format(
+                "[video] fsr_sharpness must be 0..100: {}", v));
+            rt.video_fsr_sharpness = (int)v;
+        }
         if (video.contains("pgxp_depth_buffer"))
             rt.video_pgxp_depth_buffer = toml::find<bool>(video, "pgxp_depth_buffer");
         if (video.contains("pgxp_color_correction"))

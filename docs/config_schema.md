@@ -794,7 +794,7 @@ A setting left unset keeps the title's value. These are settings, not mods.
 |---|---|
 | `[video] internal_resolution` | Internal resolution (Display; Game default, 1x..32x, 4x when none is saved) |
 | `[video] crt_filter` (screen model), `scanlines`, `scanline_strength` | Display / CRT filter |
-| `[video] antialiasing` (linear present), `texture_filtering`, `fmv_filter` | Display / Image filtering |
+| `[video] antialiasing` (linear present), `texture_filtering`, `fmv_filter`, `upscaler`, `fsr_sharpness` | Display / Image filtering |
 | `[video] dynamic_resolution`, `dynamic_resolution_min`, `match_display_max_lines`, `supersample`, `supersample_disable_at_lines` | Display / Automatic resolution |
 | `[video] antialiasing_mode`, `bloom`, `post_shader` (post-processing) | Display |
 | `[audio] spu_hq` | Enhanced audio (General) |
@@ -1103,6 +1103,23 @@ one 5-bit step; opaque pixels match exactly. The dither output follows the
 surface colour basis, so it composes with `accurate_blending`. OpenGL only;
 the software and Vulkan renderers do not dither. `PSX_DITHERING=0|1|2`
 overrides it for one run and the `dithering` TCP command switches it live.
+
+### Upscaler (`upscaler`, `fsr_sharpness`)
+
+```toml
+[video]
+upscaler      = "off"   # off (default) | fsr1
+fsr_sharpness = 90      # 0..100, RCAS strength while fsr1 (100 strongest)
+```
+
+`fsr1` runs AMD FidelityFX Super Resolution 1 (EASU upscale, then RCAS
+sharpening) on the OpenGL present whenever the rendered image is smaller than
+the window; at or above the window size nothing changes. Presentation only.
+Players choose it under Display / Image filtering (`video.upscaler`,
+`video.fsr_sharpness` in `settings.toml`); the sharpness applies with the
+player's own FSR 1 choice, and Game default keeps the title's pair.
+`PSX_UPSCALER=off|fsr1` and `PSX_FSR_SHARPNESS` override them for one run;
+the `upscaler` TCP command switches them live. See docs/POST_EFFECTS.md.
 
 ### Texture filtering (`texture_filtering`)
 

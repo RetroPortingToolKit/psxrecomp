@@ -687,6 +687,16 @@ static GLuint s_capture_read_tex,s_capture_read_fbo;
 static int s_capture_read_w,s_capture_read_h;
 static void          gl_swap_with_osd(void);
 static int           s_post_aa = 0;   /* GL_POST_AA_*; post-process AA (post_aa_apply) */
+/* Present upscaler (gl_renderer_set_upscaler): GL_UPSCALER_OFF keeps the
+ * title's present filter; GL_UPSCALER_FSR1 runs FSR 1 EASU wherever the
+ * rendered image is smaller than the window and RCAS sharpening after it.
+ * s_fsr_easu_used: the last presented frame went through EASU (RCAS runs
+ * only then). s_fsr_rcas_con: RCAS strength, exp2(-sharpness in stops). */
+static int           s_upscaler = 0;
+static int           s_fsr_easu_used = 0;
+static float         s_fsr_rcas_con = 0.87055056f;   /* exp2(-0.2) */
+static int           s_fsr_sharpness = 90;
+static uint64_t      s_fsr_easu_frames = 0, s_fsr_rcas_passes = 0;   /* debug counters */
 static int s_native_surface_enabled, s_native_surface_pending;
 static int s_native_surface_rect[4]; /* Fresh native backbuffer content, GL coordinates. */
 static double s_native_surface_distance, s_native_surface_width, s_native_surface_units;
@@ -1569,6 +1579,37 @@ uint64_t gl_renderer_post_aa_passes(void) {
     return s_paa_passes;
 }
 
+/* FSR 1 upscaling. mode GL_UPSCALER_OFF / GL_UPSCALER_FSR1; sharpness_pct
+ * 0..100 maps to RCAS's 2..0 stops (100 = strongest, AMD's default 0.2 stops
+ * is 90). Presentation only: guest state, the canonical VRAM and netplay
+ * digests never see it. */
+int gl_renderer_set_upscaler(int mode, int sharpness_pct) {
+    if (mode != GL_UPSCALER_FSR1) mode = GL_UPSCALER_OFF;
+    if (sharpness_pct < 0) sharpness_pct = 0;
+    if (sharpness_pct > 100) sharpness_pct = 100;
+    GL_RT_SYNC("upscaler");
+    s_upscaler = mode;
+    s_fsr_sharpness = sharpness_pct;
+    s_fsr_rcas_con = exp2f(-2.0f * (1.0f - (float)sharpness_pct / 100.0f));
+    if (mode == GL_UPSCALER_OFF) s_fsr_easu_used = 0;
+    return 1;
+}
+int gl_renderer_upscaler(void) {
+    GL_RT_SYNC("upscaler");
+    return s_upscaler;
+}
+int gl_renderer_upscaler_engaged(void) {
+    GL_RT_SYNC("upscaler");
+    return s_upscaler == GL_UPSCALER_FSR1 && s_fsr_easu_used;
+}
+void gl_renderer_upscaler_stats(int *sharpness_pct, uint64_t *easu_frames,
+                                uint64_t *rcas_passes) {
+    GL_RT_SYNC("upscaler");
+    if (sharpness_pct) *sharpness_pct = s_fsr_sharpness;
+    if (easu_frames) *easu_frames = s_fsr_easu_frames;
+    if (rcas_passes) *rcas_passes = s_fsr_rcas_passes;
+}
+
 /* ---- shared post-pass plumbing (post-process AA, bloom) -------------------
  * Both passes work in place on the composed game image in the window: clip
  * the rect to the drawable, snapshot it into one shared copy texture (the
@@ -1735,10 +1776,94 @@ static const char *PRESENT_FS =
     "      acc += texture(u_tex, clamp((base + vec2(i, j) * st) / u_tex_size, lo, hi));\n"
     "  return acc / float(n.x * n.y);\n"
     "}\n"
+    /* FSR 1 EASU (u_sharp == 4): AMD FidelityFX Super Resolution 1.0 edge
+     * adaptive spatial upsampling, ported from ffx_fsr1.h (MIT, Copyright (c)
+     * 2021 Advanced Micro Devices, Inc.). 12 taps around the output pixel's
+     * source position; a direction and length from the luma gradients of the
+     * centre 2x2 shape an anisotropic lanczos-like kernel, deringed by the
+     * centre's min/max. Only selected while the source is smaller than the
+     * output. Taps clamp to the source rect (u_uv_rect) in texels. */
+    "vec3 easu_tap(ivec2 p, ivec2 lo, ivec2 hi){ return texelFetch(u_tex, clamp(p, lo, hi), 0).rgb; }\n"
+    "float easu_l(vec3 c){ return c.g + 0.5 * (c.r + c.b); }\n"
+    "void easu_set(inout vec2 dir, inout float len, float w,\n"
+    "              float lA, float lB, float lC, float lD, float lE){\n"
+    "  float dc = lD - lC, cb = lC - lB;\n"
+    "  float lenX = max(abs(dc), abs(cb));\n"
+    "  float dirX = lD - lB;\n"
+    "  lenX = clamp(abs(dirX) / max(lenX, 1.0e-8), 0.0, 1.0); lenX *= lenX;\n"
+    "  float ec = lE - lC, ca = lC - lA;\n"
+    "  float lenY = max(abs(ec), abs(ca));\n"
+    "  float dirY = lE - lA;\n"
+    "  lenY = clamp(abs(dirY) / max(lenY, 1.0e-8), 0.0, 1.0); lenY *= lenY;\n"
+    "  dir += vec2(dirX, dirY) * w;\n"
+    "  len += (lenX + lenY) * w;\n"
+    "}\n"
+    "void easu_acc(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len2,\n"
+    "              float lob, float clp, vec3 c){\n"
+    "  vec2 v = vec2(dot(off, dir), dot(off, vec2(-dir.y, dir.x))) * len2;\n"
+    "  float d2 = min(dot(v, v), clp);\n"
+    "  float wB = 0.4 * d2 - 1.0, wA = lob * d2 - 1.0;\n"
+    "  wB *= wB; wA *= wA;\n"
+    "  wB = 1.5625 * wB - 0.5625;\n"
+    "  float w = wB * wA;\n"
+    "  aC += c * w; aW += w;\n"
+    "}\n"
+    "vec4 easu(vec2 uv){\n"
+    "  vec2 lo_f = min(u_uv_rect.xy, u_uv_rect.zw) * u_tex_size;\n"
+    "  vec2 hi_f = max(u_uv_rect.xy, u_uv_rect.zw) * u_tex_size;\n"
+    "  ivec2 lo = ivec2(floor(lo_f)), hi = ivec2(floor(hi_f));\n"
+    "  vec2 pp = uv * u_tex_size - 0.5;\n"
+    "  vec2 fp = floor(pp); pp -= fp;\n"
+    "  ivec2 f0 = ivec2(fp);\n"
+    /*      b c        f = f0 (0,0), g (1,0), j (0,1), k (1,1)
+     *    e f g h
+     *    i j k l
+     *      n o    */
+    "  vec3 b = easu_tap(f0 + ivec2(0,-1), lo, hi), c = easu_tap(f0 + ivec2(1,-1), lo, hi);\n"
+    "  vec3 e = easu_tap(f0 + ivec2(-1,0), lo, hi), f = easu_tap(f0, lo, hi);\n"
+    "  vec3 g = easu_tap(f0 + ivec2(1,0), lo, hi),  h = easu_tap(f0 + ivec2(2,0), lo, hi);\n"
+    "  vec3 i = easu_tap(f0 + ivec2(-1,1), lo, hi), j = easu_tap(f0 + ivec2(0,1), lo, hi);\n"
+    "  vec3 k = easu_tap(f0 + ivec2(1,1), lo, hi),  l = easu_tap(f0 + ivec2(2,1), lo, hi);\n"
+    "  vec3 n = easu_tap(f0 + ivec2(0,2), lo, hi),  o = easu_tap(f0 + ivec2(1,2), lo, hi);\n"
+    "  float bL = easu_l(b), cL = easu_l(c), eL = easu_l(e), fL = easu_l(f);\n"
+    "  float gL = easu_l(g), hL = easu_l(h), iL = easu_l(i), jL = easu_l(j);\n"
+    "  float kL = easu_l(k), lL = easu_l(l), nL = easu_l(n), oL = easu_l(o);\n"
+    "  vec2 dir = vec2(0.0); float len = 0.0;\n"
+    "  easu_set(dir, len, (1.0 - pp.x) * (1.0 - pp.y), bL, eL, fL, gL, jL);\n"
+    "  easu_set(dir, len, pp.x * (1.0 - pp.y),         cL, fL, gL, hL, kL);\n"
+    "  easu_set(dir, len, (1.0 - pp.x) * pp.y,         fL, iL, jL, kL, nL);\n"
+    "  easu_set(dir, len, pp.x * pp.y,                 gL, jL, kL, lL, oL);\n"
+    "  float dirR = dot(dir, dir);\n"
+    "  bool zro = dirR < (1.0 / 32768.0);\n"
+    "  dirR = zro ? 1.0 : inversesqrt(dirR);\n"
+    "  dir.x = zro ? 1.0 : dir.x;\n"
+    "  dir *= dirR;\n"
+    "  len = len * 0.5; len *= len;\n"
+    "  float stretch = dot(dir, dir) / max(abs(dir.x), abs(dir.y));\n"
+    "  vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);\n"
+    "  float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;\n"
+    "  float clp = 1.0 / lob;\n"
+    "  vec3 mn = min(min(f, g), min(j, k)), mx = max(max(f, g), max(j, k));\n"
+    "  vec3 aC = vec3(0.0); float aW = 0.0;\n"
+    "  easu_acc(aC, aW, vec2( 0.0,-1.0) - pp, dir, len2, lob, clp, b);\n"
+    "  easu_acc(aC, aW, vec2( 1.0,-1.0) - pp, dir, len2, lob, clp, c);\n"
+    "  easu_acc(aC, aW, vec2(-1.0, 1.0) - pp, dir, len2, lob, clp, i);\n"
+    "  easu_acc(aC, aW, vec2( 0.0, 1.0) - pp, dir, len2, lob, clp, j);\n"
+    "  easu_acc(aC, aW, vec2( 0.0, 0.0) - pp, dir, len2, lob, clp, f);\n"
+    "  easu_acc(aC, aW, vec2(-1.0, 0.0) - pp, dir, len2, lob, clp, e);\n"
+    "  easu_acc(aC, aW, vec2( 1.0, 1.0) - pp, dir, len2, lob, clp, k);\n"
+    "  easu_acc(aC, aW, vec2( 2.0, 1.0) - pp, dir, len2, lob, clp, l);\n"
+    "  easu_acc(aC, aW, vec2( 2.0, 0.0) - pp, dir, len2, lob, clp, h);\n"
+    "  easu_acc(aC, aW, vec2( 1.0, 0.0) - pp, dir, len2, lob, clp, g);\n"
+    "  easu_acc(aC, aW, vec2( 1.0, 2.0) - pp, dir, len2, lob, clp, o);\n"
+    "  easu_acc(aC, aW, vec2( 0.0, 2.0) - pp, dir, len2, lob, clp, n);\n"
+    "  return vec4(clamp(aC / aW, mn, mx), 1.0);\n"
+    "}\n"
     "void main(){\n"
     "  vec2 uv = v_uv;\n"
     "  vec4 c;\n"
-    "  if (u_sharp == 2) { c = bicubic(uv); }\n"
+    "  if (u_sharp == 4) { c = easu(uv); }\n"
+    "  else if (u_sharp == 2) { c = bicubic(uv); }\n"
     "  else if (u_sharp == 3) { c = area_resolve(uv); }\n"
     "  else {\n"
     "    if (u_sharp == 1) {\n"
@@ -9807,7 +9932,25 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
     /* The rasterized path already renders at the internal scale, so it has no
      * low-res source to reconstruct — keep the plain sample, unless the
      * internal image is larger than the output: then resolve its area. */
-    if (area && s_present_uSharp >= 0) {
+    /* FSR 1: EASU wherever the rendered image is smaller than the output on
+     * at least one axis and larger on neither (it is an upscaler; a downscale
+     * keeps the area resolve). Rendered content only -- v_flip=0 is an
+     * already-composed window image. */
+    int fsr = 0;
+    if (s_upscaler == GL_UPSCALER_FSR1 && v_flip && !area && s_present_uSharp >= 0 &&
+        lw > 0 && lh > 0 && w > 0 && h > 0) {
+        const int sw = w * (src_scale > 1 ? src_scale : 1);
+        const int sh = h * (src_scale > 1 ? src_scale : 1);
+        fsr = sw <= lw && sh <= lh && (sw < lw || sh < lh);
+    }
+    if (v_flip) s_fsr_easu_used = fsr;
+    if (fsr) s_fsr_easu_frames++;
+    if (fsr) {
+        const float ss = (float)(src_scale > 1 ? src_scale : 1);
+        p_glUniform1i(s_present_uSharp, 4);
+        if (s_present_uTexSize >= 0)
+            p_glUniform2f(s_present_uTexSize, tex_w * ss, tex_h * ss);
+    } else if (area && s_present_uSharp >= 0) {
         p_glUniform1i(s_present_uSharp, 3);
         if (s_present_uTexSize >= 0)
             p_glUniform2f(s_present_uTexSize, tex_w * (float)src_scale,

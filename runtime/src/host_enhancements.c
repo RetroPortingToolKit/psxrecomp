@@ -30,6 +30,7 @@ void psx_host_enh_requests(PsxHostEnhRequests* out) {
 void psx_host_enh_player_clear(void) {
     memset(&s_player, 0, sizeof s_player);
     s_player.crt_strength_pct = PSX_HOST_ENH_STRENGTH_DEFAULT;
+    s_player.image_fsr_sharpness = PSX_HOST_ENH_FSR_SHARPNESS_DEFAULT;
     s_player.rewind_depth = PSX_HOST_ENH_REWIND_DEPTH_DEFAULT;
     s_player.rewind_interval = PSX_HOST_ENH_REWIND_INTERVAL_DEFAULT;
     s_player.resolution = 1;
@@ -52,6 +53,7 @@ static void player_image(void) {
     s_player.image_texture_filter = PSX_HOST_ENH_DEFAULT;
     s_player.image_fmv_filter = PSX_HOST_ENH_DEFAULT;
     s_player.image_dithering = PSX_HOST_ENH_DEFAULT;
+    s_player.image_upscaler = PSX_HOST_ENH_DEFAULT;
 }
 
 static void player_post(void) {
@@ -105,6 +107,12 @@ int psx_host_enh_player_set(const char* id, const char* value) {
         /* The player spelling is off / on / fine. */
         player_image();
         s_player.image_dithering = psx_host_enh_parse_dithering(is(value, "on") ? "native" : value);
+    } else if (is(id, "video.upscaler")) {
+        player_image();
+        s_player.image_upscaler = psx_host_enh_parse_upscaler(value);
+    } else if (is(id, "video.fsr_sharpness")) {
+        player_image();
+        s_player.image_fsr_sharpness = psx_host_enh_parse_fsr_sharpness(value);
     } else if (is(id, "video.antialiasing_mode")) {
         player_post();
         s_player.post_antialiasing = psx_host_enh_parse_post_aa(value);
@@ -176,6 +184,17 @@ int psx_host_enh_parse_dithering(const char* text) {
     if (is(text, "native")) return 1;
     if (is(text, "fine")) return 2;
     return PSX_HOST_ENH_DEFAULT;
+}
+
+int psx_host_enh_parse_upscaler(const char* text) {
+    if (is(text, "off")) return 0;
+    if (is(text, "fsr1")) return 1;
+    return PSX_HOST_ENH_DEFAULT;
+}
+
+int psx_host_enh_parse_fsr_sharpness(const char* text) {
+    const int v = parse_int(text, PSX_HOST_ENH_FSR_SHARPNESS_DEFAULT);
+    return v < 0 || v > 100 ? PSX_HOST_ENH_FSR_SHARPNESS_DEFAULT : v;
 }
 
 int psx_host_enh_parse_texture_filter(const char* text) {

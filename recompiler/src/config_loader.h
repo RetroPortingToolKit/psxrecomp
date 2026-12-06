@@ -653,6 +653,12 @@ struct RuntimeConfig {
     // grid, identical guest VRAM at every scale; 2 "fine" = elective pattern
     // per internal-resolution pixel; 0 "off" = true colour. OpenGL only.
     int                   video_dithering = 1;
+    // upscaler: 0 "off" (default), 1 "fsr1" = AMD FidelityFX Super Resolution
+    // 1 on the OpenGL present while the rendered image is smaller than the
+    // window. fsr_sharpness 0..100 is its RCAS strength (90 = AMD's 0.2 stops).
+    // Presentation only.
+    int                   video_upscaler = 0;
+    int                   video_fsr_sharpness = 90;
     bool                  video_pgxp_color_correction = false;
     int                   video_pgxp_seam = 0;
     double                video_pgxp_depth_threshold = 4096.0;

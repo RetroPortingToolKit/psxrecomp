@@ -9082,6 +9082,24 @@ static void handle_post_shader(int id, const char *json)
     send_fmt("{\"id\":%d,\"ok\":true,\"loaded\":%d,%s}", id, gl_renderer_post_shader_loaded(), info);
 }
 
+/* upscaler: {"cmd":"upscaler"} reads FSR 1 (mode 0 off / 1 fsr1, sharpness,
+ * engaged = the last frame went through EASU, frame/pass counters);
+ * "mode" and "sharpness" (0..100) set it live. */
+static void handle_upscaler(int id, const char *json)
+{
+    int sharp = 0; uint64_t easu = 0, rcas = 0;
+    gl_renderer_upscaler_stats(&sharp, NULL, NULL);
+    const int mode = json_get_int(json, "mode", -1);
+    const int want_sharp = json_get_int(json, "sharpness", -1);
+    if (mode >= 0 || want_sharp >= 0)
+        (void)gl_renderer_set_upscaler(mode >= 0 ? mode : gl_renderer_upscaler(),
+                                       want_sharp >= 0 ? want_sharp : sharp);
+    gl_renderer_upscaler_stats(&sharp, &easu, &rcas);
+    send_fmt("{\"id\":%d,\"ok\":true,\"mode\":%d,\"sharpness\":%d,\"engaged\":%d,"
+             "\"easu_frames\":%llu,\"rcas_passes\":%llu}", id, gl_renderer_upscaler(), sharp,
+             gl_renderer_upscaler_engaged(), (unsigned long long)easu, (unsigned long long)rcas);
+}
+
 static void handle_post_aa(int id, const char *json)
 {
     int mode = json_get_int(json, "mode", -1);
@@ -16890,6 +16908,7 @@ static const CmdEntry s_commands[] = {
     { "frame_perf",        handle_frame_perf },
     { "batch_sites",       handle_batch_sites },
     { "post_aa",           handle_post_aa },
+    { "upscaler",          handle_upscaler },
     { "post_shader",       handle_post_shader },
     { "fmv_chroma",        handle_fmv_chroma },
     { "texture_lod",       handle_texture_lod },

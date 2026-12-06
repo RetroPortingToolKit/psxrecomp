@@ -1333,6 +1333,17 @@ static int           g_video_fmv_chroma = 0;   /* [video] fmv_chroma_smoothing /
 static int           g_video_texture_lod = 0, g_video_aniso = 1;
 static int           g_video_accurate_blending = 1;   /* [video] accurate_blending / PSX_ACCURATE_BLENDING */
 static int           g_video_dithering = 1;   /* [video] dithering / PSX_DITHERING */
+/* [video] upscaler / fsr_sharpness (PSX_UPSCALER=off|fsr1 and
+ * PSX_FSR_SHARPNESS override them for the run): FSR 1 on the OpenGL present. */
+static int           g_video_upscaler = 0;
+static int           g_video_fsr_sharpness = 90;
+static void resolve_host_upscaler(const PsxHostLook& look) {
+    g_video_upscaler = look.upscaler;
+    g_video_fsr_sharpness = look.fsr_sharpness_pct;
+    if (const char* e = std::getenv("PSX_UPSCALER"))
+        g_video_upscaler = std::strcmp(e, "fsr1") == 0 ? 1 : 0;
+    if (const char* e = std::getenv("PSX_FSR_SHARPNESS")) g_video_fsr_sharpness = std::atoi(e);
+}
 static int resolve_host_dithering(int mode) {
     if (const char* value = std::getenv("PSX_DITHERING")) return std::atoi(value);
     return mode;
@@ -1470,7 +1481,7 @@ static int           g_rewind_interval = 15; /* frames between snaps (1/4/8/12/1
  * [audio] spu_hq, captured when the config loads. The player's CRT filter,
  * image filtering and enhanced audio settings resolve over it at every session
  * start (session_host_look); without them it is exactly what the title ships. */
-static PsxHostLook   g_title_look = {0, 0, 50, 1, 0, 0, 0, 1};
+static PsxHostLook   g_title_look = {0, 0, 50, 1, 0, 0, 0, 1, 0, 90};
 static std::string g_title_post_shader;
 static PsxHostPostLook g_title_post_look = {0, 0.0f, nullptr};
 static int           g_hotkey_pad_rewind = 1272;       /* select + r3 */
@@ -11694,6 +11705,7 @@ static void session_host_look(void) {
     g_video_texfilter = look.texture_filter;
     g_video_fmv_filter = look.fmv_filter;
     g_video_dithering = resolve_host_dithering(look.dithering);
+    resolve_host_upscaler(look);
     g_audio_spu_hq = look.spu_hq != 0;
     const PsxHostPostLook post = psx_host_enh_resolve_post(&g_title_post_look, &req);
     g_video_post_aa = g_video_post_aa_env >= 0 ? g_video_post_aa_env : post.antialiasing;
@@ -20414,6 +20426,8 @@ int main(int argc, char** argv) {
             g_title_look.fmv_filter = gc.runtime.video_fmv_filter;
             g_title_look.spu_hq = gc.runtime.audio_spu_hq ? 1 : 0;
             g_title_look.dithering = gc.runtime.video_dithering;
+            g_title_look.upscaler = gc.runtime.video_upscaler;
+            g_title_look.fsr_sharpness_pct = gc.runtime.video_fsr_sharpness;
             g_title_post_shader = g_video_post_shader;
             g_title_post_look = {g_video_post_aa, g_video_bloom, g_title_post_shader.c_str()};
             g_auto_skip_fmv    = gc.runtime.video_auto_skip_fmv ? 1 : 0;
@@ -22787,6 +22801,7 @@ session_reboot:
     if (const char* e = std::getenv("PSX_ACCURATE_BLENDING")) g_video_accurate_blending = (*e && *e != '0');
     gl_renderer_set_accurate_blending(g_video_accurate_blending);
     gl_renderer_set_dithering(g_video_dithering);
+    (void)gl_renderer_set_upscaler(g_video_upscaler, g_video_fsr_sharpness);
     gl_renderer_set_pgxp_color_perspective(g_video_pgxp_color_correction);
     gl_renderer_set_pgxp_seam(g_video_pgxp_seam);
     if (const char* e = std::getenv("PSX_PGXP_DEPTH_THRESHOLD")) g_video_pgxp_depth_threshold = (float)std::atof(e);
