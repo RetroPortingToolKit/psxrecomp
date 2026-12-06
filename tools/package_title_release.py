@@ -189,9 +189,10 @@ class Config:
 
     SCHEMA = {
         '': {'schema', 'product', 'build', 'aot', 'overlay_toolchain', 'diagnostics',
-             'payload', 'linux', 'hooks'},
+             'payload', 'linux', 'hooks', 'backend'},
         'product': {'name', 'display_name', 'exe_name', 'version_file', 'game_toml',
-                    'player_game_toml', 'runtime_target', 'zip_folder', 'launcher_boxart'},
+                    'player_game_toml', 'runtime_target', 'zip_folder', 'launcher_boxart',
+                    'backend_catalog'},
         'build': {'cmake_args', 'linux_cmake_args', 'windows_cmake_args', 'regenerate',
                   'binary_identity', 'selective_pgo', 'pgo_train_seconds', 'pgo_train_frames',
                   'pgo_train_headless'},
@@ -231,6 +232,28 @@ class Config:
         if self.zip_folder:
             self._name(product, 'zip_folder')
         self.launcher_boxart = self._file(product, 'launcher_boxart')
+        self.backend_catalog = self._file(product, 'backend_catalog')
+        self.backends = []
+        backends = data.get('backend', [])
+        if not isinstance(backends, list):
+            fail('backend must be an array of recipe declarations')
+        destinations = []
+        for entry in backends:
+            if not isinstance(entry, dict) or set(entry) - {'config', 'destination', 'platforms'}:
+                fail('backend entries take config, destination and optional platforms')
+            destination = self._relpath(self._str(entry, 'destination', required=True))
+            relative = Path(destination)
+            if any(relative == old or relative in old.parents or old in relative.parents
+                   for old in destinations):
+                fail('backend destinations overlap')
+            destinations.append(relative)
+            platforms = entry.get('platforms', ['windows'])
+            if not isinstance(platforms, list) or not platforms or not set(platforms) <= {'windows'}:
+                fail('shipped backend handoff currently supports Windows packages')
+            self.backends.append(dict(config=self._file(entry, 'config', required=True),
+                                      destination=destination, platforms=platforms))
+        if self.backends and not self.backend_catalog:
+            fail('a backend package needs its matching backend_catalog')
 
         build = self._table(data, 'build')
         self.cmake_args = self._args(build, 'cmake_args')
@@ -1294,7 +1317,10 @@ def payload_gates(stage, plat, exe_name):
             fail('compiler profile/training data in package: %s' % rel)
         if suffix in DISC_SUFFIXES:
             fail('disc/save data in package: %s' % rel)
-        if (suffix in ('.bin', '.rom') and lower != 'bios/openbios.bin' and
+        openbios = lower == 'bios/openbios.bin'
+        if lower.endswith('/bios/openbios.bin') and (stage / 'bios/openbios.bin').is_file():
+            openbios = sha256(path) == sha256(stage / 'bios/openbios.bin')
+        if (suffix in ('.bin', '.rom') and not openbios and
                 path.resolve() not in overlay_assets):
             fail('binary image in package (only bios/openbios.bin may ship): %s' % rel)
         if re.match(r'scph.*\.(bin|rom)', leaf):
@@ -1365,7 +1391,7 @@ def write_manifest(ctx, extra):
     manifest.update(extra)
     files = {}
     for path in sorted(stage.rglob('*')):
-        if path.is_file() and path.name != 'RELEASE_MANIFEST.json':
+        if path.is_file() and path != stage / 'RELEASE_MANIFEST.json':
             files[path.relative_to(stage).as_posix()] = sha256(path)
     manifest['files'] = files
     (stage / 'RELEASE_MANIFEST.json').write_text(json.dumps(manifest, indent=2) + '\n',
@@ -1416,6 +1442,7 @@ def package_windows(ctx):
     imports = windows_imports(ctx.stage / ctx.exe_name, ctx.tc.objdump)
     log('Verified self-contained: %d imports, all system DLLs' % len(imports))
     sign_windows(ctx)
+    seal_backend_payloads(ctx)
     bind_execution(ctx, ctx.stage / ctx.exe_name,
                    ctx.stage / (Path(ctx.exe_name).stem + '.execution.json'))
     write_manifest(ctx, dict(system_dll_imports=imports))
@@ -1546,6 +1573,10 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
     if plat == 'linux':
         copy(exe_path, payload / exe_name)
     payload_gates(payload, plat, exe_name)
+    for backend in config.backends:
+        if plat in backend['platforms']:
+            child = Config(backend['config'], config.root)
+            verify_payload(payload / backend['destination'], None, child, channel, plat, child.version())
     return manifest
 
 
@@ -1737,20 +1768,74 @@ def package(args):
     return 0
 
 
-def package_platform(ctx, args):
+def stage_compiled_payload(ctx, args, *, shared_emitters=None):
     plat = ctx.platform
     epoch = os.environ.get('SOURCE_DATE_EPOCH')
     ctx.source_date_epoch = (int(epoch) if epoch and epoch.isdigit()
                              else ctx.prov['source_date_epoch'])
     needs_emitters = (not args.sources_prepared or ctx.config.ship_toolchain or
-                      ctx.config.aot_mode == 'cache')
-    if needs_emitters:
+                      ctx.config.aot_mode == 'cache' or
+                      any(plat in entry['platforms'] for entry in ctx.config.backends))
+    if shared_emitters is not None:
+        ctx.recompiler = shared_emitters.recompiler
+        ctx.recompiler_dir = shared_emitters.recompiler_dir
+    elif needs_emitters:
         build_emitters(ctx)
     if not args.sources_prepared:
         prepare_sources(ctx)
     configure_and_build(ctx)
     check_build_outputs(ctx)
     stage_payload(ctx)
+
+
+def stage_backend_payloads(ctx, args):
+    import copy as copy_module
+    ctx.backend_contexts = []
+    for index, backend in enumerate(ctx.config.backends):
+        if ctx.platform not in backend['platforms']:
+            continue
+        child = copy_module.copy(ctx)
+        child.config = Config(backend['config'], ctx.root)
+        if child.config.backends:
+            fail('backend recipes must describe one compiled player')
+        if child.config.aot_mode == 'audited-cache':
+            fail('backend recipes must build their own original-disc native caches')
+        child.version = child.config.version()
+        child.work = ctx.work / ('backend-' + str(index))
+        child.runtime_build = child.work / 'runtime'
+        child.stage = child.work / 'stage'
+        child.backend_contexts = []
+        child.work.mkdir(parents=True, exist_ok=True)
+        if child.config.aot_profile and str(child.config.aot_profile).replace('\\', '/').startswith('@BUILD@/'):
+            relative = str(child.config.aot_profile).replace('\\', '/').removeprefix('@BUILD@/')
+            child.config.aot_profile = child.runtime_build / relative
+        for attribute in ('static_audit', 'runtime_pgo'):
+            child.__dict__.pop(attribute, None)
+        stage_compiled_payload(child, args, shared_emitters=ctx)
+        destination = ctx.stage / backend['destination']
+        if destination.exists():
+            fail('backend would overwrite staged content: ' + backend['destination'])
+        shutil.copytree(child.stage, destination)
+        child.stage = destination
+        ctx.backend_contexts.append(child)
+    if ctx.backend_contexts:
+        copy(ctx.config.backend_catalog, ctx.stage / 'regional-launch.toml')
+
+
+def seal_backend_payloads(ctx):
+    for child in getattr(ctx, 'backend_contexts', []):
+        payload_gates(child.stage, child.platform, child.exe_name)
+        diagnostics_audit(child, child.stage)
+        imports = windows_imports(child.stage / child.exe_name, child.tc.objdump)
+        bind_execution(child, child.stage / child.exe_name,
+                       child.stage / (Path(child.exe_name).stem + '.execution.json'))
+        write_manifest(child, dict(system_dll_imports=imports))
+
+
+def package_platform(ctx, args):
+    plat = ctx.platform
+    stage_compiled_payload(ctx, args)
+    stage_backend_payloads(ctx, args)
     artifact = package_windows(ctx) if plat == 'windows' else package_linux(ctx)
     verify_artifact(artifact, ctx.config, ctx.channel, ctx.version,
                     objdump=ctx.tc.objdump if plat == 'windows' else None,

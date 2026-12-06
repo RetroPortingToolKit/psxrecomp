@@ -65,3 +65,11 @@ generator needs. Normal preparation validates the original image and extracts
 those files automatically. A generated AOT profile may use `@BUILD@/…` in the
 release declaration; the same generators materialize it before AOT compilation.
 Use `payload.build_trees` for declared directory payloads such as media workers.
+
+Existing Windows regional bundles use `[[backend]]` declarations naming a
+regional release `config`, its relative `destination`, and `platforms=["windows"]`.
+The parent product supplies `backend_catalog`. Each recipe uses the same
+prepare/build/check/stage sequence and shared emitters, including its own audited
+native cache. The packager archives the combined stage once and verifies every
+backend manifest. Normal image selection and revision/card isolation remain the
+shared runtime's responsibility. No title-private staging script is needed.
