@@ -976,6 +976,37 @@ def copy(src, dst):
     shutil.copy2(src, dst)
 
 
+def build_release_cache(ctx):
+    """Compile all shipping overlay code before a retained release is ready."""
+    if ctx.config.aot_mode != 'cache':
+        return {}
+    output = ctx.work / 'compiled-cache'
+    output.mkdir(parents=True, exist_ok=True)
+    copy(ctx.config.player_game_toml, output / 'game.toml')
+    run([sys.executable, TOOLS / 'aot_overlay_pipeline.py', 'release',
+         '--profile', ctx.config.aot_profile, '--game-toml', ctx.config.game_toml,
+         '--runtime-config', output / 'game.toml', '--runtime-build-dir', ctx.runtime_build,
+         '--runtime-target', ctx.config.runtime_target, '--recompiler', ctx.recompiler,
+         '--work-dir', ctx.work / 'aot-cache', '--stage', output, '--gcc', ctx.tc.gcc,
+         '--workers', ctx.jobs] + (['--cps'] if ctx.config.aot_cps else []),
+        'original-disc compiled release cache', cwd=ctx.root, env=ctx.tc.env)
+    if not (output / 'AOT_CACHE_AUDIT.json').is_file():
+        fail('release build produced no AOT_CACHE_AUDIT.json')
+    return {path.relative_to(output).as_posix(): sha256(path)
+            for path in sorted(output.rglob('*')) if path.is_file()}
+
+
+def check_release_cache(ctx, hashes):
+    output = ctx.work / 'compiled-cache'
+    if ctx.config.aot_mode == 'cache' and not hashes:
+        fail('retained release lacks its compiled overlay cache; build before packaging')
+    actual = {path.relative_to(output).as_posix(): sha256(path)
+              for path in sorted(output.rglob('*')) if path.is_file()} if output.is_dir() else {}
+    if actual != hashes:
+        fail('compiled release cache changed since its retained build')
+    return output
+
+
 def stage_payload(ctx):
     config, stage, exe_dir = ctx.config, ctx.stage, ctx.exe_dir
     if stage.exists():
@@ -1046,15 +1077,9 @@ def stage_payload(ctx):
         copy(helper, stage / 'replay-diagnostics.py')
 
     if config.aot_mode == 'cache':
-        run([sys.executable, TOOLS / 'aot_overlay_pipeline.py', 'release',
-             '--profile', config.aot_profile, '--game-toml', config.game_toml,
-             '--runtime-config', stage / 'game.toml', '--runtime-build-dir', ctx.runtime_build,
-             '--runtime-target', config.runtime_target, '--recompiler', ctx.recompiler,
-             '--work-dir', ctx.work / 'aot-cache', '--stage', stage, '--gcc', ctx.tc.gcc,
-             '--workers', ctx.jobs] + (['--cps'] if config.aot_cps else []),
-            'original-disc AOT cache', cwd=ctx.root, env=ctx.tc.env)
-        if not (stage / 'AOT_CACHE_AUDIT.json').is_file():
-            fail('AOT release staged no AOT_CACHE_AUDIT.json')
+        compiled = check_release_cache(ctx, ctx.compiled_cache_hashes)
+        for relative in ctx.compiled_cache_hashes:
+            copy(compiled / relative, stage / relative)
     elif config.aot_mode == 'audited-cache':
         stage_audited_cache(ctx)
         strip_staged_cache(ctx)
@@ -1869,17 +1894,21 @@ def stage_compiled_payload(ctx, args, *, shared_emitters=None):
         if sha256(locate_executable(ctx)) != saved['executable_sha256']:
             fail('retained release executable changed since its build')
         ctx.runtime_pgo = saved['runtime_pgo']
+        ctx.compiled_cache_hashes = saved.get('compiled_cache', {})
+        check_release_cache(ctx, ctx.compiled_cache_hashes)
     else:
         if not args.sources_prepared:
             prepare_sources(ctx)
         configure_and_build(ctx)
     check_build_outputs(ctx)
     if not args.reuse_build:
+        ctx.compiled_cache_hashes = build_release_cache(ctx)
         receipt.write_text(json.dumps(dict(
             inputs=dict(source=ctx.prov['source_commit'], framework=ctx.prov['framework_commit'],
                         ui=ctx.prov['recomp_ui_commit'], config=sha256(ctx.config.path),
                         channel=ctx.channel, platform=plat),
-            executable_sha256=sha256(ctx.built_exe), runtime_pgo=ctx.runtime_pgo), indent=2) + '\n',
+            executable_sha256=sha256(ctx.built_exe), runtime_pgo=ctx.runtime_pgo,
+            compiled_cache=ctx.compiled_cache_hashes), indent=2) + '\n',
             encoding='utf-8')
     if args.build_only:
         log('BUILT %s (no staging or archive)' % ctx.built_exe)
