@@ -123,6 +123,9 @@ extern "C" {
 /* Called before a guest dispatch. Applies the complete main-EXE plan
  * transactionally on the first dispatch to the configured entry point. */
 void mod_runtime_on_dispatch(uint32_t target);
+/* Committed plan write ranges and live function-hook/replacement context.
+ * Emulation-thread only; this classification never changes mod permissions. */
+int mod_runtime_interpreted_pc_is_mod(uint32_t pc);
 /* A full-machine savestate restores guest RAM after the initial entry-point
  * application. Reapply the already-validated main-EXE plan so the current
  * enabled mod selection remains authoritative after the restore. */

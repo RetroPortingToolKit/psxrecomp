@@ -4642,6 +4642,36 @@ extern "C" int psx_mod_function_entry_active(void) {
         psx_mod_function_replacement_depth() != 0;
 }
 
+extern "C" int mod_runtime_interpreted_pc_is_mod(uint32_t pc) {
+    using namespace PSXRecompV4;
+    /* Guest calls made by either callback retain the existing context across
+     * nested calls and scheduler escapes. Do not treat all title overrides
+     * as mod execution. */
+    if (function_entry_depth || psx_mod_function_replacement_depth()) return 1;
+    const RuntimeMods& s = state();
+    if (!s.initialized || !s.plan.ok || !s.main_applied) return 0;
+    const uint32_t phys = pc & 0x1FFFFFFFu;
+    if (phys >= PSX_MAIN_RAM_WINDOW_BYTES) return 0;
+    const uint32_t ram = psx_ram_map_read(phys);
+    for (const auto& write : s.plan.writes) {
+        if (write.target != ModPatchTarget::MainExe) continue;
+        const auto overlaps = [&](uint64_t offset, size_t size) {
+            if (!size || write.location + offset > UINT32_MAX) return false;
+            const uint32_t begin = (uint32_t)(write.location + offset) & 0x1FFFFFFFu;
+            if (begin >= PSX_MAIN_RAM_WINDOW_BYTES) return false;
+            const uint32_t mapped = psx_ram_map_read(begin);
+            return (uint64_t)ram < (uint64_t)mapped + size &&
+                   (uint64_t)ram + 4u > mapped;
+        };
+        if (write.fields.empty()) {
+            if (overlaps(0, write.replacement.size())) return 1;
+        } else for (const auto& field : write.fields) {
+            if (overlaps(field.offset, field.replacement.size())) return 1;
+        }
+    }
+    return 0;
+}
+
 extern "C" void mod_runtime_function_entry_context_save(ModFunctionEntryContext *out) {
     out->depth = PSXRecompV4::function_entry_depth;
     out->replacement_depth = psx_mod_function_replacement_depth();

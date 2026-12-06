@@ -24,6 +24,7 @@
  */
 
 #include "dirty_ram_interp.h"
+#include "execution_counts.h"
 #include "psx_static_calls.h"
 #include "cpu_state.h"
 #include "debug_server.h"
@@ -1701,6 +1702,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
 
 static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                             uint32_t *next_pc_out) {
+    psx_interpreted_instruction_check(pc);
     const uint32_t ld_step = ++s_ld_step;
     const int ld_in_slot = s_ld_in_delay_slot;
     s_ld_in_delay_slot = 0;
@@ -3628,12 +3630,6 @@ static int dirty_ram_dispatch_inner(CPUState* cpu, uint32_t addr, uint32_t stop_
         if (!forced && psx_mod_try_function_replacement(cpu, addr)) OV_FPLOG_RET1();
     }
 
-#ifdef PSX_QA_STOP_ON_MISS
-    /* Explicit developer QA build only; ordinary builds execute valid live
-     * RAM/image modifications through the fallback and report their counts. */
-    fprintf(stderr, "[QA] Native coverage miss at %08X (RA=%08X)\n", addr, cpu->gpr[31]);
-    psx_fatal_halt("qa_native_coverage_miss");
-#endif
     /* Per-PC entry counter (visible via dirty_ram_stats). */
     DirtyRamPcEntry *pc_entry = forced ? NULL : pc_table_get_or_insert(phys);
     if (pc_entry) pc_entry->hits++;

@@ -640,6 +640,9 @@ uint32_t interp_step(CPUState* cpu, uint32_t count) {
                 return executed;
             }
         }
+#ifdef PSX_EXECUTION_COUNTS
+        psx_interpreted_instruction_check(cpu->pc);
+#endif
         exec_one(cpu);
         executed++;
 #ifdef PSX_EXECUTION_COUNTS
