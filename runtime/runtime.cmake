@@ -1541,6 +1541,14 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRECOMP_ROOT}/runtime/src/live_commands.c")
         target_include_directories(live_commands_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
         add_test(NAME live_commands_test COMMAND live_commands_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # Vulkan textured/untextured batch-order rule (gpu_vk_batch_order.h,
+        # PSX_X_VK_TEXMIX_BATCH): header-only, no Vulkan needed.
+        add_executable(vk_batch_order_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_vk_batch_order.c")
+        if(NOT MSVC)
+            target_link_libraries(vk_batch_order_test PRIVATE m)
+        endif()
+        add_test(NAME vk_batch_order_test COMMAND vk_batch_order_test)
     endif()
     # PGXP: build this target's objects with -DPSX_PGXP=1 so the PGXP_*()
     # hook macros the emitter writes into ALL generated C become real calls
