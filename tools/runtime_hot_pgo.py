@@ -114,6 +114,8 @@ def dependency_identity(build, commands, cache, *, all_target_inputs=False):
         # unchanged, including generated sources/headers outside the hot trio.
         outputs = {Path(row['output']).relative_to(build).as_posix() for row in commands.values()}
         owner = next(iter(outputs)).split('.dir/')[0] + '.dir/'
+        target = owner.removeprefix('CMakeFiles/').removesuffix('.dir/')
+        metadata_root = build / 'psx_build_manifest' / target
         entries = read_json(build / 'compile_commands.json')
         for entry in entries:
             output = output_path(entry).relative_to(build).as_posix()
@@ -132,6 +134,10 @@ def dependency_identity(build, commands, cache, *, all_target_inputs=False):
                 path = (path if path.is_absolute() else build / path).resolve()
                 if not path.is_file():
                     raise RuntimeError('Recorded release dependency is missing: ' + str(path))
+                if path.name == 'manifest.h' and path.is_relative_to(metadata_root):
+                    # This generated identity contains the phase's profile flags.
+                    # Preserve/verify it per phase, outside compatibility inputs.
+                    continue
                 if str(path) not in files:
                     files[str(path)] = sha(path)
     compilers = {}
@@ -170,6 +176,16 @@ def restore_artifacts(build, record):
         if not destination.is_file() or sha(destination) != artifact['sha256']:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(artifact['path'], destination)
+
+
+def phase_metadata(build, target):
+    result = {}
+    for path in sorted((build / 'psx_build_manifest' / target).glob('*/manifest.h')):
+        contents = path.read_bytes().decode('utf-8')
+        if not re.fullmatch(r'#pragma once\r?\n#define PSX_BUILD_MANIFEST_SHA256 "[0-9a-f]{64}"\r?\n#define PSX_BUILD_MANIFEST_SCHEMA 1\r?\n', contents):
+            raise RuntimeError('Unexpected generated build-manifest header: ' + str(path))
+        result[path.relative_to(build).as_posix()] = dict(sha256=sha(path), contents=contents)
+    return result
 
 
 def retain_artifacts(build, directory, identity, phase):
@@ -278,6 +294,11 @@ def run(config, phase, jobs):
             subprocess.run(retained['configure'], check=True)
             if compiler_commands(build, framework, target, phase) != retained['commands']:
                 raise RuntimeError('Retained use compilation commands changed')
+            if retained.get('phase_metadata'):
+                subprocess.run([identity['cmake'], '--build', str(build), '--target',
+                                target + '-build-manifest', '--parallel', str(jobs)], check=True)
+                if phase_metadata(build, target) != retained['phase_metadata']:
+                    raise RuntimeError('Retained use build metadata changed')
             restore_artifacts(build, retained)
         print('Reused verified selective runtime PGO ' + phase + ' receipt; evidence preserved.')
         return retained
@@ -322,6 +343,7 @@ def run(config, phase, jobs):
                         '--parallel', str(jobs)], check=True)
         record['dependencies'] = dependency_identity(build, commands, cache_values(build),
                                                       all_target_inputs=bool(attempt))
+        record['phase_metadata'] = phase_metadata(build, target)
         if previous is not None:
             if record['dependencies'] != previous['dependencies']:
                 raise RuntimeError('Source/header/compiler dependency set changed')
