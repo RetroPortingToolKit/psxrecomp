@@ -20227,6 +20227,10 @@ int main(int argc, char** argv) {
                 gc.ws_cull_clip_edge_x_load_sites.data(),
                 (int)gc.ws_cull_clip_edge_x_load_sites.size(),
                 PSXRecompV4::ws_cull_clip_edge_width(gc));
+            gpu_ws_set_sxy_read_sites(
+                gc.ws_cull_sxy_read_sites.data(),
+                (int)gc.ws_cull_sxy_read_sites.size(),
+                PSXRecompV4::ws_cull_clip_edge_width(gc));
             {
                 std::vector<uint32_t> addresses, expected, results;
                 addresses.reserve(gc.ws_cull_keep_sites.size());

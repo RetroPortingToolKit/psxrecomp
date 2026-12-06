@@ -170,6 +170,7 @@ CodeGenConfig move_exact_config_sites(const CodeGenConfig& cfg, At at) {
     move_set(v.ws_cull_bltz_sites);
     move_set(v.ws_cull_bgez_sites);
     move_set(v.ws_cull_clip_edge_x_load_sites);
+    move_set(v.ws_cull_sxy_read_sites);
     move_set(v.ws_cull_negsub_sites);
     move_set(v.ws_cull_vxrange_sites);
     move_set(v.ws_cull_depth_sites);

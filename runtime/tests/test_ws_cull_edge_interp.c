@@ -1,7 +1,8 @@
 /* Explicit [widescreen.cull] sites in the dirty-RAM interpreter.
  *
- * Native code compiles bltz_sites, bgez_sites, branch_keep_sites and
- * clip_edge_x_load_sites in (ws_cull_edge_codegen_test covers the emit). A
+ * Native code compiles bltz_sites, bgez_sites, branch_keep_sites,
+ * clip_edge_x_load_sites and sxy_read_sites in (ws_cull_edge_codegen_test
+ * covers the emit). A
  * listed site that runs from dirty RAM goes through dirty_ram_interp.c
  * instead, which looks the PC up in gpu.c's sorted explicit-site store. This
  * test runs the production code of both files:
@@ -12,8 +13,8 @@
  *   - psx_ws_cull_bgez / psx_ws_clip_edge_x through a forced margin;
  *   - real interpreted instructions (exec_one_fetched) at margin 0 and at a
  *     forced margin: BGEZ and BLTZ sites, BNE and BLEZ branch-keep sites, and
- *     LH / LHU / LW clip-edge loads, each next to an unlisted twin that must
- *     keep the vanilla result.
+ *     LH / LHU / LW clip-edge loads, and MFC2 SXY reads, each next to an
+ *     unlisted twin that must keep the vanilla result.
  *
  * Both sources are #included so the test can call the interpreter's static
  * entry point and read the store's static arrays; unreferenced code is
@@ -97,7 +98,9 @@ int gte_nclip_native_wide_previous_sign(int32_t mac0, int* sign) {
 }
 void gte_precision_store_word(uint32_t a, uint8_t r) { (void)a; (void)r; }
 uint32_t gte_read_ctrl(CPUState *cpu, uint8_t r) { (void)cpu; (void)r; return 0; }
-uint32_t gte_read_data(CPUState *cpu, uint8_t r) { (void)cpu; (void)r; return 0; }
+/* GTE data registers as MFC2 reads them (sxy_read_sites). */
+static uint32_t gte_data_regs[32];
+uint32_t gte_read_data(CPUState *cpu, uint8_t r) { (void)cpu; return gte_data_regs[r & 31u]; }
 void gte_write_ctrl(CPUState *cpu, uint8_t r, uint32_t v) { (void)cpu; (void)r; (void)v; }
 void gte_write_data(CPUState *cpu, uint8_t r, uint32_t v) { (void)cpu; (void)r; (void)v; }
 int overlay_loader_call_native(CPUState *cpu, uint32_t a) { (void)cpu; (void)a; return 0; }
@@ -304,6 +307,17 @@ static void test_store(void) {
     CHECK(psx_ws_clip_edge_width() == 368u, "explicit width");
     CHECK(psx_ws_is_cull_clip_edge_x_load_site(one), "clip-edge entry missed");
     gpu_ws_set_clip_edge_x_load_sites(NULL, 0, 0);
+
+    /* sxy_read_sites keep their own width; 0 means the 320 default. */
+    gpu_ws_set_sxy_read_sites(&one, 1, 0);
+    CHECK(psx_ws_sxy_read_width() == 320u, "sxy_read default width %u",
+          psx_ws_sxy_read_width());
+    gpu_ws_set_sxy_read_sites(&one, 1, 512);
+    CHECK(psx_ws_sxy_read_width() == 512u, "sxy_read explicit width");
+    CHECK(psx_ws_is_cull_sxy_read_site(0xA0010040u), "sxy_read entry via KSEG1");
+    CHECK(!psx_ws_is_cull_clip_edge_x_load_site(one), "kinds leak into each other");
+    gpu_ws_set_sxy_read_sites(NULL, 0, 0);
+    CHECK(!psx_ws_is_cull_sxy_read_site(one), "empty sxy_read_sites clears prior entries");
 }
 
 /* ---- helpers through a forced margin -------------------------------------- */
@@ -675,6 +689,64 @@ static void test_sxy_fold(void) {
     CHECK(g_psx_ws_sxy_cull_n == 0, "sxy sites cleared");
 }
 
+/* sxy_read_sites: an interpreted `mfc2 rt, SXYn` at a listed PC reads an X in
+ * the revealed band as the screen edge (0 or width - 1), the Y half unchanged;
+ * the same read elsewhere, or of a non-SXY register, is vanilla. Micro Maniacs
+ * (512-wide) folds three such reads with AND and masks 0xF3008600. */
+static void test_sxy_read(void) {
+    CPUState cpu;
+    memset(&cpu, 0, sizeof cpu);
+    memset(test_ram, 0, sizeof test_ram);
+    memset(gte_data_regs, 0, sizeof gte_data_regs);
+    const uint32_t site = CODE + 0x400, plain = CODE + 0x500;
+    const uint32_t sz1_site = CODE + 0x404;
+    const uint32_t mfc2_sxy0 = (0x12u << 26) | (V0 << 16) | (12u << 11); /* mfc2 v0,SXY0 */
+    const uint32_t mfc2_sxyp = (0x12u << 26) | (V0 << 16) | (15u << 11); /* mfc2 v0,SXYP */
+    const uint32_t mfc2_sz1  = (0x12u << 26) | (V0 << 16) | (17u << 11); /* mfc2 v0,SZ1 */
+    const uint32_t sites[] = { site, sz1_site };
+    gpu_ws_set_sxy_read_sites(sites, 2, 512);
+
+    for (int pass = 0; pass < 2; pass++) {
+        const int m = pass ? 85 : 0;
+        gpu_ws_set_margin_override(m);
+        const struct { int x, want_x; } cases[] = {
+            { -1, 0 }, { -85, 0 }, { -86, -86 }, { 0, 0 }, { 511, 511 },
+            { 512, 511 }, { 596, 511 }, { 597, 597 },
+        };
+        for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+            const uint32_t word = sxy(cases[c].x, -7);
+            const uint32_t want = m ? sxy(cases[c].want_x, -7) : word;
+            gte_data_regs[12] = word;
+            (void)step(&cpu, site, mfc2_sxy0);
+            CHECK(cpu.gpr[V0] == want, "sxy_read SXY0 x=%d, m=%d: 0x%08X",
+                  cases[c].x, m, cpu.gpr[V0]);
+            gte_data_regs[15] = word;
+            (void)step(&cpu, site, mfc2_sxyp);
+            CHECK(cpu.gpr[V0] == want, "sxy_read SXYP x=%d, m=%d", cases[c].x, m);
+            (void)step(&cpu, plain, mfc2_sxy0);
+            CHECK(cpu.gpr[V0] == word, "unlisted mfc2 vanilla, x=%d, m=%d", cases[c].x, m);
+        }
+        gte_data_regs[17] = 0xFFFFu; /* SZ1 = 65535: X -1 if it were an SXY */
+        (void)step(&cpu, sz1_site, mfc2_sz1);
+        CHECK(cpu.gpr[V0] == 0xFFFFu, "listed mfc2 of SZ1 vanilla, m=%d", m);
+
+        /* The fold: one vertex in the right band keeps the triangle. */
+        const uint32_t mask = 0xF3008600u;
+        const uint32_t v[3] = { sxy(530, 40), sxy(700, 50), sxy(600, 60) };
+        uint32_t acc = 0xFFFFFFFFu;
+        for (int i = 0; i < 3; i++) {
+            gte_data_regs[12] = v[i];
+            (void)step(&cpu, site, mfc2_sxy0);
+            acc &= cpu.gpr[V0];
+        }
+        CHECK(((acc & mask) != 0) == (m == 0),
+              "right-band vertex keeps the primitive only while widened, m=%d", m);
+    }
+    gpu_ws_set_margin_override(-1);
+    gpu_ws_set_sxy_read_sites(NULL, 0, 0);
+    memset(gte_data_regs, 0, sizeof gte_data_regs);
+}
+
 static void test_masked_reject(void) {
     CPUState cpu = {0};
     memset(test_ram, 0, sizeof test_ram);
@@ -772,6 +844,7 @@ int main(int argc, char **argv) {
     test_screen_x_bgez_hi();
     test_masked_reject();
     test_sxy_fold();
+    test_sxy_read();
     test_gte_summary_reject();
     test_wide_nclip_branches();
     if (failures) {
@@ -779,6 +852,6 @@ int main(int argc, char **argv) {
         return 1;
     }
     puts("PASS explicit cull-site store (sort, de-dup, cap, log) and interpreted "
-         "bgez/bltz/branch-keep/clip-edge sites at margin 0 and 53");
+         "bgez/bltz/branch-keep/clip-edge/sxy-read sites at margin 0 and 53");
     return 0;
 }

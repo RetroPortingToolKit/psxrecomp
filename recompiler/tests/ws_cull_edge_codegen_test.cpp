@@ -172,6 +172,8 @@ constexpr uint32_t kAddiuV0 = 0x24820070u;   // addiu v0, a0, 0x70
 constexpr uint32_t kLhZero = 0x84800070u;    // lh    zero, 0x70(a0)
 constexpr uint32_t kBltzalV0 = 0x04500002u;  // bltzal v0, +2
 constexpr uint32_t kBeqV0 = 0x10400002u;     // beq   v0, zero, +2
+constexpr uint32_t kMfc2Sxy0 = 0x48026000u;  // mfc2  v0, SXY0 ($12)
+constexpr uint32_t kMfc2Sz1 = 0x48028800u;   // mfc2  v0, SZ1 ($17)
 constexpr uint32_t kJumpJr = 0x08004003u;    // j     kBase+12 (the jr)
 
 void loader_parses_new_kinds() {
@@ -387,6 +389,8 @@ void shared_decls_include_new_helpers() {
           "shared declarations include psx_ws_cull_bgez");
     check(decls.find("psx_ws_clip_edge_x(uint32_t v, uint32_t w)") != std::string::npos,
           "shared declarations include psx_ws_clip_edge_x");
+    check(decls.find("psx_ws_sxy_read_x(uint32_t sxy, uint32_t w)") != std::string::npos,
+          "shared declarations include psx_ws_sxy_read_x");
 }
 
 void masked_reject_sites() {
@@ -770,6 +774,57 @@ void runtime_math() {
 
 }  // namespace
 
+// [widescreen.cull] sxy_read_sites: loader, hash identity, codegen, guards,
+// and the band-to-edge math.
+void sxy_read_sites() {
+    const std::string plain = base_config();
+    const auto config = load(plain + "sxy_read_sites = [\"0x80010000\"]\nclip_edge_width = 512\n");
+    check(config.ws_cull_sxy_read_sites == std::vector<uint32_t>{kBase},
+          "loader reads sxy_read_sites");
+    check(PSXRecompV4::overlay_codegen_config_hash(load(plain)) !=
+              PSXRecompV4::overlay_codegen_config_hash(config),
+          "sxy_read_sites enter the overlay hash when non-empty");
+
+    PSXRecomp::CodeGenConfig cg{};
+    cg.ws_cull_sxy_read_sites.insert(kBase);
+    cg.ws_cull_clip_edge_width = 512;
+    const auto wide = generate_first_instruction(kMfc2Sxy0, cg).full_code;
+    check(wide.find("cpu->gpr[2] = psx_ws_sxy_read_x(") != std::string::npos &&
+              wide.find(", 512u);  /* mfc2, ws cull sxy read */") != std::string::npos,
+          "listed mfc2 SXY0 is widened against the configured width");
+    PSXRecomp::CodeGenConfig plain_cg{};
+    check(generate_first_instruction(kMfc2Sxy0, plain_cg).full_code.find("psx_ws_sxy_read_x") ==
+              std::string::npos,
+          "unlisted mfc2 stays vanilla");
+    check(exits_with_failure([&] { generate_first_instruction(kMfc2Sz1, cg); }),
+          "an sxy_read site reading a non-SXY register fails main-EXE generation");
+    check(exits_with_failure([&] { generate_first_instruction(kAddiuV0, cg); }),
+          "an sxy_read site holding a non-mfc2 fails main-EXE generation");
+    cg.overlay_mode = true;
+    check(generate_first_instruction(kAddiuV0, cg).full_code.find("psx_ws_sxy_read_x") ==
+              std::string::npos,
+          "overlay variant at an sxy_read site stays vanilla");
+
+    auto sxy = [](int x, int y) { return ((uint32_t)(uint16_t)y << 16) | (uint16_t)x; };
+    for (int x : {-1000, -86, -85, -1, 0, 1, 511, 512, 596, 597, 1000})
+        check(psx_ws_sxy_read_x_value(sxy(x, -7), 512u, 0) == sxy(x, -7),
+              "sxy read is the identity at margin 0");
+    check(psx_ws_sxy_read_x_value(sxy(-85, -7), 512u, 85) == sxy(0, -7),
+          "left band x = -m reads as 0, Y kept");
+    check(psx_ws_sxy_read_x_value(sxy(-1, 40), 512u, 85) == sxy(0, 40),
+          "left band x = -1 reads as 0");
+    check(psx_ws_sxy_read_x_value(sxy(-86, 40), 512u, 85) == sxy(-86, 40),
+          "x left of the band is unchanged");
+    check(psx_ws_sxy_read_x_value(sxy(512, 40), 512u, 85) == sxy(511, 40),
+          "right band x = w reads as w - 1");
+    check(psx_ws_sxy_read_x_value(sxy(596, 40), 512u, 85) == sxy(511, 40),
+          "right band x = w + m - 1 reads as w - 1");
+    check(psx_ws_sxy_read_x_value(sxy(597, 40), 512u, 85) == sxy(597, 40),
+          "x right of the band is unchanged");
+    check(psx_ws_sxy_read_x_value(sxy(200, -300), 512u, 85) == sxy(200, -300),
+          "on-screen x and any y are unchanged");
+}
+
 int main(int argc, char** argv) {
     g_self = argv[0];
     if (argc == 3 && std::string(argv[1]) == "--exit-probe") {
@@ -792,6 +847,7 @@ int main(int argc, char** argv) {
     sxy_runtime_math();
     bltz_precedence_with_auto_screen_x(false);
     bltz_precedence_with_auto_screen_x(true);
+    sxy_read_sites();
 
     if (g_exit_probe >= 0) return 3;  // no call had that probe index
     if (failures != 0) {
