@@ -15,7 +15,7 @@ def copy_notice(source, destination, expected):
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, destination)
 
-def collect_assets(stage, title_catalog=None):
+def collect_assets(stage, title_catalog=None, *, launcher_cover=None, title_name=None):
     catalog = json.loads((ROOT / 'assets/SOURCES.json').read_text(encoding='utf-8'))
     if title_catalog and title_catalog.is_file():
         additions = json.loads(title_catalog.read_text(encoding='utf-8'))
@@ -24,10 +24,22 @@ def collect_assets(stage, title_catalog=None):
                 notice['root'] = str(title_catalog.parent)
         catalog.update(additions)
     rows = []
+    cover_hash = digest(launcher_cover) if launcher_cover and launcher_cover.is_file() else None
     for asset in sorted(stage.rglob('*')):
         if not asset.is_file() or asset.suffix.lower() not in ('.ttf', '.otf', '.png', '.tga', '.jpg', '.jpeg', '.ico', '.webp', '.bmp', '.svg'):
             continue
-        entry = catalog.get(digest(asset))
+        asset_hash = digest(asset)
+        if cover_hash and asset_hash == cover_hash:
+            notice = stage / 'licenses/assets/ORIGINAL-RELEASE-COVER.txt'
+            notice.parent.mkdir(parents=True, exist_ok=True)
+            notice.write_text('Cover art of the original release of ' + (title_name or 'this game') +
+                              ', shown to identify the game. No licence is claimed for this cover art.\n',
+                              encoding='utf-8')
+            rows.append(dict(file=asset.relative_to(stage).as_posix(), sha256=asset_hash,
+                             component='Original release cover art', upstream=None,
+                             notices=[notice.name], licence=None))
+            continue
+        entry = catalog.get(asset_hash)
         if not entry or not entry.get('notices'):
             raise ValueError('No reviewed asset notice: ' + asset.relative_to(stage).as_posix())
         for notice in entry['notices']:

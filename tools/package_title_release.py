@@ -1465,7 +1465,8 @@ def package_windows(ctx):
     from release_stage import TOOLCHAIN_PINS
     vendor = collect_vendor_toolchain(ctx.stage, ctx.dl_cache, TOOLCHAIN_PINS['win'])
     collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor)
-    collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json')
+    collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json',
+                   launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name)
     # __FILE__/debug paths are mapped by the shared CMake entry. Reject any
     # remaining literal build/config roots before making a player archive.
     roots = {str(p.resolve()) for p in (ctx.root, FRAMEWORK, ctx.runtime_build, ctx.work)}
