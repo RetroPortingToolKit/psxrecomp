@@ -98,7 +98,7 @@ Keep only this in the game repo:
 
 Release CI configures with `-DPSXRECOMP_REQUIRE_GAME_C=ON
 -DPSXRECOMP_BIOS_STALE_FATAL=ON` after `check_generated.sh`, and asserts from
-the configure log that the generated game C and both committed BIOS backends
+the configure log that the generated game C and available generated BIOS backends
 (OpenBIOS, SCPH-1001) were linked.
 
 ## Windows code signing

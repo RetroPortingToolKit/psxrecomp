@@ -1,0 +1,8 @@
+{
+  "source": "https://github.com/ocornut/imgui/blob/v1.91.9b/imgui_draw.cpp",
+  "length": 9583,
+  "prefix": "57bc0000000000000000a0f800040000",
+  "sha256": "2bb5a3ede77c1188bdc68ca6a7cd12d4fdb32bd7293ef16e2cac288fc3813853",
+  "copyright": "Copyright (c) 2004, 2005 Tristan Grimmer",
+  "license": "MIT"
+}

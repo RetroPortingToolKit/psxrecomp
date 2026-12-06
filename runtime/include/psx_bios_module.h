@@ -1,12 +1,9 @@
-/* psx_bios_module.h — a recompiled BIOS backend as a separately loaded module.
+/* psx_bios_module.h -- retired player-side BIOS module compatibility API.
  *
- * WHY. A bundled release links only the redistributable OpenBIOS backend: the
- * C a retail image recompiles to is a translation of that image's code, so it
- * never ships (docs/BIOS_SELECTION.md, docs/ci/BUNDLED_RELEASES.md). For a
- * player who owns a retail dump, the release therefore builds that backend on
- * THEIR machine, from THEIR dump, with the overlay toolchain the release
- * already carries — the same mechanism that turns overlays streamed from the
- * player's disc into native code — and loads it here as a shared library.
+ * Player builds contain precompiled BIOS backends. These host entry points
+ * never compile or load a module; selection validates data against linked
+ * backend identities. Declarations remain for source compatibility with
+ * developer-side tooling and older callers.
  *
  * THE CONTRACT. A BIOS module is an overlay-style self-contained library. It
  * imports nothing from the executable (the executable exports no symbols on

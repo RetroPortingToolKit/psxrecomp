@@ -1,3 +1,4 @@
+#define PSX_EXECUTION_COUNTS 1
 #include "overlay_api.h"
 #include "psx_native_span.h"
 #include "psx_load_delay.h"
@@ -5,6 +6,9 @@
 
 /* ---- Overlay dispatch shim (inserted by compile_overlays.py) ----------- */
 static OverlayCallbacks g_cbs;
+void psx_native_instruction_count_add(uint32_t count) {
+    if (g_cbs.native_instruction_count_add) g_cbs.native_instruction_count_add(count);
+}
 static uint32_t s_pending_cycles;
 uint32_t *g_psx_overlay_pending_cycles_p=&s_pending_cycles;
 const PSXDirectMemoryView *g_psx_overlay_memory_view;

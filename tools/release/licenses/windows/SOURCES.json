@@ -1,0 +1,17 @@
+{
+  "mingw-w64-x86_64-libarchive=3.8.5-1": {
+    "file": "libarchive-3.8.5-COPYING.txt",
+    "sha256": "30e556b3959e3985d66efefec5eaac51d4995053caa1d3cffe6eb916f146f229",
+    "upstream": "https://github.com/libarchive/libarchive/blob/v3.8.5/COPYING"
+  },
+  "mingw-w64-x86_64-lz4=1.10.0-1": {
+    "file": "lz4-1.10.0-LICENSE.txt",
+    "sha256": "8b58c446121a109ccf32edc094bba3010a3d85e4ee3702950db55e4d3e87736c",
+    "upstream": "https://github.com/lz4/lz4/blob/v1.10.0/lib/LICENSE"
+  },
+  "mingw-w64-x86_64-giflib=5.2.2-1": {
+    "file": "giflib-5.2.2-COPYING.txt",
+    "sha256": "0c9b7990ecdca88b676db232c226548ac408b279f550d424d996f0d83591dd8e",
+    "upstream": "https://downloads.sourceforge.net/sourceforge/giflib/giflib-5.2.2.tar.gz"
+  }
+}

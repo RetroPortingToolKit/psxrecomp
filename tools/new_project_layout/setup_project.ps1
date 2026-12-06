@@ -457,7 +457,6 @@ See `psxrecomp/docs/MOD_PACKAGES.md`.
 '@
 Write-TextFile (Join-Path $Root "mods\preloaded\README.md") $PreloadedReadme
 New-Item -ItemType File -Force -Path (Join-Path $Root "mods\preloaded\packages\.gitkeep") | Out-Null
-Copy-Item (Join-Path $ScriptDir "sync_symbols.py") (Join-Path $Root "tools\sync_symbols.py")
 
 Write-Host "== Adding submodules =="
 git submodule add -b $PsxrecompRef $PsxrecompUrl psxrecomp
@@ -518,7 +517,6 @@ Fill-Template (Join-Path $TemplateDir "package_release.sh.in") (Join-Path $Root 
 Fill-Template (Join-Path $TemplateDir "package_prebuilt_release.sh.in") (Join-Path $Root "scripts\package_prebuilt_release.sh")
 Fill-Template (Join-Path $TemplateDir "release.toml.in") (Join-Path $Root "packaging\release.toml")
 Fill-Template (Join-Path $TemplateDir "START_HERE.txt.in") (Join-Path $Root "packaging\release\START_HERE.txt")
-Fill-Template (Join-Path $TemplateDir "AppRun.in") (Join-Path $Root "packaging\linux\AppRun")
 Fill-Template (Join-Path $TemplateDir "app.desktop.in") (Join-Path $Root "packaging\linux\${ZipPrefix}.desktop")
 
 if ($useCi) {
@@ -692,7 +690,7 @@ if ($doBoxart) {
 
 Write-Host "== Sync symbols header =="
 Push-Location $Root
-try { & $Python tools/sync_symbols.py --game $GameName } catch { Write-Warning "sync_symbols failed" }
+try { & $Python psxrecomp/tools/new_project_layout/sync_symbols.py --game $GameName } catch { Write-Warning "sync_symbols failed" }
 Pop-Location
 
 # Every emitted text file must be BOM-less UTF-8: a U+FEFF spliced into
@@ -957,7 +955,7 @@ Write-Host @"
 Next steps:
   1. $Step1
   2. $Step2
-  3. Label symbols in symbols.toml -> python tools/sync_symbols.py
+  3. Label symbols in symbols.toml -> python psxrecomp/tools/new_project_layout/sync_symbols.py
   4. Soak offline boot -> netplay QA (if enabled) -> tag vX.Y.Z.
   5. $CiNote
      Pins: submodule gitlinks (framework_pins.txt is an optional snapshot)

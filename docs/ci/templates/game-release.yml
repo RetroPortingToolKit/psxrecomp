@@ -235,11 +235,9 @@ jobs:
         shell: bash
         run: bash psxrecomp/tools/ci/check_generated.sh --root .
 
-      # The framework's committed BIOS backends must carry stamps that match
-      # the emitter fingerprint computed HERE. runtime.cmake re-checks this at
-      # configure (BIOS_STALE_FATAL); this step runs first and, on mismatch,
-      # prints every input's digest so the disagreement names a file.
-      - name: Verify BIOS backend stamps
+      # OpenBIOS C is generated in the runtime build tree. Check its inputs
+      # here; runtime.cmake generates and stamp-checks before compilation.
+      - name: Verify BIOS generation inputs
         shell: bash
         run: bash psxrecomp/tools/ci/check_bios_stamps.sh --framework psxrecomp
 
@@ -494,8 +492,8 @@ jobs:
           fi
           # Full game build: the committed generated/ C is REQUIRED, so a
           # checkout without it fails configure instead of silently producing
-          # a setup host. runtime.cmake links every BIOS backend whose C is
-          # committed in the submodule (OpenBIOS; SCPH-1001 is local-only), and
+          # a setup host. runtime.cmake generates OpenBIOS in the build tree
+          # (SCPH-1001 is local-only), and
           # BIOS_STALE_FATAL refuses a stamp that predates the emitter.
           # PSX_SETUP_WIZARD stays on: it is the first-run BIOS/disc picker.
           # Netplay titles: set PSX_NETPLAY ON in CMakeLists *before*
