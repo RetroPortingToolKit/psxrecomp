@@ -3186,12 +3186,14 @@ GameConfig load_game_config(const fs::path& config_path_in) {
 
 // ---- GameOptions (game_options.toml) — the game's own native settings ----
 
-GameOptions load_game_options(const fs::path& path) {
+GameOptions load_game_options(const fs::path& path, const std::string& game_id) {
     GameOptions go;
     std::error_code ec;
     if (path.empty() || !fs::exists(path, ec)) return go;
 
     const toml::value doc = toml::parse(path.string());
+    if (doc.contains("game_id") && toml::find<std::string>(doc, "game_id") != game_id)
+        return go;
     if (!doc.contains("option")) return go;
     const auto& arr = toml::find<toml::array>(doc, "option");
     for (const auto& item : arr) {
