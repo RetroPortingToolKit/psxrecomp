@@ -3902,7 +3902,7 @@ bool upsert_game_toml_controller_bool(const std::filesystem::path& path,
     if (!key || !key[0]) return false;
     std::string text;
     {
-        std::ifstream in(path);
+        std::ifstream in(path, std::ios::binary);
         if (in) {
             std::ostringstream ss;
             ss << in.rdbuf();
@@ -3910,82 +3910,76 @@ bool upsert_game_toml_controller_bool(const std::filesystem::path& path,
         }
     }
     const std::string val = value ? "true" : "false";
-    const std::string assign = std::string(key) + " = " + val;
-
-    auto is_section = [](const std::string& line) {
-        size_t i = 0;
-        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
-        return i < line.size() && line[i] == '[';
+    const std::string assign = toml::format_key(std::string(key)) + " = " + val;
+    const std::string newline = text.find("\r\n") == std::string::npos ? "\n" : "\r\n";
+    auto parse = [](const std::string& source) {
+        std::istringstream input(source);
+        return toml::parse(input);
     };
-    auto section_name = [](const std::string& line) -> std::string {
-        size_t a = line.find('[');
-        size_t b = line.find(']');
-        if (a == std::string::npos || b == std::string::npos || b <= a + 1)
-            return {};
-        return line.substr(a + 1, b - a - 1);
-    };
-    auto key_prefix = [&](const std::string& line) {
-        size_t i = 0;
-        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
-        if (i < line.size() && line[i] == '#') return false;
-        const std::string rest = line.substr(i);
-        return rest.rfind(std::string(key) + " =", 0) == 0 ||
-               rest.rfind(std::string(key) + "=", 0) == 0;
+    auto offset = [&](const toml::source_location& location) {
+        size_t start = 0;
+        for (std::uint_least32_t line = 1; line < location.line(); ++line) {
+            start = text.find('\n', start);
+            if (start == std::string::npos) return start;
+            ++start;
+        }
+        const size_t column = location.column() - 1u;
+        return column <= text.size() - start ? start + column : std::string::npos;
     };
 
-    std::istringstream ls(text);
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(ls, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        lines.push_back(line);
-    }
-
-    int ctrl_start = -1, ctrl_end = -1;
-    for (int i = 0; i < (int)lines.size(); ++i) {
-        if (is_section(lines[i]) && section_name(lines[i]) == "controller") {
-            ctrl_start = i;
-            ctrl_end = (int)lines.size();
-            for (int j = i + 1; j < (int)lines.size(); ++j) {
-                if (is_section(lines[j])) {
-                    ctrl_end = j;
-                    break;
+    try {
+        const auto document = parse(text);
+        if (document.contains("controller")) {
+            const auto& controller = toml::find(document, "controller");
+            if (!controller.is_table()) return false;
+            if (controller.contains(key)) {
+                const auto& current = toml::find(controller, key);
+                if (!current.is_boolean()) return false;
+                if (current.as_boolean() == value) return true;
+                // Use the parser's value span, so quoted/escaped identifiers,
+                // whitespace and trailing comments remain exactly as written.
+                const auto location = current.location();
+                const size_t start = offset(location);
+                const std::string previous = current.as_boolean() ? "true" : "false";
+                if (start == std::string::npos || location.region() != previous.size() ||
+                    text.compare(start, previous.size(), previous) != 0) return false;
+                text.replace(start, previous.size(), val);
+            } else {
+                const auto location = controller.location();
+                const size_t start = offset(location);
+                if (start == std::string::npos || start >= text.size()) return false;
+                if (text[start] == '{') {
+                    // Inline tables have a parser-owned span including braces.
+                    const size_t length = location.region();
+                    if (!length || length > text.size() - start ||
+                        text[start + length - 1] != '}') return false;
+                    text.insert(start + length - 1,
+                        (controller.as_table().empty() ? "" : ", ") + assign);
+                } else {
+                    const size_t end = text.find('\n', start);
+                    const auto header = parse(text.substr(start, end - start) + "\n");
+                    if (header.contains("controller") &&
+                        toml::find(header, "controller").is_table() &&
+                        toml::find(header, "controller").as_table().empty()) {
+                        if (end == std::string::npos) text += newline + assign + newline;
+                        else text.insert(end + 1, assign + newline);
+                    } else {
+                        // A controller table can also be implicit in dotted
+                        // keys or child tables. Add a root dotted assignment.
+                        const size_t bom = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+                        text.insert(bom, "controller." + assign + newline);
+                    }
                 }
             }
-            break;
-        }
-    }
-
-    if (ctrl_start < 0) {
-        if (!text.empty() && text.back() != '\n') text.push_back('\n');
-        text += "\n[controller]\n";
-        text += assign;
-        text += "\n";
-    } else {
-        int replace_at = -1;
-        for (int i = ctrl_start + 1; i < ctrl_end; ++i) {
-            if (key_prefix(lines[i])) {
-                replace_at = i;
-                break;
-            }
-        }
-        if (replace_at >= 0) {
-            lines[replace_at] = assign;
         } else {
-            int insert_at = ctrl_end;
-            while (insert_at > ctrl_start + 1 &&
-                   lines[insert_at - 1].find_first_not_of(" \t") ==
-                       std::string::npos)
-                --insert_at;
-            lines.insert(lines.begin() + insert_at, assign);
+            if (!text.empty() && text.back() != '\n') text += newline;
+            text += newline + "[controller]" + newline + assign + newline;
         }
-        std::ostringstream out;
-        for (size_t i = 0; i < lines.size(); ++i) {
-            out << lines[i];
-            if (i + 1 < lines.size() || (!text.empty() && text.back() == '\n'))
-                out << '\n';
-        }
-        text = out.str();
+        // Fail without touching disk if a source form cannot be updated safely.
+        const auto updated = parse(text);
+        if (toml::find<bool>(updated, "controller", key) != value) return false;
+    } catch (const std::exception&) {
+        return false;
     }
 
     std::ofstream f(path, std::ios::binary | std::ios::trunc);

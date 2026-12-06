@@ -696,6 +696,10 @@ def train_release_pgo(ctx, generated):
         return retained
     if private.exists():
         fail('Preserve incomplete PGO training; select a new attempt')
+    # A compatible generate receipt may survive another baseline/manual build.
+    # Train the exact saved instrumented executable, never whichever binary is
+    # currently in the mutable runtime output directory.
+    runtime_hot_pgo.restore_artifacts(ctx.runtime_build, generated)
     private.mkdir()
     for name in ('state', 'resident-cache', 'temp', 'userdata'):
         (private / name).mkdir()
