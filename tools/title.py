@@ -72,7 +72,8 @@ def main():
                          "Release: `python psxrecomp/tools/package_title_release.py --root . --channel public --bios <original-SCPH1001-image>`\n",
             "packaging/release.toml": release,
             "packaging/release/START_HERE.txt": render_template(templates / "START_HERE.txt.in",
-                                                              dict(tokens, VERSION="@VERSION@")),
+                                                              dict(tokens, VERSION="@VERSION@"),
+                                                              deferred_tokens=("VERSION",)),
             "packaging/linux/" + product + ".desktop": render_template(templates / "app.desktop.in", tokens),
             "mods/preloaded/packages/" + title["diagnostics_id"] + "/1.0.0/manifest.toml":
                 render_template(templates / "diagnostics.toml.in", tokens),

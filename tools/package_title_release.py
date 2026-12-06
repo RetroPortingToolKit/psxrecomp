@@ -1512,11 +1512,12 @@ def package_windows(ctx):
     return artifact
 
 
-def render_template(path, tokens):
+def render_template(path, tokens, *, deferred_tokens=()):
     text = read_text(path)
     for key, value in tokens.items():
         text = text.replace('@%s@' % key, value)
-    left = sorted(set(re.findall(r'@[A-Z][A-Z0-9_]*@', text)))
+    left = sorted(set(re.findall(r'@[A-Z][A-Z0-9_]*@', text)) -
+                  {'@%s@' % token for token in deferred_tokens})
     if left:
         fail('%s has unstamped token(s) %s' % (path, ', '.join(left)))
     return text
