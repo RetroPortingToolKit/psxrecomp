@@ -57,6 +57,7 @@ int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprint
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
 int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 int  gpu_vk_texmix_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
+int  gpu_vk_onepass_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 
 #else  /* PSX_HAVE_VULKAN */
 
@@ -101,6 +102,8 @@ static PFN_vkGetDeviceProcAddr   p_vkGetDeviceProcAddr;
     X(vkGetPhysicalDeviceQueueFamilyProperties) \
     X(vkGetPhysicalDeviceMemoryProperties) \
     X(vkGetPhysicalDeviceFormatProperties) \
+    X(vkGetPhysicalDeviceFeatures) \
+    X(vkEnumerateDeviceExtensionProperties) \
     X(vkGetPhysicalDeviceSurfaceSupportKHR) \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(vkGetPhysicalDeviceSurfaceFormatsKHR) \
@@ -441,6 +444,13 @@ static uint32_t s_semi_joined, s_semi_isolated;
  * its per-present counters: cross-kind prims appended with the other batch kept
  * open / that forced the other batch out. */
 static int s_texmix_on = -1;
+/* PSX_X_VK_ONEPASS_BLEND (OFF by default; see the block above flush_tex_batch):
+ * device caps, switch state, per-present counters (prims appended to one-pass
+ * batches, one-pass batch flushes). */
+static int s_cap_dual_src, s_cap_stencil_export;
+static int s_onepass_on = -1;
+static uint32_t s_op_prims, s_op_flushes, s_op_segs;   /* + segments drawn */
+static uint32_t s_op_miss[6];   /* diag: prims kept out of one-pass batches: 0..3 untextured semi mode, 4 tex mode 2, 5 other (keys/overlay/opaque untex) */
 static uint32_t s_mix_kept, s_mix_forced, s_mix_merged;
 /* diag: why the textured batch was flushed by a textured append (key change) and
  * why an untextured prim did not merge: 0 isolate(semi overlap) 1 semi mode
@@ -549,6 +559,18 @@ static void perf_tex_sites_window(void) {
                 win[best].verts / win[best].flushes);
         win[best].flushes = 0;
     }
+    {
+        static uint32_t op_prims, op_flushes, op_segs;
+        op_prims += s_op_prims; op_flushes += s_op_flushes; op_segs += s_op_segs; s_op_prims = 0; s_op_flushes = 0; s_op_segs = 0;
+        if (s_onepass_on > 0) {
+            fprintf(stderr, " | onepass prims=%.1f batches=%.1f segs=%.1f out: untex m0=%.1f m1=%.1f m2=%.1f m3=%.1f tex m2=%.1f other=%.1f",
+                    (double)op_prims / presents, (double)op_flushes / presents, (double)op_segs / presents,
+                    (double)s_op_miss[0] / presents, (double)s_op_miss[1] / presents, (double)s_op_miss[2] / presents,
+                    (double)s_op_miss[3] / presents, (double)s_op_miss[4] / presents, (double)s_op_miss[5] / presents);
+            op_prims = op_flushes = op_segs = 0;
+            memset(s_op_miss, 0, sizeof s_op_miss);
+        }
+    }
     if (s_texmix_on > 0)
         fprintf(stderr, " | texmix merged=%.1f kept=%.1f forced=%.1f", (double)mix_merged / presents,
                 (double)mix_kept / presents, (double)mix_forced / presents);
@@ -584,7 +606,7 @@ static VkPipeline       s_pipe_pack;      /* compute */
  * (+1). stencil: 0 SET (always+replace, dyn ref), 1 CHECK keep, 2 CHECK
  * invert. cmask: 0 writes colour, 1 disables ALL colour writes (stencil-only
  * fixup pass of an opaque textured batch — mirrors GL's glColorMask off). */
-#define PIPE_PROGS 3
+#define PIPE_PROGS 4   /* 0 GEO, 1 TEX, 2 BLIT, 3 TEX one-pass (PSX_X_VK_ONEPASS_BLEND) */
 #define PIPE_TOPOS 2   /* 0 TRIANGLE_LIST, 1 LINE_LIST */
 #define PIPE_BLENDS 5
 #define PIPE_STENCILS 3
@@ -592,6 +614,7 @@ static VkPipeline       s_pipe_pack;      /* compute */
 #define PIPE_CACHE_N (PIPE_PROGS * PIPE_TOPOS * PIPE_BLENDS * PIPE_STENCILS * PIPE_CMASKS)
 static VkPipeline s_pipe_cache[PIPE_CACHE_N];
 static VkShaderModule s_mod_geo_v, s_mod_geo_f, s_mod_tex_v, s_mod_tex_f, s_mod_blit_v, s_mod_blit_f;
+static VkShaderModule s_mod_tex_op_f;   /* geo_tex_op.frag: only with dualSrcBlend + stencil export */
 
 /* Untextured batch (flat/gouraud triangles, lines-as-quads, flat rects). */
 typedef struct { float x, y, r, g, b, a; } Vert;   /* GEO vertex, stride 24 */
@@ -1130,10 +1153,33 @@ static int create_device(void) {
     float prio = 1.0f;
     VkDeviceQueueCreateInfo q = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     q.queueFamilyIndex = s_qfam; q.queueCount = 1; q.pQueuePriorities = &prio;
-    const char *dev_exts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    const char *dev_exts[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL };
+    uint32_t n_exts = 1;
+    /* PSX_X_VK_ONEPASS_BLEND needs dual-source blending + shader stencil
+     * export. Both are enabled whenever the device has them (enabling them
+     * changes nothing for pipelines that do not use them); the switch itself
+     * decides whether the one-pass path is used. */
+    VkPhysicalDeviceFeatures have = {0}, want = {0};
+    p_vkGetPhysicalDeviceFeatures(s_phys, &have);
+    if (have.dualSrcBlend) { want.dualSrcBlend = VK_TRUE; s_cap_dual_src = 1; }
+    {
+        uint32_t ne = 0;
+        p_vkEnumerateDeviceExtensionProperties(s_phys, NULL, &ne, NULL);
+        VkExtensionProperties *ep = ne ? (VkExtensionProperties *)calloc(ne, sizeof *ep) : NULL;
+        if (ep) {
+            p_vkEnumerateDeviceExtensionProperties(s_phys, NULL, &ne, ep);
+            for (uint32_t i = 0; i < ne; i++)
+                if (!strcmp(ep[i].extensionName, "VK_EXT_shader_stencil_export")) s_cap_stencil_export = 1;
+            free(ep);
+        }
+    }
+    if (s_cap_stencil_export) dev_exts[n_exts++] = "VK_EXT_shader_stencil_export";
+    fprintf(stderr, "[vkonepass] device caps: dualSrcBlend=%d shader_stencil_export=%d\n",
+            s_cap_dual_src, s_cap_stencil_export);
     VkDeviceCreateInfo ci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     ci.queueCreateInfoCount = 1; ci.pQueueCreateInfos = &q;
-    ci.enabledExtensionCount = 1; ci.ppEnabledExtensionNames = dev_exts;
+    ci.enabledExtensionCount = n_exts; ci.ppEnabledExtensionNames = dev_exts;
+    ci.pEnabledFeatures = &want;
     if (p_vkCreateDevice(s_phys, &ci, NULL, &s_dev) != VK_SUCCESS)
         return vk_die("vkCreateDevice failed");
     if (!load_device_funcs()) return 0;
@@ -1335,7 +1381,8 @@ typedef struct { float shift, xoff, xhalf; } GeoPush;          /* 12 bytes */
 typedef struct {
     float shift, xoff, xhalf;        /* 0,4,8 */
     int   semipass, maskset, filter; /* 12,16,20 */
-    int   _pad[2];                   /* 24,28 -> ivec4 16-byte align */
+    int   check;                     /* 24: one-pass shader only (geo_tex_op.frag u_check) */
+    int   _pad;                      /* 28 -> ivec4 16-byte align */
     int   twin[4];                   /* 32..47 */
 } TexPush;                           /* 48 bytes */
 typedef struct {
@@ -1576,6 +1623,8 @@ static int create_render_targets(void) {
     s_mod_blit_f = make_module(spv_blit_frag, spv_blit_frag_size);
     if (!s_mod_geo_v || !s_mod_geo_f || !s_mod_tex_v || !s_mod_tex_f || !s_mod_blit_v || !s_mod_blit_f)
         return vk_die("shader module failed");
+    if (s_cap_dual_src && s_cap_stencil_export)
+        s_mod_tex_op_f = make_module(spv_geo_tex_op_frag, spv_geo_tex_op_frag_size);
 
     /* Pack compute pipeline. */
     {
@@ -1624,8 +1673,8 @@ static VkPipeline get_pipeline(int prog, int topo, int blend, int stencil, int c
         attrs[0] = (VkVertexInputAttributeDescription){ 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 };
         attrs[1] = (VkVertexInputAttributeDescription){ 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 8 };
         nattr = 2;
-    } else if (prog == 1) {     /* TEX */
-        vs = s_mod_tex_v; fs = s_mod_tex_f; layout = s_pl_tex;
+    } else if (prog == 1 || prog == 3) {     /* TEX (3 = one-pass fragment shader) */
+        vs = s_mod_tex_v; fs = prog == 3 ? s_mod_tex_op_f : s_mod_tex_f; layout = s_pl_tex;
         bind = (VkVertexInputBindingDescription){ 0, sizeof(TexVert), VK_VERTEX_INPUT_RATE_VERTEX };
         attrs[0] = (VkVertexInputAttributeDescription){ 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 };
         attrs[1] = (VkVertexInputAttributeDescription){ 1, 0, VK_FORMAT_R32G32_SFLOAT, 8 };
@@ -1670,7 +1719,17 @@ static VkPipeline get_pipeline(int prog, int topo, int blend, int stencil, int c
     VkPipelineColorBlendAttachmentState cba = {0};
     cba.colorWriteMask = cmask ? 0 : 0xF;
     float bc[4] = {1,1,1,1};
-    if (blend == 0) {
+    if (prog == 3) {
+        /* one-pass: blend 0: out = F * src1.a + B * src1.rgb; blend 1 (B-F
+         * segments): out = B * src1.rgb - F * src1.a (geo_tex_op.frag picks the
+         * factors per fragment); alpha (mask mirror) replaced as below. */
+        cba.blendEnable = VK_TRUE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC1_ALPHA;
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR;
+        cba.colorBlendOp = blend ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (blend == 0) {
         cba.blendEnable = VK_FALSE;
     } else {
         cba.blendEnable = VK_TRUE;
@@ -1854,6 +1913,7 @@ void vk_renderer_shutdown(void) {
     if (s_mod_geo_f)   p_vkDestroyShaderModule(s_dev, s_mod_geo_f, NULL);
     if (s_mod_tex_v)   p_vkDestroyShaderModule(s_dev, s_mod_tex_v, NULL);
     if (s_mod_tex_f)   p_vkDestroyShaderModule(s_dev, s_mod_tex_f, NULL);
+    if (s_mod_tex_op_f) p_vkDestroyShaderModule(s_dev, s_mod_tex_op_f, NULL);
     if (s_mod_blit_v)  p_vkDestroyShaderModule(s_dev, s_mod_blit_v, NULL);
     if (s_mod_blit_f)  p_vkDestroyShaderModule(s_dev, s_mod_blit_f, NULL);
     if (s_pl_geo)  p_vkDestroyPipelineLayout(s_dev, s_pl_geo, NULL);
@@ -3572,6 +3632,121 @@ int gpu_vk_texmix_live_set(int on, char *msg, size_t cap) {
     return 0;
 }
 
+/* ---- One-pass blended textured batches (PSX_X_VK_ONEPASS_BLEND, OFF by default)
+ * OFF: a semi-transparent textured prim draws in two passes (STP=0 texels
+ * opaque, then STP=1 texels blended), so a semi prim that overlaps blended
+ * content already in the batch must start a new batch (isolate), and a batch
+ * holds one semi mode only. Water/glass meshes of overlapping semi prims then
+ * cost one flush (render pass + submit) per prim (Dexter's Island ~220/present).
+ * ON: every eligible prim (textured, or untextured merged by
+ * PSX_X_VK_TEXMIX_BATCH; opaque or any semi mode) goes into a "one-pass" batch
+ * (s_tb_semi = VK_TB_ONEPASS): ONE render pass of ordered segments (see OpSeg
+ * below) drawn with geo_tex_op.frag. The blend is chosen per fragment by
+ * dual-source blending and the mask bit by shader stencil export, so the PS1
+ * order of all prims in the batch is kept by Vulkan's primitive order (no
+ * overlap test). Mode 2 (B-F) cannot share the ADD formula (no opaque case
+ * with REVERSE_SUBTRACT), so it gets its own segments in the same pass.
+ * Not eligible (classic path, unchanged): check-mask with set-mask 0 (the
+ * stencil test would see the exported value). Needs dualSrcBlend +
+ * VK_EXT_shader_stencil_export; without them the switch stays OFF (logged). */
+
+#define VK_TB_ONEPASS 8
+static volatile int s_onepass_req = -1;
+static void flush_tex_batch_at(int site);
+static int onepass_enabled(void) {
+    if (s_onepass_on < 0) {
+        const char *e = getenv("PSX_X_VK_ONEPASS_BLEND");
+        int want = (e && e[0] == '1') ? 1 : 0;
+        int caps = s_mod_tex_op_f != VK_NULL_HANDLE;
+        s_onepass_on = want && caps;
+        fprintf(stderr, "[vkonepass] one-pass blended textured batches %s\n",
+                s_onepass_on ? "ON (PSX_X_VK_ONEPASS_BLEND=1)"
+                : want ? "OFF (requested, but the device lacks dualSrcBlend/shader_stencil_export)"
+                       : "OFF (PSX_X_VK_ONEPASS_BLEND unset/0)");
+        fflush(stderr);
+    }
+    int req = s_onepass_req;
+    if (req >= 0) {
+        s_onepass_req = -1;
+        int on = req && s_mod_tex_op_f != VK_NULL_HANDLE;
+        if (on != s_onepass_on) flush_tex_batch_at(VK_SITE_BASE + __LINE__);   /* batch kinds never straddle a toggle */
+        s_onepass_on = on;
+        fprintf(stderr, "[vkonepass] one-pass blended textured batches %s (live%s)\n", on ? "ON" : "OFF",
+                req && !on ? ", device lacks caps" : "");
+        fflush(stderr);
+    }
+    return s_onepass_on;
+}
+/* Live switch (PSX_LIVE_FILE: PSX_X_VK_ONEPASS_BLEND=0/1): applied by the
+ * renderer before its next prim (open batch flushed first). */
+int gpu_vk_onepass_live_set(int on, char *msg, size_t cap) {
+    s_onepass_req = on ? 1 : 0;
+    snprintf(msg, cap, "one-pass blend %s requested (applied at the next prim)", on ? "ON" : "OFF");
+    return 0;
+}
+/* 1 = a prim under the current mask state may go into a one-pass batch. */
+static int onepass_usable(int semi) {
+    (void)semi;   /* every semi mode: mode 2 gets its own segments */
+    if (!onepass_enabled()) return 0;
+    if (s_mask_check && !s_mask_set) return 0;
+    return 1;
+}
+/* Blend code carried in the vertex depth (depth + 16 * code), see geo_tex_op.frag.
+ * Mode 2 (B-F) prims are drawn by their own segments (code unused there). */
+static float onepass_code(int semi) { return semi < 0 ? 0.0f : semi == 0 ? 16.0f : semi == 1 ? 32.0f : semi == 2 ? 48.0f : 64.0f; }
+
+/* A one-pass batch is ONE render pass holding an ordered list of segments
+ * (vertex ranges). A segment = consecutive prims with the same draw state:
+ *   OPK_ADD       any prim except mode 2: one draw, ADD dual-source pipeline;
+ *   OPK_SUB_UNTEX untextured mode-2 (B-F) prims: one draw, REVERSE_SUBTRACT
+ *                 pipeline (every pixel B - F, like the classic geo batch);
+ *   OPK_SUB_TEX   ONE textured mode-2 triangle: draw 1 its STP=0 texels opaque
+ *                 (ADD pipeline), draw 2 its STP=1 texels B - F (SUB pipeline);
+ *                 a single triangle covers each pixel once, so the split is exact.
+ * plus the per-segment push constants (set-mask, check-mask, filter, texture
+ * window). Draws inside one render pass keep submission order for blending and
+ * stencil, so the batch is exactly the PS1 draw order without the per-prim
+ * render pass / layout transitions / one-shot that a flush costs. */
+#define VK_OP_SEG_MAX 1024
+enum { OPK_ADD = 0, OPK_SUB_UNTEX = 1, OPK_SUB_TEX = 2 };
+typedef struct {
+    uint32_t first, count;   /* vertex range relative to the batch base */
+    int kind, maskset, check, filter, has_tex, closed;
+    int twin[4];
+} OpSeg;
+static OpSeg s_op_seg[VK_OP_SEG_MAX];
+static int s_op_nseg;
+/* 1 = the next prim (kind, textured?, its filter/window keys) cannot extend the
+ * last segment of the open one-pass batch. */
+static int op_seg_needs_new(int kind, int tex, int filter, const int *twin) {
+    if (s_op_nseg == 0) return 1;
+    const OpSeg *g = &s_op_seg[s_op_nseg - 1];
+    if (g->closed || g->kind != kind || g->maskset != s_mask_set || g->check != s_mask_check) return 1;
+    if (tex && g->has_tex &&
+        (g->filter != filter || g->twin[0] != twin[0] || g->twin[1] != twin[1] ||
+         g->twin[2] != twin[2] || g->twin[3] != twin[3])) return 1;
+    return 0;
+}
+/* Open or extend the segment for a prim about to be appended at s_tcount
+ * (caller made sure there is room); returns the segment. */
+static OpSeg *op_seg_add(int kind, int tex, int filter, const int *twin) {
+    OpSeg *g;
+    if (op_seg_needs_new(kind, tex, filter, twin)) {
+        g = &s_op_seg[s_op_nseg++];
+        memset(g, 0, sizeof *g);
+        g->first = s_tcount; g->kind = kind;
+        g->maskset = s_mask_set; g->check = s_mask_check;
+        g->closed = (kind == OPK_SUB_TEX);
+    } else {
+        g = &s_op_seg[s_op_nseg - 1];
+    }
+    if (tex && !g->has_tex) {
+        g->has_tex = 1; g->filter = filter;
+        g->twin[0] = twin[0]; g->twin[1] = twin[1]; g->twin[2] = twin[2]; g->twin[3] = twin[3];
+    }
+    return g;
+}
+
 /* Flush accumulated untextured geometry: one render pass draws the whole batch
  * (blend/mask per the batch keys), then the image returns to TRANSFER_SRC. */
 static void flush_geometry(void) {
@@ -3658,11 +3833,18 @@ static int semi_tris_disjoint(const SemiTri *a, const SemiTri *b);
 static int s_tb_has_semi_untex;   /* open (semi) textured batch holds merged semi untextured tris */
 static int s_tb_has_tex;   /* open textured batch holds >= 1 textured prim (filter/twin keys valid) */
 
+static int s_geo_merge_op;   /* the merged untextured prim goes into a one-pass batch */
 static void geo_prim_begin_ex(int allow_merge) {
     flush_cpu_upload();   /* pending CPU writes precede this prim (PS1 order) */
     int semi = s_semi_en ? s_semi_mode : -1;
-    s_geo_merge = 0;
+    s_geo_merge = 0; s_geo_merge_op = 0;
     if (texmix_enabled()) {
+        /* One-pass: any eligible prim joins an open one-pass batch (or opens
+         * one); its mask keys ride in its segment; no order question inside. */
+        if (allow_merge && onepass_usable(semi) && (s_tcount == 0 || s_tb_semi == VK_TB_ONEPASS)) {
+            s_geo_merge = 1; s_geo_merge_op = 1;
+            return;
+        }
         /* Merge into the textured stream when the open textured batch can take
          * it (or none is open): an opaque prim joins an opaque batch, or a semi
          * batch if it is disjoint from that batch's blended content (checked
@@ -3670,12 +3852,13 @@ static void geo_prim_begin_ex(int allow_merge) {
          * batch of the same mode (its blend pass runs last, after everything
          * appended before it). Mask keys must match. */
         int keys_ok = s_tcount == 0 || (s_tb_mask == s_mask_set && s_tb_check == s_mask_check);
-        if (allow_merge && keys_ok && (s_tcount == 0 || semi < 0 || s_tb_semi == semi)) {
+        if (allow_merge && keys_ok && (s_tcount == 0 || ((semi < 0 || s_tb_semi == semi) && s_tb_semi != VK_TB_ONEPASS))) {
             s_geo_merge = 1;
             return;
         }
         /* else: own untextured batch; tri3 flushes the textured one on overlap */
         s_why[semi >= 0 ? 4 : 5]++;
+        if (s_onepass_on > 0) s_op_miss[(s_mask_check && !s_mask_set) || semi < 0 ? 5 : semi]++;
     } else {
         flush_tex_batch();
     }
@@ -3697,25 +3880,30 @@ static void tex_append_untextured(float ax, float ay, const float ca[3],
         if (!bo_list_disjoint(&s_mix_geo, &t, 1)) { flush_geometry(); s_mix_forced++; }
         else s_mix_kept++;
     }
-    if (s_tcount > 0 && s_tb_semi >= 0 && semi < 0) {
+    int op = s_geo_merge_op;
+    if (!op && s_tcount > 0 && s_tb_semi >= 0 && semi < 0) {
         /* opaque into a semi batch: drawn in pass 1, i.e. BEFORE the blended
          * content already in the batch -> must not overlap any of it */
         int ok = s_semi_n < VK_SEMI_BATCH_MAX;
         for (int i = 0; i < s_semi_n && ok; i++) ok = semi_tris_disjoint(&s_semi_tris[i], &t);
         if (!ok) { s_why[2]++; flush_tex_batch(); }
     }
+    int op_kind = semi == 2 ? OPK_SUB_UNTEX : OPK_ADD;
+    if (op && s_tcount > 0 && s_op_nseg >= VK_OP_SEG_MAX && op_seg_needs_new(op_kind, 0, 0, NULL))
+        flush_tex_batch();   /* segment table full */
     if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
         flush_tex_batch();
         if (s_tbase + 3 > VK_TBUF_VERTS)
             gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
     }
     if (s_tcount == 0) {
-        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
+        s_tb_semi = op ? VK_TB_ONEPASS : semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
         s_tb_twin[0] = s_tw_mask_x; s_tb_twin[1] = s_tw_mask_y; s_tb_twin[2] = s_tw_off_x; s_tb_twin[3] = s_tw_off_y;
-        s_semi_n = 0; s_tb_has_tex = 0; s_tb_has_semi_untex = 0;
+        s_semi_n = 0; s_tb_has_tex = 0; s_tb_has_semi_untex = 0; s_op_nseg = 0;
         bo_list_clear(&s_mix_tex);
     }
-    if (semi >= 0) {   /* blended content: later pass-1 content must avoid it */
+    if (op) { op_seg_add(op_kind, 0, 0, NULL)->count += 3; s_op_prims++; }
+    else if (semi >= 0) {   /* blended content: later pass-1 content must avoid it */
         if (s_semi_n < VK_SEMI_BATCH_MAX) s_semi_tris[s_semi_n++] = t;
         else s_semi_n = VK_SEMI_BATCH_MAX;   /* full: nothing more may join before it */
         s_tb_has_semi_untex = 1;
@@ -3725,7 +3913,7 @@ static void tex_append_untextured(float ax, float ay, const float ca[3],
         memset(vp, 0, sizeof(float) * TEXV);
         vp[0] = x[i]; vp[1] = y[i];
         vp[4] = c[i][0]; vp[5] = c[i][1]; vp[6] = c[i][2]; vp[7] = 1.0f;
-        vp[12] = semi >= 0 ? 4.0f : 3.0f;   /* 3 = untextured opaque, 4 = untextured semi (geo_tex.frag) */
+        vp[12] = (semi >= 0 ? 4.0f : 3.0f) + (op ? onepass_code(semi) : 0.0f);   /* 3 = untextured opaque, 4 = untextured semi (geo_tex.frag) */
         vp[13] = 1.0f;   /* raw */
     }
     s_tcount += 3;
@@ -3936,6 +4124,30 @@ static void vkb_draw_shaded_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_
  * semi-transparent texels with PS1 blending). Per-prim texture state rode in the
  * vertex; the batch keys (semi/mask/twin/filter) drive the push constants and
  * pipeline. The raw mirror was made coherent at append time (flush_pack_if_sampling). */
+/* Record every segment of the open one-pass batch (inside a begun render pass;
+ * tp carries shift/xoff/xhalf). Pipeline: blend 0 = ADD, 1 = REVERSE_SUBTRACT;
+ * stencil: check-mask -> EQUAL 0 + INVERT (set-mask is 1 there, the shader
+ * exports 0), else ALWAYS + REPLACE with the exported value. semipass = the
+ * shader's sub-pass: 0 normal, 1 B-F part, 2 opaque part of a mode-2 tex prim. */
+static void onepass_draw_segments(VkCommandBuffer cb, TexPush tp, uint32_t base) {
+    VkPipeline bound = VK_NULL_HANDLE;
+    p_vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0u);
+    for (int i = 0; i < s_op_nseg; i++) {
+        const OpSeg *g = &s_op_seg[i];
+        if (!g->count) continue;
+        int stencil = g->check ? 2 : 0;
+        tp.maskset = g->maskset; tp.check = g->check; tp.filter = g->filter;
+        tp.twin[0] = g->twin[0]; tp.twin[1] = g->twin[1]; tp.twin[2] = g->twin[2]; tp.twin[3] = g->twin[3];
+        for (int d = 0; d < (g->kind == OPK_SUB_TEX ? 2 : 1); d++) {
+            int sub = g->kind == OPK_ADD ? 0 : g->kind == OPK_SUB_UNTEX ? 1 : (d == 0 ? 2 : 1);
+            VkPipeline p = get_pipeline(3, 0, sub == 1 ? 1 : 0, stencil, 0);
+            if (p != bound) { p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); bound = p; }
+            tp.semipass = sub;
+            p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+            p_vkCmdDraw(cb, g->count, 1, base + g->first, 0);
+        }
+    }
+}
 static void flush_tex_batch_at(int site) {
     if (s_tcount == 0 || !s_ready) return;
     s_perf_cur.tex_flushes++;
@@ -3958,6 +4170,27 @@ static void flush_tex_batch_at(int site) {
     tp.shift = px_shift(); tp.xoff = 0.0f; tp.xhalf = 512.0f;
     tp.maskset = s_tb_mask; tp.filter = s_tb_filter;
     tp.twin[0] = s_tb_twin[0]; tp.twin[1] = s_tb_twin[1]; tp.twin[2] = s_tb_twin[2]; tp.twin[3] = s_tb_twin[3];
+    if (semi == VK_TB_ONEPASS) {
+        /* ONE ordered draw: per-fragment blend (dual source) + per-fragment
+         * mask bit (stencil export; under check-mask the INVERT pipeline with
+         * exported ref 0, set-mask is then always 1). Same pass for the wide
+         * mirror below. */
+        s_op_flushes++;
+        s_op_segs += (uint32_t)s_op_nseg;
+        onepass_draw_segments(cb, tp, base);
+        p_vkCmdEndRenderPass(cb);
+        if (s_wide_cur >= 0) {
+            wide_pass_begin(cb);
+            tp.xoff = (float)wide_dx(); tp.xhalf = (float)s_wide_w / 2.0f;
+            onepass_draw_segments(cb, tp, base);
+            p_vkCmdEndRenderPass(cb);
+        }
+        s_op_nseg = 0;
+        vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        end_oneshot(cb);
+        s_gpu_dirty = 1;
+        return;
+    }
     if (semi < 0) {
         /* OPAQUE batch: the STP bit does not gate COLOUR (every texel is
          * opaque), so colour draws in ONE ordered pass over all texels —
@@ -4186,9 +4419,12 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
      * STP passes would straddle overlapping prims — painter's-order violation;
      * see flush_tex_batch). It drains the open batch and draws alone; the next
      * append flushes it out again. Opaque prims keep batching. */
-    int isolate = (semi >= 0);
+    int op = onepass_usable(semi);
+    if (!op && s_onepass_on > 0) s_op_miss[semi == 2 ? 4 : 5]++;
+    int key_semi = op ? VK_TB_ONEPASS : semi;   /* batch key: one-pass batches mix every eligible mode */
+    int isolate = (semi >= 0) && !op;
     SemiTri semi_cand;
-    if (semi >= 0) {
+    if (semi >= 0 && !op) {
         float fx[3], fy[3];
         for (int i = 0; i < 3; i++) {
             fx[i] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
@@ -4210,11 +4446,21 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
         s_tb_filter = s_texfilter;
         s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
     }
-    if (s_tcount > 0 &&
-        (isolate || semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
+    int op_kind = semi == 2 ? OPK_SUB_TEX : OPK_ADD;
+    int op_twin[4] = { twx, twy, tox, toy };
+    if (op) {
+        /* one-pass: per-segment keys; only a classic batch or a full segment
+         * table ends the open batch */
+        if (s_tcount > 0 && (s_tb_semi != VK_TB_ONEPASS ||
+                             (s_op_nseg >= VK_OP_SEG_MAX && op_seg_needs_new(op_kind, 1, s_texfilter, op_twin)))) {
+            s_why[1]++;
+            flush_tex_batch();
+        }
+    } else if (s_tcount > 0 &&
+        (isolate || key_semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
          s_texfilter != s_tb_filter ||
          twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3])) {
-        s_why[isolate ? 0 : semi != s_tb_semi ? 1 : (s_mask_set != s_tb_mask || s_mask_check != s_tb_check) ? 2 : 3]++;
+        s_why[isolate ? 0 : key_semi != s_tb_semi ? 1 : (s_mask_set != s_tb_mask || s_mask_check != s_tb_check) ? 2 : 3]++;
         flush_tex_batch();
     }
     if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
@@ -4223,14 +4469,15 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
             gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
     }
     if (s_tcount == 0) {
-        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
+        s_tb_semi = key_semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
         s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
-        s_semi_n = 0; s_tb_has_semi_untex = 0;
+        s_semi_n = 0; s_tb_has_semi_untex = 0; s_op_nseg = 0;
         if (mix) bo_list_clear(&s_mix_tex);
     }
     if (mix) bo_list_add(&s_mix_tex, &mix_cand, mix_edge_ok);
     s_tb_has_tex = 1;
-    if (semi >= 0) {
+    if (op) { op_seg_add(op_kind, 1, s_texfilter, op_twin)->count += 3; s_op_prims++; }
+    else if (semi >= 0) {
         if (s_tcount == 0) s_semi_isolated++; else s_semi_joined++;   /* diagnostics */
         if (s_semi_n < VK_SEMI_BATCH_MAX) s_semi_tris[s_semi_n++] = semi_cand;
     }
@@ -4243,7 +4490,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
         vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2]; vp[7] = 1.0f;
         vp[8]  = (float)base_x;  vp[9]  = (float)base_y;
         vp[10] = (float)clut_x;  vp[11] = (float)clut_y;
-        vp[12] = (float)depth;   vp[13] = (float)rawtex;
+        vp[12] = (float)depth + (op ? onepass_code(semi) : 0.0f);   vp[13] = (float)rawtex;
         vp[14] = (float)lim[0];  vp[15] = (float)lim[1];
         vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
         vp[18] = s_pq_valid ? s_pq[i] : 0.0f;   /* a_q; 0 = affine */
