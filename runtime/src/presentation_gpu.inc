@@ -412,11 +412,16 @@ static int pgpu_snapshot_async(uint64_t previous,int history,
     ready(user,history?pgpu_snapshot_pool(s_pgpu_history,PGPU_HISTORY_VERSIONS)
                       :psx_presentation_gpu_snapshot());return 1;
 }
+#if defined(PSX_HAVE_VULKAN)
+uint64_t vk_diag_thread_cycles(void);   /* diag, gpu_vk_geometry.inc */
+double vk_diag_snap_pre_ms(void);
+double vk_diag_snap_log_ms(void);
+#endif
 int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready,void *user) {
 #if defined(PSX_HAVE_VULKAN)
     if (gr_backend() == GR_BACKEND_VULKAN) {
         if (!ready) return 0;
-        const uint64_t snap_t0 = SDL_GetPerformanceCounter();
+        const uint64_t snap_t0 = SDL_GetPerformanceCounter(), snap_c0 = vk_diag_thread_cycles();
         const uint64_t version = vk_geometry_snapshot();
         if (!version) return 0;
         const uint64_t snap_t1 = SDL_GetPerformanceCounter();
@@ -428,8 +433,9 @@ int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready,void 
                 const double f = 1000.0 / (double)SDL_GetPerformanceFrequency();
                 const double snap = (snap_t1 - snap_t0) * f, cb = (SDL_GetPerformanceCounter() - snap_t1) * f;
                 if (snap + cb >= 4.0) {
-                    fprintf(stderr, "[snapready-event] t=%.3fs snapshot=%.2fms ready_cb=%.2fms\n",
-                            SDL_GetTicks() / 1000.0, snap, cb);
+                    fprintf(stderr, "[snapready-event] t=%.3fs snapshot=%.2fms ready_cb=%.2fms | snapshot pre=%.2f log=%.2f "
+                            "| cpu=%.1fMcyc\n", SDL_GetTicks() / 1000.0, snap, cb, vk_diag_snap_pre_ms(),
+                            vk_diag_snap_log_ms(), (vk_diag_thread_cycles() - snap_c0) / 1e6);
                     fflush(stderr);
                 }
             }

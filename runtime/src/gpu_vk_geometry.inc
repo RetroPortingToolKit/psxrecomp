@@ -29,6 +29,25 @@ static struct {
     int display[4];
 } s_geometry;
 static uint64_t s_geometry_next_id = 1;
+static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t count,
+                                   const PsxPresentationMaterial *mat, uint32_t materials);
+/* diag: CPU cycles used by this thread (wall time vs CPU time tells a wait from work). */
+#if defined(_WIN32) && !defined(_WINDOWS_)
+__declspec(dllimport) int __stdcall QueryThreadCycleTime(void *thread, unsigned long long *cycles);
+__declspec(dllimport) void *__stdcall GetCurrentThread(void);
+#endif
+uint64_t vk_diag_thread_cycles(void);
+double vk_diag_snap_pre_ms(void);
+double vk_diag_snap_log_ms(void);
+static uint64_t diag_thread_cycles(void) {
+#if defined(_WIN32)
+    unsigned long long c = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &c);
+    return c;
+#else
+    return 0;
+#endif
+}
 static PsxPresentationProvider s_geometry_provider;
 static void *s_geometry_provider_user;
 
@@ -141,6 +160,10 @@ static VkGeometryTexture *geometry_texture(uint64_t id) {
  * worst snapshot and its split, plus an event line for every snapshot >= 4 ms:
  *   [snapsplit] t=..s n=N max=..ms [upload .. tex .. geo .. pack .. rec ..] d_allocs=.. d_syncs=.. ...
  * Log only. */
+static uint64_t s_snap_pre_ticks, s_snap_log_ticks;   /* diag: resources+slot search, the split log itself */
+uint64_t vk_diag_thread_cycles(void) { return diag_thread_cycles(); }
+double vk_diag_snap_pre_ms(void) { return s_snap_pre_ticks * 1000.0 / (double)SDL_GetPerformanceFrequency(); }
+double vk_diag_snap_log_ms(void) { return s_snap_log_ticks * 1000.0 / (double)SDL_GetPerformanceFrequency(); }
 static uint64_t s_snap_rec[3];  /* diag: after begin_oneshot, after barriers, after copy */
 static int s_snap_rec_newcb;     /* diag: begin_oneshot allocated a new command buffer */
 static void vk_snap_split_log(uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3, uint64_t t4,
@@ -181,12 +204,15 @@ static void vk_snap_split_log(uint64_t t0, uint64_t t1, uint64_t t2, uint64_t t3
 }
 
 uint64_t vk_geometry_snapshot(void) {
+    const uint64_t snap_pre0 = SDL_GetPerformanceCounter();
+    s_snap_pre_ticks = s_snap_log_ticks = 0;
     if (!create_geometry_resources()) return 0;
     VkGeometryTexture *texture = NULL;
     for (int i = 0; i < VK_GEOMETRY_TEXTURES; ++i) {
         if (!s_geometry.textures[i].references) { texture = &s_geometry.textures[i]; break; }
     }
     if (!texture) return 0;
+    s_snap_pre_ticks = SDL_GetPerformanceCounter() - snap_pre0;
     /* diag (PSX_RUNTIME_PERF_DIAG=1): per-step split of the snapshot cost. */
     const VkPerf snap_perf0 = s_perf_cur;
     const uint32_t snap_pipes0 = s_pipeline_creates;
@@ -218,8 +244,10 @@ uint64_t vk_geometry_snapshot(void) {
     end_oneshot(cb);
     texture->references = 1;
     texture->id = s_geometry_next_id++;
-    vk_snap_split_log(snap_t0, snap_t1, snap_t2, snap_t3, snap_t4, SDL_GetPerformanceCounter(),
+    const uint64_t snap_log0 = SDL_GetPerformanceCounter();
+    vk_snap_split_log(snap_t0, snap_t1, snap_t2, snap_t3, snap_t4, snap_log0,
                       &snap_perf0, snap_pipes0);
+    s_snap_log_ticks = SDL_GetPerformanceCounter() - snap_log0;
     return texture->id;
 }
 
@@ -262,7 +290,36 @@ static void geometry_tex_vertices(TexVert *out, const PsxPresentationTriangle *t
     }
 }
 
+static uint64_t s_rnd_t[5];  /* diag: entry, after validation, after pipelines, after record, after submit */
+static uint64_t s_rnd_cyc0;
+static void vk_render_split_log(int ok) {
+    static int enabled = -1;
+    if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
+    if (!enabled) return;
+    const uint64_t end = SDL_GetPerformanceCounter();
+    const double f = 1000.0 / (double)SDL_GetPerformanceFrequency();
+    const double total = (end - s_rnd_t[0]) * f;
+    if (total < 4.0) return;
+    double part[4];
+    uint64_t prev = s_rnd_t[0];
+    for (int i = 0; i < 4; ++i) {
+        const uint64_t t = s_rnd_t[i + 1] ? s_rnd_t[i + 1] : prev;
+        part[i] = (t - prev) * f; prev = t;
+    }
+    fprintf(stderr, "[renderslow-event] t=%.3fs total=%.2fms validate=%.2f pipelines=%.2f record=%.2f submit=%.2f ok=%d "
+            "cpu=%.1fMcyc present_thread=%d\n", SDL_GetTicks() / 1000.0, total, part[0], part[1], part[2], part[3], ok,
+            (diag_thread_cycles() - s_rnd_cyc0) / 1e6, s_dp_qmx != NULL);
+    fflush(stderr);
+}
 int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
+                       const PsxPresentationMaterial *mat, uint32_t materials) {
+    memset(s_rnd_t, 0, sizeof s_rnd_t);
+    s_rnd_t[0] = SDL_GetPerformanceCounter(); s_rnd_cyc0 = diag_thread_cycles();
+    const int rendered = vk_geometry_render_body(tri, count, mat, materials);
+    vk_render_split_log(rendered);
+    return rendered;
+}
+static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t count,
                        const PsxPresentationMaterial *mat, uint32_t materials) {
     if (!tri || !mat || !count || count > VK_GEOMETRY_VERTICES / 3 || !create_geometry_resources() ||
         p_vkGetFenceStatus(s_dev, s_geometry.ready) != VK_SUCCESS) return 0;
@@ -283,6 +340,7 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
                 !isfinite(v->reciprocal_z)) return 0;
         }
     }
+    s_rnd_t[1] = SDL_GetPerformanceCounter();
     for (uint32_t i = 0; i < count; ++i) {
         const PsxPresentationMaterial *m = &mat[tri[i].resource];
         const int texture = (m->flags & PSX_PRESENTATION_TEXTURED) != 0;
@@ -293,6 +351,7 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
         if (texture && (m->semi >= 0 || any_mask_check) &&
             !get_pipeline(1, 0, m->semi + 1, check ? 2 : 0, 0)) return 0;
     }
+    s_rnd_t[2] = SDL_GetPerformanceCounter();
 
     VkCommandBuffer cb = begin_oneshot();
     if (!cb) return 0;
@@ -389,12 +448,14 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
     p_vkCmdEndRenderPass(cb);
     img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     end_oneshot(cb);
+    s_rnd_t[3] = SDL_GetPerformanceCounter();
     s_geometry.output = 0;
     if (p_vkResetFences(s_dev, 1, &s_geometry.ready) != VK_SUCCESS ||
         !submit_work(s_geometry.ready)) {
         s_geometry.failed = 1;
         return 0;
     }
+    s_rnd_t[4] = SDL_GetPerformanceCounter();
     s_geometry.output = s_geometry_next_id++;
     return 1;
 }
