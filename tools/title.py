@@ -70,7 +70,8 @@ def main():
                          "Build: `python psxrecomp/tools/title.py build --project-root . --mode release --disc <original-disc> --bios <original-SCPH1001-image>`\n\n"
                          "Release: `python psxrecomp/tools/package_title_release.py --root . --channel public --bios <original-SCPH1001-image>`\n",
             "packaging/release.toml": release,
-            "packaging/release/START_HERE.txt": render_template(templates / "START_HERE.txt.in", tokens),
+            "packaging/release/START_HERE.txt": render_template(templates / "START_HERE.txt.in",
+                                                              dict(tokens, VERSION="@VERSION@")),
             "packaging/linux/" + product + ".desktop": render_template(templates / "app.desktop.in", tokens),
             "mods/preloaded/packages/" + title["diagnostics_id"] + "/1.0.0/manifest.toml":
                 render_template(templates / "diagnostics.toml.in", tokens),
