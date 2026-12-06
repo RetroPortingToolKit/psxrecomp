@@ -881,7 +881,7 @@ def linked_bios_backends(ctx):
     if not declared or linked != declared:
         fail('compiled BIOS backends %r do not match declared backends %r; provide the developer images and rebuild in release mode' % (linked, declared))
     game = tomllib.loads(read_text(ctx.config.game_toml))
-    if not game.get('bios', {}).get('openbios', True) and not any(s != 'OpenBIOS' for s in linked):
+    if not game.get('runtime', {}).get('openbios', True) and not any(s != 'OpenBIOS' for s in linked):
         fail('retail-required title has no compiled retail BIOS backend')
     return linked
 

@@ -31,7 +31,7 @@ def load_title(root: Path, manifest: str = "title.toml") -> dict:
     title.setdefault("window_title", title["name"])
     title.setdefault("executable", re.sub(r"[^A-Za-z0-9_-]", "_", title["name"]))
     title.setdefault("game_config", game_config)
-    title["retail_bios_required"] = not game.get("bios", {}).get("openbios", True)
+    title["retail_bios_required"] = not game.get("runtime", {}).get("openbios", True)
     title.setdefault("diagnostics_id", title["id"].lower() + ".diagnostics")
     title.setdefault("preloaded_mods", "mods/preloaded")
     title.setdefault("version_file", "VERSION")
