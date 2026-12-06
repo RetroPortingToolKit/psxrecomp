@@ -41,6 +41,7 @@ def main():
         for dependency in ('psxrecomp', 'recomp-ui'):
             if not (root / dependency).exists():
                 run(['git', 'submodule', 'add', 'https://github.com/RetroPortingToolKit/' + dependency + '.git', dependency], root)
+        run(['git', 'submodule', 'update', '--init', '--recursive'], root)
         run([sys.executable, ENGINE / "tools/new_project_layout/probe_disc.py", args.disc,
              "--write-game-toml", root / "game.toml", "--write-seeds", root / "seeds/ghidra_funcs.txt"], root)
         config = (root / "game.toml").read_text(encoding="utf-8")
