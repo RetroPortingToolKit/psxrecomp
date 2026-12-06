@@ -9,10 +9,14 @@ engine's default-branch history.
 
 A player package links the compiled game and only the OpenBIOS backend
 (`PSXRECOMP_BIOS_STEMS=OpenBIOS`); the player supplies the original disc.
-Overlays come from static AOT units linked into the executable, a staged
-original-disc AOT cache, and/or the bundled overlay toolchain
-(`[overlay_toolchain] ship`), which compiles further overlays from the
-player's disc at run time.
+Overlays come from static AOT units linked into the executable and/or a
+staged original-disc AOT cache, which retains its audit checks. The bundled
+overlay toolchain (`[overlay_toolchain] ship`) is off by default; when a title
+turns it on, the package carries `overlay_toolchain/` and the runtime compiles
+further overlays from the player's disc, and a backend for another known
+retail BIOS image from the player's dump, at run time
+(`docs/BIOS_SELECTION.md`). Generated code stays in the developer build tree;
+it is never committed to a title repository.
 
 Regional products can use `package_title_release.py package-existing` with
 `[aot] mode = "audited-cache"`. Supply the exact Release build, original-disc

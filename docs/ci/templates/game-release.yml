@@ -1,49 +1,15 @@
-# Bundled multi-platform release template for a PSXRecomp *game* repository.
+# Retired hosted release template, kept as a historical reference only.
+# Do not copy this file into a title repository or restore a hosted title
+# release workflow. Use tools/package_title_release.py with the title's
+# packaging/release.toml; see docs/RELEASING_A_TITLE.md.
 #
-# Install:
-#   mkdir -p .github/workflows
-#   cp psxrecomp/docs/ci/templates/game-release.yml .github/workflows/release.yml
-# Then replace every YOUR_* token (or let setup_project / fill_tokens.py /
-# tools/generate_ci do it). See docs/GAME_PROJECT_SETUP.md.
+# This historical workflow expected generated C in Git and bundled an overlay
+# compiler. Those assumptions are obsolete: generated game/overlay output stays
+# in the developer build tree and is not committed, and player packages ship
+# compiled code (by default without build tools; see docs/ci/BUNDLED_RELEASES.md).
 #
-# WHAT THIS SHIPS. A compiled game. The title COMMITS its generated/ game C
-# (psxrecomp_cli.py generate, run once by the developer from a legal disc);
-# the framework COMMITS its OpenBIOS backend in psxrecomp/generated/
-# (SCPH-1001 is local-only since #575). CI links it into the runtime and packages the
-# executable with its runtime data. Players download, point it at their disc
-# (and, if they want the retail BIOS, their own dump — the runtime needs the
-# image's data and checks its identity), and play. Nothing is generated or
-# compiled on a player's machine, and no emitters, sources, or CLI ship at
-# the zip root.
-#
-# WHAT NEVER SHIPS. Disc images and BIOS dumps (the zip carries only the
-# OpenBIOS image). The overlay shard cache: it is compiled FROM THE DISC,
-# which CI does not have, so the committed static AOT shard
-# (generated/overlays_static*.c) is linked and the bundled
-# overlay_toolchain/ compiles anything else from the player's disc at
-# runtime. Do not set PSX_PGO in CI.
-#
-# This is the explicit no-disc PREBUILT CI path, including macOS. It does
-# not run selective PGO or establish optimized-release qualification. Official
-# optimized Windows/Linux releases use scripts/package_release.sh --channel
-# public|playtest with the title disc and packaging/release.toml. Do not acquire
-# or upload a disc to this workflow.
-#
-# Shared (do not fork these into the title):
-#   ./psxrecomp/.github/actions/{build-emitters,fetch-toolchain}
-#   psxrecomp/tools/ci/{check_boot_exe,check_generated,record_pins}.sh
-#   psxrecomp/tools/{package_game_release,bundle_mingw_dlls}.sh
-#   psxrecomp/tools/release_stage.py  (mod catalog + overlay toolchain staging)
-#
-# Title-owned:
-#   CMakeLists.txt flags, the explicit scripts/package_prebuilt_release.sh wrapper
-#
-# Release hosts always build with PSX_HAVE_VULKAN (headers + glslc); the
-# runtime still loads the ICD dynamically via SDL.
-#
-# workflow_dispatch: leave version empty to auto-bump patch (or choose bump).
-# reuse_cached_emitters skips rebuilding psxrecomp-game/bios when the
-# psxrecomp submodule SHA cache hits. See docs/ci/BUNDLED_RELEASES.md.
+# The historical jobs below are preserved for reference, including their checks.
+# They are not the current release procedure or optimized-build qualification.
 
 name: Release builds
 
@@ -222,15 +188,15 @@ jobs:
         run: bash psxrecomp/tools/ci/record_pins.sh
 
       # game.toml, CMakeLists GEN_MARKER and codegen_setup.c each carry the
-      # boot-EXE name; the committed generated/ files are named after it, so a
-      # skew means the build looks for C the checkout does not have.
+      # boot-EXE name. This historical workflow expected files named after it;
+      # a skew means the build looks for C the checkout does not have.
       - name: Lint boot-EXE name consistency
         shell: bash
         run: bash psxrecomp/tools/ci/check_boot_exe.sh .
 
-      # The release is built from COMMITTED C: the title's game C and the
-      # framework's BIOS backends. Fail here, at the top, when either is
-      # absent or untracked, or when a BIOS dump is in the tree.
+      # Historical tracked-C gate, retained with the retired workflow. It is
+      # not an instruction to commit generated game output; use the local
+      # source-build procedure instead.
       - name: Verify committed game C
         shell: bash
         run: bash psxrecomp/tools/ci/check_generated.sh --root .
@@ -385,10 +351,11 @@ jobs:
         with:
           artifact: ${{ matrix.artifact }}
 
-      # Emitters ship inside overlay_toolchain/ so the runtime can compile
-      # overlays from the player's disc (and a BIOS backend for a known image
-      # this build does not link). Host/UI-only bumps keep the same psxrecomp
-      # gitlink → cache hit skips rebuilding them (see reuse_cached_emitters).
+      # This retired template shipped emitters inside overlay_toolchain/;
+      # current player releases must ship compiled code without build tools.
+      # Historically, unlinked overlays/BIOS images were compiled at runtime.
+      # Host/UI-only bumps used the same psxrecomp gitlink for emitter cache
+      # reuse (see reuse_cached_emitters).
       - name: Emitter cache key
         id: emitter_cache
         shell: bash
@@ -492,12 +459,12 @@ jobs:
             unset PSXRECOMP_TOOLCHAIN_DIR TOOLCHAIN_DIR BPE_TOOLCHAIN_DIR RETCOMM_TOOLCHAIN_DIR || true
             unset CMAKE_PREFIX_PATH SDL3_DIR ZLIB_ROOT || true
           fi
-          # Full game build: the committed generated/ C is REQUIRED, so a
-          # checkout without it fails configure instead of silently producing
+          # Historical full-game build: generated C in the checkout was required;
+          # a checkout without it fails configure instead of silently producing
           # a setup host. runtime.cmake links every BIOS backend whose C is
-          # committed in the submodule (OpenBIOS; SCPH-1001 is local-only), and
+          # present in the submodule (OpenBIOS; SCPH-1001 was local-only), and
           # BIOS_STALE_FATAL refuses a stamp that predates the emitter.
-          # PSX_SETUP_WIZARD stays on: it is the first-run BIOS/disc picker.
+          # The historical setup wizard below is not a current player UI contract.
           # Netplay titles: set PSX_NETPLAY ON in CMakeLists *before*
           # include(runtime.cmake) (ENABLE_NETPLAY_IF_PRESENT alone is too
           # late) and add -DPSX_NETPLAY=ON below as belt-and-suspenders.
