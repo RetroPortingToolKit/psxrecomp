@@ -1274,8 +1274,9 @@ static int create_device(void) {
  * at (pacer deadline + lag). The lag absorbs late vblanks, so every present
  * keeps the deadline grid while the next vblank already emulates. Auto lag:
  * whole refresh periods; raised at once to cover a late present (+0.5 ms),
- * lowered one refresh after 1800 presents (30 s) whose lateness would fit it
- * (max 3 refreshes, i.e. 12.5 ms at 240 Hz). PSX_X_VK_PRESENT_THREAD_LAG_MS=x
+ * lowered one refresh after 1800 presents (30 s) whose lateness would fit it,
+ * floor 2 refreshes (PSX_X_VK_PRESENT_THREAD_FLOOR=0..3), max 3 refreshes
+ * (12.5 ms at 240 Hz); see include/present_lag.h. PSX_X_VK_PRESENT_THREAD_LAG_MS=x
  * fixes the lag (0 = present as soon as submitted, thread only).
  * Thread safety: the queue and the swapchain are externally synchronized by
  * s_dp_qmx (wrappers around vkQueueSubmit/WaitIdle/DeviceWaitIdle/Acquire/
@@ -1353,6 +1354,7 @@ static int s_dp_env = -1;            /* env value: -1 unread, 0 off, 1 on */
 static int s_dp_on;                  /* current (env or live) */
 static double s_dp_fixed_ms = -1.0;  /* >= 0: fixed lag */
 static double s_dp_lag_ms;           /* current lag */
+static int s_dp_floor = 2;           /* auto lag floor, refreshes (PSX_X_VK_PRESENT_THREAD_FLOOR) */
 static uint64_t s_dp_target_next;    /* deadline of the next present (0 = none) */
 static int s_dp_kind_next;           /* 0 native/other, 1 generated, 2 unlocked extra */
 /* stats (emulation thread unless noted) */
@@ -1367,6 +1369,8 @@ static void dp_read_env(void) {
     const char *e = getenv("PSX_X_VK_PRESENT_THREAD");
     s_dp_env = e && e[0] && strcmp(e, "0") != 0;
     s_dp_on = s_dp_env;
+    const char *f = getenv("PSX_X_VK_PRESENT_THREAD_FLOOR");
+    if (f && f[0]) { s_dp_floor = atoi(f); if (s_dp_floor < 0) s_dp_floor = 0; if (s_dp_floor > 3) s_dp_floor = 3; }
     const char *l = getenv("PSX_X_VK_PRESENT_THREAD_LAG_MS");
     if (l && l[0]) { s_dp_fixed_ms = atof(l); if (s_dp_fixed_ms < 0.0) s_dp_fixed_ms = 0.0; if (s_dp_fixed_ms > 33.0) s_dp_fixed_ms = 33.0; }
     if (s_dp_fixed_ms >= 0.0) s_dp_lag_ms = s_dp_fixed_ms;
@@ -1381,8 +1385,8 @@ static void dp_log_state(const char *why) {
         fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD=%s (%s; lag fixed %.2f ms; swapchain images %u; present req %s)\n",
                 s_dp_on ? "ON" : "OFF", why, s_dp_fixed_ms, s_sc_count, dp_mode_name());
     else
-        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD=%s (%s; lag auto, whole refreshes, max 3; swapchain images %u; present req %s)\n",
-                s_dp_on ? "ON" : "OFF", why, s_sc_count, dp_mode_name());
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD=%s (%s; lag auto, whole refreshes, floor %d, max 3; swapchain images %u; present req %s)\n",
+                s_dp_on ? "ON" : "OFF", why, s_dp_floor, s_sc_count, dp_mode_name());
     fflush(stderr);
 }
 
@@ -1525,7 +1529,7 @@ static void dp_note_late(double late, int kind) {
     if (!s_dp_on || s_dp_fixed_ms >= 0.0) return;
     const double r = s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 1.0;
     PresentLag st = { s_dp_lag_ms, s_dp_quiet_max, s_dp_quiet_n };
-    const int ch = present_lag_update(&st, late, r, 3, 1800, 0.5);   /* include/present_lag.h */
+    const int ch = present_lag_update(&st, late, r, s_dp_floor, 3, 1800, 0.5);   /* include/present_lag.h */
     s_dp_lag_ms = st.lag_ms; s_dp_quiet_max = st.quiet_max; s_dp_quiet_n = st.quiet_n;
     if (ch > 0) s_dp_lag_up++;
     else if (ch < 0) s_dp_lag_down++;
