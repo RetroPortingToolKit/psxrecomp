@@ -74,6 +74,65 @@ int main(void) {
     CHECK(pace_pick_divisor(240.0, G, c, 0, 2) == 2, "no samples keeps current");
     CHECK(pace_pick_divisor(240.0, G, c, 0, 0) == 4, "no samples, no current -> native rate");
 
+    /* ---- PSX_X_VK_UNLOCKED_HOLD (pace_hold_step) ---- */
+    {
+        double h64[64]; PaceHold h; int changes, dd;
+        /* Sweep Dark Ruins pattern: light 5-7 ms / heavy 17-19 ms alternating.
+         * Old policy dropped to 2 because overrun periods were never recorded;
+         * the hold policy sees every period and must stay at 4. */
+        pace_hold_reset(&h); changes = 0; dd = 4;
+        for (int f = 0; f < 2000; f++) {
+            for (int i = 0; i < 63; i++) h64[i] = h64[i + 1];
+            h64[63] = (f & 1) ? 18.5 : 6.0;
+            const int nd = pace_hold_step(&h, 240.0, G, h64, f + 1 < 64 ? f + 1 : 64);
+            if (nd != dd) changes++;
+            dd = nd;
+        }
+        CHECK(dd == 4 && changes == 0, "hold: light/heavy alternation stays at 4, 0 changes");
+
+        /* Steady 3 ms for 10 s: goes up (once to 1) only after window + streak. */
+        pace_hold_reset(&h); changes = 0; dd = 4; int first_up = -1;
+        for (int f = 0; f < 600; f++) {
+            for (int i = 0; i < 63; i++) h64[i] = h64[i + 1];
+            h64[63] = 3.0;
+            const int nd = pace_hold_step(&h, 240.0, G, h64, f + 1 < 64 ? f + 1 : 64);
+            if (nd != dd) { changes++; if (first_up < 0) first_up = f; }
+            dd = nd;
+        }
+        CHECK(dd == 1 && changes == 1, "hold: steady 3 ms -> one step 4 -> 1");
+        CHECK(first_up >= 64 + PACE_HOLD_STREAK - 2, "hold: no step up before a full window + streak");
+
+        /* One spike does not step down; two in 16 do. */
+        pace_hold_reset(&h); h.div = 2;
+        for (int i = 0; i < 64; i++) h64[i] = 5.0;
+        h64[60] = 12.0;
+        CHECK(pace_hold_step(&h, 240.0, G, h64, 64) == 2, "hold: 1 miss in 16 keeps 2");
+        h64[62] = 12.0;
+        CHECK(pace_hold_step(&h, 240.0, G, h64, 64) == 4, "hold: 2 misses in 16 -> 4");
+        CHECK(h.cooldown == PACE_HOLD_BACKOFF_MIN, "hold: back-off armed after a step down");
+
+        /* Cost wanders 5..9 ms (sometimes fits 120, sometimes not): over 60 s
+         * at most a few changes, never flip-flop each second. */
+        pace_hold_reset(&h); changes = 0; dd = 4;
+        uint32_t seed = 12345;
+        for (int f = 0; f < 3600; f++) {
+            seed = seed * 1103515245u + 12345u;
+            const double phase = (f / 400) & 1 ? 8.8 : 4.5;   /* 6.7 s calm / 6.7 s busy */
+            for (int i = 0; i < 63; i++) h64[i] = h64[i + 1];
+            h64[63] = phase + (double)((seed >> 16) % 100) / 100.0;
+            const int nd = pace_hold_step(&h, 240.0, G, h64, f + 1 < 64 ? f + 1 : 64);
+            if (nd != dd) changes++;
+            dd = nd;
+        }
+        CHECK(changes <= 6, "hold: calm/busy 6.7 s phases over 60 s: <= 6 divisor changes (back-off doubles)");
+        printf("      (calm/busy: %d changes, downs=%d ups=%d)\n", changes, h.downs, h.ups);
+
+        /* 60 Hz panel: always 1. */
+        pace_hold_reset(&h);
+        for (int i = 0; i < 64; i++) h64[i] = 1.0;
+        CHECK(pace_hold_step(&h, 60.0, G, h64, 64) == 1, "hold: 60 Hz -> 1");
+    }
+
     printf("%s (%d failure(s))\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }

@@ -79,6 +79,63 @@ int pace_pick_divisor(double refresh_hz, double guest_hz, const double *cost_ms,
     return current;
 }
 
+/* PSX_X_VK_UNLOCKED_HOLD. See frame_pacing.h. */
+void pace_hold_reset(PaceHold *h) {
+    h->div = 0; h->fit_streak = 0; h->backoff = 0; h->cooldown = 0; h->downs = 0; h->ups = 0;
+}
+
+int pace_hold_step(PaceHold *h, double refresh_hz, double guest_hz,
+                   const double *cost_ms, int n) {
+    const int m = pace_max_divisor(refresh_hz, guest_hz);
+    if (h->div < 1 || h->div > m || !pace_divisor_allowed(h->div, refresh_hz, guest_hz)) {
+        h->div = m;                                 /* always start at one present per guest frame */
+        h->fit_streak = 0;
+    }
+    if (h->cooldown) h->cooldown--;
+    if (!cost_ms || n <= 0 || refresh_hz <= 0.0) return h->div;
+    const double r = 1000.0 / refresh_hz;
+    const int w = n > PACE_HOLD_WINDOW ? PACE_HOLD_WINDOW : n;
+    const double *v = cost_ms + (n - w);
+    /* Down: two of the newest 16 periods did not fit the current slot (one
+     * miss is a spike; two means the rate cannot be held). */
+    if (h->div < m) {
+        const int recent = w < 16 ? w : 16;
+        int over = 0;
+        for (int i = w - recent; i < w; i++)
+            if (v[i] > h->div * r) over++;
+        if (over >= 2) {
+            int d = h->div + 1;
+            while (d < m && !pace_divisor_allowed(d, refresh_hz, guest_hz)) d++;
+            /* the slowest divisor still holding the newest samples' max */
+            double mx = 0.0;
+            for (int i = w - recent; i < w; i++) if (v[i] > mx) mx = v[i];
+            while (d < m && (!pace_divisor_allowed(d, refresh_hz, guest_hz) || mx > 0.9 * d * r)) d++;
+            h->div = d;
+            h->fit_streak = 0;
+            h->downs++;
+            h->backoff = h->backoff ? h->backoff * 2 : PACE_HOLD_BACKOFF_MIN;
+            if (h->backoff > PACE_HOLD_BACKOFF_MAX) h->backoff = PACE_HOLD_BACKOFF_MAX;
+            h->cooldown = h->backoff;
+            return h->div;
+        }
+    }
+    /* Up: only with a full window whose WORST period fits the faster slot with
+     * 25 % margin, for PACE_HOLD_STREAK consecutive periods, and not during
+     * the back-off after a step down. */
+    if (w < PACE_HOLD_WINDOW || h->div == 1) { h->fit_streak = 0; return h->div; }
+    double mx = 0.0;
+    for (int i = 0; i < w; i++) if (v[i] > mx) mx = v[i];
+    int best = h->div;
+    for (int d = 1; d < h->div; d++)
+        if (pace_divisor_allowed(d, refresh_hz, guest_hz) && mx <= 0.75 * d * r) { best = d; break; }
+    if (best == h->div) { h->fit_streak = 0; return h->div; }
+    if (++h->fit_streak < PACE_HOLD_STREAK || h->cooldown) return h->div;
+    h->div = best;
+    h->fit_streak = 0;
+    h->ups++;
+    return h->div;
+}
+
 #ifndef FRAME_PACING_PURE_ONLY
 
 /* Bounded catch-up window, in periods. A transient stall (heavy frame, CD
