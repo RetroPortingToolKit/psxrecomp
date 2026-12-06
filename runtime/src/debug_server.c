@@ -10263,17 +10263,54 @@ static void handle_turbo_state(int id, const char *json)
  * variables (s_paused, s_step_count, s_run_to) are kept as zero so
  * freeze_check still reports them and any stale callsite that reads
  * them gets a benign value. */
+/* PSX_X_DEBUG_PAUSE=1 brings back a minimal guest pause for scripted tests:
+ * pause / step {"frames":N} / continue, gated at the VBlank boundary in
+ * debug_server_wait_if_paused(). OFF by default (the commands then return
+ * the errors below). While paused only the debug server is polled: no host
+ * events, no audio (expect an underrun on resume), window not repainted. */
+static int s_pause_enabled = -1;
+static int pause_enabled(void) {
+    if (s_pause_enabled < 0) {
+        const char *e = getenv("PSX_X_DEBUG_PAUSE");
+        s_pause_enabled = (e && e[0] == '1') ? 1 : 0;
+        fprintf(stderr, "[debug] pause/step commands %s (PSX_X_DEBUG_PAUSE)\n",
+                s_pause_enabled ? "ON" : "OFF");
+    }
+    return s_pause_enabled;
+}
 static void handle_pause(int id, const char *json) {
     (void)json;
+    if (pause_enabled()) {
+        s_paused = 1;
+        s_step_count = 0;
+        send_fmt("{\"id\":%d,\"ok\":true,\"paused\":true,\"frame\":%llu}", id,
+                 (unsigned long long)s_frame_count);
+        return;
+    }
     send_err(id, "pause is removed; query a ring buffer (fn_entry_tail, wtrace_dump, gpu_frame_dump, etc.) instead of synthesizing a snapshot");
 }
 
 static void handle_continue(int id, const char *json) {
     (void)json;
+    if (pause_enabled()) {
+        s_paused = 0;
+        s_step_count = 0;
+        send_ok(id);
+        return;
+    }
     send_err(id, "continue is removed (pause is removed; nothing to resume)");
 }
 
 static void handle_step(int id, const char *json) {
+    if (pause_enabled()) {
+        const int n = json_get_int(json, "frames", 1);
+        if (n < 1 || n > 100000) { send_err(id, "frames must be 1..100000"); return; }
+        s_step_count = n;
+        s_paused = 1;
+        send_fmt("{\"id\":%d,\"ok\":true,\"frames\":%d,\"frame\":%llu}", id, n,
+                 (unsigned long long)s_frame_count);
+        return;
+    }
     (void)json;
     send_err(id, "step is removed; query a ring buffer over the window of interest instead of advancing N frames synchronously");
 }
@@ -18035,10 +18072,24 @@ void debug_server_record_frame(void)
 
 void debug_server_wait_if_paused(void)
 {
-    /* No-op: pause/step removed (see handle_pause). Kept exported so
-     * main.cpp's vblank callback continues to compile without
-     * conditional defines. s_paused is now permanently zero, so the
-     * old `while (s_paused)` loop would have been a no-op anyway. */
+    /* No-op: the old pause/step was removed (see handle_pause). Kept exported
+     * for its callers (also inside interpreter loops, so it cannot count
+     * frames). The PSX_X_DEBUG_PAUSE gate is debug_server_pause_gate_vblank. */
+}
+
+void debug_server_pause_gate_vblank(void)
+{
+    /* Once per guest VBlank, all builds. Only with PSX_X_DEBUG_PAUSE=1 (see
+     * handle_pause) can s_paused become non-zero; otherwise this returns at
+     * once. step N lets N VBlanks run, then pauses again. */
+    if (s_pause_enabled < 0) (void)pause_enabled();   /* boot line, once */
+    if (!s_paused) return;
+    if (s_step_count > 0) { s_step_count--; return; }
+    while (s_paused && s_step_count == 0) {
+        debug_server_poll();
+        SDL_Delay(1);
+    }
+    if (s_step_count > 0) s_step_count--;
 }
 
 void debug_server_check_watchpoints(void)
