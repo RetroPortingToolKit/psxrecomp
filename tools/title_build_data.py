@@ -111,7 +111,9 @@ def prepare(data: dict, root: Path, build_root: Path, profile: str, *, effects=F
             output(name)
         dependencies = [script, *map(path, generator.get('inputs', []))]
         for pattern in generator.get('input_globs', []):
-            dependencies.extend(map(Path, sorted(glob.glob(str(root / pattern), recursive=True))))
+            dependencies.extend(source for source in
+                                map(Path, sorted(glob.glob(str(root / pattern), recursive=True)))
+                                if source.is_file())
         configuration = json.dumps(generator, sort_keys=True).encode('utf-8')
         digest = hashlib.sha256(configuration)
         digest.update(sys.version.encode('utf-8'))
