@@ -5176,6 +5176,16 @@ static void unlocked2_cost(double ms) {
     s_ul2.lin[PACE_HOLD_WINDOW - 1] = ms;
 }
 
+/* HOLD/FENCE: render/present estimates were only updated by a render or a
+ * present, so one slow present (e.g. 6 ms during a load) made every later slot
+ * "missed" and the estimate never came back (forced div 2 run: 0 extras for
+ * 60 s). Age them back toward small floors on every missed slot. */
+static void unlocked2_age(void) {
+    if (!s_ul2.hold && !s_ul2.fence) return;
+    s_ul.est_render_ms = std::max(0.5, s_ul.est_render_ms * 7.0 / 8.0);
+    s_ul.est_present_ms = std::max(0.2, s_ul.est_present_ms * 7.0 / 8.0);
+}
+
 /* 1 = render may go ahead (fence done or switch OFF). */
 static int unlocked2_fence(void) {
     if (!s_ul2.fence) return 1;
@@ -5309,13 +5319,13 @@ static void unlocked_pacer_wait(void) {
             const uint64_t lead = (uint64_t)(s_ul.est_render_ms * (double)freq / 1000.0);
             const uint64_t pres = (uint64_t)(s_ul.est_present_ms * (double)freq / 1000.0);
             now = SDL_GetPerformanceCounter();
-            if (now + lead > t + tol) { s_ul.missed++; continue; }
+            if (now + lead > t + tol) { s_ul.missed++; unlocked2_age(); continue; }
             /* first half: leave time to re-render the midpoint before D */
-            if (!last_generated && t + pres + lead + tol >= D) { s_ul.missed++; break; }
+            if (!last_generated && t + pres + lead + tol >= D) { s_ul.missed++; unlocked2_age(); break; }
             if (last_generated && vk_renderer_geometry_output() != mine) { s_ul.refused++; break; }
             frame_pacer_wait_until(t - lead, g_frame_period_ms);
-            const uint64_t r0 = SDL_GetPerformanceCounter();
             if (!unlocked2_fence()) { s_ul.refused++; break; }
+            const uint64_t r0 = SDL_GetPerformanceCounter();
             const uint64_t v = psx_presentation_vk_prepare(base + 0.5 * (double)j / (double)k);
             const uint64_t r1 = SDL_GetPerformanceCounter();
             const double rms = ul_ms(r1 - r0, freq);
