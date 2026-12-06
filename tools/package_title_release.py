@@ -579,6 +579,15 @@ def ensure_openbios(ctx):
             fail('OpenBIOS generation input is missing: bios/' + name)
 
 
+def aot_environment(ctx):
+    """Use the declared developer BIOS for resident recipes in every AOT mode."""
+    env = ctx.tc.env.copy()
+    if ctx.bios_input and ctx.config.aot_profile and json.loads(read_text(ctx.config.aot_profile)).get('bios_resident'):
+        # This is an extractor input, never compiled-cache payload data.
+        env['PSXRECOMP_BIOS_ROM'] = str(ctx.bios_input)
+    return env
+
+
 def prepare_sources(ctx):
     """Platform-independent source generation: game C and static AOT units."""
     config = ctx.config
@@ -601,7 +610,7 @@ def prepare_sources(ctx):
              '--recompiler', ctx.recompiler, '--work-dir', ctx.work / 'aot-static',
              '--gcc', ctx.tc.gcc, '--cmake', ctx.tc.cmake, '--workers', ctx.jobs, '--reuse']
             + (['--cps'] if config.aot_cps else []),
-            'static AOT generation', cwd=ctx.root, env=ctx.tc.env)
+            'static AOT generation', cwd=ctx.root, env=aot_environment(ctx))
     run_hooks(ctx, 'prepare')
 
 
@@ -1054,18 +1063,13 @@ def build_release_cache(ctx):
     output = ctx.work / 'compiled-cache'
     output.mkdir(parents=True, exist_ok=True)
     copy(ctx.config.player_game_toml, output / 'game.toml')
-    cache_env = ctx.tc.env.copy()
-    if ctx.bios_input and json.loads(read_text(ctx.config.aot_profile)).get('bios_resident'):
-        # Use the same declared developer input as the compiled BIOS backend.
-        # It is an extractor input, never part of the compiled-cache payload.
-        cache_env['PSXRECOMP_BIOS_ROM'] = str(ctx.bios_input)
     run([sys.executable, TOOLS / 'aot_overlay_pipeline.py', 'release',
          '--profile', ctx.config.aot_profile, '--game-toml', ctx.config.game_toml,
          '--runtime-config', output / 'game.toml', '--runtime-build-dir', ctx.runtime_build,
          '--runtime-target', ctx.config.runtime_target, '--recompiler', ctx.recompiler,
          '--work-dir', ctx.work / 'aot-cache', '--stage', output, '--gcc', ctx.tc.gcc,
          '--workers', ctx.jobs] + (['--cps'] if ctx.config.aot_cps else []),
-        'original-disc compiled release cache', cwd=ctx.root, env=cache_env)
+        'original-disc compiled release cache', cwd=ctx.root, env=aot_environment(ctx))
     if not (output / 'AOT_CACHE_AUDIT.json').is_file():
         fail('release build produced no AOT_CACHE_AUDIT.json')
     return {path.relative_to(output).as_posix(): sha256(path)
