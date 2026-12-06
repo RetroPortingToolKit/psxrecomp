@@ -462,7 +462,40 @@ static void perf_tex_burst_report(const VkPerf *f) {
     s_semi_joined = 0; s_semi_isolated = 0;
 }
 
+/* diag: every ~5 s, the top textured-flush sites summed over the window (the
+ * [vkburst] line only prints for presents >= VK_TEX_BURST flushes). Must run before
+ * perf_tex_burst_report (which resets the per-present site table). */
+#define VK_WIN_SITES 48
+static void perf_tex_sites_window(void) {
+    static struct { int site; uint32_t flushes, verts; } win[VK_WIN_SITES];
+    static int win_n; static uint32_t presents; static uint64_t win_start;
+    uint64_t now = SDL_GetTicks();
+    if (!win_start) win_start = now;
+    presents++;
+    for (int i = 0; i < s_tex_site_n; ++i) {
+        int j = 0;
+        while (j < win_n && win[j].site != s_tex_sites[i].site) j++;
+        if (j == win_n) { if (win_n >= VK_WIN_SITES) continue; win[j].site = s_tex_sites[i].site; win[j].flushes = win[j].verts = 0; win_n++; }
+        win[j].flushes += s_tex_sites[i].flushes; win[j].verts += s_tex_sites[i].verts;
+    }
+    if (now - win_start < 5000) return;
+    fprintf(stderr, "[vksites] t=%.1fs presents=%u tex flushes/present by site:", now / 1000.0, presents);
+    for (int k = 0; k < 6; ++k) {
+        int best = -1;
+        for (int i = 0; i < win_n; ++i)
+            if (win[i].flushes && (best < 0 || win[i].flushes > win[best].flushes)) best = i;
+        if (best < 0) break;
+        fprintf(stderr, " L%d=%.1f(avg %u verts)", win[best].site, (double)win[best].flushes / presents,
+                win[best].verts / win[best].flushes);
+        win[best].flushes = 0;
+    }
+    fputc('\n', stderr);
+    fflush(stderr);
+    win_n = 0; presents = 0; win_start = now;
+}
+
 static void perf_snapshot_present(void) {
+    perf_tex_sites_window();
     perf_tex_burst_report(&s_perf_cur);
     perf_log_window(&s_perf_cur);
     s_perf_cur.present_idx = s_present_idx++;
