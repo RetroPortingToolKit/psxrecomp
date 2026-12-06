@@ -344,7 +344,18 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
 
 uint64_t vk_geometry_output_version(void) { return s_geometry.output; }
 
+/* PSX_X_VK_UNLOCKED: extra samples rendered before the midpoint vblank replace
+ * the output the title prepared for it; the alias lets that prepared version
+ * resolve to the re-rendered midpoint (while it is still the current output). */
+static uint64_t s_geometry_alias_from, s_geometry_alias_to;
+void vk_renderer_geometry_alias(uint64_t from, uint64_t to) {
+    s_geometry_alias_from = from;
+    s_geometry_alias_to = to;
+}
+
 int vk_geometry_output_ready(uint64_t version) {
+    if (version && version == s_geometry_alias_from && s_geometry.output == s_geometry_alias_to)
+        version = s_geometry_alias_to;
     return version && version == s_geometry.output && s_geometry.scale == s_scale &&
            p_vkGetFenceStatus(s_dev, s_geometry.ready) == VK_SUCCESS;
 }

@@ -4172,8 +4172,10 @@ static void apply_present_cadence(void) {
     const int interval = present_effective_swap_interval();
     if (g_gl_active)
         gl_renderer_set_swap_interval(interval);
-    if (g_vk_active)
+    if (g_vk_active) {
         vk_renderer_set_present_mode(interval);
+        vk_renderer_set_refresh_hz(g_host_refresh_hz);
+    }
     if (sdl_renderer)
         (void)SDL_RenderSetVSync(sdl_renderer, interval != 0 ? 1 : 0);
     latency_ring_set_present_mode(interval);
@@ -4826,12 +4828,16 @@ static void live_request_quit() {
     SDL_PushEvent(&ev);
 }
 
+static int live_set_unlocked(const char *value, char *msg, size_t cap);
+static void unlocked_read_env();
 static void live_commands_tick() {
     static bool registered = false;
     if (!registered) {
         registered = true;
         psx_live_register("PSX_VK_SEMI_BATCH", live_set_semi_batch);
         psx_live_register("PSX_X_AUDIO_FAST_RESUME", live_set_audio_fast_resume);
+        psx_live_register("PSX_X_VK_UNLOCKED", live_set_unlocked);
+        unlocked_read_env();
         psx_live_set_quit_handler(live_request_quit);
     }
     psx_live_poll((uint64_t)SDL_GetTicks());
@@ -5088,6 +5094,161 @@ static void frametime_window_tick(uint64_t now) {
         b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
     std::fflush(stderr);
     total.clear(); work.clear(); canon.clear(); pacer.clear(); win_start = now;
+}
+
+/* ---- PSX_X_VK_UNLOCKED: unlocked presentation rate on Vulkan ---------------
+ * OFF by default. Env PSX_X_VK_UNLOCKED=1 (or live key PSX_X_VK_UNLOCKED=0|1);
+ * PSX_X_VK_UNLOCKED_DIV=N forces the divisor (1 = every refresh) instead of the
+ * automatic choice (pace_pick_divisor). Logged ON/OFF at boot and on change.
+ *
+ * Geometry interpolation presents one in-between frame per 30 Hz game frame
+ * at the repeated guest vblank (60 FPS). On OpenGL extra samples come from the
+ * render thread (PSX_GEOMETRY_DISPLAY_RATE); on Vulkan the display-rate
+ * callback was never driven. Here the emulation thread's pacer wait (time left
+ * before the next guest vblank present) presents extra samples at evenly
+ * spaced slots: k = (refreshes per guest frame) / divisor presents per guest
+ * frame, sample alpha = position of the slot in the 2-vblank interpolation
+ * window (0..0.5 before the midpoint vblank, 0.5..1 after it). Slots that the
+ * emulation thread cannot reach (guest work still running) are skipped; the
+ * divisor follows the measured busy time so the rate settles on a steady
+ * 240/120/60 instead of mixing. */
+extern "C" uint64_t psx_presentation_vk_prepare(double alpha);
+extern "C" int psx_presentation_vk_available(void);
+
+static struct {
+    int env_read, on, forced_div, div;
+    double cost[64]; int cost_n, cost_head;
+    double est_render_ms, est_present_ms;
+    uint64_t extras, missed, refused, rerender, periods, active_periods;
+    uint64_t win_start_ms;
+    int div_changes;
+    uint64_t last_own;
+} s_ul = { 0, 0, 0, 0, {0}, 0, 0, 3.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+static void unlocked_read_env() {
+    if (s_ul.env_read) return;
+    s_ul.env_read = 1;
+    const char *e = std::getenv("PSX_X_VK_UNLOCKED");
+    s_ul.on = e && e[0] && std::strcmp(e, "0") != 0;
+    const char *d = std::getenv("PSX_X_VK_UNLOCKED_DIV");
+    s_ul.forced_div = d ? std::atoi(d) : 0;
+    if (s_ul.forced_div < 0) s_ul.forced_div = 0;
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED=%s (divisor %s%d)\n", s_ul.on ? "ON" : "OFF",
+                 s_ul.forced_div ? "forced " : "auto", s_ul.forced_div);
+    std::fflush(stderr);
+}
+
+static int live_set_unlocked(const char *value, char *msg, size_t cap) {
+    const int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    unlocked_read_env();
+    const int was = s_ul.on;
+    s_ul.on = on;
+    s_ul.div = 0; s_ul.cost_n = 0; s_ul.cost_head = 0;
+    std::snprintf(msg, cap, "PSX_X_VK_UNLOCKED %s (was %s)", on ? "ON" : "OFF", was ? "ON" : "OFF");
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED=%s (live)\n", on ? "ON" : "OFF");
+    return 0;
+}
+
+static double ul_ms(uint64_t ticks, uint64_t freq) { return freq ? (double)ticks * 1000.0 / (double)freq : 0.0; }
+
+static void unlocked_report(void) {
+    if (!g_runtime_perf.enabled) return;
+    const uint64_t now_ms = SDL_GetTicks();
+    if (!s_ul.win_start_ms) s_ul.win_start_ms = now_ms;
+    if (now_ms - s_ul.win_start_ms < 5000) return;
+    double c[64]; int n = s_ul.cost_n;
+    for (int i = 0; i < n; i++) c[i] = s_ul.cost[i];
+    std::sort(c, c + n);
+    std::fprintf(stderr, "[unlocked] t=%.1fs div=%d periods=%llu active=%llu extras=%llu missed=%llu refused=%llu "
+        "rerender=%llu div_changes=%d cost p50/p90=%.2f/%.2fms est render/present=%.2f/%.2fms\n",
+        now_ms / 1000.0, s_ul.div, (unsigned long long)s_ul.periods, (unsigned long long)s_ul.active_periods,
+        (unsigned long long)s_ul.extras, (unsigned long long)s_ul.missed, (unsigned long long)s_ul.refused,
+        (unsigned long long)s_ul.rerender, s_ul.div_changes, n ? c[n / 2] : 0.0, n ? c[(n * 9) / 10 < n ? (n * 9) / 10 : n - 1] : 0.0,
+        s_ul.est_render_ms, s_ul.est_present_ms);
+    std::fflush(stderr);
+    s_ul.extras = s_ul.missed = s_ul.refused = s_ul.rerender = s_ul.periods = s_ul.active_periods = 0;
+    s_ul.div_changes = 0;
+    s_ul.win_start_ms = now_ms;
+}
+
+/* Called instead of frame_pacer_wait() in the offline pacing branch. */
+static void unlocked_pacer_wait(void) {
+    unlocked_read_env();
+    if (g_vk_active) vk_renderer_set_refresh_hz(g_host_refresh_hz);   /* [vkcadence]; cheap store */
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const uint64_t D = s_frame_pacer.next_deadline;
+    const uint64_t P = (uint64_t)((double)freq * (g_frame_period_ms / 1000.0));
+    uint64_t now = SDL_GetPerformanceCounter();
+    if (!s_ul.on || !g_vk_active || !D || !P || now >= D || g_host_refresh_hz <= 0.0 ||
+        !psx_presentation_vk_available()) {
+        frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+        return;
+    }
+    s_ul.periods++;
+    const uint64_t prev = D - P;   /* the last guest vblank present's deadline */
+    const double guest_hz = 1000.0 / g_frame_period_ms;
+    const double busy = now > prev ? ul_ms(now - prev, freq) : 0.0;
+    s_ul.cost[s_ul.cost_head] = busy + s_ul.est_render_ms + s_ul.est_present_ms;
+    s_ul.cost_head = (s_ul.cost_head + 1) % 64;
+    if (s_ul.cost_n < 64) s_ul.cost_n++;
+    /* ring -> oldest-first order is not needed: p90 is order-free */
+    const int m = pace_max_divisor(g_host_refresh_hz, guest_hz);
+    int div = s_ul.forced_div ? std::min(s_ul.forced_div, m)
+                              : pace_pick_divisor(g_host_refresh_hz, guest_hz, s_ul.cost, s_ul.cost_n, s_ul.div);
+    if (div != s_ul.div) { s_ul.div_changes++; s_ul.div = div; }
+    const int k = std::max(1, m / std::max(1, div));
+    if (k >= 2) {
+        const int last_generated = vk_renderer_last_present_generated();
+        const double base = last_generated ? 0.5 : 0.0;
+        const uint64_t tol = freq / 2000;   /* 0.5 ms late is still on time */
+        /* Before the midpoint vblank: the title's prepared midpoint output (to be
+         * re-rendered after the extras, then aliased). After it: the output that
+         * vblank showed; a different current output means the title prepared a
+         * new pair meanwhile, so the window is over. */
+        uint64_t mid = last_generated ? 0 : vk_renderer_geometry_output();
+        /* fresh only: a pair whose midpoint was already shown (output = that
+         * vblank's or one of our samples) must not be replayed from alpha 0 */
+        if (mid && (mid == vk_renderer_last_generated_version() || mid == s_ul.last_own)) mid = 0;
+        uint64_t mine = last_generated ? vk_renderer_last_generated_version() : 0;
+        int any = 0;
+        s_ul.active_periods++;
+        if (last_generated || mid) for (int j = 1; j < k; j++) {
+            const uint64_t t = prev + (P * (uint64_t)j) / (uint64_t)k;
+            const uint64_t lead = (uint64_t)(s_ul.est_render_ms * (double)freq / 1000.0);
+            const uint64_t pres = (uint64_t)(s_ul.est_present_ms * (double)freq / 1000.0);
+            now = SDL_GetPerformanceCounter();
+            if (now + lead > t + tol) { s_ul.missed++; continue; }
+            /* first half: leave time to re-render the midpoint before D */
+            if (!last_generated && t + pres + lead + tol >= D) { s_ul.missed++; break; }
+            if (last_generated && vk_renderer_geometry_output() != mine) { s_ul.refused++; break; }
+            frame_pacer_wait_until(t - lead, g_frame_period_ms);
+            const uint64_t r0 = SDL_GetPerformanceCounter();
+            const uint64_t v = psx_presentation_vk_prepare(base + 0.5 * (double)j / (double)k);
+            const uint64_t r1 = SDL_GetPerformanceCounter();
+            const double rms = ul_ms(r1 - r0, freq);
+            /* follow spikes at once, age back slowly */
+            s_ul.est_render_ms = rms > s_ul.est_render_ms ? rms : (s_ul.est_render_ms * 7.0 + rms) / 8.0;
+            if (!v) { s_ul.refused++; break; }
+            mine = v; s_ul.last_own = v;
+            frame_pacer_wait_until(t, g_frame_period_ms);
+            const uint64_t p0 = SDL_GetPerformanceCounter();
+            if (vk_renderer_present_geometry_extra(v)) { s_ul.extras++; any = 1; }
+            const double pms = ul_ms(SDL_GetPerformanceCounter() - p0, freq);
+            s_ul.est_present_ms = pms > s_ul.est_present_ms ? pms : (s_ul.est_present_ms * 7.0 + pms) / 8.0;
+        }
+        /* The extras replaced the prepared midpoint: render alpha 0.5 again and
+         * let the title's prepared version resolve to it (or, if that fails, to
+         * the last extra, so the midpoint vblank never steps back to native). */
+        if (mid && mine) {
+            const uint64_t v = psx_presentation_vk_prepare(0.5);
+            if (v) { s_ul.rerender++; mine = v; s_ul.last_own = v; }
+            vk_renderer_geometry_alias(mid, mine);
+        }
+        (void)any;
+    }
+    unlocked_report();
+    frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
 }
 
 static void runtime_perf_frame_begin() {
@@ -10678,7 +10839,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         uint64_t perf_start = runtime_perf_section_begin();
         if (!manual_turbo_active && !turbo_load_paced && present_should_wall_pace()) {
             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
-            frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+            unlocked_pacer_wait();   /* = frame_pacer_wait unless PSX_X_VK_UNLOCKED */
             const uint64_t waited = SDL_GetPerformanceCounter() - dyn_t0;
             if (g_dynres.active) g_dynres.pacer_ticks += waited;
             g_frame_report_wait_ticks += waited;
