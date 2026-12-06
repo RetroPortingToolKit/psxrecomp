@@ -1,0 +1,172 @@
+{
+  "74dc638cf436cce77a0217a2a55ce7906a4cc9e4c595c6f1dcd9dd858078c1b6": {
+    "component": "LatoLatin-Bold",
+    "upstream": "recomp-ui assets/common/fonts/NOTICE.md",
+    "notices": [
+      {
+        "file": "636351bc82f6-LatoLatin-OFL-1.1.txt",
+        "sha256": "636351bc82f621d9bb4fe37848513baea767701f679ec015d1140b853b7a16e5"
+      },
+      {
+        "file": "40913b50569e-NOTICE.md",
+        "sha256": "40913b50569e9a0716ed665a965a7b62c76f2d31c0a36e05b2870a893d9fe505"
+      }
+    ]
+  },
+  "d785334ac4e7810f571def986bbad41161f68ac385db8813f798bf04d71478e1": {
+    "component": "LatoLatin-Regular",
+    "upstream": "recomp-ui assets/common/fonts/NOTICE.md",
+    "notices": [
+      {
+        "file": "636351bc82f6-LatoLatin-OFL-1.1.txt",
+        "sha256": "636351bc82f621d9bb4fe37848513baea767701f679ec015d1140b853b7a16e5"
+      },
+      {
+        "file": "40913b50569e-NOTICE.md",
+        "sha256": "40913b50569e9a0716ed665a965a7b62c76f2d31c0a36e05b2870a893d9fe505"
+      }
+    ]
+  },
+  "c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d": {
+    "component": "NotoSansSymbols2-Regular",
+    "upstream": "recomp-ui assets/common/fonts/NOTICE.md",
+    "notices": [
+      {
+        "file": "b118dd413378-Noto-OFL-1.1.txt",
+        "sha256": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0"
+      },
+      {
+        "file": "40913b50569e-NOTICE.md",
+        "sha256": "40913b50569e9a0716ed665a965a7b62c76f2d31c0a36e05b2870a893d9fe505"
+      }
+    ]
+  },
+  "1c64be3236fd7a400fb701af4c47210b736b69057ab6fb71182dd6892bde13f7": {
+    "component": "OpenMoji-black-glyf",
+    "upstream": "recomp-ui assets/common/fonts/NOTICE.md",
+    "notices": [
+      {
+        "file": "28a9529c7d0b-CC-BY-SA-4.0.txt",
+        "sha256": "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
+      },
+      {
+        "file": "40913b50569e-NOTICE.md",
+        "sha256": "40913b50569e9a0716ed665a965a7b62c76f2d31c0a36e05b2870a893d9fe505"
+      }
+    ]
+  },
+  "78e89e17b2e716916387306597fa696ae90a45d53acdb8bf4e72d88041b02fce": {
+    "component": "brand_mark.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "5ed148f83b9cad0bfe21f29ee9d5f481551a0fb0c1c86e2ec622c4e9f2fda8e3": {
+    "component": "caret.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "e01968e400055bcb45b29ee692b2653e4994efbe9b67bcf112bc6e21f4d1927f": {
+    "component": "check_off.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "0d92015c146e8b6b719c9a81d9861719b1ac75fee4b3abf526b04f1e267f5b07": {
+    "component": "check_on.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "811d6bf008ad5a995d96ec3f57d83627b2f2d7f556771e2e49279828b6086138": {
+    "component": "flags.png",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "b118dd413378-Noto-OFL-1.1.txt",
+        "sha256": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0"
+      },
+      {
+        "file": "6c896f72751d-NOTICE.md",
+        "sha256": "6c896f72751d4b182124c59862507035ff08dd60fe5c1aeefd6c757846e1b534"
+      }
+    ]
+  },
+  "97c062254d8054f1f8839ab7606a3603fbc93346c531d794ddb023771c31b438": {
+    "component": "verdict_bad.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "46be6d566bed45cce7ca091a4f986505c9ddd1603215262ffb169b11743cc4c7": {
+    "component": "verdict_none.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "b554abf3ac9c4d5d7b842a52e587301a3b634bc5ac210dce1425cd39e5195e82": {
+    "component": "verdict_ok.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "deb368d9e487b42228625be666cb63926198bcd7651780bd7c5f63c6b99b33a8": {
+    "component": "verdict_warn.tga",
+    "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/assets/common/img",
+    "notices": [
+      {
+        "file": "676252c9efb0-LICENSE",
+        "sha256": "676252c9efb0849cc08cdba279318b4d62ae144c19a52a0aa7ab5ca845ae5ddc"
+      }
+    ]
+  },
+  "84fb7c2865d0a755ce397613efd5df13dbbaf709974aef5d3869becbf1d630c3": {
+    "component": "psxrecomp.ico",
+    "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/tree/master/assets",
+    "notices": [
+      {
+        "file": "ffcca38841ad-LICENSE",
+        "sha256": "ffcca38841adb694b6f380647e15f17c446a4d1656fed51a1e2041d064c94cc8"
+      }
+    ]
+  },
+  "c2f3886727558480cc2c397119f6b411ac70c0e4969627561551f11c3c144485": {
+    "component": "psxrecomp.png",
+    "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/tree/master/assets",
+    "notices": [
+      {
+        "file": "ffcca38841ad-LICENSE",
+        "sha256": "ffcca38841adb694b6f380647e15f17c446a4d1656fed51a1e2041d064c94cc8"
+      }
+    ]
+  }
+}

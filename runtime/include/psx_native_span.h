@@ -8,6 +8,7 @@
 
 #include "pgxp_operation.h"
 #include "cpu_state.h"
+#include "execution_counts.h"
 #include "psx_memory.h"
 #include "psx_direct_memory.h"
 

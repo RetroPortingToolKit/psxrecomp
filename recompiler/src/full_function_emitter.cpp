@@ -778,6 +778,7 @@ bool FullFunctionEmitter::emit_function(
     // SKIPPED — psx_cyc_load_* runs their full interlock inside the body. The dep/res
     // mask is a gen-time literal. Replaces the old flat per-instruction +1.
     auto emit_insn_interlock = [&](uint32_t w, uint32_t pc) {
+        out += "#ifdef PSX_EXECUTION_COUNTS\n    psx_native_instruction_count_add(1u);\n#endif\n";
         if (!addr_to_raw.count(pc)) {
             out += "#if defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NATIVE_CPU_SPANS)\n";
             out += fmt::format("    psx_native_span_charge({}u);\n", psx_native_instr_cycles(w, relocate_ra(pc)));
@@ -2696,8 +2697,10 @@ EmitStats FullFunctionEmitter::emit(
     full_c += "/* Phase 1.0e-d: per-block guest cycle accounting.\n";
     full_c += " * Compile generated code with -DPSX_ENABLE_BLOCK_CYCLES=1 to\n";
     full_c += " * activate cycle advancement at every block leader. */\n";
+    full_c += "extern void psx_native_instruction_count_add(uint32_t count);\n";
     full_c += "#ifdef PSX_ENABLE_BLOCK_CYCLES\n";
     full_c += "extern void psx_cpu_charge(uint32_t cycles);\n";
+
     full_c += "#endif\n\n";
 
     // Forward declare ALL functions so intra-file calls resolve.
