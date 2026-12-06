@@ -232,6 +232,8 @@ static int read_min, read_sec, read_sect;
 static uint8_t mode_reg;
 static uint8_t read_cmd;
 static int read_delay;
+/* Explicit title-owned resident stream grant; no host pointer/cursor. */
+static uint8_t s_resident_read_held;
 
 /* ---- Sector deadline/exposure telemetry (L1.5, passive) -----------------
  * One record per physical sector deadline. It separates drive scheduling
@@ -385,6 +387,7 @@ void cdrom_resync_deadlines_after_restore(void)
         s_cd_timing_next_due = psx_cycle_count + (uint64_t)read_delay;
     else if (!reading)
         s_cd_timing_next_due = 0;
+    if (s_resident_read_held) s_cd_timing_next_due = 0;
     /* Disc reinsertion is disabled in netplay. Reset the host-side lid timer
      * when a rollback snapshot restores the shared controller wire state. */
     cdrom_lid_reset(&s_lid);
@@ -1698,6 +1701,7 @@ static void start_read_stream(uint8_t cmd) {
     }
     setloc_pending = 0;
     read_cmd = cmd;
+    s_resident_read_held = 0;
     read_delay = initial_read_delay_cycles();
     s_cd_probe_read_start_count++;
     s_cd_probe_read_start_cycles += (uint64_t)read_delay;
@@ -1767,6 +1771,7 @@ void cdrom_silent_read_stats(uint32_t *starts, uint32_t *silent, uint32_t *longe
 
 static void stop_read_stream(void) {
     cd_stream_account_end(0);
+    s_resident_read_held = 0;
     reading = 0;
     read_cmd = 0;
     read_delay = 0;
@@ -2852,7 +2857,7 @@ static int accelerated_consumer_blocked(void) {
 }
 
 static void process_read_stream(uint32_t cycles) {
-    if (!reading) return;
+    if (!reading || s_resident_read_held) return;
 
     if (warm_route_consumer_blocked()) {
         s_warm_route_consumer_waits++;
@@ -3229,7 +3234,7 @@ uint32_t cdrom_cycles_to_irq(uint32_t i_mask) {
         if (d < best) best = d;
     }
     /* Active sector read: next data-ready in read_delay cycles. */
-    if (reading && !warm_route_consumer_blocked() &&
+    if (reading && !s_resident_read_held && !warm_route_consumer_blocked() &&
         read_delay > 0 && (uint32_t)read_delay < best)
         best = (uint32_t)read_delay;
     return best;
@@ -3569,6 +3574,18 @@ int cdrom_resident_complete_read(uint32_t lba, uint32_t sectors,
     return 1;
 }
 
+void cdrom_resident_release_stream(void) {
+    s_resident_read_held = 0;
+    if (reading) s_cd_timing_next_due = psx_cycle_count + (uint64_t)read_delay;
+}
+
+int cdrom_resident_feed_sector_held(uint32_t lba, const uint8_t* user_data) {
+    if (!cdrom_resident_feed_sector(lba, user_data)) return 0;
+    s_resident_read_held = 1;
+    s_cd_timing_next_due = 0;
+    return 1;
+}
+
 int cdrom_resident_feed_sector(uint32_t lba, const uint8_t* user_data) {
     uint8_t raw[RAW_SECTOR_SIZE];
     uint64_t timing_seq;
@@ -3762,6 +3779,10 @@ static int cdrom_snap_emit(PstW *w, int extended) {
                 }
             }
         }
+        if (extended >= 5) {
+            WU(0x37464443u); /* CDF7: explicit resident physical-stream hold */
+            W8(s_resident_read_held);
+        }
     }
 
 #undef W8
@@ -3779,6 +3800,7 @@ static int cdrom_snap_parse(PstR *r, int extended) {
     uint64_t u64;
     int present_rem = 0;
     int pending_rem = 0;
+    s_resident_read_held = 0;
 #define R8(f)  do { if (!pst_r_u8(r, &b)) return 0; (f) = b; } while (0)
 #define RI(f)  do { if (!pst_r_i32(r, &i)) return 0; (f) = (int)i; } while (0)
 #define RU(f)  do { if (!pst_r_u32(r, &u)) return 0; (f) = u; } while (0)
@@ -3851,6 +3873,10 @@ static int cdrom_snap_parse(PstR *r, int extended) {
                 }
             }
         }
+        if (extended >= 5) {
+            RU(u); /* validated CDF7 marker */
+            R8(s_resident_read_held);
+        }
     }
 
 #undef R8
@@ -3869,6 +3895,7 @@ static int cdrom_snap_parse(PstR *r, int extended) {
 #define CDROM_SNAP_CDF4_BYTES 6u
 #define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
 #define CDROM_SNAP_CDF6_BYTES 8u
+#define CDROM_SNAP_CDF7_BYTES 5u
 
 static uint32_t cdrom_snapshot_legacy_bytes(void) {
     PstW w;
@@ -3882,9 +3909,10 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
     const uint32_t current = cdrom_snapshot_bytes();
     if (!p) return 0;
     if (len == legacy) return 1;
-    /* CDF6, CDF5, CDF4 or CDF2. */
-    const uint32_t cdf5 = current - CDROM_SNAP_CDF6_BYTES;
-    if (len != current && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
+    /* CDF7, CDF6, CDF5, CDF4 or CDF2. */
+    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
+    const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
+    if (len != current && len != cdf6 && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
         len != cdf5 - CDROM_SNAP_CDF5_BYTES - CDROM_SNAP_CDF4_BYTES)
         return 0;
     PstR r;
@@ -3915,11 +3943,16 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
             !pst_r_bytes(&r, NULL, sizeof cd_pending_vol + sizeof cd_decode_vol))
             return 0;
     }
-    if (len == current) {
+    if (len >= cdf6) {
         if (!pst_r_u32(&r, &magic) || magic != 0x36464443u ||
             !pst_r_i32(&r, &delay) || delay < 0 ||
             delay > CDROM_IRQ_PRESENT_DELAY + 1)
             return 0;
+    }
+    if (len == current) {
+        uint8_t held;
+        if (!pst_r_u32(&r, &magic) || magic != 0x37464443u ||
+            !pst_r_u8(&r, &held) || held > 1) return 0;
     }
     return r.p == r.end;
 }
@@ -3927,23 +3960,25 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
 uint32_t cdrom_snapshot_bytes(void) {
     PstW w;
     pst_w_init(&w, NULL, 0);
-    (void)cdrom_snap_emit(&w, 4);
+    (void)cdrom_snap_emit(&w, 5);
     return (uint32_t)w.written;
 }
 void cdrom_snapshot_write(uint8_t *p) {
     PstW w;
     uint32_t n = cdrom_snapshot_bytes();
     pst_w_init(&w, p, n);
-    (void)cdrom_snap_emit(&w, 4);
+    (void)cdrom_snap_emit(&w, 5);
 }
 int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!cdrom_snapshot_validate(p, len)) return 0;
     pst_r_init(&r, p, len);
     const uint32_t current = cdrom_snapshot_bytes();
-    const uint32_t cdf5 = current - CDROM_SNAP_CDF6_BYTES;
+    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
+    const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
     const int extended = len == cdrom_snapshot_legacy_bytes() ? 0 :
-                         len == current ? 4 :
+                         len == current ? 5 :
+                         len == cdf6 ? 4 :
                          len == cdf5 ? 3 :
                          len == cdf5 - CDROM_SNAP_CDF5_BYTES ? 2 : 1;
     if (!cdrom_snap_parse(&r, extended))
