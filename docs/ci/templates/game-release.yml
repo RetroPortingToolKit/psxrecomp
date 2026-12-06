@@ -5,8 +5,8 @@
 #
 # This historical workflow expected generated C in Git and bundled an overlay
 # compiler. Those assumptions are obsolete: generated game/overlay output stays
-# in the ignored developer build tree, and player packages ship compiled code
-# without build tools or first-run game/BIOS compilation.
+# in the developer build tree and is not committed, and player packages ship
+# compiled code (by default without build tools; see docs/ci/BUNDLED_RELEASES.md).
 #
 # The historical jobs below are preserved for reference, including their checks.
 # They are not the current release procedure or optimized-build qualification.

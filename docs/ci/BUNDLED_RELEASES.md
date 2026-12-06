@@ -11,26 +11,30 @@ reference, not an installation procedure. Do not recreate a title release
 workflow from it or from the older migration/scaffolding tools.
 
 A player release ships the **compiled game**. The developer generates and
-compiles it from the original retail image outside the player application.
-The player selects that original image on the normal launcher screen; the
-application validates it and extracts the required data automatically.
-There is no first-run setup wizard, Generate/Rebuild action, compiler install
-or BIOS compilation on the player's machine. Build tools do not ship in player
-packages.
+compiles it from the original retail image; the player supplies that original
+image. By default nothing is compiled on the player's machine and no build
+tools ship: `[overlay_toolchain] ship` in `packaging/release.toml` defaults to
+`false`, and `PSX_SETUP_WIZARD` (the first-run wizard with Generate & rebuild)
+defaults to `OFF` in `runtime/runtime.cmake`. Both options still exist. With
+`[overlay_toolchain] ship = true` the package carries `overlay_toolchain/`,
+and the runtime uses it to compile further overlays from the player's disc and
+to build a backend for another known retail BIOS image from the player's dump
+(see [../BIOS_SELECTION.md](../BIOS_SELECTION.md)).
 
 ## What the title commits
 
 | Input | Source control |
 |---|---|
 | Title configuration, hooks, mod data and release metadata | Commit the authored inputs and the reproducible generation/build recipe. |
-| Generated game C, headers, ranges, overlay units and generation receipts | Never commit recompiler output. Generate it in the developer's ignored build tree from the original retail image. |
+| Generated game C, headers, ranges, overlay units and generation receipts | Never commit recompiler output. Generate it in the developer's build tree from the original retail image. |
 | Framework BIOS backends | Pin the framework on its default-branch history; backend generation and stamp maintenance belong to the framework's developer workflow. |
 | Original disc images and proprietary BIOS data | Never commit or distribute them. The developer uses their own inputs; the player supplies the required matching original image/data. |
 
-Keep title generation/build directories ignored, including `generated/` when
-an older recipe still uses that path; see
-[`templates/game.gitignore`](templates/game.gitignore). Do not use an old
-helper's requirement for tracked generated files as release guidance.
+Keep build directories, generated output and original retail inputs out of
+Git. [`templates/game.gitignore`](templates/game.gitignore) still follows the
+retired layout and leaves `generated/` tracked (see [README.md](README.md)).
+Do not use an old helper's requirement for tracked generated files as release
+guidance.
 
 ## Local release flow
 
@@ -46,20 +50,22 @@ helper's requirement for tracked generated files as release guidance.
    distribute proprietary BIOS data.
 4. Run the shared packager's payload, dependency, manifest and extracted-artifact
    verification, then retain each artifact's `.sha256` sidecar for publication.
-   No disc, proprietary BIOS, generated sources, build tools, local settings
-   or saves belong in the player package.
+   No disc, proprietary BIOS, generated sources, local settings or saves
+   belong in the player package, and no build tools unless
+   `[overlay_toolchain] ship` is set.
 
 ## Overlays
 
 Generate and compile required overlays during the developer source build from
 the original disc. Static AOT units link into the executable; any separately
 staged compiled cache must retain its normal identity, expected-byte guards
-and audit receipts. Do not commit generated overlay C or ask the player to
-compile an overlay or install a toolchain.
+and audit receipts. Do not commit generated overlay C.
 
-A developer packaging locally with an existing cache can route it through
-`tools/release_stage.py`, the shared staging surface, using
-`PSX_OVERLAY_CACHE_ROOT=<cache root> scripts/package_release.sh ...`.
+The shared title packager stages a compiled overlay cache through
+`[aot] mode = "cache"` or `"audited-cache"` in `packaging/release.toml`. It
+does not read `PSX_OVERLAY_CACHE_ROOT`; only the older prebuilt wrapper
+template (`tools/new_project_layout/templates/package_prebuilt_release.sh.in`)
+does, passing it to `package_game_release.sh --overlay-cache-root`.
 
 ## Execution-bound staging and Linux AppImage
 
@@ -119,7 +125,7 @@ Do not change runtime pins to a side branch to obtain a cache hit.
 |---|---|
 | Install | Extract the compiled release, open the normal launcher and select the original disc. |
 | Update | Replace the compiled package while preserving saves, settings and explicit player choices. |
-| Retail BIOS | Select the matching image/data in normal Settings when using a developer-compiled retail backend; a required missing image produces a clear Play error. |
+| Retail BIOS | Optional. With no BIOS chosen the game uses OpenBIOS; a player who owns a retail dump selects it in the launcher or settings and it is remembered. A title that requires a retail BIOS prompts for one ([../BIOS_SELECTION.md](../BIOS_SELECTION.md)). |
 
 ## Migrating a title that predates this
 
@@ -132,8 +138,9 @@ configuration and hook bodies in the title repository. Older scaffolding and
 ## Title checklist
 
 - Authored inputs and a reproducible developer source-build recipe are committed.
-- Generated code and original disc/BIOS inputs remain ignored and uncommitted.
+- Generated code and original disc/BIOS inputs remain uncommitted.
 - `packaging/release.toml` selects the supported shared local release procedure.
 - The player package contains optimized compiled code and required runtime
-  data/notices, with no build tools or player compilation flow.
+  data/notices. `[overlay_toolchain] ship` stays at its default (`false`), so
+  no build tools ship and nothing is compiled on the player's machine.
 - Each release artifact is verified and published with its `.sha256` sidecar.
