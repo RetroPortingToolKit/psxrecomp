@@ -4769,6 +4769,54 @@ static int live_set_semi_batch(const char *value, char *msg, size_t cap) {
     return gpu_vk_semi_batch_live_set(on, msg, cap);
 }
 
+/* PSX_X_AUDIO_FAST_RESUME (experimental, OFF by default): after an audio
+ * underrun the bridge normally stays silent until its ring is back at the full
+ * target (180 ms), so a short producer stall costs >= ~200 ms of silence. ON =
+ * resume (with the bridge's usual 3 ms fade-in) once a small reserve exists and
+ * refill toward target while playing. Value: 0/off, 1/on (= 30 ms), or a
+ * reserve in ms (10..1000; >= target means no effect). Live-switchable (only
+ * changes the re-prime threshold the audio callback reads under the lock). */
+static const double kAudioFastResumeDefaultMs = 30.0;
+
+static int audio_fast_resume_parse(const char *value, double *ms) {
+    if (!value || !*value) { *ms = 0.0; return 0; }
+    const int b = psx_live_parse_bool(value);
+    if (b == 0) { *ms = 0.0; return 0; }
+    if (b == 1) { *ms = kAudioFastResumeDefaultMs; return 0; }
+    char *end = nullptr;
+    const double v = std::strtod(value, &end);
+    if (end == value || *end || v < 10.0 || v > 1000.0) return -1;
+    *ms = v;
+    return 0;
+}
+
+static void audio_fast_resume_describe(double ms, double target, char *msg, size_t cap) {
+    if (ms > 0.0 && ms < target)
+        std::snprintf(msg, cap, "ON (after an underrun resume at %.0f ms fill; normal re-prime %.0f ms)", ms, target);
+    else if (ms > 0.0)
+        std::snprintf(msg, cap, "ON but inactive (%.0f ms >= target %.0f ms)", ms, target);
+    else
+        std::snprintf(msg, cap, "OFF (after an underrun re-prime at target %.0f ms)", target);
+}
+
+static int live_set_audio_fast_resume(const char *value, char *msg, size_t cap) {
+    double ms = 0.0;
+    if (audio_fast_resume_parse(value, &ms) != 0) return -1;
+    if (!sdl_audio_device || !s_drc_ready) {
+        std::snprintf(msg, cap, "ignored (no audio bridge)");
+        return 0;
+    }
+    psx_sdl_audio_lock(sdl_audio_device);
+    const double was = s_drc.cfg.fast_resume_ms;
+    s_drc.cfg.fast_resume_ms = ms;
+    const double target = s_drc.cfg.target_ms;
+    psx_sdl_audio_unlock(sdl_audio_device);
+    char now_s[160];
+    audio_fast_resume_describe(ms, target, now_s, sizeof now_s);
+    std::snprintf(msg, cap, "%s (was %.0f ms)", now_s, was);
+    return 0;
+}
+
 static void live_request_quit() {
     /* Same path as closing the window: drain_host_events() sees SDL_QUIT and
      * runs shutdown_runtime() before exit. */
@@ -4783,6 +4831,7 @@ static void live_commands_tick() {
     if (!registered) {
         registered = true;
         psx_live_register("PSX_VK_SEMI_BATCH", live_set_semi_batch);
+        psx_live_register("PSX_X_AUDIO_FAST_RESUME", live_set_audio_fast_resume);
         psx_live_set_quit_handler(live_request_quit);
     }
     psx_live_poll((uint64_t)SDL_GetTicks());
@@ -22780,6 +22829,17 @@ session_reboot:
                            (double)SDL_GetPerformanceFrequency(); };
                 fprintf(stderr, "[audiodiag] bridge init: device %d Hz, %d frames/request, target %.0f ms\n",
                         have.freq, (int)have.samples, cfg.target_ms);
+                {
+                    const char *fr = getenv("PSX_X_AUDIO_FAST_RESUME");
+                    double ms = 0.0;
+                    const bool bad = audio_fast_resume_parse(fr, &ms) != 0;
+                    if (bad) ms = 0.0;
+                    cfg.fast_resume_ms = ms;
+                    char desc[160];
+                    audio_fast_resume_describe(ms, cfg.target_ms, desc, sizeof desc);
+                    fprintf(stderr, "[audio] PSX_X_AUDIO_FAST_RESUME %s%s\n", desc,
+                            bad ? " - bad value ignored" : "");
+                }
                 if (rab_init(&s_drc, &cfg) == 0) { s_drc_ready = true; ++audio_bridge_inits; }
             }
             g_audio_host_rate = have.freq;
