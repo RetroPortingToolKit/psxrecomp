@@ -3555,7 +3555,14 @@ static std::string bios_accepted_images() {
 static bool validate_bios_for_launch(const std::filesystem::path& path) {
     uint32_t crc = 0; uint64_t size = 0;
     const PsxBiosBackend* b = bios_backend_for_file(path, &crc, &size);
-    if (b) return psx_bios_activate(b) != 0;
+    if (b) {
+        if (!s_openbios_allowed && b->image->image_bundled) {
+            launcher_warning("Retail BIOS required",
+                "This title requires a retail BIOS. Select your matching retail BIOS image in Settings.");
+            return false;
+        }
+        return psx_bios_activate(b) != 0;
+    }
 
     /* Not linked, but this build can build it from the player's dump
      * (docs/BIOS_SELECTION.md, "player-side backend build"). A cached
@@ -3618,24 +3625,9 @@ static std::filesystem::path resolve_bios_for_runtime(const char* requested,
     const bool bundled_only =
         openbios_allowed && bundled && !player_bios_selectable;
 
-    /* 0. Setup host (CI zip root): no BIOS backends are linked yet, so there
-     * is nothing an image could be validated against — bios_backend_for_file()
-     * rejects every file, including the correct one, and a title with
-     * openbios = false has no fallback to land on. This MUST precede the
-     * explicit-choice branch below: a remembered bios.cfg pick reached
-     * validate_bios_for_launch() first and deadlocked first-run setup — the
-     * player was told their good SCPH-1001 was "not an image this build was
-     * compiled from", and could never supply the BIOS that Generate needs in
-     * order to emit the backend. Play belongs to the product binary under
-     * build-release/ after Generate & rebuild. */
     if (psx_bios_registry_count == 0) {
-        launcher_warning("Setup host — finish Generate & rebuild",
-            "This executable is the first-run setup host (no game/BIOS code "
-            "linked).\n\n"
-            "Use Generate & rebuild in the launcher. After that succeeds, open "
-            "this same shortcut again — it starts the game from build-release/ "
-            "(where bios/, mods/, and settings live).\n\n"
-            "Or run build-release/<game>.exe directly.");
+        launcher_warning("Missing compiled BIOS code",
+            "This installation is incomplete. Install the compiled application again.");
         return {};
     }
 
@@ -3672,37 +3664,15 @@ static std::filesystem::path resolve_bios_for_runtime(const char* requested,
             bundled->image->image_id + "), but the bundled image is missing "
             "or does not match.\n\nExpected next to the executable:\n" +
             (s_bundled_bios_rel.empty() ? "(default path)" : s_bundled_bios_rel) +
-            "\n\nReinstall or rebuild.");
+            "\n\nReinstall the application.");
         return {};
     }
 
-    /* 3. This title requires a retail BIOS: ask for one. */
-    const std::string accepted = bios_accepted_images();
-    launcher_info((s_picker_game_name + " — PlayStation BIOS needed").c_str(),
-        s_picker_game_name + " requires a PlayStation BIOS.\n\n"
-        "Step 1 of 2 — PlayStation BIOS\n\n"
-        "In the next window, select your PlayStation BIOS dump. This build "
-        "requires the exact image it was compiled from: " + accepted + ". "
-        "Usually named " + std::string(psx_expected_bios_label()) +
-        " and exactly 512 KB. Dump from your own "
-        "console or otherwise legally obtain it.\n\n"
-        "(This is NOT the game disc — that is asked for next.)");
-    std::string bios_title =
-        s_picker_game_name + " — Step 1 of 2: select PlayStation BIOS (" +
-        accepted + ")";
-    for (;;) {
-        std::filesystem::path picked;
-        if (!pick_runtime_file(
-                bios_title.c_str(),
-                "PlayStation BIOS (*.bin)\0*.bin\0All Files (*.*)\0*.*\0",
-                picked, "--bios")) {
-            return {};
-        }
-        if (validate_bios_for_launch(picked)) {
-            write_cached_path(argv0, "bios.cfg", picked);
-            return picked;
-        }
-    }
+    launcher_warning("Retail BIOS required",
+        "Select your matching retail BIOS image in Settings before pressing Play. "
+        "This build accepts: " + bios_accepted_images() + ".");
+    return {};
+
 }
 
 static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::path& config_disc,
@@ -12563,168 +12533,33 @@ namespace {
             out->ok=board_select_input(PSX_BOARD_INPUT_BIOS,bios_path,&input)?1:0;
             std::snprintf(out->detail,sizeof(out->detail),"%s",input.status?input.status:"");return 1;
         }
-        /* What this row says goes into the run report at every way out: a
-         * launcher that blocks Play ends as "launcher closed". */
-        struct RowNote {
-            const RecompLauncherCBiosVerify* row;
-            ~RowNote() { psx_start_note_launcher("bios", row->detail); }
-        } row_note{out};
-        /* Empty path = use bundled OpenBIOS when this title allows it.
-         * Never needs_regen: switching to OpenBIOS is always a hot-swap. */
-        if (!bios_path || !bios_path[0]) {
-            out->needs_regen = 0;
-            if (s_openbios_allowed && psx_bios_bundled()) {
-                out->ok = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "Using bundled OpenBIOS.");
-                return 1;
-            }
-            /* Setup host: no BIOS backends linked yet — first Generate for
-             * game C will also emit OpenBIOS from redistributable openbios.bin.
-             * Selecting OpenBIOS itself still does not require a BIOS regen. */
-            if (s_openbios_allowed && psx_bios_registry_count == 0) {
-                /* Wizard may Continue; Play is blocked in resolve_bios_for_runtime
-                 * until the product build under build-release/ is linked. */
-                out->ok = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "OpenBIOS will be emitted on Generate & rebuild "
-                              "(optional: pick %s). Play uses "
-                              "build-release/ after rebuild.",
-                              psx_expected_bios_label());
-                return 1;
-            }
+        const bool explicit_image = bios_path && bios_path[0];
+        if (!explicit_image && !s_openbios_allowed) {
             std::snprintf(out->detail, sizeof(out->detail),
-                          "PlayStation BIOS required (%s).",
-                          psx_expected_bios_label());
+                          "Select your retail BIOS image in Settings (%s).",
+                          bios_accepted_images().c_str());
             return 1;
         }
-        /* Bundled build with only its shipped backend and no way to compile
-         * another: a retail image can never be used here, whatever its CRC.
-         * Say so before the identity checks, whose "this build expects
-         * SCPH-1001" wording describes the pinned stem, not a linked backend.
-         * (With the toolchain present a module CAN be built; that case falls
-         * through to the identity check and the module branch below.) */
-        const bool lnch_module_ok =
-            psx_bios_module_supported(exe_dir_from_argv(
-                g_lnch_argv0 ? g_lnch_argv0 : "").string().c_str()) != 0;
-        if (!g_lnch_can_regen && !lnch_module_ok && psx_bios_registry_count > 0 &&
-            !psx_bios_has_selectable()) {
-            out->ok = 0;
-            out->needs_regen = 0;
-            std::snprintf(out->detail, sizeof(out->detail),
-                          "This build runs its bundled OpenBIOS only; a retail "
-                          "BIOS cannot be selected. Clear the BIOS field to play.");
-            return 1;
-        }
-        /* Match runtime resolve: relative picks like bios/SCPH1001.BIN must not
-         * depend on process cwd (build/ vs project root). Guard filesystem
-         * exceptions so a bad picker path cannot take down the setup wizard. */
         try {
-            std::filesystem::path resolved =
-                resolve_bios_path(bios_path, g_lnch_argv0 ? g_lnch_argv0 : "");
-            const std::string open_path =
-                (!resolved.empty() ? resolved : std::filesystem::path(bios_path))
-                    .string();
-            std::ifstream f(open_path, std::ios::binary | std::ios::ate);
-            if (!f.is_open()) {
+            const char* requested = explicit_image ? bios_path : s_bundled_bios_rel.c_str();
+            const auto image = resolve_bios_path(requested, g_lnch_argv0 ? g_lnch_argv0 : "");
+            const auto* backend = bios_backend_for_file(image, nullptr, nullptr);
+            if (backend && !s_openbios_allowed && backend->image->image_bundled) {
                 std::snprintf(out->detail, sizeof(out->detail),
-                              "BIOS file not found.");
-                return 1;
-            }
-            const PsxKnownBiosImage* want = psx_expected_bios();
-            const std::streamoff want_size =
-                want ? (std::streamoff)want->size : (std::streamoff)(512 * 1024);
-            const std::streamoff size = f.tellg();
-            if (size != want_size) {
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "BIOS must be exactly %lld bytes (got %lld). Use "
-                              "%s.",
-                              (long long)want_size, (long long)size,
-                              psx_expected_bios_label());
-                return 1;
-            }
-            std::vector<uint8_t> data((size_t)size);
-            if (!read_at(f, 0, data.data(), data.size())) {
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "Failed to read BIOS file.");
-                return 1;
-            }
-            const uint32_t crc = crc32_compute(data.data(), data.size());
-            if (want && crc != want->crc32) {
-                out->warn = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "CRC32 %08X (this build expects %s, CRC32 %08X).",
-                              crc, want->id, want->crc32);
-            } else if (!want) {
-                out->warn = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "CRC32 %08X (this build pins %s, whose identity "
-                              "is not recorded here).",
-                              crc, PSX_EXPECTED_BIOS_STEM);
-            } else {
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "%s (CRC OK).", psx_expected_bios_label());
-            }
-            /* Setup host (no backends yet): file is fine for first Generate. */
-            if (psx_bios_registry_count == 0) {
+                    "This title requires a retail BIOS. Select your matching retail BIOS image in Settings.");
+            } else if (backend && (explicit_image || backend == psx_bios_bundled())) {
                 out->ok = 1;
-                return 1;
-            }
-            /* Built host: only accept images that have a linked backend.
-             * Otherwise Play would load mismatched dispatch and crash. */
-            uint32_t match_crc = 0;
-            uint64_t match_size = 0;
-            if (bios_backend_for_file(open_path, &match_crc, &match_size)) {
-                out->ok = 1;
-                return 1;
-            }
-            out->ok = 0;
-            if (lnch_module_ok && psx_bios_module_known_id(crc, (uint32_t)size)) {
-                /* Buildable from this dump: usable, no Generate & rebuild.
-                 * The build itself runs at launch (validate_bios_for_launch). */
-                const std::string exe_dir =
-                    exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "").string();
-                const bool cached =
-                    psx_bios_module_is_cached(open_path.c_str(), exe_dir.c_str()) != 0;
-                out->warn = 0;
-                if (cached) {
-                    out->ok = 1;
-                    out->needs_regen = 0;
-                    std::snprintf(out->detail, sizeof(out->detail), "%s (CRC OK, ready).",
-                                  psx_bios_module_known_id(crc, (uint32_t)size));
-                } else {
-                    /* needs_regen + gi.bios_prepare_with_progress: the launcher
-                     * runs the build as a progress job (wizard or Play prompt)
-                     * and re-verifies; it never offers Generate & rebuild. */
-                    out->ok = 0;
-                    out->needs_regen = 1;
-                    std::snprintf(out->detail, sizeof(out->detail),
-                                  "%s (CRC OK). Prepare it once for this build "
-                                  "(about a minute); then it is ready every launch.",
-                                  psx_bios_module_known_id(crc, (uint32_t)size));
-                }
-            } else if (g_lnch_can_regen) {
-                out->needs_regen = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "This BIOS is not compiled into the current build. "
-                              "Generate & rebuild to switch (or use OpenBIOS).");
+                std::snprintf(out->detail, sizeof(out->detail), "%s (ready).",
+                              backend->image->image_id);
             } else {
-                out->needs_regen = 0;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "This BIOS is not compiled into this build and "
-                              "cannot be added to it. Use one this build accepts, "
-                              "or clear the field for OpenBIOS.");
+                std::snprintf(out->detail, sizeof(out->detail), "%s",
+                    explicit_image ? "Choose a BIOS image supported by this compiled build."
+                                   : "Bundled OpenBIOS data is missing or does not match. Reinstall the application.");
             }
-            return 1;
-        } catch (const std::exception& e) {
-            std::snprintf(out->detail, sizeof(out->detail),
-                          "BIOS check failed: %s", e.what());
-            return 1;
-        } catch (...) {
-            std::snprintf(out->detail, sizeof(out->detail),
-                          "BIOS check failed.");
-            return 1;
+        } catch (const std::exception& error) {
+            std::snprintf(out->detail, sizeof(out->detail), "BIOS image could not be read: %s", error.what());
         }
+        return 1;
     }
 
     /* Launcher BIOS prepare job (recomp-ui bios_prepare_with_progress): build
@@ -18398,7 +18233,8 @@ namespace {
 #endif
         gi->msu1_supported = 0;
         gi->sram_path = nullptr;
-        gi->has_bios = psx_bios_has_selectable();
+        gi->has_bios = psx_bios_has_selectable() || !s_openbios_allowed;
+        gi->bios_name = "PlayStation BIOS";
         gi->pad_mode_selectable = ctrl_lock_mode_b ? 0 : 1;
         gi->locked_pad_mode = locked_pad_mode_i;
         gi->lock_device = ctrl_lock_device_b ? 1 : 0;
@@ -21222,157 +21058,11 @@ int main(int argc, char** argv) {
         overlay_autocapture_set_enabled(0);
         const char *cfg_backend = deferred_overlay_backend.empty()
                 ? nullptr : deferred_overlay_backend.c_str();
-        /* The bundled overlay_toolchain/ (embedded Python + compile_overlays.py +
-         * recompiler + headers + tcc) can drive EITHER compiler: tcc from the
-         * bundle, or a real gcc when one is on PATH. So a gcc toolchain counts
-         * as available when there is a configured gcc command OR the bundle is
-         * present to build one - the same package then yields gcc shards on a
-         * dev box and tcc shards on a toolchain-less player box. */
-        extern int g_psx_cps_mode;
-        const std::filesystem::path tk_xd = exe_dir_from_argv(argv[0]);
-        const std::filesystem::path tk_dir = tk_xd / "overlay_toolchain";
-        /* The bundle's layout is identical on every platform; only the file
-         * NAMES differ. These were hardcoded to the Windows spellings
-         * ("python/python.exe", "psxrecomp-game.exe", "tcc/tcc.exe"), so on
-         * Linux the gate below could never be true no matter what a packager
-         * staged — a bundled Linux toolchain would have been dead weight the
-         * runtime never looked at. (No Linux packager staged one either, so
-         * this had no observable symptom to report: measured 2026-09-02,
-         * `grep -c overlay_toolchain` was 0 in all three forked
-         * tools/package_appimage.sh. Bead beads-eio.3.102.)
-         *
-         * python-build-standalone, the pinned relocatable CPython that
-         * tools/release_stage.py stages on Linux, puts the interpreter at
-         * python/bin/python3; python.org's embeddable zip puts it at
-         * python/python.exe. Keep these in lockstep with
-         * release_stage.TOOLCHAIN_PY_REL / TOOLCHAIN_RECOMPILER. */
-#ifdef _WIN32
-        const std::filesystem::path tk_py =
-            tk_dir / "python" / "python.exe";
-        const char *tk_recompiler = "psxrecomp-game.exe";
-        const char *tk_tcc        = "tcc.exe";
-#else
-        const std::filesystem::path tk_py =
-            tk_dir / "python" / "bin" / "python3";
-        const char *tk_recompiler = "psxrecomp-game";
-        const char *tk_tcc        = "tcc";
-#endif
-        bool tk_present = std::filesystem::exists(tk_py);
-        /* A toolchain staged from a different emitter than this runtime writes shards under its
-         * own codegen hash, a cache directory the loader never reads (LoD playtest 2026-10-12:
-         * 27 compile runs, no shard ever loaded, everything interpreted). Refuse it loudly:
-         * autocompile_status reports degraded_reason. An explicit overlay_autocompile_cmd in the
-         * game config, or PSX_OVERLAY_AUTOCOMPILE_CMD, is the author's own choice and stays, and
-         * PSX_OVERLAY_ALLOW_STALE_TOOLCHAIN=1 reproduces the stale-toolchain condition on purpose
-         * (A/B measurements). */
-        const char *allow_stale_tk = std::getenv("PSX_OVERLAY_ALLOW_STALE_TOOLCHAIN");
-        if (tk_present && !(allow_stale_tk && allow_stale_tk[0] && allow_stale_tk[0] != '0') &&
-            !autocompile_check_toolchain_hash((tk_dir / "include").string().c_str(),
-                                              (uint32_t)overlay_loader_codegen_hash()))
-            tk_present = false;
-        /* Wave-5 F2: the CLI names the compiler it already has (the wizard's pack on
-         * Windows, the native cc on POSIX) in overlay_toolchain/compiler.txt, so a player
-         * with nothing on PATH still gets optimised shards instead of tcc's. */
-        std::string tk_compiler;
-        {
-            std::ifstream cf(tk_dir / "compiler.txt");
-            std::string line;
-            if (cf.is_open() && std::getline(cf, line)) {
-                while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' '))
-                    line.pop_back();
-            }
-            tk_compiler = resolve_overlay_compiler_path(tk_dir, line).string();
-            if (!line.empty() && std::filesystem::path(line).is_relative() && tk_compiler.empty()) {
-                throw std::runtime_error("bundled overlay compiler is missing: " +
-                                         (tk_dir / line).string());
-            }
-        }
-        auto build_toolchain_cmd = [&](const char *compiler) {
-            auto cmd_quote = [](const std::string& s) {
-                return std::string("\"") + s + "\"";
-            };
-            std::string c =
-                cmd_quote(tk_py.string()) + " " +
-                cmd_quote((tk_dir / "compile_overlays.py").string()) +
-                " --captures " + cmd_quote(captures_path.string()) +
-                " --game-toml " + cmd_quote(std::string(
-                    game_config_path ? game_config_path : "game.toml")) +
-                " --recompiler " + cmd_quote((tk_dir / tk_recompiler).string()) +
-                " --runtime-include " + cmd_quote((tk_dir / "include").string()) +
-                " --project-root " + cmd_quote(tk_dir.string()) +
-                " --out-dir " + cmd_quote((tk_xd / "cache").string()) +
-                (g_psx_cps_mode ? " --cps" : "") +
-                " --compiler " + compiler;
-            if (std::string(compiler) == "gcc" && !tk_compiler.empty())
-                c += " --gcc " + cmd_quote(tk_compiler);
-            if (std::string(compiler) == "tcc")
-                c += " --tcc " + cmd_quote((tk_dir / "tcc" / tk_tcc).string());
-            return c;
-        };
-        int gcc_avail = (deferred_has_overlay_ac || tk_present)
-                        && (autocompile_toolchain_available() || !tk_compiler.empty());
-        OverlayBackend eff = overlay_backend_resolve(cfg_backend, gcc_avail);
-        std::string built_tcc_cmd;
-        std::string built_gcc_cmd;
-        std::string env_ac_cmd;
-        const std::string *ac_cmd = nullptr;
-        if (eff == OVERLAY_BACKEND_TCC) {
-            if (deferred_has_overlay_ac_tcc) {
-                ac_cmd = &deferred_overlay_ac_tcc;
-            } else if (tk_present) {
-                built_tcc_cmd = build_toolchain_cmd("tcc");
-                ac_cmd = &built_tcc_cmd;
-                std::fprintf(stdout,
-                    "psxrecomp: tcc tier using bundled toolchain (%s)\n",
-                    tk_dir.string().c_str());
-            } else {
-                std::fprintf(stdout,
-                    "psxrecomp: tcc tier active but no bundled toolchain at %s "
-                    "(overlay gaps -> interpreter)\n", tk_dir.string().c_str());
-            }
-        } else {
-            if (deferred_has_overlay_ac) {
-                ac_cmd = &deferred_overlay_ac;
-            } else if (tk_present) {
-                /* gcc on PATH + bundled toolchain: gcc shards from the same bundle. */
-                built_gcc_cmd = build_toolchain_cmd("gcc");
-                ac_cmd = &built_gcc_cmd;
-                std::fprintf(stdout,
-                    "psxrecomp: gcc tier using bundled toolchain (%s) with %s\n",
-                    tk_dir.string().c_str(),
-                    tk_compiler.empty() ? "gcc from PATH" : tk_compiler.c_str());
-            }
-        }
-        if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_CMD")) {
-            if (e[0]) {
-                env_ac_cmd = e;
-                ac_cmd = &env_ac_cmd;
-                std::fprintf(stdout,
-                    "psxrecomp: overlay autocompile command overridden by environment\n");
-            }
-        }
-        if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_OFF")) {
-            if (e[0] && e[0] != '0') {
-                ac_cmd = nullptr;
-                std::fprintf(stdout,
-                    "psxrecomp: overlay autocompile disabled by environment\n");
-            }
-        }
-        if (ac_cmd) {
-            autocompile_set_cache_paths(cache_dir.c_str(),
-                                        captures_path.string().c_str());
-            std::string ac_cwd = deferred_overlay_project_root.string();
-            if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_CWD")) {
-                if (e[0]) ac_cwd = e;
-            }
-            autocompile_configure(ac_cmd->c_str(), ac_cwd.c_str());
-            overlay_autocapture_set_enabled(1);
-            std::fprintf(stdout,
-                "psxrecomp: overlay autocompile enabled (%s); cache=%s; captures=%s\n",
-                overlay_backend_name(eff), cache_dir.c_str(),
-                captures_path.string().c_str());
-        }
-        code_provider_init(cfg_backend, gcc_avail);
+        /* Load only native overlays already prepared by the developer.
+         * Compiler discovery and runtime compilation are not player features.
+         * Cache loading is independent of compilation-provider readiness.
+         */
+        code_provider_init(cfg_backend, 0);
         timing.success();
     };
 
@@ -21554,24 +21244,8 @@ int main(int argc, char** argv) {
                     seed.has_bios_path = false;
                 }
             }
-            /* First-run setup: if nothing remembered, adopt a retail dump next
-             * to the install (SCPH1001…). Missing → leave empty (OpenBIOS).
-             * Never override an existing bios.cfg (including cleared OpenBIOS). */
-            if (bios_choice_supported && !seed.has_bios_path) {
-                std::error_code ec;
-                const auto cfg = sidecar_cfg_path(argv[0], "bios.cfg");
-                if (!std::filesystem::exists(cfg, ec)) {
-                    std::filesystem::path found = discover_retail_bios_near(argv[0]);
-                    if (!found.empty()) {
-                        seed.bios_path = found;
-                        seed.has_bios_path = true;
-                        write_cached_path(argv[0], "bios.cfg", found);
-                        std::fprintf(stderr,
-                                     "psxrecomp: setup adopted retail BIOS %s\n",
-                                     found.string().c_str());
-                    }
-                }
-            }
+            /* No implicit retail discovery: OpenBIOS remains the configured
+             * default until the player makes an explicit Settings choice. */
             if (!resolved_disc.empty())    { seed.disc_path = resolved_disc; seed.has_disc_path = true; }
             seed.memcard_dir = memcard_dir;          seed.has_memcard_dir = true;
             seed.memcard1_enabled = memcard1_enabled; seed.has_memcard1_enabled = true;

@@ -1,0 +1,10 @@
+font8x8 bitmap font
+
+Upstream: https://github.com/dhepper/font8x8
+Source: https://github.com/dhepper/font8x8/blob/master/font8x8_basic.h
+License: Public Domain
+Authors: Daniel Hepper; Marcel Sondaar; International Business Machines.
+
+The runtime includes printable ASCII subsets of this font in its hotkey,
+rewind and save-state displays. The upstream header identifies the font data
+as public domain and credits the original VGA font work.

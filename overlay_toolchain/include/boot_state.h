@@ -42,14 +42,15 @@ extern "C" {
  * v5 = v4 + CD-ROM Sub-Q replacement state;
  * v6 = v5 + per-word GPU DMA2 linked-list progress;
  * v7 = v6 + pending XA DATA_END IRQ state. */
-#define BOOT_STATE_VERSION 9u
+#define BOOT_STATE_VERSION 16u
+#define BOOT_STATE_VERSION_WITHOUT_HOST 15u
 /* v8 added allocated enhancement memory (vanilla v8-era writers kept v7); older
  * runtimes must not accept enhanced snapshots while ignoring their arenas. */
 /* v9 persists the BIOS-to-game handoff latch. Engine overlays may have
  * replaced the original entry code by the time a gameplay state is loaded. */
 /* v7 intentionally breaks older savestates after the CD-ROM wire grew. Reject
  * them at the header before any section changes the live machine. */
-#define BOOT_STATE_VERSION_MIN_READ 7u
+#define BOOT_STATE_VERSION_MIN_READ 15u
 /* Section pad bit0: payload is u32 LE uncompressed_len + zlib deflate bytes. */
 #define BOOT_STATE_SEC_ZLIB 1u
 

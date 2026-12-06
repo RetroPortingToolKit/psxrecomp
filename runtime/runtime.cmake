@@ -496,6 +496,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/cosim.c
     ${PSXRECOMP_ROOT}/runtime/src/traps.c
     ${PSXRECOMP_ROOT}/runtime/src/crash_trace.c
+    ${PSXRECOMP_ROOT}/runtime/src/execution_counts.c
     ${PSXRECOMP_ROOT}/runtime/src/interp_report.c
     ${PSXRECOMP_ROOT}/runtime/src/bios_phase_report.c
     ${PSXRECOMP_ROOT}/runtime/src/freeze_dump_policy.c
@@ -607,12 +608,9 @@ endif()
 # deps for games that can never use them. A multiplayer title opts in with
 # -DPSX_NETPLAY=ON (or sets it before including this file).
 option(PSX_NETPLAY "Link recomp-net delay-sync (opt-in; needs recomp-net)" OFF)
-# First-run setup wizard + Generate & rebuild (recomp-ui). OFF by default so
-# titles that have not tested the self-build flow do not advertise it. Opt in
-# with -DPSX_SETUP_WIZARD=ON (or ENABLE_SETUP_WIZARD on psxrecomp_add_game_runtime
-# after setting the cache before include, same pattern as PSX_NETPLAY).
-option(PSX_SETUP_WIZARD
-    "Advertise first-run setup wizard + Generate & rebuild in recomp-ui" OFF)
+# Player applications contain compiled code. Keep old caches and title
+# declarations from re-enabling the retired SDK/setup product surface.
+set(PSX_SETUP_WIZARD OFF CACHE BOOL "Deprecated player build wizard" FORCE)
 set(RECOMP_NET_ROOT "" CACHE PATH "Path to recomp-net; empty = auto-discover")
 if(PSX_NETPLAY AND NOT RECOMP_NET_ROOT)
     foreach(_cand
@@ -817,6 +815,12 @@ set(PSXRECOMP_BIOS_STEM "${PSXRECOMP_BIOS_STEM_PRIMARY}" CACHE STRING
     "Primary recompiled BIOS stem (staleness stamp; see PSXRECOMP_BIOS_STEMS)")
 set(PSXRECOMP_BIOS_PROFILE "${PSXRECOMP_ROOT}/bios/${PSXRECOMP_BIOS_STEM}.toml" CACHE FILEPATH
     "BIOS profile TOML this build regenerates from (staleness stamp input)")
+set(PSXRECOMP_BIOS_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated/bios" CACHE PATH
+    "Build-tree directory for generated bundled BIOS sources and emitter stamps")
+include("${PSXRECOMP_ROOT}/cmake/GenerateOpenBios.cmake")
+foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
+    psxrecomp_generate_bios("${_stem}" "${PSXRECOMP_BIOS_GENERATED_DIR}")
+endforeach()
 
 # The setup host must test the same requested backends as the linker, including
 # a relocated framework checkout. Keep the path relative for portable kits.
@@ -853,6 +857,8 @@ set(_psxrt_registry_entries "")
 set(_psxrt_bios_linked "")
 set(_psxrt_bios_skipped "")
 foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
+    set(_bios_dir "${PSXRECOMP_BIOS_GENERATED_DIR}")
+    set(_psxrt_bios_dir_${_stem} "${_bios_dir}")
     # Presence is not enough: a generated/ tree left over from before the
     # backend-descriptor mechanism has both files but defines no descriptor,
     # which links fine at configure time and then fails at link with an
@@ -860,14 +866,14 @@ foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
     # <stem>_dispatch.c (~1MB), never the multi-megabyte <stem>_full.c, so
     # this scan stays cheap.
     set(_psxrt_desc "")
-    if(EXISTS "${PSXRECOMP_BIOS_GENERATED_DIR}/${_stem}_dispatch.c")
-        file(STRINGS "${PSXRECOMP_BIOS_GENERATED_DIR}/${_stem}_dispatch.c" _psxrt_desc
+    if(EXISTS "${_bios_dir}/${_stem}_dispatch.c")
+        file(STRINGS "${_bios_dir}/${_stem}_dispatch.c" _psxrt_desc
              REGEX "${_stem}_psx_bios_backend" LIMIT_COUNT 1)
     endif()
-    if(EXISTS "${PSXRECOMP_BIOS_GENERATED_DIR}/${_stem}_full.c" AND _psxrt_desc)
+    if(PSXRECOMP_BIOS_AVAILABLE_${_stem} AND EXISTS "${_bios_dir}/${_stem}_full.c" AND _psxrt_desc)
         list(APPEND PSXRECOMP_BIOS_GENERATED
-            ${PSXRECOMP_BIOS_GENERATED_DIR}/${_stem}_full.c
-            ${PSXRECOMP_BIOS_GENERATED_DIR}/${_stem}_dispatch.c)
+            "${_bios_dir}/${_stem}_full.c"
+            "${_bios_dir}/${_stem}_dispatch.c")
         string(APPEND _psxrt_registry_externs
             "extern const PsxBiosBackend ${_stem}_psx_bios_backend;
 ")
@@ -881,10 +887,9 @@ foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
 endforeach()
 
 if(_psxrt_bios_skipped)
-    message(STATUS
-        "BIOS backends skipped (generated C missing or predates the backend "
-        "descriptor): ${_psxrt_bios_skipped} -- regenerate with "
-        "tools/regen_bios.sh --config bios/<stem>.toml")
+    if(PSX_BUILD_MODE STREQUAL "release")
+        message(FATAL_ERROR "Release is missing declared BIOS backends: ${_psxrt_bios_skipped}")
+    endif()
 endif()
 # Setup hosts / CI may ship with zero BIOS backends; first-run Generate &
 # rebuild emits OpenBIOS (and optional retail) locally before a full link.
@@ -953,7 +958,7 @@ list(APPEND PSXRECOMP_BIOS_GENERATED "${_psxrt_registry_c}")
 # argument as regen_bios.sh passes) and WARN on a mismatch so the staleness is
 # impossible to miss. Non-fatal by default: a stale-but-consistent BIOS still
 # builds; opt out with -DPSXRECOMP_SKIP_BIOS_STALE_CHECK=ON. Release CI passes
-# -DPSXRECOMP_BIOS_STALE_FATAL=ON: the BIOS C is COMMITTED in generated/, so a
+# -DPSXRECOMP_BIOS_STALE_FATAL=ON: a generated BIOS must match its emitter, so a
 # stamp that predates the emitter means a release would link C the current
 # emitter did not produce (the 2026-09-30 descriptor drift was exactly that,
 # caught only at compile). Every LINKED stem is checked, not just the primary.
@@ -966,12 +971,8 @@ option(PSXRECOMP_BIOS_STALE_FATAL
 if(NOT PSXRECOMP_SKIP_BIOS_STALE_CHECK AND _psxrt_bios_linked)
     if(EXISTS "${PSXRECOMP_ROOT}/tools/bios_emitter_fingerprint.cmake")
         foreach(_psxrt_chk_stem IN LISTS _psxrt_bios_linked)
-            set(_psxrt_stamp "${PSXRECOMP_BIOS_GENERATED_DIR}/${_psxrt_chk_stem}.emitter.sha")
-            if(_psxrt_chk_stem STREQUAL PSXRECOMP_BIOS_STEM)
-                set(_psxrt_chk_profile "${PSXRECOMP_BIOS_PROFILE}")
-            else()
-                set(_psxrt_chk_profile "${PSXRECOMP_ROOT}/bios/${_psxrt_chk_stem}.toml")
-            endif()
+            set(_psxrt_stamp "${_psxrt_bios_dir_${_psxrt_chk_stem}}/${_psxrt_chk_stem}.emitter.sha")
+            set(_psxrt_chk_profile "${PSXRECOMP_ROOT}/bios/${_psxrt_chk_stem}.toml")
             if(NOT EXISTS "${_psxrt_chk_profile}")
                 continue()
             endif()
@@ -1000,14 +1001,14 @@ if(NOT PSXRECOMP_SKIP_BIOS_STALE_CHECK AND _psxrt_bios_linked)
                             "Retail dump/generated outputs stay local and gitignored; do not commit them.")
                     else()
                         set(_psxrt_stale_publish
-                            "Commit the regenerated ${_psxrt_chk_stem}_*.c and .emitter.sha together.")
+                            "Generated sources and stamps stay in the build tree; never commit them.")
                     endif()
                     message(${_psxrt_stale_sev}
                         "BIOS generated/${_psxrt_chk_stem}_*.c is STALE vs the recompiler "
                         "emitter (fingerprint mismatch).\n"
                         "  stamp ${_psxrt_saved_fp}\n"
                         "  now   ${_psxrt_cur_fp}\n"
-                        "  The committed C may not match the current emitter source, "
+                        "  The generated C may not match the current emitter source, "
                         "seeds or profile.\n"
                         "  Fix:  tools/regen_bios.sh --config bios/${_psxrt_chk_stem}.toml "
                         "\n  ${_psxrt_stale_publish}\n"
@@ -1053,6 +1054,14 @@ function(psxrecomp_ensure_zlib)
         if(MINGW)
             set(_psx_zlib_saved_suffixes "${CMAKE_FIND_LIBRARY_SUFFIXES}")
             set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+            # A kept Debug tree may already cache MSYS2's DLL import library.
+            # FindZLIB otherwise reuses it despite the new static preference.
+            foreach(_psx_zlib_cache ZLIB_LIBRARY_RELEASE ZLIB_LIBRARY_DEBUG)
+                if("${${_psx_zlib_cache}}" MATCHES "\\.dll\\.a$")
+                    unset(${_psx_zlib_cache} CACHE)
+                    unset(${_psx_zlib_cache})
+                endif()
+            endforeach()
         endif()
     endif()
     find_package(ZLIB QUIET)
@@ -1791,6 +1800,7 @@ function(psxrecomp_add_runtime_target target)
         psxrecomp_execution_profile(${target} CONTRACT_FILES ${_execution_contract})
     endif()
     psxrecomp_configure_board(${target} "${PSXRT_BOARD}")
+    target_compile_definitions(${target} PRIVATE PSX_EXECUTION_COUNTS=1)
     psxrecomp_native_idle_wait(${target} ${PSXRT_NATIVE_IDLE_WAIT_SITES})
     psxrecomp_present_images(${target})
     psxrecomp_host_pacing(${target})
@@ -2419,9 +2429,8 @@ function(psxrecomp_add_runtime_target target)
     if(PSXRECOMP_HAS_LOBBY_CLIENT)
         target_compile_definitions(${target} PRIVATE PSX_HAS_LOBBY_CLIENT=1)
     endif()
-    if(PSX_SETUP_WIZARD)
-        target_compile_definitions(${target} PRIVATE PSX_HAS_SETUP_WIZARD=1)
-    endif()
+    # The retired player SDK/wizard is never compiled into an application,
+    # including callers that still set its old option after this include.
 
     # First-divergence co-sim oracle (COSIM_ORACLE.md): the clean, deterministic build.
     # PSX_COSIM activates the cosim engine/hooks; PSX_NO_DEBUG_TOOLS strips ALL the laggy
@@ -2888,10 +2897,10 @@ function(psxrecomp_add_game_runtime target)
             "Set it to the psxrecomp submodule path before including runtime.cmake.")
     endif()
 
-    option(PSXRECOMP_FORCE_SETUP_HOST
-        "Build without linking game C even if generated/ exists" OFF)
-    option(PSXRECOMP_REQUIRE_GAME_C
-        "Fail configure if generated game C is missing" OFF)
+    if(PSXRECOMP_FORCE_SETUP_HOST OR BPE_FORCE_SETUP_HOST)
+        message(FATAL_ERROR "Setup-host builds are retired. Generate the game with the developer CLI, then build the compiled application.")
+    endif()
+    set(PSXRECOMP_REQUIRE_GAME_C ON CACHE BOOL "Player applications require compiled game code" FORCE)
 
     # Legacy BPE option name (CI / docs may still pass -DBPE_FORCE_SETUP_HOST=ON).
     if(BPE_FORCE_SETUP_HOST)
@@ -3000,15 +3009,9 @@ function(psxrecomp_add_game_runtime target)
             "Compile-time default lobby URL (ws://host:port)" FORCE)
     endif()
 
-    # Optional: advertise first-run wizard + Generate & rebuild.
-    # Prefer setting -DPSX_SETUP_WIZARD=ON before include(runtime.cmake) so the
-    # option() default does not stick OFF in an existing cache; this helper
-    # still forces ON when the title lists ENABLE_SETUP_WIZARD.
-    if(PSXG_ENABLE_SETUP_WIZARD)
-        set(PSX_SETUP_WIZARD ON CACHE BOOL
-            "Advertise first-run setup wizard + Generate & rebuild in recomp-ui"
-            FORCE)
-    endif()
+    # ENABLE_SETUP_WIZARD and CODEGEN_SETUP_SOURCES are accepted only so old
+    # title declarations can migrate; neither exposes or links a player SDK.
+    set(PSX_SETUP_WIZARD OFF CACHE BOOL "Deprecated player build wizard" FORCE)
 
     # Setup-host CI (-DPSXRECOMP_FORCE_SETUP_HOST=ON) without the wizard ships a
     # zip that never opens first-run / Generate & rebuild (BPE regression).
@@ -3038,27 +3041,16 @@ function(psxrecomp_add_game_runtime target)
     endif()
 
     if(NOT _psxg_has_game_c)
-        # Inferred policy belongs to this target only. Caching it made a later
-        # full-runtime reconfigure silently retain the setup host's allowance.
-        set(PSXRECOMP_ALLOW_NO_BIOS ON)
-    endif()
-
-    if(PSXRECOMP_REQUIRE_GAME_C AND NOT _psxg_has_game_c)
         message(FATAL_ERROR
-            "PSXRECOMP_REQUIRE_GAME_C=ON but ${_psxg_marker} is missing. "
-            "Generate with psxrecomp-game, or leave REQUIRE_GAME_C off to "
-            "build the setup host.")
+            "Compiled game input ${_psxg_marker} is missing. "
+            "Run the shared developer generation command before building. "
+            "Player setup-host applications are no longer supported.")
     endif()
 
     set(_psxg_extras)
     # psxrecomp_codegen_host.c unconditionally includes recomp_launcher.h, so
     # the title's setup host and the shared host implementation can only be
     # built alongside the recomp-ui submodule (PSX_RECOMP_UI).
-    if(PSX_RECOMP_UI AND PSXG_CODEGEN_SETUP_SOURCES)
-        list(APPEND _psxg_extras ${PSXG_CODEGEN_SETUP_SOURCES})
-        list(APPEND _psxg_extras
-            "${PSXRECOMP_ROOT}/host/psxrecomp_codegen_host.c")
-    endif()
     # The title's own sources, in every mode.
     list(APPEND _psxg_extras ${PSXG_EXTRAS_SOURCES})
 
@@ -3137,9 +3129,6 @@ function(psxrecomp_add_game_runtime target)
         # C is linked"): this only fires when a codegen_setup.c-style host was
         # actually provided, since that file needs recomp-ui/launcher headers
         # that a --no-recomp-ui build does not have.
-        if(PSX_RECOMP_UI AND PSXG_CODEGEN_SETUP_SOURCES)
-            target_compile_definitions(${_psxg_t} PRIVATE PSX_HAS_CODEGEN_SETUP_HOST=1)
-        endif()
 
         if(PSX_NET_LOBBY_DEFAULT_URL)
             # Stringify for C: PSX_NET_LOBBY_DEFAULT_URL="ws://..."

@@ -107,7 +107,7 @@ forked packager.
 
 ## Symbols
 
-Progressive map: `symbols.toml` → `python3 tools/sync_symbols.py` →
+Progressive map: `symbols.toml` → `python3 psxrecomp/tools/new_project_layout/sync_symbols.py` →
 `psx_symbols.h` (`PSX_FN_*`). See `psxrecomp/docs/SYMBOLS.md`.
 
 ## Framework pins

@@ -20,8 +20,8 @@
 # Without recompiler/CMakeLists.txt (an install with built emitters) only the
 # profile inputs are hashed.
 #
-# WHY CMAKE AND NOT BASH. runtime.cmake compares this against the committed
-# generated/<stem>.emitter.sha at configure (fatal in release CI). A bash
+# WHY CMAKE AND NOT BASH. runtime.cmake compares this against the generated
+# build-tree <stem>.emitter.sha at configure (fatal in release CI). A bash
 # implementation hashed differently depending on which bash/coreutils CMake
 # found on a Windows runner (Git Bash in the step shell agreed with Linux; the
 # bash CMake located did not), so a byte-identical tree read as STALE there
