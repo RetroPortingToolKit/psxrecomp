@@ -110,7 +110,7 @@ static void verify_bank_batching(void) {
    check(gl_renderer_fbo_peek(400,300,96,96,enabled?result:baseline),"batch pixel read");
   }
   check(memcmp(baseline,result,sizeof baseline)==0,"ordered semi batching pixel equivalence");
-  check((test_batch_hle||mask)?counts[1]==counts[0]:counts[1]<counts[0],"batch policy honors supported path");
+  check(mask?counts[1]==counts[0]:counts[1]<counts[0],"batch policy honors supported path");
  }
  psx_mod_set_texture_bank_batching(0);s_tex_filter=0;
  glb_set_mask_bits(0,0);glb_set_semi_transparency(0,0);
