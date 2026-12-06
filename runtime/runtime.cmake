@@ -864,7 +864,7 @@ foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
         file(STRINGS "${_bios_dir}/${_stem}_dispatch.c" _psxrt_desc
              REGEX "${_stem}_psx_bios_backend" LIMIT_COUNT 1)
     endif()
-    if(EXISTS "${_bios_dir}/${_stem}_full.c" AND _psxrt_desc)
+    if(PSXRECOMP_BIOS_AVAILABLE_${_stem} AND EXISTS "${_bios_dir}/${_stem}_full.c" AND _psxrt_desc)
         list(APPEND PSXRECOMP_BIOS_GENERATED
             "${_bios_dir}/${_stem}_full.c"
             "${_bios_dir}/${_stem}_dispatch.c")
@@ -881,10 +881,9 @@ foreach(_stem IN LISTS PSXRECOMP_BIOS_STEMS)
 endforeach()
 
 if(_psxrt_bios_skipped)
-    message(STATUS
-        "BIOS backends skipped (generated C missing or predates the backend "
-        "descriptor): ${_psxrt_bios_skipped} -- regenerate with "
-        "tools/regen_bios.sh --config bios/<stem>.toml")
+    if(PSX_BUILD_MODE STREQUAL "release")
+        message(FATAL_ERROR "Release is missing declared BIOS backends: ${_psxrt_bios_skipped}")
+    endif()
 endif()
 # Setup hosts / CI may ship with zero BIOS backends; first-run Generate &
 # rebuild emits OpenBIOS (and optional retail) locally before a full link.

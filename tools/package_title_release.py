@@ -860,7 +860,23 @@ def locate_executable(ctx):
     fail('built executable not found under %s (marker %s)' % (ctx.runtime_build, marker))
 
 
+def linked_bios_backends(ctx):
+    registry = ctx.runtime_build / 'psx_bios_registry.c'
+    if not registry.is_file():
+        fail('build has no compiled BIOS registry: %s' % registry)
+    linked = re.findall(r'^\s*&([A-Za-z_][A-Za-z0-9_]*)_psx_bios_backend,',
+                        read_text(registry), re.MULTILINE)
+    declared = [stem for stem in ctx.cache.get('PSXRECOMP_BIOS_STEMS', '').split(';') if stem]
+    if not declared or linked != declared:
+        fail('compiled BIOS backends %r do not match declared backends %r; provide the developer images and rebuild in release mode' % (linked, declared))
+    game = tomllib.loads(read_text(ctx.config.game_toml))
+    if not game.get('bios', {}).get('openbios', True) and not any(s != 'OpenBIOS' for s in linked):
+        fail('retail-required title has no compiled retail BIOS backend')
+    return linked
+
+
 def check_build_outputs(ctx):
+    ctx.bios_backends = linked_bios_backends(ctx)
     exe = locate_executable(ctx)
     ctx.built_exe = exe
     ctx.exe_dir = exe.parent
@@ -1379,7 +1395,7 @@ def write_manifest(ctx, extra):
         source_commit=ctx.prov['source_commit'], source_dirty=ctx.prov['source_dirty'],
         dirty_paths=ctx.prov['dirty_paths'], framework_commit=ctx.prov['framework_commit'],
         recomp_ui_commit=ctx.prov['recomp_ui_commit'], debug_tools=False,
-        bios_backends=['OpenBIOS'], setup_wizard=cmake_bool(ctx.cache.get('PSX_SETUP_WIZARD', 'OFF')),
+        bios_backends=ctx.bios_backends, setup_wizard=cmake_bool(ctx.cache.get('PSX_SETUP_WIZARD', 'OFF')),
         playtest_diagnostics_default_enabled=True if ctx.config.diagnostics else None,
         mod_packages=ctx.mod_packages, aot_mode=ctx.config.aot_mode,
         overlay_toolchain=ctx.config.ship_toolchain, signed=getattr(ctx, 'signed', False),

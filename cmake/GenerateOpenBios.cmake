@@ -1,6 +1,7 @@
 # Generate compiled BIOS backends from original images in the developer build.
 # Retail images are build inputs only and are never copied to player output.
 function(psxrecomp_generate_bios stem out_dir)
+    set(PSXRECOMP_BIOS_AVAILABLE_${stem} OFF PARENT_SCOPE)
     set(_profile "${PSXRECOMP_ROOT}/bios/${stem}.toml")
     if(stem STREQUAL "OpenBIOS")
         set(_image "${PSXRECOMP_ROOT}/bios/openbios.bin")
@@ -10,9 +11,14 @@ function(psxrecomp_generate_bios stem out_dir)
             "Original ${stem} image for developer-side BIOS compilation")
         set(_image "${${_image_option}}")
         if(NOT EXISTS "${_image}")
-            message(FATAL_ERROR "${stem} requires the developer's original BIOS image. Set ${_image_option}; the player supplies data only and never compiles it.")
+            if(PSX_BUILD_MODE STREQUAL "release")
+                message(FATAL_ERROR "Release requires declared BIOS backend ${stem}. Developer image missing: ${_image}. Set ${_image_option}; retail images are never packaged.")
+            endif()
+            message(WARNING "SKIPPING declared BIOS backend ${stem}: developer image missing: ${_image}. Set ${_image_option} to compile it. OpenBIOS remains available; release mode will refuse this incomplete backend list.")
+            return()
         endif()
     endif()
+    set(PSXRECOMP_BIOS_AVAILABLE_${stem} ON PARENT_SCOPE)
     set(_fingerprint "${PSXRECOMP_ROOT}/tools/bios_emitter_fingerprint.cmake")
     # The fingerprint uses the profile's image pin. Verify the actual bundled
     # image even on a cache hit, before reusing its compiled backend.
