@@ -1,4 +1,4 @@
-# Shared optimized release builder; run scripts/package_release.sh --channel public.
+# Shared optimized release builder; run psxrecomp/tools/package_title_release.py --channel public.
 # Requires the title disc for generation and fresh private boot training.
 schema = 1
 

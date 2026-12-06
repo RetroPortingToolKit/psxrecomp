@@ -1,0 +1,31 @@
+format_version = 5
+id = "@DIAGNOSTIC_ID@"
+version = "1.0.0"
+name = "Diagnostics"
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "@GAME_ID@"
+
+[[feature]]
+id = "recording"
+name = "Input Recording"
+description = "Records inputs and diagnostic information. Your saved choice is remembered."
+group = "Diagnostics"
+default_enabled = true
+
+[[feature]]
+id = "osd"
+name = "Input Display"
+description = "Shows accepted controller input and the frame counter."
+group = "Diagnostics"
+default_enabled = false
+
+[[plugin]]
+feature = "recording"
+id = "@DIAGNOSTIC_ID@"
+
+[[plugin]]
+feature = "osd"
+id = "@DIAGNOSTIC_ID@.osd"
