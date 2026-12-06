@@ -1,5 +1,5 @@
 include_guard(GLOBAL)
-option(PSX_BLOCK_AUDIO "Batch audio between observable SPU boundaries" OFF)
+option(PSX_BLOCK_AUDIO "Batch audio between observable SPU boundaries" ON)
 
 function(psxrecomp_block_audio target)
     get_target_property(_profile ${target} PSX_EXECUTION_PROFILE)

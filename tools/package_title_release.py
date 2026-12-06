@@ -1382,6 +1382,23 @@ def diagnostics_audit(ctx, target):
 
 
 def package_windows(ctx):
+    from release.windows_notices import collect_windows_notices
+    from release.psx_notices import collect_assets, collect_vendor_toolchain
+    from release_stage import TOOLCHAIN_PINS
+    vendor = collect_vendor_toolchain(ctx.stage, ctx.dl_cache, TOOLCHAIN_PINS['win'])
+    collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor)
+    collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json')
+    # __FILE__/debug paths are mapped by the shared CMake entry. Reject any
+    # remaining literal build/config roots before making a player archive.
+    roots = {str(p.resolve()) for p in (ctx.root, FRAMEWORK, ctx.runtime_build, ctx.work)}
+    for binary in ctx.stage.rglob('*'):
+        if not binary.is_file() or binary.suffix.lower() not in ('.exe', '.dll', '.pyd'):
+            continue
+        content = binary.read_bytes().lower()
+        for root in roots:
+            for spelling in {root, root.replace('\\', '/'), root.replace('/', '\\')}:
+                if any(spelling.lower().encode(codec) in content for codec in ('utf-8', 'utf-16-le')):
+                    fail('build-machine path in %s' % binary.relative_to(ctx.stage))
     payload_gates(ctx.stage, 'windows', ctx.exe_name)
     imports = windows_imports(ctx.stage / ctx.exe_name, ctx.tc.objdump)
     log('Verified self-contained: %d imports, all system DLLs' % len(imports))

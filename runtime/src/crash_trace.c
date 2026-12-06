@@ -1,3 +1,4 @@
+#include "execution_counts.h"
 /* crash_trace.c — unified crash diagnostic dump.
  *
  * Writes a single JSON report file (psx_last_run_report.json) on:
@@ -390,8 +391,21 @@ void psx_crash_trace_dump(const char *reason, void *seh_info) {
     char reason_esc[384];
     json_escape(reason, reason_esc, sizeof(reason_esc));
 
+    uint64_t native_count = 0, interpreted = 0, missed = 0;
+#ifdef PSX_EXECUTION_COUNTS
+    psx_execution_counts(&native_count, &interpreted, &missed);
+#endif
+    const double total = (double)native_count + (double)interpreted;
+    const double native_percent = total ? 100.0 * (double)native_count / total : 0.0;
+    const double interpreted_percent = total ? 100.0 * (double)interpreted / total : 0.0;
+    fprintf(stderr, "psxrecomp: guest instructions native=%llu (%.3f%%) interpreted=%llu (%.3f%%) missed=%llu (included in interpreted)\n",
+            (unsigned long long)native_count, native_percent,
+            (unsigned long long)interpreted, interpreted_percent, (unsigned long long)missed);
     append_fmt(buf, sizeof(buf), &pos,
-        "{\n"
+        "{\n  \"native_share\": {\"native_instructions\": %llu, \"interpreted_instructions\": %llu, \"missed_instructions\": %llu, \"native_percent\": %.6f, \"interpreted_percent\": %.6f, \"missed_is_subset_of_interpreted\": true, \"accounting\": \"native block-entry spans and full-function instruction dispatch; interpreter executed instructions\"},\n",
+        (unsigned long long)native_count, (unsigned long long)interpreted,
+        (unsigned long long)missed, native_percent, interpreted_percent);
+    append_fmt(buf, sizeof(buf), &pos,
         "  \"reason\": \"%s\",\n"
         "  \"exit_origin\": \"%s\",\n"
         "  \"autocompile_degraded\": %d,\n"

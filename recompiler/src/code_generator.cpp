@@ -282,6 +282,9 @@ std::string CodeGenerator::emit_mid_block_cycle_charge(uint32_t addr,
         auto word = exe_.read_word(a);
         if (word) native_cycles += psx_native_instr_cycles(*word, runtime_pc(a));
     }
+    ss << "#ifdef PSX_EXECUTION_COUNTS\n";
+    ss << indent << fmt::format("psx_native_instruction_count_add({}u);\n", cycles);
+    ss << "#endif\n";
     ss << "#if defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NATIVE_CPU_SPANS)\n";
     ss << indent << fmt::format("psx_native_span_charge({}u);\n", native_cycles);
     ss << "#endif\n";
@@ -2626,6 +2629,10 @@ std::string CodeGenerator::translate_basic_block(
     }
 
     const bool cycle_per_insn = codegen_cycle_per_insn();
+    ss << "#ifdef PSX_EXECUTION_COUNTS\n";
+    ss << config_.indent << fmt::format("psx_native_instruction_count_add({}u);\n",
+        ((block.end_addr - block.start_addr) / 4u) + 1u + (exit_delay_slot_outside ? 1u : 0u));
+    ss << "#endif\n";
     ss << "#if defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NATIVE_CPU_SPANS)\n";
     ss << config_.indent << fmt::format("psx_native_span_charge({}u);\n", native_span_cycles);
     ss << "#endif\n";
