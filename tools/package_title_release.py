@@ -1167,14 +1167,16 @@ def package_existing(args):
     if plat != host_platform():
         fail('package-existing runs on the target platform host')
     ctx = make_context(args, plat)
-    if ctx.config.aot_mode != 'audited-cache':
-        fail('package-existing requires [aot] mode = "audited-cache"')
     ctx.runtime_build = Path(args.build_dir).resolve()
     ctx.cache = cmake_cache(ctx.runtime_build)
     if cmake_bool(ctx.cache.get('PSX_DEBUG_TOOLS', 'ON')):
         fail('cannot package a private debug-tools build')
     if ctx.cache.get('CMAKE_BUILD_TYPE') != 'Release':
         fail('package-existing requires an audited Release build')
+    if ctx.cache.get('PSX_BUILD_MODE') != 'release':
+        fail('package-existing requires PSX_BUILD_MODE=release; quick and QA trees cannot ship')
+    if ctx.config.aot_mode != 'audited-cache':
+        fail('package-existing requires [aot] mode = "audited-cache"')
     if ctx.cache.get('PSX_EXECUTION_PROFILE') != 'ENHANCED':
         fail('package-existing requires the host-native ENHANCED build profile')
     # The bound execution contract below identifies the built provider.
@@ -1336,6 +1338,16 @@ def payload_gates(stage, plat, exe_name):
         rel = path.relative_to(stage).as_posix()
         lower, leaf = rel.lower(), path.name.lower()
         suffix = path.suffix.lower()
+        with path.open('rb') as source:
+            magic = source.read(4)
+            if suffix == '.exe' or magic.startswith(b'\x7fELF') or magic.startswith(b'MZ'):
+                token = b'qa_native_coverage_miss'
+                pending = magic
+                while block := source.read(1024 * 1024):
+                    pending += block
+                    if token in pending or token.decode().encode('utf-16-le') in pending:
+                        fail('QA stop-on-miss executable in player package: %s' % rel)
+                    pending = pending[-64:]
         if (re.fullmatch(r'(?:python[0-9.]*|tcc|gcc|g\+\+|clang(?:\+\+)?|cmake|ninja|psxrecomp-(?:game|bios))(?:\.exe)?', leaf)
                 or leaf in ('compile_overlays.py', 'bios_module_build.py', 'psxrecomp_cli.py')):
             fail('developer build tool in player package: %s' % rel)

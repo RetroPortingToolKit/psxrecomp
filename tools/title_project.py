@@ -70,6 +70,17 @@ def _quote(value) -> str:
 
 
 def write_cmake(data: dict, output: Path) -> None:
+    protected = re.compile(r'\b(?:PSX_QA_STOP_ON_MISS|PSX_HAS_SETUP_WIZARD|PSX_HAS_CODEGEN_SETUP_HOST|PSX_SETUP_WIZARD|PSXRECOMP_FORCE_SETUP_HOST)\b')
+    def check_definitions(value, definition=False):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                check_definitions(child, definition or key.endswith('definitions') or key == 'macro')
+        elif isinstance(value, list):
+            for child in value:
+                check_definitions(child, definition)
+        elif definition and protected.search(str(value)):
+            raise ValueError('QA and setup-wizard defines are owned by the engine build mode')
+    check_definitions(data['build'])
     rows = []
     for section in ("title", "build"):
         for key, value in data[section].items():
