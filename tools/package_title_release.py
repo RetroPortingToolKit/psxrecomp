@@ -754,6 +754,12 @@ def configure_and_build(ctx):
     # as no hook. Remove any previous generate/use hook from the baseline.
     args = (['-D%s=%s' % kv for kv in owned.items()] +
             ['-UCMAKE_PROJECT_INCLUDE'] + native_toolchain_args(ctx.tc))
+    if ctx.platform == 'windows':
+        # Shared image readers can discover zlib before runtime static-link
+        # selection. Re-resolve cached import libraries for portable releases.
+        owned['ZLIB_USE_STATIC_LIBS'] = 'ON'
+        args += ['-DZLIB_USE_STATIC_LIBS=ON', '-UZLIB_LIBRARY',
+                 '-UZLIB_LIBRARY_RELEASE', '-UZLIB_LIBRARY_DEBUG']
     args += ctx.config.cmake_args + ctx.config.platform_cmake_args[ctx.platform]
     if ctx.platform == 'linux':
         # The interpreter running this script; WSL otherwise finds the Windows
@@ -1422,14 +1428,21 @@ def package_linux(ctx):
     desktop = meta / linux['desktop_file'].name
     desktop.write_text(render_template(linux['desktop_file'], tokens), encoding='utf-8', newline='\n')
     icon = meta / (desktop.stem + '.png')
+    icon_source = linux['icon']
+    square_png = False
+    if icon_source.suffix.lower() == '.png':
+        with icon_source.open('rb') as source:
+            header = source.read(24)
+        square_png = (len(header) == 24 and header.startswith(b'\x89PNG\r\n\x1a\n')
+                      and header[16:20] == header[20:24])
     convert = shutil.which('magick') or shutil.which('convert')
-    if linux['icon'].suffix.lower() == '.png':
-        copy(linux['icon'], icon)
+    if square_png:
+        copy(icon_source, icon)
     elif convert:
-        run([convert, linux['icon'], '-resize', '240x240', '-background', 'transparent',
+        run([convert, icon_source, '-resize', '240x240', '-background', 'transparent',
              '-gravity', 'center', '-extent', '256x256', icon], 'icon conversion')
     else:
-        fail('ImageMagick is required to convert %s to the AppImage PNG icon' % linux['icon'])
+        fail('ImageMagick is required to convert %s to the AppImage PNG icon' % icon_source)
     artifact = ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux')
     for stale in (artifact, Path(str(artifact) + '.sha256')):
         if stale.exists() or stale.is_symlink():
