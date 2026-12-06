@@ -117,6 +117,10 @@ function(_psxrecomp_add_title_target manifest)
             set(_runtime_config "${${PSXT_RUNTIME_CONFIG_OVERRIDE}}")
         endif()
     endif()
+    set(_excluded_mods ${PSXT_EXCLUDED_BUILTIN_MODS})
+    if(PSX_PUBLIC_RELEASE)
+        list(APPEND _excluded_mods psx.enhancement.cd-speed psx.enhancement.fast-loading)
+    endif()
     psxrecomp_add_game_runtime(${_target} ${_options}
         EXE_NAME "${PSXT_EXECUTABLE}"
         WINDOW_TITLE "${PSXT_WINDOW_TITLE}"
@@ -132,8 +136,7 @@ function(_psxrecomp_add_title_target manifest)
         GEN_FULL_GLOB "${PSXT_FULL_GLOB}"
         GAME_OVERLAY_STATIC_C "${_static_overlay}"
         NATIVE_IDLE_WAIT_SITES ${PSXT_NATIVE_IDLE_WAIT_SITES}
-        EXCLUDE_BUILTIN_MODS
-            psx.enhancement.cd-speed psx.enhancement.fast-loading ${PSXT_EXCLUDED_BUILTIN_MODS}
+        EXCLUDE_BUILTIN_MODS ${_excluded_mods}
         EXTRAS_SOURCES ${PSXT_HOOK_SOURCES})
     if(PSX_DEBUG_TOOLS AND PSXT_DEBUG_HOOK_SOURCES)
         target_sources(${_target} PRIVATE ${PSXT_DEBUG_HOOK_SOURCES})
