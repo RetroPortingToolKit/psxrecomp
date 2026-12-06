@@ -64,10 +64,15 @@ def main():
     run(generation, root)
     if args.command == "build":
         build = root / "build" / args.mode
-        run([args.cmake, "-S", root, "-B", build, "-G", "Ninja",
-             "-DPSXRECOMP_ROOT=" + ENGINE.as_posix(), "-DPSX_BUILD_MODE=" + args.mode,
-             "-DPython3_EXECUTABLE=" + Path(sys.executable).as_posix(), *args.cmake_arg], root)
-        run([args.cmake, "--build", build, "--target", "psx-runtime", "--parallel", str(args.jobs)], root)
+        options = ["-DPSXRECOMP_ROOT=" + ENGINE.as_posix(), "-DPSX_BUILD_MODE=" + args.mode,
+                   "-DCMAKE_BUILD_TYPE=" + ("Release" if args.mode == "release" else "Debug"),
+                   "-DPython3_EXECUTABLE=" + Path(sys.executable).as_posix(), *args.cmake_arg]
+        rebuild = [sys.executable, ENGINE / "psxrecomp_cli.py", "rebuild", "--project-root", root,
+                   "--config", data["title"]["game_config"], "--build-dir", build, "--no-pgo"]
+        if args.disc:
+            rebuild += ["--disc", args.disc]
+        rebuild += ["--cmake-extra=" + option for option in options]
+        run(rebuild, root)
 
 if __name__ == "__main__":
     main()
