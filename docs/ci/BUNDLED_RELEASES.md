@@ -5,7 +5,7 @@
 > title's `packaging/release.toml`: see [../RELEASING_A_TITLE.md](../RELEASING_A_TITLE.md).
 > This page describes the CI template built on `package_game_release.sh`.
 
-Public CI builds and ships the **compiled game**. The title commits its
+A release built from the template ships the **compiled game**. The title commits its
 recompiled game C under `generated/`; CI links it, packages the executable with
 its runtime data, and attaches one zip per platform. Players download, point
 the game at their own disc, and play. Nothing is generated or compiled on a
@@ -23,16 +23,18 @@ on the player's machine.
 |------|--------|
 | `generated/<boot>_dispatch.c`, `generated/<boot>_full_*.c`, `generated/<boot>_decls.h`, `.ranges` | **Committed.** `psxrecomp_cli.py generate` writes them; commit after every regenerate. Shards are ~1.4 MB each, far under GitHub's blob limit. |
 | `generated/overlays_static*.c`, `AOT_STATIC_AUDIT.json` | **Committed** when the AOT profile declares `static_output` (`docs/AOT_SHARDING.md`). This is the overlay coverage a release links. |
-| `psxrecomp/generated/{OpenBIOS,SCPH1001}_{full,dispatch}.c` + `.emitter.sha` | **Committed in the framework** (decision 2026-09-30: the recompiled BIOS carries the same risk as the recompiled game). A title just pins a psxrecomp that carries them. CI's `PSXRECOMP_BIOS_STALE_FATAL=ON` refuses a stamp that predates the emitter. |
+| `psxrecomp/generated/OpenBIOS_{full,dispatch}.c` + `OpenBIOS.emitter.sha` | **Committed in the framework** (decision 2026-09-30: the recompiled BIOS carries the same risk as the recompiled game). A title just pins a psxrecomp that carries them. Retail backends (`SCPH1001`, ...) are generated locally from a dump and gitignored. `PSXRECOMP_BIOS_STALE_FATAL=ON` refuses a stamp that predates the emitter. |
 | Disc images, BIOS dumps | Never. The zip carries only the OpenBIOS image; a retail backend still needs the player's own dump at run time. |
 
 `.gitignore` must not carry `/generated/`; the scaffold (`gitignore.in`,
 `docs/ci/templates/game.gitignore`) no longer writes it, and Project Studio's
 `merge_gitignore` removes it from an existing file.
 
-## What CI does
+## What the CI template does
 
-Template: [`templates/game-release.yml`](templates/game-release.yml).
+Template: [`templates/game-release.yml`](templates/game-release.yml). Title
+releases are built locally with `tools/package_title_release.py`; these steps
+apply only to a title workflow made from the template.
 
 1. `check_boot_exe.sh` — the three copies of the boot-EXE name agree, so the
    build looks for the C the checkout actually has.
@@ -45,7 +47,7 @@ Template: [`templates/game-release.yml`](templates/game-release.yml).
    (a checkout without game C fails configure instead of quietly producing a
    setup host; a BIOS stamp older than the emitter fails it too), assert the
    configure log says `linking generated game C (full runtime)` and
-   `BIOS backends linked: OpenBIOS;SCPH1001`, build `psx-runtime`.
+   `BIOS backends linked: ...OpenBIOS...`, build `psx-runtime`.
 5. `scripts/package_release.sh` → `tools/package_game_release.sh` — stage the
    executable, `assets/`, `bios/openbios.bin` + notice, `game.toml`,
    `game_options.toml`, the mod catalog (verified against the manifest the
