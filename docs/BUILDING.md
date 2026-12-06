@@ -44,7 +44,10 @@ the bundled `tcc` matters only for end-user release packages.
 
 ### Get the source
 
-The recompiler needs no submodules. Runtime features use these dependencies:
+The recompiler and the runtime both need the shared cores under
+`external/shared-cores` (`git submodule update --init -- external/shared-cores`);
+configure fails with `Missing shared component: <name>` without them. Runtime
+features also use these dependencies:
 
 | Dependency | Needed when |
 |---|---|
@@ -52,11 +55,12 @@ The recompiler needs no submodules. Runtime features use these dependencies:
 | `lib/recomp-net` | `-DPSX_NETPLAY=ON` (netplay). |
 | `lib/retcomm-rbengine` | Netplay or `-DPSX_REWIND=ON` (local rewind, enabled by default). An external checkout can be supplied with `-DRECOMP_RBENGINE_ROOT=/path/to/retcomm-rbengine`. |
 
-A plain clone is enough for the recompiler and the minimal runtime command
+The shared cores are enough for the recompiler and the minimal runtime command
 below, which explicitly disables the launcher, netplay and rewind:
 
 ```sh
 git clone https://github.com/RetroPortingToolKit/psxrecomp.git
+git -C psxrecomp submodule update --init -- external/shared-cores
 ```
 
 Add `--recurse-submodules` for netplay or local rewind. Launcher builds also

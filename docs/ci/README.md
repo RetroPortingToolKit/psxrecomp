@@ -96,7 +96,10 @@ Keep only this in the game repo:
 - Zip prefix / display name / disc hint in that wrapper
 - Release notes / GitHub Release job naming
 
-Release CI configures with `-DPSXRECOMP_REQUIRE_GAME_C=ON
+Title releases are built locally with the shared tools
+(`tools/package_title_release.py`, see
+[`../RELEASING_A_TITLE.md`](../RELEASING_A_TITLE.md)). A title workflow made
+from the template configures with `-DPSXRECOMP_REQUIRE_GAME_C=ON
 -DPSXRECOMP_BIOS_STALE_FATAL=ON` after `check_generated.sh`, and asserts from
 the configure log that the generated game C and available generated BIOS backends
 (OpenBIOS, SCPH-1001) were linked.
