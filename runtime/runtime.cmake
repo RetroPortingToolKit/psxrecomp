@@ -1541,6 +1541,10 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRECOMP_ROOT}/runtime/src/live_commands.c")
         target_include_directories(live_commands_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
         add_test(NAME live_commands_test COMMAND live_commands_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # Unlocked presentation rate choice (frame_pacing.c pure part).
+        add_executable(pace_divisor_test "${PSXRECOMP_ROOT}/runtime/tests/test_pace_divisor.c")
+        target_include_directories(pace_divisor_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        add_test(NAME pace_divisor_test COMMAND pace_divisor_test)
     endif()
     # PGXP: build this target's objects with -DPSX_PGXP=1 so the PGXP_*()
     # hook macros the emitter writes into ALL generated C become real calls

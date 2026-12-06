@@ -3,6 +3,7 @@
  * See frame_pacing.h for the Bug B history this replaces.
  */
 #include "frame_pacing.h"
+#include <math.h>
 
 /* FRAME_PACING_PURE_ONLY: tests compile only the SDL-free decision
  * function (tests/test_frame_pacing.c includes this file directly). */
@@ -24,6 +25,58 @@ uint32_t frame_pacing_sleep_ms(uint64_t now, uint64_t deadline,
     uint64_t ms = (remaining * 1000u) / freq;
     if (ms < 2) return 0;                      /* sub-2ms: spin instead */
     return (uint32_t)(ms - 1);                 /* undershoot; spin covers rest */
+}
+
+/* Unlocked presentation rate (PSX_X_VK_UNLOCKED). See frame_pacing.h. */
+static double pace_p90(const double *v, int n) {
+    double a[64];
+    if (n > 64) { v += n - 64; n = 64; }
+    for (int i = 0; i < n; i++) a[i] = v[i];
+    for (int i = 1; i < n; i++) {               /* insertion sort, n <= 64 */
+        double x = a[i]; int j = i - 1;
+        while (j >= 0 && a[j] > x) { a[j + 1] = a[j]; j--; }
+        a[j + 1] = x;
+    }
+    int idx = (n * 9) / 10;
+    if (idx >= n) idx = n - 1;
+    return a[idx];
+}
+
+int pace_max_divisor(double refresh_hz, double guest_hz) {
+    if (refresh_hz <= 0.0 || guest_hz <= 0.0) return 1;
+    const double ratio = refresh_hz / guest_hz;
+    int m = (int)(ratio + 0.5);
+    return m < 1 ? 1 : m;
+}
+
+static int pace_divisor_allowed(int d, double refresh_hz, double guest_hz) {
+    const int m = pace_max_divisor(refresh_hz, guest_hz);
+    if (d < 1 || d > m) return 0;
+    const double ratio = refresh_hz / guest_hz;
+    /* Panel an integer multiple of the guest rate (240 Hz / 59.94): only
+     * divisors that give a whole number of presents per guest frame keep every
+     * present on the same number of refreshes (240 -> 1, 2, 4 = 240/120/60). */
+    if (fabs(ratio - m) <= 0.05 * m) return (m % d) == 0;
+    return 1;
+}
+
+int pace_pick_divisor(double refresh_hz, double guest_hz, const double *cost_ms,
+                      int n, int current) {
+    const int m = pace_max_divisor(refresh_hz, guest_hz);
+    if (!cost_ms || n <= 0 || refresh_hz <= 0.0)
+        return (current >= 1 && current <= m) ? current : m;
+    const double r = 1000.0 / refresh_hz;
+    const double cost = pace_p90(cost_ms, n);
+    int fit = m;                                   /* smallest divisor that fits */
+    for (int d = 1; d <= m; d++)
+        if (pace_divisor_allowed(d, refresh_hz, guest_hz) && cost <= 0.90 * d * r) { fit = d; break; }
+    if (current < 1 || current > m || !pace_divisor_allowed(current, refresh_hz, guest_hz))
+        return fit;                                /* first pick: no hysteresis */
+    if (cost > 0.95 * current * r)                 /* too slow now: step down the rate */
+        return fit;                                /* fit > current here */
+    for (int d = 1; d < current; d++)              /* faster only with clear headroom */
+        if (pace_divisor_allowed(d, refresh_hz, guest_hz) && cost <= 0.80 * d * r) return d;
+    return current;
 }
 
 #ifndef FRAME_PACING_PURE_ONLY
@@ -80,5 +133,22 @@ void frame_pacer_wait(FramePacer *p, double period_ms) {
     }
 #endif
     p->next_deadline += period;
+}
+void frame_pacer_wait_until(uint64_t deadline, double period_ms) {
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const uint64_t period = (uint64_t)((double)freq * (period_ms / 1000.0));
+    if (!deadline || SDL_GetPerformanceCounter() >= deadline) return;
+#if PSX_NATIVE_HOST_PACING
+    (void)psx_host_wait_until(deadline, freq, period);
+#else
+    for (;;) {
+        const uint64_t now = SDL_GetPerformanceCounter();
+        const uint32_t ms = frame_pacing_sleep_ms(now, deadline, freq, period);
+        if (ms == 0) break;
+        psx_host_sleep_ms(ms);
+    }
+    while (SDL_GetPerformanceCounter() < deadline) {
+    }
+#endif
 }
 #endif /* FRAME_PACING_PURE_ONLY */
