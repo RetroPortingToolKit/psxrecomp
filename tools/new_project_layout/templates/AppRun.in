@@ -1,9 +1,6 @@
 #!/bin/sh
-# AppImage entry point. The new-project scaffold (setup_project.sh or
-# setup_project.ps1) stamped the environment variable prefix into this copy
-# when the project was created. The placeholders still left (upper-case names
-# between at-signs) are stamped at release time by
-# psxrecomp/tools/package_title_release.py from packaging/release.toml.
+# Shared AppImage entry point. package_title_release.py stamps all product
+# tokens from title data at release time; title repositories keep no copy.
 #
 # psxrecomp anchors settings, assets, saves, cache, and mods to argv[0]. Inside
 # an AppImage that anchor is a read-only squashfs mount, so everything writable
@@ -79,7 +76,7 @@ if [ -d "$payload/overlay_toolchain" ]; then
         ln -sfn "$payload/overlay_toolchain" "$data_dir/overlay_toolchain"
     fi
 fi
-for file in game.toml game_options.toml LICENSE PERMISSIONS.md README.md START_HERE.txt AOT_CACHE_AUDIT.json VERSION RELEASE_NOTES.md RELEASE_MANIFEST.json; do
+for file in game.toml game_options.toml LICENSE PERMISSIONS.md README.md RELEASE.txt START_HERE.txt AOT_CACHE_AUDIT.json VERSION RELEASE_NOTES.md RELEASE_MANIFEST.json framework_pins.txt BUILD_PROVENANCE.json; do
     if [ -f "$payload/$file" ]; then
         cp -f "$payload/$file" "$data_dir/$file"
         chmod u+rw "$data_dir/$file"
