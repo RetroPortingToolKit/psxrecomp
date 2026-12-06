@@ -5145,6 +5145,70 @@ static struct {
     uint64_t last_own;
 } s_ul = { 0, 0, 0, 0, {0}, 0, 0, 3.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
+/* PSX_X_VK_UNLOCKED_HOLD=1: divisor via pace_hold_step (frame_pacing.h); the
+ * cost of EVERY guest period is recorded, also those whose guest work overran
+ * the deadline (the original path returned before recording them, so the p90
+ * saw only light periods and picked 120 Hz that the heavy period cannot hold).
+ * PSX_X_VK_UNLOCKED_FENCE=1: before each unlocked sample render wait (bounded)
+ * for the previous geometry render's fence; vk_geometry_render refuses while it
+ * is pending ("GPU render"), which made every alpha-0.5 re-render after a
+ * first-half extra fail and the midpoint vblank show the extra again. If the
+ * re-render still fails, the midpoint is NOT aliased to the extra (the vblank
+ * falls back to its native frame instead of showing a wrong-time sample).
+ * Both OFF by default; env only; logged at boot. */
+static struct {
+    int env_read, hold, fence;
+    PaceHold ph;
+    double lin[PACE_HOLD_WINDOW]; int lin_n;
+    uint64_t overrun_periods, fence_waited, fence_timeouts, rerender_fail, alias_skipped;
+    double fence_wait_max_ms;
+} s_ul2;
+
+static void unlocked2_read_env() {
+    if (s_ul2.env_read) return;
+    s_ul2.env_read = 1;
+    const char *h = std::getenv("PSX_X_VK_UNLOCKED_HOLD");
+    const char *f = std::getenv("PSX_X_VK_UNLOCKED_FENCE");
+    s_ul2.hold = h && h[0] && std::strcmp(h, "0") != 0;
+    s_ul2.fence = f && f[0] && std::strcmp(f, "0") != 0;
+    pace_hold_reset(&s_ul2.ph);
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED_HOLD=%s (divisor hold: every period costed, up after %d fits, back-off %d..%d)\n",
+                 s_ul2.hold ? "ON" : "OFF", (int)PACE_HOLD_STREAK, (int)PACE_HOLD_BACKOFF_MIN, (int)PACE_HOLD_BACKOFF_MAX);
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED_FENCE=%s (wait for geometry fence before unlocked samples)\n",
+                 s_ul2.fence ? "ON" : "OFF");
+    std::fflush(stderr);
+}
+
+static void unlocked2_cost(double ms) {
+    if (s_ul2.lin_n < PACE_HOLD_WINDOW) { s_ul2.lin[s_ul2.lin_n++] = ms; return; }
+    std::memmove(s_ul2.lin, s_ul2.lin + 1, sizeof(double) * (PACE_HOLD_WINDOW - 1));
+    s_ul2.lin[PACE_HOLD_WINDOW - 1] = ms;
+}
+
+/* HOLD/FENCE: render/present estimates were only updated by a render or a
+ * present, so one slow present (e.g. 6 ms during a load) made every later slot
+ * "missed" and the estimate never came back (forced div 2 run: 0 extras for
+ * 60 s). Age them back toward small floors on every missed slot. */
+static void unlocked2_age(void) {
+    if (!s_ul2.hold && !s_ul2.fence) return;
+    s_ul.est_render_ms = std::max(0.5, s_ul.est_render_ms * 7.0 / 8.0);
+    s_ul.est_present_ms = std::max(0.2, s_ul.est_present_ms * 7.0 / 8.0);
+}
+
+/* 1 = render may go ahead (fence done or switch OFF). */
+static int unlocked2_fence(void) {
+    if (!s_ul2.fence) return 1;
+    const uint64_t f = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
+    const int r = vk_renderer_geometry_wait(8000000ull);   /* 8 ms bound */
+    if (r == 2) {
+        s_ul2.fence_waited++;
+        const double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)f;
+        if (ms > s_ul2.fence_wait_max_ms) s_ul2.fence_wait_max_ms = ms;
+    }
+    if (!r) s_ul2.fence_timeouts++;
+    return r != 0;
+}
+
 static void unlocked_read_env() {
     if (s_ul.env_read) return;
     s_ul.env_read = 1;
@@ -5165,6 +5229,7 @@ static int live_set_unlocked(const char *value, char *msg, size_t cap) {
     const int was = s_ul.on;
     s_ul.on = on;
     s_ul.div = 0; s_ul.cost_n = 0; s_ul.cost_head = 0;
+    pace_hold_reset(&s_ul2.ph); s_ul2.lin_n = 0;
     std::snprintf(msg, cap, "PSX_X_VK_UNLOCKED %s (was %s)", on ? "ON" : "OFF", was ? "ON" : "OFF");
     std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED=%s (live)\n", on ? "ON" : "OFF");
     return 0;
@@ -5186,6 +5251,17 @@ static void unlocked_report(void) {
         (unsigned long long)s_ul.extras, (unsigned long long)s_ul.missed, (unsigned long long)s_ul.refused,
         (unsigned long long)s_ul.rerender, s_ul.div_changes, n ? c[n / 2] : 0.0, n ? c[(n * 9) / 10 < n ? (n * 9) / 10 : n - 1] : 0.0,
         s_ul.est_render_ms, s_ul.est_present_ms);
+    if (s_ul2.hold || s_ul2.fence) {
+        std::fprintf(stderr, "[unlocked2] t=%.1fs hold=%d fence=%d overrun_periods=%llu downs=%d ups=%d cooldown=%u "
+            "fence_waited=%llu wait_max=%.2fms timeouts=%llu rerender_fail=%llu alias_skipped=%llu\n",
+            now_ms / 1000.0, s_ul2.hold, s_ul2.fence, (unsigned long long)s_ul2.overrun_periods,
+            s_ul2.ph.downs, s_ul2.ph.ups, s_ul2.ph.cooldown, (unsigned long long)s_ul2.fence_waited,
+            s_ul2.fence_wait_max_ms, (unsigned long long)s_ul2.fence_timeouts,
+            (unsigned long long)s_ul2.rerender_fail, (unsigned long long)s_ul2.alias_skipped);
+        s_ul2.overrun_periods = s_ul2.fence_waited = s_ul2.fence_timeouts = 0;
+        s_ul2.rerender_fail = s_ul2.alias_skipped = 0;
+        s_ul2.fence_wait_max_ms = 0.0;
+    }
     std::fflush(stderr);
     s_ul.extras = s_ul.missed = s_ul.refused = s_ul.rerender = s_ul.periods = s_ul.active_periods = 0;
     s_ul.div_changes = 0;
@@ -5195,11 +5271,23 @@ static void unlocked_report(void) {
 /* Called instead of frame_pacer_wait() in the offline pacing branch. */
 static void unlocked_pacer_wait(void) {
     unlocked_read_env();
+    unlocked2_read_env();
     if (g_vk_active) vk_renderer_set_refresh_hz(g_host_refresh_hz);   /* [vkcadence]; cheap store */
     const uint64_t freq = SDL_GetPerformanceFrequency();
     const uint64_t D = s_frame_pacer.next_deadline;
     const uint64_t P = (uint64_t)((double)freq * (g_frame_period_ms / 1000.0));
     uint64_t now = SDL_GetPerformanceCounter();
+    /* HOLD: an overrun period (guest work past the deadline) is a period the
+     * current/faster rate could not serve: record it before the early return. */
+    if (s_ul2.hold && s_ul.on && g_vk_active && D && P && now >= D && g_host_refresh_hz > 0.0 &&
+        psx_presentation_vk_available()) {
+        s_ul2.overrun_periods++;
+        unlocked2_cost(ul_ms(now - (D - P), freq) + s_ul.est_render_ms + s_ul.est_present_ms);
+        const double ghz = 1000.0 / g_frame_period_ms;
+        const int d = s_ul.forced_div ? std::min(s_ul.forced_div, pace_max_divisor(g_host_refresh_hz, ghz))
+                                      : pace_hold_step(&s_ul2.ph, g_host_refresh_hz, ghz, s_ul2.lin, s_ul2.lin_n);
+        if (d != s_ul.div) { s_ul.div_changes++; s_ul.div = d; }
+    }
     if (!s_ul.on || !g_vk_active || !D || !P || now >= D || g_host_refresh_hz <= 0.0 ||
         !psx_presentation_vk_available()) {
         frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
@@ -5214,8 +5302,10 @@ static void unlocked_pacer_wait(void) {
     if (s_ul.cost_n < 64) s_ul.cost_n++;
     /* ring -> oldest-first order is not needed: p90 is order-free */
     const int m = pace_max_divisor(g_host_refresh_hz, guest_hz);
+    if (s_ul2.hold) unlocked2_cost(busy + s_ul.est_render_ms + s_ul.est_present_ms);
     int div = s_ul.forced_div ? std::min(s_ul.forced_div, m)
-                              : pace_pick_divisor(g_host_refresh_hz, guest_hz, s_ul.cost, s_ul.cost_n, s_ul.div);
+            : s_ul2.hold ? pace_hold_step(&s_ul2.ph, g_host_refresh_hz, guest_hz, s_ul2.lin, s_ul2.lin_n)
+                         : pace_pick_divisor(g_host_refresh_hz, guest_hz, s_ul.cost, s_ul.cost_n, s_ul.div);
     if (div != s_ul.div) { s_ul.div_changes++; s_ul.div = div; }
     const int k = std::max(1, m / std::max(1, div));
     if (k >= 2) {
@@ -5238,11 +5328,12 @@ static void unlocked_pacer_wait(void) {
             const uint64_t lead = (uint64_t)(s_ul.est_render_ms * (double)freq / 1000.0);
             const uint64_t pres = (uint64_t)(s_ul.est_present_ms * (double)freq / 1000.0);
             now = SDL_GetPerformanceCounter();
-            if (now + lead > t + tol) { s_ul.missed++; continue; }
+            if (now + lead > t + tol) { s_ul.missed++; unlocked2_age(); continue; }
             /* first half: leave time to re-render the midpoint before D */
-            if (!last_generated && t + pres + lead + tol >= D) { s_ul.missed++; break; }
+            if (!last_generated && t + pres + lead + tol >= D) { s_ul.missed++; unlocked2_age(); break; }
             if (last_generated && vk_renderer_geometry_output() != mine) { s_ul.refused++; break; }
             frame_pacer_wait_until(t - lead, g_frame_period_ms);
+            if (!unlocked2_fence()) { s_ul.refused++; break; }
             const uint64_t r0 = SDL_GetPerformanceCounter();
             const uint64_t v = psx_presentation_vk_prepare(base + 0.5 * (double)j / (double)k);
             const uint64_t r1 = SDL_GetPerformanceCounter();
@@ -5261,10 +5352,17 @@ static void unlocked_pacer_wait(void) {
          * let the title's prepared version resolve to it (or, if that fails, to
          * the last extra, so the midpoint vblank never steps back to native). */
         if (mid && mine) {
-            const uint64_t v = psx_presentation_vk_prepare(0.5);
+            const uint64_t v = unlocked2_fence() ? psx_presentation_vk_prepare(0.5) : 0;
             if (v) { s_ul.rerender++; mine = v; s_ul.last_own = v; }
-            vk_renderer_geometry_alias(mid, mine);
+            else s_ul2.rerender_fail++;
+            /* FENCE: never let the midpoint vblank show a wrong-time extra. */
+            if (v || !s_ul2.fence) vk_renderer_geometry_alias(mid, mine);
+            else s_ul2.alias_skipped++;
         }
+        /* FENCE: the title's next prepare_live render must not meet our
+         * sample's pending fence (it would fail with "GPU render"): wait now,
+         * in the idle time before the guest vblank deadline. */
+        if (s_ul2.fence && (mine || any)) (void)unlocked2_fence();
         (void)any;
     }
     unlocked_report();

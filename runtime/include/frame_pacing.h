@@ -75,6 +75,26 @@ int pace_max_divisor(double refresh_hz, double guest_hz);
 int pace_pick_divisor(double refresh_hz, double guest_hz, const double *cost_ms,
                       int n, int current);
 
+/* PSX_X_VK_UNLOCKED_HOLD: divisor policy that only leaves 60 FPS when the
+ * faster rate can be held. cost_ms[0..n) = per guest period (oldest first;
+ * the caller records EVERY period, also those whose guest work overran the
+ * deadline), the cost of the first extra slot. Starts at the native divisor.
+ * Faster: only when the worst of a full PACE_HOLD_WINDOW fits 75 % of the
+ * faster slot, for PACE_HOLD_STREAK consecutive periods, and not during the
+ * back-off. Slower: when 2 of the newest 16 periods miss the current slot;
+ * each step down doubles the back-off before the next step up
+ * (PACE_HOLD_BACKOFF_MIN..MAX periods). Pure; unit-tested. */
+enum { PACE_HOLD_WINDOW = 64, PACE_HOLD_STREAK = 120,
+       PACE_HOLD_BACKOFF_MIN = 600, PACE_HOLD_BACKOFF_MAX = 7200 };
+typedef struct PaceHold {
+    int div, fit_streak;
+    unsigned backoff, cooldown;
+    int downs, ups;
+} PaceHold;
+void pace_hold_reset(PaceHold *h);
+int pace_hold_step(PaceHold *h, double refresh_hz, double guest_hz,
+                   const double *cost_ms, int n);
+
 #ifdef __cplusplus
 }
 #endif

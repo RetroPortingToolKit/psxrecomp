@@ -53,6 +53,7 @@ int  vk_renderer_present_geometry_extra(uint64_t v){(void)v;return 0;}
 uint64_t vk_renderer_last_generated_version(void){return 0;}
 uint64_t vk_renderer_geometry_output(void){return 0;}
 void vk_renderer_geometry_alias(uint64_t a,uint64_t b){(void)a;(void)b;}
+int  vk_renderer_geometry_wait(uint64_t t){(void)t;return 0;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
 int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}

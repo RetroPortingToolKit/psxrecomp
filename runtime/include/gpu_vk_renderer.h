@@ -70,6 +70,9 @@ int  vk_renderer_present_geometry_extra(uint64_t version);
 uint64_t vk_renderer_last_generated_version(void);
 uint64_t vk_renderer_geometry_output(void);
 void vk_renderer_geometry_alias(uint64_t from, uint64_t to);
+/* PSX_X_VK_UNLOCKED_FENCE: wait (bounded) until the last geometry render is
+ * done; 1 = already done, 2 = waited, 0 = still pending. */
+int  vk_renderer_geometry_wait(uint64_t timeout_ns);
 
 #ifdef __cplusplus
 }
