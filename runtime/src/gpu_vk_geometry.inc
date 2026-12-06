@@ -344,6 +344,18 @@ int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
 
 uint64_t vk_geometry_output_version(void) { return s_geometry.output; }
 
+/* PSX_X_VK_UNLOCKED_FENCE: vk_geometry_render refuses (-> interp "GPU render")
+ * while the previous geometry render's fence is unsignalled. With FENCE_PACE
+ * the queue is no longer drained per present, so an unlocked sample rendered
+ * right after another one (the alpha-0.5 re-render after first-half extras)
+ * always found it pending. Wait for it, bounded. Returns 1 = was already
+ * signalled, 2 = waited and signalled, 0 = still pending / no resources. */
+int vk_renderer_geometry_wait(uint64_t timeout_ns) {
+    if (!s_ctx_ok || !s_ready || !s_geometry.ready) return 0;
+    if (p_vkGetFenceStatus(s_dev, s_geometry.ready) == VK_SUCCESS) return 1;
+    return p_vkWaitForFences(s_dev, 1, &s_geometry.ready, VK_TRUE, timeout_ns) == VK_SUCCESS ? 2 : 0;
+}
+
 /* PSX_X_VK_UNLOCKED: extra samples rendered before the midpoint vblank replace
  * the output the title prepared for it; the alias lets that prepared version
  * resolve to the re-rendered midpoint (while it is still the current output). */
