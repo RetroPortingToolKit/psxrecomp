@@ -1054,13 +1054,18 @@ def build_release_cache(ctx):
     output = ctx.work / 'compiled-cache'
     output.mkdir(parents=True, exist_ok=True)
     copy(ctx.config.player_game_toml, output / 'game.toml')
+    cache_env = ctx.tc.env.copy()
+    if ctx.bios_input and json.loads(read_text(ctx.config.aot_profile)).get('bios_resident'):
+        # Use the same declared developer input as the compiled BIOS backend.
+        # It is an extractor input, never part of the compiled-cache payload.
+        cache_env['PSXRECOMP_BIOS_ROM'] = str(ctx.bios_input)
     run([sys.executable, TOOLS / 'aot_overlay_pipeline.py', 'release',
          '--profile', ctx.config.aot_profile, '--game-toml', ctx.config.game_toml,
          '--runtime-config', output / 'game.toml', '--runtime-build-dir', ctx.runtime_build,
          '--runtime-target', ctx.config.runtime_target, '--recompiler', ctx.recompiler,
          '--work-dir', ctx.work / 'aot-cache', '--stage', output, '--gcc', ctx.tc.gcc,
          '--workers', ctx.jobs] + (['--cps'] if ctx.config.aot_cps else []),
-        'original-disc compiled release cache', cwd=ctx.root, env=ctx.tc.env)
+        'original-disc compiled release cache', cwd=ctx.root, env=cache_env)
     if not (output / 'AOT_CACHE_AUDIT.json').is_file():
         fail('release build produced no AOT_CACHE_AUDIT.json')
     return {path.relative_to(output).as_posix(): sha256(path)
