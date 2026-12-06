@@ -167,10 +167,26 @@ static void presentation_display_cancel(void) {
     s_display_sample.version = 0;
 }
 
+#if defined(PSX_HAVE_VULKAN)
+/* PSX_X_VK_UNLOCKED (main.cpp): on Vulkan the display-rate callback is driven
+ * from the emulation thread's pacer wait instead of the GL render thread. */
+static PsxPresentationPrepareFn s_vk_display_prepare;
+uint64_t psx_presentation_vk_prepare(double alpha) {
+    if (gr_backend() != GR_BACKEND_VULKAN || !s_vk_display_prepare) return 0;
+    return s_vk_display_prepare(s_pgpu_provider_user, alpha);
+}
+int psx_presentation_vk_available(void) {
+    return gr_backend() == GR_BACKEND_VULKAN && s_vk_display_prepare != NULL;
+}
+#else
+uint64_t psx_presentation_vk_prepare(double alpha) { (void)alpha; return 0; }
+int psx_presentation_vk_available(void) { return 0; }
+#endif
 void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare) {
 #if defined(PSX_HAVE_VULKAN)
     if (gr_backend() == GR_BACKEND_VULKAN) {
         vk_geometry_invalidate();
+        s_vk_display_prepare = prepare;   /* used only by PSX_X_VK_UNLOCKED */
         return;
     }
 #endif

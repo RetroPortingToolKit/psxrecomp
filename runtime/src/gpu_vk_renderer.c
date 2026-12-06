@@ -48,6 +48,11 @@ void vk_renderer_restage_vram_after_savestate(void){}
 void vk_renderer_set_present_mode(int m){(void)m;}
 void vk_renderer_set_display_aspect(int n,int d){(void)n;(void)d;}
 void vk_renderer_set_refresh_hz(double hz){(void)hz;}
+int  vk_renderer_last_present_generated(void){return 0;}
+int  vk_renderer_present_geometry_extra(uint64_t v){(void)v;return 0;}
+uint64_t vk_renderer_last_generated_version(void){return 0;}
+uint64_t vk_renderer_geometry_output(void){return 0;}
+void vk_renderer_geometry_alias(uint64_t a,uint64_t b){(void)a;(void)b;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
 int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
@@ -2266,6 +2271,14 @@ static int pp_draw(VkCommandBuffer cb, uint32_t idx, uint32_t fr, VkImageView sr
     return 1;
 }
 
+/* Unlocked extra presents (PSX_X_VK_UNLOCKED, main.cpp): the last present's
+ * kind and the crop of the last generated (interpolated) present. */
+static int s_last_generated, s_ex_valid, s_ex_crop[4], s_ex_linear, s_ex_force43;
+static uint64_t s_ex_version;
+uint64_t vk_renderer_last_generated_version(void) { return s_ex_version; }
+uint64_t vk_renderer_geometry_output(void) { return vk_geometry_output_version(); }
+int vk_renderer_last_present_generated(void) { return s_last_generated; }
+
 /* ---- PSX_X_VK_FENCE_PACE: per-frame fence instead of vkQueueWaitIdle ------
  * OFF by default (env PSX_X_VK_FENCE_PACE=1, read once, logged ON/OFF).
  *
@@ -2434,6 +2447,12 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     VkImageLayout *layout = &s_vram_layout;
     const int generated = vk_geometry_source(disp_x, disp_y, w, h, force_4_3,
                                               crop, &image, &view, &layout);
+    s_last_generated = generated;
+    if (generated) {
+        memcpy(s_ex_crop, crop, sizeof s_ex_crop);
+        s_ex_linear = linear; s_ex_force43 = force_4_3; s_ex_valid = 1;
+        s_ex_version = vk_geometry_output_version();
+    }
     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
     flush_tex_batch(); flush_geometry(); fp_present_sync();   /* drain (OFF) or fence (ON); VRAM in TRANSFER_SRC */
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
@@ -2487,6 +2506,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
 }
 
 void vk_renderer_present_blank(void) {
+    s_last_generated = 0;
     if (!s_ctx_ok) return;
     vk_geometry_invalidate();
     flush_tex_batch(); flush_geometry(); gpu_sync();
@@ -2532,6 +2552,7 @@ static void cpres_cache_free(void) {
 
 void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
                              int linear, int force_4_3) {
+    s_last_generated = 0;
     (void)force_4_3;
     vk_geometry_invalidate();
     if (!s_ctx_ok || !pixels || src_w <= 0 || src_h <= 0) { vk_renderer_present_blank(); return; }
@@ -2603,6 +2624,7 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
  * the 4:3 native frame widened by EXTRA presents at (4*wide_w : 3*native_w).
  * Returns 0 when no wide surface exists for disp_x (caller falls back). */
 int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
+    s_last_generated = 0;
     if (!s_ctx_ok || !s_ready || s_wide_w <= 0) return 0;
     int i = -1;
     for (int k = 0; k < VK_WIDE_MAX_SURF; k++)
@@ -4318,5 +4340,53 @@ const GpuRenderBackend *vk_backend_get(void) { return &VK_BACKEND; }
 #undef VK_SITE_BASE
 #define VK_SITE_BASE 100000   /* flush sites inside gpu_vk_geometry.inc */
 #include "gpu_vk_geometry.inc"
+
+/* Unlocked (PSX_X_VK_UNLOCKED): present the private geometry output `version`
+ * (an in-between sample rendered by the display-rate callback) with the crop,
+ * filter and aspect of the last generated present. No VRAM is read. Returns 1
+ * when a frame was presented. */
+int vk_renderer_present_geometry_extra(uint64_t version) {
+    if (!s_ctx_ok || !s_ready || !s_ex_valid || !version || version != s_geometry.output ||
+        s_geometry.scale != s_scale || !s_geometry.color.view) return 0;
+    flush_cpu_upload();
+    flush_tex_batch(); flush_geometry(); fp_present_sync();
+    VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
+    if (!acquire_present(&sc, &cb, &idx, &fr)) return 0;
+    VkOffset3D dst[2];
+    s_perf_cur.aspect_num = s_ex_force43 ? 4 : s_aspect_num;
+    s_perf_cur.aspect_den = s_ex_force43 ? 3 : s_aspect_den;
+    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
+              s_perf_cur.aspect_num, s_perf_cur.aspect_den, dst);
+    VkGeometryImage *color = &s_geometry.color;
+    img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const int *c = s_ex_crop;
+    if (!pp_draw(cb, idx, fr, color->view, s_ex_linear, dst,
+                 c[0] / (float)VRAM_W, c[1] / (float)VRAM_H,
+                 (c[0] + c[2]) / (float)VRAM_W, (c[1] + c[3]) / (float)VRAM_H)) {
+        const int S = s_geometry.scale;
+        img_barrier(cb, sc, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        sc_clear_black(cb, sc);
+        VkImageBlit blit = {0};
+        blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        blit.srcSubresource.layerCount = 1;
+        blit.srcOffsets[0].x = c[0] * S;           blit.srcOffsets[0].y = c[1] * S;
+        blit.srcOffsets[1].x = (c[0] + c[2]) * S;  blit.srcOffsets[1].y = (c[1] + c[3]) * S;
+        blit.srcOffsets[1].z = 1;
+        blit.dstSubresource = blit.srcSubresource;
+        blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+        img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        p_vkCmdBlitImage(cb, color->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         1, &blit, s_ex_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    finish_present(cb, sc, idx, fr);
+    s_perf_cur.generated = 2;   /* 2 = unlocked extra */
+    perf_snapshot_present();
+    return 1;
+}
+
 
 #endif /* PSX_HAVE_VULKAN */

@@ -13,6 +13,8 @@
  * The backend supplies its vtable through vk_backend_get() (NULL until a context
  * is created and the pipeline is ready). */
 
+#include <stdint.h>
+
 struct SDL_Window;
 
 #ifdef __cplusplus
@@ -56,6 +58,18 @@ void vk_renderer_set_display_aspect(int num, int den);
 
 /* Display refresh in Hz (for the [vkcadence] diagnostics; 0 = unknown). */
 void vk_renderer_set_refresh_hz(double hz);
+
+/* Unlocked frames (PSX_X_VK_UNLOCKED): 1 when the last present showed the
+ * generated (interpolated) image, 0 for a native/other present. */
+int  vk_renderer_last_present_generated(void);
+/* Present geometry output `version` (an extra in-between sample) with the crop
+ * of the last generated present. Returns 1 when presented. */
+int  vk_renderer_present_geometry_extra(uint64_t version);
+/* Output version shown by the last generated present; the current geometry
+ * output version; alias `from` (the title's prepared midpoint) to `to`. */
+uint64_t vk_renderer_last_generated_version(void);
+uint64_t vk_renderer_geometry_output(void);
+void vk_renderer_geometry_alias(uint64_t from, uint64_t to);
 
 #ifdef __cplusplus
 }
