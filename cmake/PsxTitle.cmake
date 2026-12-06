@@ -21,15 +21,18 @@ function(psxrecomp_add_title)
     if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
         set(CMAKE_BUILD_TYPE Debug CACHE STRING "Quick local build" FORCE)
     endif()
-    set(PSX_SETUP_WIZARD ON CACHE BOOL "Original-disc picker and shared preparation")
-    set(PSXRECOMP_BIOS_STEMS OpenBIOS CACHE STRING "Stable compiled OpenBIOS")
+    set(PSX_SETUP_WIZARD OFF CACHE BOOL "Deprecated player build wizard" FORCE)
+    if(NOT DEFINED PSXT_BIOS_STEMS)
+        set(PSXT_BIOS_STEMS OpenBIOS SCPH1001)
+    endif()
+    set(PSXRECOMP_BIOS_STEMS "${PSXT_BIOS_STEMS}" CACHE STRING "Precompiled BIOS backends" FORCE)
     set(PSX_NETPLAY "${PSXT_NETPLAY}" CACHE BOOL "Title-supported netplay")
     set(PSX_MOD_SESSION_RESOURCES "${PSXT_SESSION_RESOURCES}")
     if(DEFINED PSXT_BUILTIN_MODS)
         set(PSX_BUILTIN_MOD_ALLOWLIST ${PSXT_BUILTIN_MODS})
     endif()
     include("${PSXRECOMP_ROOT}/runtime/runtime.cmake")
-    set(_options ENABLE_SETUP_WIZARD)
+    set(_options "")
     if(PSXT_NETPLAY)
         list(APPEND _options ENABLE_NETPLAY_IF_PRESENT)
     endif()
@@ -52,7 +55,6 @@ function(psxrecomp_add_title)
         GEN_MARKER "${PSXT_DISPATCH}"
         GEN_FULL_FALLBACK "${PSXT_FULL_FALLBACK}"
         GEN_FULL_GLOB "${PSXT_FULL_GLOB}"
-        CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/psx-title/setup.c"
         NATIVE_IDLE_WAIT_SITES ${PSXT_NATIVE_IDLE_WAIT_SITES}
         EXCLUDE_BUILTIN_MODS
             psx.enhancement.cd-speed psx.enhancement.fast-loading ${PSXT_EXCLUDED_BUILTIN_MODS}

@@ -19,7 +19,7 @@ mode = "none"
 # not invent title-specific overlay coverage.
 
 [overlay_toolchain]
-ship = true
+ship = false
 
 [payload]
 start_here = "packaging/release/START_HERE.txt"

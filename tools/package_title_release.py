@@ -109,7 +109,7 @@ PERSONAL_NAMES = {'settings.toml', 'disc.cfg', 'bios.cfg', 'rom.cfg', 'state.tom
                   'state.toml.tmp', 'keybinds.ini', 'overlay_captures.json',
                   'diagnostics-location.txt', 'psx_last_run_report.json',
                   'psx_crash.txt', 'psx_freeze_heartbeat.json'}
-BUILD_KIT = ('psxrecomp', 'recomp-ui', 'generated', 'seeds', 'src', 'disc', 'iso',
+BUILD_KIT = ('psxrecomp', 'recomp-ui', 'generated', 'seeds', 'src', 'disc', 'iso', 'overlay_toolchain',
              'saves', 'toolchain', 'CMakeLists.txt', 'codegen_setup.c',
              'codegen_setup.h', 'psxrecomp_cli.py', 'psxrecomp-game',
              'psxrecomp-game.exe', 'psxrecomp-bios', 'psxrecomp-bios.exe')
@@ -255,7 +255,10 @@ class Config:
         self.aot_profile = self._file(aot, 'profile', required=self.aot_mode in ('cache', 'static'))
         self.aot_cps = self._bool(aot, 'cps', self.aot_mode == 'static')
 
-        self.ship_toolchain = self._bool(self._table(data, 'overlay_toolchain'), 'ship', False)
+        # Older declarations may still request the retired SDK payload.
+        # Never stage it, including for playtest packages.
+        self._bool(self._table(data, 'overlay_toolchain'), 'ship', False)
+        self.ship_toolchain = False
 
         diag = self._table(data, 'diagnostics')
         self.diagnostics = None
@@ -762,7 +765,7 @@ def configure_and_build(ctx):
         'PSX_DEBUG_TOOLS': 'OFF',
         'PSX_NATIVE_KERNEL': 'OFF',
         'PSX_RELEASE_CHANNEL': ctx.channel,
-        'PSXRECOMP_BIOS_STEMS': 'OpenBIOS',
+        'PSXRECOMP_BIOS_STEMS': 'OpenBIOS;SCPH1001',
         'PSX_GAME_VERSION': ctx.version,
         'PSX_SOURCE_COMMIT': ctx.prov['source_commit'],
         # The framework running this script is the framework that gets built.
@@ -775,6 +778,8 @@ def configure_and_build(ctx):
     args = (['-D%s=%s' % kv for kv in owned.items()] +
             ['-UCMAKE_PROJECT_INCLUDE'] + native_toolchain_args(ctx.tc))
     args += ctx.config.cmake_args + ctx.config.platform_cmake_args[ctx.platform]
+    if ctx.args.bios:
+        args.append('-DPSXRECOMP_BIOS_SCPH1001_IMAGE=' + Path(ctx.args.bios).resolve().as_posix())
     if ctx.platform == 'linux':
         # The interpreter running this script; WSL otherwise finds the Windows
         # pyenv shim first (beads-eio.3.299). --build-id=none keeps the ELF a
@@ -1280,6 +1285,9 @@ def payload_gates(stage, plat, exe_name):
         rel = path.relative_to(stage).as_posix()
         lower, leaf = rel.lower(), path.name.lower()
         suffix = path.suffix.lower()
+        if (re.fullmatch(r'(?:python[0-9.]*|tcc|gcc|g\+\+|clang(?:\+\+)?|cmake|ninja|psxrecomp-(?:game|bios))(?:\.exe)?', leaf)
+                or leaf in ('compile_overlays.py', 'bios_module_build.py', 'psxrecomp_cli.py')):
+            fail('developer build tool in player package: %s' % rel)
         if (suffix in ('.gcda', '.gcno', '.profraw', '.profdata') or
                 (leaf.startswith('libgcov') and not lower.startswith('overlay_toolchain/'))):
             fail('compiler profile/training data in package: %s' % rel)
@@ -1292,7 +1300,7 @@ def payload_gates(stage, plat, exe_name):
             fail('retail BIOS image in package: %s' % rel)
         if leaf in PERSONAL_NAMES or lower.startswith(('mods/installed/', 'saves/', 'diagnostics/')):
             fail('personal/user state in package: %s' % rel)
-        if suffix in ('.c', '.cpp', '.cc') and not lower.startswith('overlay_toolchain/'):
+        if suffix in ('.c', '.cpp', '.cc'):
             fail('source code in package: %s' % rel)
         if plat == 'linux' and suffix in ('.dll', '.exe'):
             fail('Windows binary in a Linux package: %s' % rel)
@@ -1628,6 +1636,8 @@ def run_in_wsl(args, ctx):
             '--out-dir', to_wsl_path(ctx.out_dir), '--sources-prepared']
     if args.work_dir:
         argv += ['--work-dir', to_wsl_path(Path(args.work_dir))]
+    if args.bios:
+        argv += ['--bios', to_wsl_path(Path(args.bios))]
     if args.allow_dirty:
         argv.append('--allow-dirty')
     env = {'PSX_RELEASE_SOURCE_COMMIT': ctx.prov['source_commit'],
@@ -1787,6 +1797,7 @@ def parse_args(argv):
         p.add_argument('--config', default='packaging/release.toml',
                        help='title release config, relative to --root')
         p.add_argument('--root', default='.', help='title repository root (default: cwd)')
+        p.add_argument('--bios', help='developer input: original SCPH-1001 v2.2 image; only compiled code ships')
         p.add_argument('--toolchain-bin', default=r'C:\msys64\mingw64\bin',
                        help='Windows: MinGW-w64 bin with cmake/ninja/gcc/objdump')
 
