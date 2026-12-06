@@ -31,7 +31,7 @@ static int g_video_geometry_correction,g_video_perspective_texturing,controller_
 static int g_video_pgxp_cpu_mode;
 /* The title's look (main.cpp) and the player's host enhancement record
  * (host_enhancements.c), observed instead of linked. */
-static PsxHostLook g_title_look={0,0,50,1,0,0,0,1};
+static PsxHostLook g_title_look={0,0,50,1,0,0,0,1,0,90};
 static std::map<std::string,std::string> g_host_enh_player;
 #ifndef PSX_PLAYER_SETTINGS_REAL_HOST
 extern "C" void psx_host_enh_player_clear(void) { g_host_enh_player.clear(); }
@@ -85,7 +85,8 @@ int main() {
         {"controller.experimental_jogcon_force_feedback_invert","true"},{"controller.select_shortcuts","false"},
         {"video.internal_resolution","8x"},{"video.crt_filter","trinitron"},{"video.scanlines","true"},
         {"video.scanline_strength","0.25"},{"video.antialiasing","false"},{"video.texture_filtering","xbr"},
-        {"video.fmv_filter","bicubic"},{"video.pgxp_cpu_mode","true"},{"video.pgxp_culling","true"},
+        {"video.fmv_filter","bicubic"},{"video.upscaler","fsr1"},{"video.fsr_sharpness","40"},
+        {"video.pgxp_cpu_mode","true"},{"video.pgxp_culling","true"},
         {"audio.spu_hq","true"},{"video.rewind","true"},{"video.rewind_depth","100"},{"video.rewind_interval","4"}
     };
     int controls=0;
@@ -104,7 +105,7 @@ int main() {
             ++controls;
         }
     }
-    assert(controls==49);
+    assert(controls==51);
     /* The launcher layout: Internal resolution on Display, the CRT filter,
      * Image filtering and Automatic resolution sections on Display, the four
      * PGXP settings on PGXP, and Enhanced audio and Rewind on General. */
@@ -113,7 +114,8 @@ int main() {
     assert(placed.at("video.internal_resolution")=="Display/Display");
     for(const char* id:{"video.crt_filter","video.scanlines","video.scanline_strength"})
         assert(placed.at(id)=="Display/CRT filter");
-    for(const char* id:{"video.antialiasing","video.texture_filtering","video.fmv_filter"})
+    for(const char* id:{"video.antialiasing","video.texture_filtering","video.fmv_filter",
+                        "video.upscaler","video.fsr_sharpness"})
         assert(placed.at(id)=="Display/Image filtering");
     assert(placed.at("audio.spu_hq")=="General/General");
     for(const char* id:{"video.rewind","video.rewind_depth","video.rewind_interval"})
@@ -130,7 +132,7 @@ int main() {
     assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.match_display_max_lines","1"));
     // Leading-zero editor input must save as legal TOML and reload as integer64.
     auto prefs=PSXRecompV4::load_user_settings(path);
-    assert(!prefs.parse_error && prefs.extra_player_settings.size()==42);
+    assert(!prefs.parse_error && prefs.extra_player_settings.size()==44);
     assert(prefs.has_fast_boot && prefs.fast_boot && prefs.has_bios_hle && prefs.bios_hle);
     assert(prefs.fov_scale==1.5 && !prefs.low_latency_input && prefs.mouse_sensitivity==2.5 && prefs.mouse_capture);
     assert(prefs.memcard_dir=="cards/test");
@@ -154,9 +156,11 @@ int main() {
     psx_host_enh_requests(&real_requests);
     assert(real_requests.resolution_value==PSX_IR_SCALE(8) && real_requests.crt_screen_kind==3);
     assert(real_requests.audio==1 && real_requests.rewind_depth==100);
+    assert(real_requests.image_upscaler==1 && real_requests.image_fsr_sharpness==40);
 #else
     assert(g_host_enh_player.at("video.internal_resolution")=="8x" && g_host_enh_player.at("video.crt_filter")=="trinitron");
     assert(g_host_enh_player.at("audio.spu_hq")=="true" && g_host_enh_player.at("video.rewind_depth")=="100");
+    assert(g_host_enh_player.at("video.upscaler")=="fsr1" && g_host_enh_player.at("video.fsr_sharpness")=="40");
 #endif
     PSXRecompV4::UserSettings old_snapshot;
     player_settings_merge(old_snapshot);
