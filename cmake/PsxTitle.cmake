@@ -67,12 +67,53 @@ function(psxrecomp_add_title)
         include("${PSXRECOMP_ROOT}/cmake/psx_build_manifest.cmake")
         get_filename_component(_tool_bin "${CMAKE_C_COMPILER}" DIRECTORY)
         get_filename_component(_tool_root "${_tool_bin}/.." ABSOLUTE)
+        set(_roots "game=${CMAKE_CURRENT_SOURCE_DIR}" "build=${CMAKE_CURRENT_BINARY_DIR}"
+            "sdk=${PSXRECOMP_ROOT}" "toolchain=${_tool_root}")
+        set(_repositories game "${CMAKE_CURRENT_SOURCE_DIR}" sdk "${PSXRECOMP_ROOT}")
+        set(_headers "${CMAKE_CURRENT_SOURCE_DIR}/src" "${PSXRECOMP_ROOT}/runtime/include")
+        if(IS_DIRECTORY "${PSXT_GENERATED_DIR}")
+            list(APPEND _headers "${PSXT_GENERATED_DIR}")
+        endif()
+        set(_provenance "${CMAKE_CURRENT_BINARY_DIR}/psx-title/provenance.json")
+        foreach(_dependency RECOMP_UI_ROOT RECOMP_NET_ROOT RECOMP_RBENGINE_ROOT)
+            if(${_dependency})
+                list(APPEND _roots "${_dependency}=${${_dependency}}")
+                list(APPEND _repositories "${_dependency}" "${${_dependency}}")
+                foreach(_subdirectory src include)
+                    if(IS_DIRECTORY "${${_dependency}}/${_subdirectory}")
+                        list(APPEND _headers "${${_dependency}}/${_subdirectory}")
+                    endif()
+                endforeach()
+            endif()
+        endforeach()
+        set(_provenance_args "")
+        foreach(_root IN LISTS _roots)
+            list(APPEND _provenance_args --root "${_root}")
+        endforeach()
+        list(LENGTH _repositories _repository_count)
+        math(EXPR _last_repository "${_repository_count}-1")
+        foreach(_index RANGE 0 ${_last_repository} 2)
+            math(EXPR _next "${_index}+1")
+            list(GET _repositories ${_index} _label)
+            list(GET _repositories ${_next} _directory)
+            list(APPEND _provenance_args --repository "${_label}=${_directory}")
+        endforeach()
+        add_custom_target(psx-runtime-build-provenance
+            COMMAND "${Python3_EXECUTABLE}" "${PSXRECOMP_ROOT}/tools/build_provenance.py"
+                --output "${_provenance}" --cache "${CMAKE_CURRENT_BINARY_DIR}/CMakeCache.txt"
+                ${_provenance_args} BYPRODUCTS "${_provenance}" VERBATIM)
+        file(GLOB _recipes CONFIGURE_DEPENDS "${PSXRECOMP_ROOT}/cmake/*.cmake"
+            "${PSXRECOMP_ROOT}/runtime/*.cmake")
         psxrecomp_build_manifest(psx-runtime PYTHON "${Python3_EXECUTABLE}"
-            ROOTS "game=${CMAKE_CURRENT_SOURCE_DIR}" "build=${CMAKE_CURRENT_BINARY_DIR}"
-                "sdk=${PSXRECOMP_ROOT}" "toolchain=${_tool_root}"
+            ROOTS ${_roots}
             INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/title.toml" "${CMAKE_CURRENT_SOURCE_DIR}/game.toml"
-                "${PSXRECOMP_ROOT}/third_party/deps.manifest"
-            HEADER_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src" "${PSXRECOMP_ROOT}/runtime/include")
+                "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt" "${PSXRECOMP_ROOT}/tools/build_provenance.py"
+                "${PSXRECOMP_ROOT}/third_party/deps.manifest" "${_provenance}" ${_recipes}
+            HEADER_DIRECTORIES ${_headers})
+        cmake_language(DEFER CALL add_dependencies psx-runtime-build-manifest psx-runtime-build-provenance)
+        if(TARGET psx-runtime_app_icon)
+            cmake_language(DEFER CALL add_dependencies psx-runtime-build-manifest psx-runtime_app_icon)
+        endif()
     endif()
     if(PSXT_LINK_LIBRARIES)
         target_link_libraries(psx-runtime PRIVATE ${PSXT_LINK_LIBRARIES})
