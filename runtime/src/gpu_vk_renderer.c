@@ -1170,6 +1170,7 @@ static int create_device(void) {
  * the queued presents first. Everything else stays on the emulation thread. */
 #include "frame_pacing.h"
 #include "host_time.h"
+#include "present_lag.h"
 static PFN_vkQueueSubmit         r_vkQueueSubmit;
 static PFN_vkQueueWaitIdle       r_vkQueueWaitIdle;
 static PFN_vkDeviceWaitIdle      r_vkDeviceWaitIdle;
@@ -1409,25 +1410,11 @@ static void dp_note_late(double late, int kind) {
     if (s_dp_late_n[kind] < 512) s_dp_late[kind][s_dp_late_n[kind]++] = (float)late;
     if (!s_dp_on || s_dp_fixed_ms >= 0.0) return;
     const double r = s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 1.0;
-    const double lag_max = 3.0 * r, margin = 0.5;
-    /* a stall longer than the largest lag cannot be absorbed: a hitch, not a reason to add latency */
-    if (late + margin > s_dp_lag_ms && s_dp_lag_ms < lag_max && late + margin <= lag_max + 1e-6) {
-        double want = ceil((late + margin) / r) * r;
-        if (want > lag_max) want = lag_max;
-        s_dp_lag_ms = want;
-        s_dp_lag_up++;
-        s_dp_quiet_max = 0.0; s_dp_quiet_n = 0;
-        return;
-    }
-    if (late > s_dp_quiet_max && late + margin <= lag_max + 1e-6) s_dp_quiet_max = late;
-    if (++s_dp_quiet_n >= 1800) {
-        if (s_dp_lag_ms >= r - 1e-6 && s_dp_quiet_max + margin <= s_dp_lag_ms - r) {
-            s_dp_lag_ms -= r;
-            if (s_dp_lag_ms < 1e-6) s_dp_lag_ms = 0.0;
-            s_dp_lag_down++;
-        }
-        s_dp_quiet_max = 0.0; s_dp_quiet_n = 0;
-    }
+    PresentLag st = { s_dp_lag_ms, s_dp_quiet_max, s_dp_quiet_n };
+    const int ch = present_lag_update(&st, late, r, 3, 1800, 0.5);   /* include/present_lag.h */
+    s_dp_lag_ms = st.lag_ms; s_dp_quiet_max = st.quiet_max; s_dp_quiet_n = st.quiet_n;
+    if (ch > 0) s_dp_lag_up++;
+    else if (ch < 0) s_dp_lag_down++;
 }
 
 /* Called by submit_present after vkQueueSubmit. Returns 1 when the present was
