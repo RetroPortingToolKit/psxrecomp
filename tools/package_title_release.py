@@ -1719,6 +1719,10 @@ def run_in_wsl(args, ctx):
         argv += ['--bios', to_wsl_path(Path(args.bios))]
     if args.allow_dirty:
         argv.append('--allow-dirty')
+    if args.build_only:
+        argv.append('--build-only')
+    if args.reuse_build:
+        argv.append('--reuse-build')
     env = {'PSX_RELEASE_SOURCE_COMMIT': ctx.prov['source_commit'],
            'PSX_RELEASE_SOURCE_DIRTY': '1' if ctx.prov['source_dirty'] else '0',
            'PSX_RELEASE_DIRTY_PATHS': json.dumps(ctx.prov['dirty_paths']),
@@ -1780,14 +1784,16 @@ def package(args):
             ctx.tc = Toolchain('windows', args.toolchain_bin)
             ctx.work = ctx.work.parent / 'windows'
             ctx.runtime_build = ctx.work / 'runtime'
-            build_emitters(ctx)
-            prepare_sources(ctx)
+            if not args.reuse_build:
+                build_emitters(ctx)
+                prepare_sources(ctx)
             run_in_wsl(args, ctx)
-            artifacts.append(ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux'))
+            if not args.build_only:
+                artifacts.append(ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux'))
             continue
         ctx.tc = Toolchain(plat, args.toolchain_bin)
         scratch = None
-        if plat == 'linux':
+        if plat == 'linux' and not args.build_only:
             if hasattr(os, 'nice'):
                 try:
                     os.nice(10)  # packaging must not make the machine unusable
