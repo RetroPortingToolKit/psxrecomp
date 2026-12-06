@@ -188,6 +188,59 @@ int main(void) {
     gpu_render_projective_end();
     assert(!fixture_pgxp_enabled && !fixture_pgxp_cpu_mode);
     psx_mod_set_render_projective(0);
+    /* Captured local V82 draw areas: a two-pixel authored central divider.
+     * Each camera gets its own reveal, while full-frame overlays and texture
+     * subrects keep the ordinary mapping. */
+    NativeWideSplit split;
+    assert(native_wide_split(160,424,0,0,158,&split));
+    assert(split.shift==26 && split.margin==26 && split.clip_left==0 && split.clip_right==210);
+    assert(native_wide_split(160,424,0,161,319,&split));
+    assert(split.shift==78 && split.clip_left==213 && split.clip_right==423);
+    assert(!native_wide_split(160,424,0,0,319,&split));
+    assert(!native_wide_split(160,424,0,64,95,&split));
+    assert(!native_wide_split(160,320,0,0,158,&split));
+    assert(!native_wide_split(0,424,0,0,158,&split));
+    assert(!native_wide_split(160,426,0,0,158,&split));
+    reset_gpu_state_for_test();configure_native_wide_16_9();
+    const uint32_t menu_states[]={0};
+    gpu_ws_set_local_viewport_state_gate(0x8006b4f0,menu_states,1);
+    test_ram[0x6a81c/4]=2;
+    gpu_ws_set_local_split_native_wide(1,0x8006a81c,2);
+    ws_local_viewport_cfg=0;
+    assert(gpu_ws_local_split_source_width()==160);
+    assert(ws_nw_configured_offset()==52 && ws_nw_present_width()==424);
+    draw_area_left=0;draw_area_right=158;ws_nw_hud_corners=1;
+    assert(ws_nw_hud_shift(8,20)==0); /* canonical HUD coordinates retained */
+    display_area_y=256;draw_area_top=0;draw_area_bottom=239;
+    ws_nw_sync_target();assert(fixture_wide_target==0);
+    draw_area_left=161;draw_area_right=319;
+    ws_nw_sync_target();assert(fixture_wide_target==0); /* right camera, next band */
+    int32_t host_left,host_right;
+    draw_area_host_x_bounds(&host_left,&host_right);
+    assert(host_left==135 && host_right==345);
+    assert(!draw_area_out_point(140,40) && !draw_area_out_point(340,40));
+    assert(draw_area_out_point(134,40) && draw_area_out_point(346,40));
+    assert(draw_area_out_point(140,240)); /* Y still follows native draw area. */
+    set_dot_packet(0x10000,140,40);gp0_cmd_buf[0]=0x74808080u;
+    last_textured_rect.calls=0;gp0_exec_textured_8x8();
+    assert(last_textured_rect.calls==1 && last_textured_rect.x==140);
+    draw_area_left=0;draw_area_right=158;
+    draw_area_host_x_bounds(&host_left,&host_right);
+    assert(host_left==-26 && host_right==184);
+    ws_fb_n=1;ws_fb_base[0]=512;draw_area_left=673;draw_area_right=831;
+    ws_nw_sync_target();assert(fixture_wide_target==512);
+    ws_fb_n=0;display_area_y=0;draw_area_left=0;draw_area_right=158;
+    split_recent_left_age=split_recent_right_age=0;
+    ws_local_viewport_cfg=1;
+    assert(gpu_ws_local_split_source_width()==0);
+    assert(gpu_ws_netplay_local_viewport_width()==426 && ws_nw_configured_offset()==133);
+    test_ram[0x6b4f0/4]=1; /* Existing NET modal-menu guard is independent. */
+    assert(gpu_ws_netplay_local_viewport_width()==0);
+    test_ram[0x6b4f0/4]=0;
+    assert(gpu_ws_netplay_local_viewport_width()==426);
+    ws_local_viewport_cfg=0;test_ram[0x6a81c/4]=0;
+    assert(gpu_ws_local_split_source_width()==0 && ws_nw_configured_offset()==53);
+    gpu_ws_set_local_split_native_wide(0,0,0);
     puts("native_wide_projection_test: PASS");
     return 0;
 }
