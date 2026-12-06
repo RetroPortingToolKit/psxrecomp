@@ -778,8 +778,8 @@ def configure_and_build(ctx):
     args = (['-D%s=%s' % kv for kv in owned.items()] +
             ['-UCMAKE_PROJECT_INCLUDE'] + native_toolchain_args(ctx.tc))
     args += ctx.config.cmake_args + ctx.config.platform_cmake_args[ctx.platform]
-    if ctx.args.bios:
-        args.append('-DPSXRECOMP_BIOS_SCPH1001_IMAGE=' + Path(ctx.args.bios).resolve().as_posix())
+    if ctx.bios_input:
+        args.append('-DPSXRECOMP_BIOS_SCPH1001_IMAGE=' + ctx.bios_input.as_posix())
     if ctx.platform == 'linux':
         # The interpreter running this script; WSL otherwise finds the Windows
         # pyenv shim first (beads-eio.3.299). --build-id=none keeps the ELF a
@@ -1653,6 +1653,7 @@ def run_in_wsl(args, ctx):
 
 def make_context(args, plat):
     ctx = Context()
+    ctx.bios_input = Path(args.bios).resolve() if args.bios else None
     ctx.root = Path(args.root).resolve()
     ctx.config = Config(Path(args.config) if Path(args.config).is_absolute()
                         else ctx.root / args.config, ctx.root)
