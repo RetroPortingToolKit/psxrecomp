@@ -2,6 +2,7 @@
  * Includes the production unit and drives it through its real MMIO API.
  */
 #include "../src/cdrom.c"
+#include "cdrom_test_latency.h"
 
 uint64_t psx_cycle_count, s_frame_count;
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -47,7 +48,9 @@ static void ack(void) {
     cdrom_write(0x1f801800,1); cdrom_write(0x1f801803,0x1f);
     cdrom_write(0x1f801800,0);
 }
-static void command(uint8_t c) { cdrom_write(0x1f801800,0); cdrom_write(0x1f801801,c); }
+static void command(uint8_t c) {
+    cdrom_write(0x1f801800,0); cdrom_write(0x1f801801,c); finish_command_latency();
+}
 static void advance(int n) { psx_cycle_count += (uint32_t)n; cdrom_advance((uint32_t)n); }
 static void target(int lba) {
     int n=lba+150, m=n/4500, s=n/75%60, f=n%75;
