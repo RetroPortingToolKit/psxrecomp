@@ -141,8 +141,12 @@ function(psxrecomp_add_title)
                 "${CMAKE_CURRENT_SOURCE_DIR}/${PSXT_LAUNCHER_ART}"
                 "$<TARGET_FILE_DIR:psx-runtime>" VERBATIM)
     endif()
+    set(_diagnostic_options "")
+    if(DEFINED PSXT_DIAGNOSTICS_OSD AND NOT PSXT_DIAGNOSTICS_OSD)
+        list(APPEND _diagnostic_options NO_OSD)
+    endif()
     psxrecomp_add_playtest_diagnostics(psx-runtime GAME_ID "${PSXT_ID}"
-        MOD_ID "${PSXT_DIAGNOSTICS_ID}" NO_OSD)
+        MOD_ID "${PSXT_DIAGNOSTICS_ID}" ${_diagnostic_options})
     foreach(_configuration game.toml game_options.toml)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_configuration}")
             add_custom_command(TARGET psx-runtime POST_BUILD
