@@ -56,6 +56,7 @@ void vk_renderer_geometry_alias(uint64_t a,uint64_t b){(void)a;(void)b;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
 int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
+int  gpu_vk_texmix_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 
 #else  /* PSX_HAVE_VULKAN */
 
@@ -436,6 +437,15 @@ static void perf_tex_site(int site, uint32_t verts) {
 }
 /* semi prims per present that started a new batch / joined an open one */
 static uint32_t s_semi_joined, s_semi_isolated;
+/* PSX_X_VK_TEXMIX_BATCH state (see the texmix block near flush_geometry) and
+ * its per-present counters: cross-kind prims appended with the other batch kept
+ * open / that forced the other batch out. */
+static int s_texmix_on = -1;
+static uint32_t s_mix_kept, s_mix_forced, s_mix_merged;
+/* diag: why the textured batch was flushed by a textured append (key change) and
+ * why an untextured prim did not merge: 0 isolate(semi overlap) 1 semi mode
+ * 2 mask 3 filter/twin | 4 untex semi 5 untex keys vs tex batch */
+static uint32_t s_why[6];
 /* Test-build [frameslow] diagnostics: session totals read by main.cpp at each
  * frame boundary (same thread as the renderer calls). Log only. */
 uint64_t g_diag_vk_wait_us_total;
@@ -510,7 +520,49 @@ static void perf_cadence_present(void) {
     memset(hist, 0, sizeof hist); off = n = 0; max_ms = 0.0; win_start_ms = now_ms;
 }
 
+/* diag: every ~5 s, the top textured-flush sites summed over the window (the
+ * [vkburst] line only prints for presents >= VK_TEX_BURST flushes) and, when
+ * PSX_X_VK_TEXMIX_BATCH is ON, its kept/forced counts. Must run before
+ * perf_tex_burst_report (which resets the per-present site table). */
+#define VK_WIN_SITES 48
+static void perf_tex_sites_window(void) {
+    static struct { int site; uint32_t flushes, verts; } win[VK_WIN_SITES];
+    static int win_n; static uint32_t presents, mix_kept, mix_forced, mix_merged; static uint64_t win_start;
+    uint64_t now = SDL_GetTicks();
+    if (!win_start) win_start = now;
+    presents++; mix_kept += s_mix_kept; mix_forced += s_mix_forced; mix_merged += s_mix_merged;
+    s_mix_kept = 0; s_mix_forced = 0; s_mix_merged = 0;
+    for (int i = 0; i < s_tex_site_n; ++i) {
+        int j = 0;
+        while (j < win_n && win[j].site != s_tex_sites[i].site) j++;
+        if (j == win_n) { if (win_n >= VK_WIN_SITES) continue; win[j].site = s_tex_sites[i].site; win[j].flushes = win[j].verts = 0; win_n++; }
+        win[j].flushes += s_tex_sites[i].flushes; win[j].verts += s_tex_sites[i].verts;
+    }
+    if (now - win_start < 5000) return;
+    fprintf(stderr, "[vksites] t=%.1fs presents=%u tex flushes/present by site:", now / 1000.0, presents);
+    for (int k = 0; k < 6; ++k) {
+        int best = -1;
+        for (int i = 0; i < win_n; ++i)
+            if (win[i].flushes && (best < 0 || win[i].flushes > win[best].flushes)) best = i;
+        if (best < 0) break;
+        fprintf(stderr, " L%d=%.1f(avg %u verts)", win[best].site, (double)win[best].flushes / presents,
+                win[best].verts / win[best].flushes);
+        win[best].flushes = 0;
+    }
+    if (s_texmix_on > 0)
+        fprintf(stderr, " | texmix merged=%.1f kept=%.1f forced=%.1f", (double)mix_merged / presents,
+                (double)mix_kept / presents, (double)mix_forced / presents);
+    fprintf(stderr, " | why tex: isolate=%.1f semi=%.1f mask|ovl=%.1f win=%.1f untex: semi=%.1f keys=%.1f",
+            (double)s_why[0] / presents, (double)s_why[1] / presents, (double)s_why[2] / presents,
+            (double)s_why[3] / presents, (double)s_why[4] / presents, (double)s_why[5] / presents);
+    memset(s_why, 0, sizeof s_why);
+    fputc('\n', stderr);
+    fflush(stderr);
+    win_n = 0; presents = mix_kept = mix_forced = mix_merged = 0; win_start = now;
+}
+
 static void perf_snapshot_present(void) {
+    perf_tex_sites_window();
     perf_tex_burst_report(&s_perf_cur);
     perf_log_window(&s_perf_cur);
     s_perf_cur.present_idx = s_present_idx++;
@@ -3469,6 +3521,57 @@ static void wide_pass_begin(VkCommandBuffer cb) {
 /* Tight bbox of the open untextured batch (added to s_pack_dirty at flush). */
 static DirtyRect s_geo_bbox;
 
+/* ---- Textured/untextured batch mix (PSX_X_VK_TEXMIX_BATCH, OFF by default) --
+ * OFF: an untextured prim flushes the open textured batch (geo_prim_begin) and
+ * a textured prim flushes the open untextured batch (gpu_textured_triangle), so
+ * stages that interleave the two kinds draw ~9 verts per flush.
+ * ON: both batches may stay open together. A new prim flushes the OTHER kind's
+ * batch only when it is not proven disjoint (gpu_vk_batch_order.h) from every
+ * triangle pending there. Invariant: every textured/untextured pair pending at
+ * the same time covers no common pixel, so the two batches may be drawn in
+ * either order (each batch keeps its own submission order). A textured prim
+ * also flushes the untextured batch when it samples (page or CLUT) the pending
+ * untextured bbox, so the raw mirror sees those draws (pack hazard). */
+#include "gpu_vk_batch_order.h"
+static BoList s_mix_tex, s_mix_geo;   /* tris pending in the open tex / geo batch */
+
+static volatile int s_texmix_req = -1;   /* live request, applied by the renderer */
+
+/* Called at the start of every prim append (renderer thread). Reads the env
+ * once (boot log line), then applies a pending live request. Turning it ON
+ * while a batch is open marks both lists unknown (nothing proven) until each
+ * batch starts afresh; turning it OFF restores the always-flush rule (every
+ * pending pair is disjoint, so either order stays correct). */
+static int texmix_enabled(void) {
+    if (s_texmix_on < 0) {
+        const char *e = getenv("PSX_X_VK_TEXMIX_BATCH");
+        s_texmix_on = (e && e[0] == '1') ? 1 : 0;
+        fprintf(stderr, "[vktexmix] textured/untextured batch mix %s\n",
+                s_texmix_on ? "ON (PSX_X_VK_TEXMIX_BATCH=1)" : "OFF (PSX_X_VK_TEXMIX_BATCH unset/0)");
+        fflush(stderr);
+    }
+    int req = s_texmix_req;
+    if (req >= 0) {
+        s_texmix_req = -1;
+        if (req && !s_texmix_on) {
+            bo_list_clear(&s_mix_tex); s_mix_tex.unknown = 1;
+            bo_list_clear(&s_mix_geo); s_mix_geo.unknown = 1;
+        }
+        s_texmix_on = req;
+        fprintf(stderr, "[vktexmix] textured/untextured batch mix %s (live)\n", req ? "ON" : "OFF");
+        fflush(stderr);
+    }
+    return s_texmix_on;
+}
+
+/* Live switch (PSX_LIVE_FILE: PSX_X_VK_TEXMIX_BATCH=0/1): only records the
+ * request; the renderer applies it before its next prim. */
+int gpu_vk_texmix_live_set(int on, char *msg, size_t cap) {
+    s_texmix_req = on ? 1 : 0;
+    snprintf(msg, cap, "texmix batching %s requested (applied at the next prim)", on ? "ON" : "OFF");
+    return 0;
+}
+
 /* Flush accumulated untextured geometry: one render pass draws the whole batch
  * (blend/mask per the batch keys), then the image returns to TRANSFER_SRC. */
 static void flush_geometry(void) {
@@ -3537,20 +3640,120 @@ static void ensure_room(uint32_t need) {
 /* Open / continue an untextured batch with the current blend/mask state; drains
  * the textured batch and any differently-keyed untextured batch first (PS1
  * submission order). */
-static void geo_prim_begin(void) {
+/* PSX_X_VK_TEXMIX_BATCH: 1 while the current untextured prim is appended to the
+ * TEXTURED batch (tex vertex with depth 3 = "untextured", see geo_tex.frag) so
+ * it keeps PS1 order with the textured prims around it without a flush. Only
+ * opaque prims whose mask keys match the open opaque textured batch (or with no
+ * textured batch open); never the full-screen overlay rect (needs its own
+ * mirror suppression). */
+static int s_geo_merge;
+/* Semi batching state (see "Batching of NON-OVERLAPPING semi-transparent
+ * prims" below); declared here because the texmix merge also records the
+ * pass-2 content of a semi batch in it. */
+#define VK_SEMI_BATCH_MAX 128
+typedef BoTri SemiTri;   /* same layout as the original SemiTri */
+static SemiTri  s_semi_tris[VK_SEMI_BATCH_MAX];
+static int      s_semi_n;                 /* semi prims in the open batch */
+static int semi_tris_disjoint(const SemiTri *a, const SemiTri *b);
+static int s_tb_has_semi_untex;   /* open (semi) textured batch holds merged semi untextured tris */
+static int s_tb_has_tex;   /* open textured batch holds >= 1 textured prim (filter/twin keys valid) */
+
+static void geo_prim_begin_ex(int allow_merge) {
     flush_cpu_upload();   /* pending CPU writes precede this prim (PS1 order) */
-    flush_tex_batch();
     int semi = s_semi_en ? s_semi_mode : -1;
+    s_geo_merge = 0;
+    if (texmix_enabled()) {
+        /* Merge into the textured stream when the open textured batch can take
+         * it (or none is open): an opaque prim joins an opaque batch, or a semi
+         * batch if it is disjoint from that batch's blended content (checked
+         * per triangle in tex_append_untextured); a semi prim joins a semi
+         * batch of the same mode (its blend pass runs last, after everything
+         * appended before it). Mask keys must match. */
+        int keys_ok = s_tcount == 0 || (s_tb_mask == s_mask_set && s_tb_check == s_mask_check);
+        if (allow_merge && keys_ok && (s_tcount == 0 || semi < 0 || s_tb_semi == semi)) {
+            s_geo_merge = 1;
+            return;
+        }
+        /* else: own untextured batch; tri3 flushes the textured one on overlap */
+        s_why[semi >= 0 ? 4 : 5]++;
+    } else {
+        flush_tex_batch();
+    }
     if (s_vcount > 0 && (semi != s_geo_semi || s_mask_set != s_geo_mask || s_mask_check != s_geo_check))
         flush_geometry();
     if (s_vcount == 0) { s_geo_semi = semi; s_geo_mask = s_mask_set; s_geo_check = s_mask_check; }
+}
+static void geo_prim_begin(void) { geo_prim_begin_ex(1); }
+
+/* Append one untextured triangle to the textured batch (s_geo_merge). */
+static void tex_append_untextured(float ax, float ay, const float ca[3],
+                                  float bx, float by, const float cb_[3],
+                                  float cx, float cy, const float cc[3]) {
+    float x[3] = { ax, bx, cx }, y[3] = { ay, by, cy };
+    const float *c[3] = { ca, cb_, cc };
+    BoTri t; bo_tri_make(&t, x, y);
+    int semi = s_semi_en ? s_semi_mode : -1;
+    if (s_vcount > 0) {   /* an own untextured batch (e.g. overlay) is still open */
+        if (!bo_list_disjoint(&s_mix_geo, &t, 1)) { flush_geometry(); s_mix_forced++; }
+        else s_mix_kept++;
+    }
+    if (s_tcount > 0 && s_tb_semi >= 0 && semi < 0) {
+        /* opaque into a semi batch: drawn in pass 1, i.e. BEFORE the blended
+         * content already in the batch -> must not overlap any of it */
+        int ok = s_semi_n < VK_SEMI_BATCH_MAX;
+        for (int i = 0; i < s_semi_n && ok; i++) ok = semi_tris_disjoint(&s_semi_tris[i], &t);
+        if (!ok) { s_why[2]++; flush_tex_batch(); }
+    }
+    if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
+        flush_tex_batch();
+        if (s_tbase + 3 > VK_TBUF_VERTS)
+            gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
+    }
+    if (s_tcount == 0) {
+        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
+        s_tb_twin[0] = s_tw_mask_x; s_tb_twin[1] = s_tw_mask_y; s_tb_twin[2] = s_tw_off_x; s_tb_twin[3] = s_tw_off_y;
+        s_semi_n = 0; s_tb_has_tex = 0; s_tb_has_semi_untex = 0;
+        bo_list_clear(&s_mix_tex);
+    }
+    if (semi >= 0) {   /* blended content: later pass-1 content must avoid it */
+        if (s_semi_n < VK_SEMI_BATCH_MAX) s_semi_tris[s_semi_n++] = t;
+        else s_semi_n = VK_SEMI_BATCH_MAX;   /* full: nothing more may join before it */
+        s_tb_has_semi_untex = 1;
+    }
+    for (int i = 0; i < 3; i++) {
+        float *vp = s_tmap[s_tbase + s_tcount + i].v;
+        memset(vp, 0, sizeof(float) * TEXV);
+        vp[0] = x[i]; vp[1] = y[i];
+        vp[4] = c[i][0]; vp[5] = c[i][1]; vp[6] = c[i][2]; vp[7] = 1.0f;
+        vp[12] = semi >= 0 ? 4.0f : 3.0f;   /* 3 = untextured opaque, 4 = untextured semi (geo_tex.frag) */
+        vp[13] = 1.0f;   /* raw */
+    }
+    s_tcount += 3;
+    bo_list_add(&s_mix_tex, &t, 1);
+    s_mix_merged++;
+    int bx0 = (int)floorf(t.bx0), by0 = (int)floorf(t.by0), bx1 = (int)ceilf(t.bx1), by1 = (int)ceilf(t.by1);
+    if (bx0 < s_da_x1) bx0 = s_da_x1; if (by0 < s_da_y1) by0 = s_da_y1;
+    if (bx1 > s_da_x2) bx1 = s_da_x2; if (by1 > s_da_y2) by1 = s_da_y2;
+    rect_add(&s_pack_dirty, bx0, by0, bx1, by1);
+    s_gpu_dirty = 1;
 }
 
 static void tri3(float ax,float ay,const float ca[3],
                  float bx,float by,const float cb_[3],
                  float cx,float cy,const float cc[3]) {
     if (!s_ready) return;
+    if (s_geo_merge) { tex_append_untextured(ax, ay, ca, bx, by, cb_, cx, cy, cc); return; }
     ensure_room(3);
+    if (s_texmix_on > 0) {
+        float x[3] = { ax, bx, cx }, y[3] = { ay, by, cy };
+        BoTri t; bo_tri_make(&t, x, y);
+        if (s_tcount > 0) {
+            if (!bo_list_disjoint(&s_mix_tex, &t, 1)) { flush_tex_batch(); s_mix_forced++; }
+            else s_mix_kept++;
+        }
+        if (s_vcount == 0) bo_list_clear(&s_mix_geo);
+        bo_list_add(&s_mix_geo, &t, 1);
+    }
     push_vert(ax, ay, ca); push_vert(bx, by, cb_); push_vert(cx, cy, cc);
 }
 static void quad(float x0,float y0,float x1,float y1,float x2,float y2,float x3,float y3,
@@ -3687,7 +3890,7 @@ static void vkb_draw_flat_rect(int x,int y,int w,int h,uint16_t c){
         overlay = (native_w > 0 && lx <= 0 && rx >= native_w);
     }
     if (overlay) { flush_tex_batch(); flush_geometry(); }
-    geo_prim_begin();
+    geo_prim_begin_ex(!overlay);
     float col[3]; col555(c, col);
     if (overlay) s_geo_mirror_suppress = 1;
     quad((float)x,(float)y,(float)(x+w),(float)y,(float)(x+w),(float)(y+h),(float)x,(float)(y+h),col);
@@ -3741,6 +3944,8 @@ static void flush_tex_batch_at(int site) {
     uint32_t base = s_tbase, n = s_tcount;
     s_tbase += n; s_tcount = 0;   /* consumed region stays untouched until gpu_sync */
     int semi = s_tb_semi, blend = (semi < 0) ? 0 : (semi + 1);
+    int has_su = s_tb_has_semi_untex;   /* texmix: merged semi untextured tris */
+    s_tb_has_semi_untex = 0;
     VkCommandBuffer cb = begin_oneshot();
     img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vram_to(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -3783,6 +3988,12 @@ static void flush_tex_batch_at(int site) {
         tp.semipass = 2;
         p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
         p_vkCmdDraw(cb, n, 1, base, 0);
+        if (has_su) {   /* merged semi untextured: blended, mask bit = set-mask */
+            bind_masked(cb, 1, 0, blend, s_tb_check, s_tb_mask);
+            tp.semipass = 3;
+            p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+            p_vkCmdDraw(cb, n, 1, base, 0);
+        }
     }
     p_vkCmdEndRenderPass(cb);
     if (s_wide_cur >= 0) {                 /* native-wide mirror pass (same CB) */
@@ -3806,6 +4017,12 @@ static void flush_tex_batch_at(int site) {
             tp.semipass = 2;
             p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
             p_vkCmdDraw(cb, n, 1, base, 0);
+            if (has_su) {
+                bind_masked(cb, 1, 0, blend, s_tb_check, s_tb_mask);
+                tp.semipass = 3;
+                p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+                p_vkCmdDraw(cb, n, 1, base, 0);
+            }
         }
         p_vkCmdEndRenderPass(cb);
     }
@@ -3831,11 +4048,9 @@ static void flush_tex_batch_at(int site) {
  * side. Anything else (overlap, touching, near-touching, degenerate) keeps
  * the old behaviour: the prim is isolated in its own batch.
  * PSX_VK_SEMI_BATCH=0 restores one-semi-prim-per-batch everywhere. */
-#define VK_SEMI_BATCH_MAX 128
 #define VK_SEMI_SEP_MARGIN (1.0f / 64.0f)   /* PS1 pixels */
-typedef struct { float x[3], y[3], bx0, by0, bx1, by1; } SemiTri;
-static SemiTri  s_semi_tris[VK_SEMI_BATCH_MAX];
-static int      s_semi_n;                 /* semi prims in the open batch */
+/* SemiTri / s_semi_tris / s_semi_n / VK_SEMI_BATCH_MAX: declared above the
+ * texmix block (shared with it). */
 static int      s_semi_batch_on = -1;
 
 static int semi_batch_enabled(void) {
@@ -3939,7 +4154,30 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     int base_y = ((texpage >> 4) & 1) * 256;
     int depth  = (texpage >> 7) & 3; if (depth > 2) depth = 2;
 
-    flush_geometry();   /* drain untextured (PS1 order) */
+    int mix = texmix_enabled();
+    BoTri mix_cand;
+    int mix_edge_ok = !s_pq_valid;   /* perspective verts go through w: no shared-edge rule */
+    if (mix) {
+        float fx[3], fy[3];
+        for (int i = 0; i < 3; i++) {
+            fx[i] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+            fy[i] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+        }
+        bo_tri_make(&mix_cand, fx, fy);
+        if (s_vcount > 0) {
+            /* drain untextured only if it may cover this prim's pixels, or if
+             * this prim samples (page / CLUT) where it draws (pack hazard) */
+            int page_w = depth == 0 ? 64 : depth == 1 ? 128 : 256;
+            int hit = s_geo_bbox.set &&
+                      (rect_intersects(&s_geo_bbox, base_x, base_y, base_x + page_w - 1, base_y + 255) ||
+                       (depth <= 1 && rect_intersects(&s_geo_bbox, clut_x, clut_y,
+                                                      clut_x + (depth == 0 ? 16 : 256) - 1, clut_y)));
+            if (hit || !bo_list_disjoint(&s_mix_geo, &mix_cand, mix_edge_ok)) { flush_geometry(); s_mix_forced++; }
+            else s_mix_kept++;
+        }
+    } else {
+        flush_geometry();   /* drain untextured (PS1 order) */
+    }
     flush_cpu_upload(); /* uploaded texels/CLUTs must be sampleable + order */
     flush_pack_if_sampling(base_x, base_y, depth, clut_x, clut_y);
 
@@ -3968,11 +4206,17 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
             isolate = !ok;
         }
     }
+    if (mix && s_tcount > 0 && !s_tb_has_tex) {   /* only merged untextured so far */
+        s_tb_filter = s_texfilter;
+        s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
+    }
     if (s_tcount > 0 &&
         (isolate || semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
          s_texfilter != s_tb_filter ||
-         twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
+         twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3])) {
+        s_why[isolate ? 0 : semi != s_tb_semi ? 1 : (s_mask_set != s_tb_mask || s_mask_check != s_tb_check) ? 2 : 3]++;
         flush_tex_batch();
+    }
     if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
         flush_tex_batch();
         if (s_tbase + 3 > VK_TBUF_VERTS)
@@ -3981,8 +4225,11 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     if (s_tcount == 0) {
         s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
         s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
-        s_semi_n = 0;
+        s_semi_n = 0; s_tb_has_semi_untex = 0;
+        if (mix) bo_list_clear(&s_mix_tex);
     }
+    if (mix) bo_list_add(&s_mix_tex, &mix_cand, mix_edge_ok);
+    s_tb_has_tex = 1;
     if (semi >= 0) {
         if (s_tcount == 0) s_semi_isolated++; else s_semi_joined++;   /* diagnostics */
         if (s_semi_n < VK_SEMI_BATCH_MAX) s_semi_tris[s_semi_n++] = semi_cand;

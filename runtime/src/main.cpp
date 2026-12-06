@@ -4819,6 +4819,14 @@ static int live_set_audio_fast_resume(const char *value, char *msg, size_t cap) 
     return 0;
 }
 
+extern "C" int gpu_vk_texmix_live_set(int on, char *msg, size_t cap);
+
+static int live_set_texmix_batch(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return gpu_vk_texmix_live_set(on, msg, cap);
+}
+
 static void live_request_quit() {
     /* Same path as closing the window: drain_host_events() sees SDL_QUIT and
      * runs shutdown_runtime() before exit. */
@@ -4838,6 +4846,7 @@ static void live_commands_tick() {
         psx_live_register("PSX_X_AUDIO_FAST_RESUME", live_set_audio_fast_resume);
         psx_live_register("PSX_X_VK_UNLOCKED", live_set_unlocked);
         unlocked_read_env();
+        psx_live_register("PSX_X_VK_TEXMIX_BATCH", live_set_texmix_batch);
         psx_live_set_quit_handler(live_request_quit);
     }
     psx_live_poll((uint64_t)SDL_GetTicks());
