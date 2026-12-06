@@ -257,6 +257,14 @@ class Config:
 
         build = self._table(data, 'build')
         self.cmake_args = self._args(build, 'cmake_args')
+        if self.launcher_boxart is None:
+            from title_project import load_title
+            manifest = next((arg.split('=', 1)[1] for arg in self.cmake_args
+                             if arg.startswith('-DPSX_TITLE_MANIFEST=')), 'title.toml')
+            if (self.root / manifest).is_file():
+                cover = load_title(self.root, manifest)['title'].get('cover')
+                if cover:
+                    self.launcher_boxart = self._file({'cover': cover}, 'cover')
         self.platform_cmake_args = {'linux': self._args(build, 'linux_cmake_args'),
                                     'windows': self._args(build, 'windows_cmake_args')}
         self.regenerate = self._bool(build, 'regenerate', True)
@@ -1504,11 +1512,12 @@ def package_windows(ctx):
     return artifact
 
 
-def render_template(path, tokens):
+def render_template(path, tokens, *, deferred_tokens=()):
     text = read_text(path)
     for key, value in tokens.items():
         text = text.replace('@%s@' % key, value)
-    left = sorted(set(re.findall(r'@[A-Z][A-Z0-9_]*@', text)))
+    left = sorted(set(re.findall(r'@[A-Z][A-Z0-9_]*@', text)) -
+                  {'@%s@' % token for token in deferred_tokens})
     if left:
         fail('%s has unstamped token(s) %s' % (path, ', '.join(left)))
     return text
