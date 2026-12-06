@@ -35,9 +35,11 @@
 #include "psx_icache.h"
 #include "psx_instr_cost.h"  /* psx_instr_base_cycles — single-source cycle cost */
 #include "psx_memory.h"
+#include "mod_runtime.h"
 #include <stdio.h>
 #if PSX_BOARD_EXTERNAL && defined(PSX_QA_STOP_ON_MISS)
 static void board_native_required(CPUState *cpu, uint32_t pc) {
+    if (mod_runtime_interpreted_pc_is_mod(pc)) return;
     static char reason[128];
     extern void psx_fatal_halt(const char *);
     cpu->pc = pc;
