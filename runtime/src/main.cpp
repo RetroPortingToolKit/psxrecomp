@@ -60,6 +60,7 @@
 #include "host_span_ring.h"
 #include "headroom_counters.h"
 #include "live_commands.h"
+#include "stderr_async.h"
 #include "input_replay.h"
 #ifdef PSX_HAS_OVERLAY_DISPATCH
 extern "C" void psx_overlay_static_get_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *);
@@ -19363,6 +19364,7 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
     std::setvbuf(stderr, nullptr, _IOLBF, BUFSIZ);
     std::fprintf(stderr, "psxrecomp: main() entered\n");
+    psx_stderr_async_init();   /* PSX_X_LOG_ASYNC (OFF by default) */
 #ifdef _WIN32
     /* The embedded manifest's UTF-8 code page needs Windows 10 1903+. Say so
      * when it is not in effect: narrow file calls then disagree with the
