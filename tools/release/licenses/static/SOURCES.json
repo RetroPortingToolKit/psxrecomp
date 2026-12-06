@@ -244,6 +244,25 @@
       }
     ]
   },
+  "font8x8": {
+    "component": "font8x8",
+    "version": "font8x8_basic printable ASCII subset",
+    "license": "Public Domain",
+    "markers": [
+      "\\x18\\x3c\\x3c\\x18\\x18\\x00\\x18\\x00\\x36\\x36\\x00\\x00\\x00\\x00\\x00\\x00\\x36\\x36\\x7f\\x36\\x7f\\x36\\x36\\x00"
+    ],
+    "symbols": "^FONT8(X8)?$",
+    "evidence": [
+      "\\x18\\x3c\\x3c\\x18\\x18\\x00\\x18\\x00\\x36\\x36\\x00\\x00\\x00\\x00\\x00\\x00\\x36\\x36\\x7f\\x36\\x7f\\x36\\x36\\x00"
+    ],
+    "notices": [
+      {
+        "file": "font8x8-NOTICE.txt",
+        "sha256": "0db88eab93f0df672c348fd2fa95957fe6e6a66f9dc618574ecb0ecd246dac35",
+        "upstream": "https://github.com/dhepper/font8x8/blob/master/font8x8_basic.h"
+      }
+    ]
+  },
   "recomp-net": {
     "component": "recomp-net",
     "version": "vendored source",
