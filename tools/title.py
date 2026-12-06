@@ -66,8 +66,8 @@ def main():
         files = {
             "VERSION": "0.1.0\n",
             "README.md": "# " + title["name"] + "\n\nSelect the original disc in the launcher.\n\n"
-                         "Build: `python psxrecomp/tools/title.py build --project-root . --disc <original-disc>`\n\n"
-                         "Release: `python psxrecomp/tools/package_title_release.py --root . --channel public`\n",
+                         "Build: `python psxrecomp/tools/title.py build --project-root . --disc <original-disc> --bios <original-SCPH1001-image>`\n\n"
+                         "Release: `python psxrecomp/tools/package_title_release.py --root . --channel public --bios <original-SCPH1001-image>`\n",
             "packaging/release.toml": release,
             "packaging/release/START_HERE.txt": render_template(templates / "START_HERE.txt.in", tokens),
             "packaging/linux/" + product + ".desktop": render_template(templates / "app.desktop.in", tokens),
