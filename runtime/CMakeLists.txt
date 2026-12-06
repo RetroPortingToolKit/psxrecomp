@@ -771,10 +771,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             set_tests_properties(media_jobs_policy_test PROPERTIES RUN_SERIAL TRUE)
         endif()
         if(NOT MSVC AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND
-           EXISTS "${PSXRECOMP_ROOT}/generated/OpenBIOS_full.c")
+           EXISTS "${PSXRECOMP_BIOS_GENERATED_DIR}/OpenBIOS_full.c")
             add_test(NAME openbios_read_contract_test COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_openbios_read_job.py"
-                --generated "${PSXRECOMP_ROOT}/generated/OpenBIOS_full.c"
+                --generated "${PSXRECOMP_BIOS_GENERATED_DIR}/OpenBIOS_full.c"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/openbios-read-contract"
                 --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
             set_tests_properties(openbios_read_contract_test PROPERTIES RUN_SERIAL TRUE)

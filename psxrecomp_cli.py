@@ -856,8 +856,9 @@ def retail_bios_profile(fw: Path, recomp: dict[str, Any]) -> tuple[str, Path, st
 
 
 def bios_backend_present(fw: Path, stem: str) -> bool:
-    dispatch = fw / "generated" / f"{stem}_dispatch.c"
-    full = fw / "generated" / f"{stem}_full.c"
+    output = fw / ("build/bios" if stem == "OpenBIOS" else "generated")
+    dispatch = output / f"{stem}_dispatch.c"
+    full = output / f"{stem}_full.c"
     if not dispatch.is_file() or not full.is_file():
         return False
     try:
@@ -879,7 +880,8 @@ def regen_bios_profile(
         raise FileNotFoundError(f"BIOS profile not found: {profile}")
     bios_tool = find_psxrecomp_bios(project_root)
     progress.log(f"regen BIOS via {bios_tool.name} --config {profile_rel}")
-    (fw / "generated").mkdir(parents=True, exist_ok=True)
+    output = fw / str(load_sections(profile).get("recompiler", {}).get("out_dir") or "generated")
+    output.mkdir(parents=True, exist_ok=True)
     # Pass a framework-relative config path and cwd=fw so toml paths like
     # rom = "bios/openbios.bin" resolve under the framework root (not bios/bios/).
     proc = subprocess.run(
@@ -1320,9 +1322,9 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         )
         return EXIT_USAGE
 
-    if openbios_allowed and (
-        args.force_bios or not bios_backend_present(fw, "OpenBIOS")
-    ):
+    # The runtime configure generates OpenBIOS in its own build tree and checks
+    # the emitter stamp. Explicit regeneration remains available for tooling.
+    if openbios_allowed and args.force_bios:
         try:
             progress.phase(
                 "bios", pct=0.25, message="Generating OpenBIOS backend C..."
@@ -1335,6 +1337,9 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
             else:
                 progress.error(str(exc), code=EXIT_ERROR)
                 return EXIT_ERROR
+
+    if openbios_allowed and not args.force_bios:
+        progress.log("OpenBIOS will be generated and stamp-checked by the runtime build")
 
     try:
         game_tool, _bios_tool = find_emitters(project_root)
@@ -2152,6 +2157,17 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         "-DPSXRECOMP_ALLOW_NO_BIOS=OFF",
         "-DPSXRECOMP_REQUIRE_GAME_C=ON",
     ]
+    # Generate already built these tools. Reuse that configured tree when
+    # available; a direct runtime configure owns an isolated emitter tree.
+    try:
+        bios_emitter = find_psxrecomp_bios(project_root)
+    except FileNotFoundError:
+        pass
+    else:
+        for emitter_build in (bios_emitter.parent, bios_emitter.parent.parent):
+            if (emitter_build / "CMakeCache.txt").is_file():
+                cmake_extra.append(f"-DPSXRECOMP_BIOS_EMITTER_BUILD_DIR={emitter_build}")
+                break
     user_extra = list(args.cmake_extra or [])
 
     clamped = clamp_future_mtimes(project_root, skip=build_dir)

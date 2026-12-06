@@ -535,8 +535,8 @@ Use this before tagging a release.
 - [ ] `generated/<boot>_dispatch.c` + `_full_*.c` (+ `overlays_static*.c` when
   the AOT profile declares it) are committed and current for the pinned
   framework (`tools/ci/check_generated.sh` passes locally)
-- [ ] The pinned `psxrecomp` commits its BIOS backends (`psxrecomp/generated/
-  {OpenBIOS,SCPH1001}_*.c`) with stamps current for its emitter
+- [ ] The pinned `psxrecomp` generates OpenBIOS in the runtime build tree from
+  its MIT image and checks the emitter stamp; no generated BIOS C is committed
 - [ ] Submodule gitlinks (`psxrecomp` / `recomp-ui` / nested `recomp-net`) are
   ```
   the SHAs you intend to ship (CI builds those; `record_pins.sh` only logs)

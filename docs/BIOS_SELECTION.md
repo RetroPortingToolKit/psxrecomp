@@ -11,18 +11,14 @@ image itself and its MIT notice are staged in `bios/` beside the executable;
 the retail image is never shipped and comes from the player. Which backend runs
 is decided when the game launches, not when it is built.
 
-**Bundled releases link both backends.** Decision 2026-09-30: the recompiled
-BIOS carries the same risk as the recompiled game, which titles already
-commit, so the framework commits `generated/OpenBIOS_*.c` and
-`generated/SCPH1001_*.c` (with their `.emitter.sha` stamps) and release CI
-links both. The retail image itself is still never shipped: the runtime needs
-its data at run time and only accepts the exact image the backend was built
-from (size and CRC), so the player supplies their own dump as before. CI
-configures with `PSXRECOMP_BIOS_STALE_FATAL=ON`, so a committed backend whose
-stamp predates the emitter fails the release instead of linking (the
-fingerprint excludes the ROM for this reason; the profile's SHA-256 pin stands
-for it). Regenerate with `tools/regen_bios.sh --config bios/<stem>.toml` and
-commit the output whenever the emitter, seeds or profile change.
+**Bundled releases use the stable compiled OpenBIOS by default.** Runtime
+configure builds the emitter and generates `OpenBIOS_*.c` plus its emitter
+stamp under `<runtime-build>/generated/bios/`, from the pinned `bios/openbios.bin`.
+Changed emitter inputs regenerate that output before compilation. The stamp
+check remains available, including `PSXRECOMP_BIOS_STALE_FATAL=ON` in CI.
+Generated C and stamps are local build output and must never be committed.
+The MIT image and notice may ship. An optional retail backend remains local,
+requires the player's matching dump, and is skipped when absent.
 
 **Other known images: the backend is built on the player's machine.** For a
 retail image a build does not link (today SCPH-5500, SCPH-5501 and SCPH-5552),

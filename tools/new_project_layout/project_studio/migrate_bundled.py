@@ -10,7 +10,7 @@ op (`bulk-migrate-bundled`) and retcomm-studio's bulk tab all run it:
 
   1. bump the psxrecomp submodule (and recomp-ui, which the new runtime
      needs) to a ref that carries docs/ci/templates/game-release.yml and
-     the committed BIOS backends; refuse a pin that does not
+     the OpenBIOS generation inputs; refuse a pin that does not
   2. un-ignore generated/ (merge_gitignore), ensure [runtime]
      overlay_cache = true (the packager refuses to ship without it)
   3. emit scripts/package_release.sh, retire package_setup_release.sh,
@@ -195,9 +195,9 @@ def migrate_to_bundled_release(root: Path, opts: BundledMigrateOptions) -> CmdRe
 
     if not pinned_has("docs/ci/templates/game-release.yml"):
         return fail(f"psxrecomp {fw_sha[:10]} has no docs/ci/templates/game-release.yml; pick a ref at or after bundled releases")
-    for stem in ("OpenBIOS", "SCPH1001"):
-        if not pinned_has(f"generated/{stem}_dispatch.c"):
-            return fail(f"psxrecomp {fw_sha[:10]} does not carry generated/{stem}_dispatch.c; pick a ref that commits its BIOS backends")
+    for source in ("bios/openbios.bin", "bios/OpenBIOS.toml", "bios/OpenBIOS.LICENSE"):
+        if not pinned_has(source):
+            return fail(f"psxrecomp {fw_sha[:10]} does not carry {source}; pick a ref with the bundled BIOS inputs")
     if (root / "recomp-ui").is_dir():
         ok, _ui_sha, msg = _bump_submodule(root, "recomp-ui", opts.recomp_ui_ref, opts.dry_run)
         note(msg)
