@@ -51,6 +51,12 @@ typedef struct {
     double deadband_ms;     /* +/- band around target with no correction (1.0)  */
     double em_low_ms;       /* below this = underrun emergency (default 12)     */
     double em_high_ms;      /* above this = overflow emergency (default 235)    */
+    double fast_resume_ms;  /* 0 (default) = after an underrun, stay silent until
+                               the fill is back at target_ms. >0 = after an
+                               underrun only, resume (with the normal fade-in)
+                               once this much is buffered; the controller then
+                               refills toward target while playing. Startup and
+                               a depleted sink still prime at target_ms. */
 } rab_config;
 
 typedef struct {
@@ -83,6 +89,7 @@ typedef struct rab_bridge {
     /* fade / emergency */
     double gain;            /* 0..1 smooth gate for startup/underrun           */
     int    primed;          /* set once fill first reaches target              */
+    int    rearm_fast;      /* unprimed by an underrun (fast_resume_ms applies) */
     float  last_out[2];     /* last emitted sample per channel (for holds)     */
 
     /* Host-only declick join after intentional output discard, not a queue. */
@@ -186,6 +193,15 @@ void rab_config_defaults(rab_config *c) {
     c->deadband_ms    = 1.0;
     c->em_low_ms      = 12.0;
     c->em_high_ms     = 235.0;
+    c->fast_resume_ms = 0.0;
+}
+
+/* Fill needed to (re)start playback: target_ms, or fast_resume_ms right after
+ * an underrun when that option is set. */
+static double rab__prime_ms(const rab_bridge *b) {
+    const double fast = b->cfg.fast_resume_ms;
+    if (b->rearm_fast && fast > 0.0 && fast < b->cfg.target_ms) return fast;
+    return b->cfg.target_ms;
 }
 
 int rab_init(rab_bridge *b, const rab_config *cfg) {
@@ -321,7 +337,7 @@ static void rab__update_controller(rab_bridge *b, int pull_frames) {
     double fill_ms = rab_fill_ms(b);
     b->stats.last_fill_ms = fill_ms;
 
-    if (!b->primed && fill_ms >= c->target_ms) b->primed = 1;
+    if (!b->primed && fill_ms >= rab__prime_ms(b)) { b->primed = 1; b->rearm_fast = 0; }
 
     /* One control update per pull. Use the callback's REAL duration: assuming
      * 12 ms made integral gain and slew run more than twice as fast with common
@@ -373,6 +389,7 @@ void rab_resume_after_sink(rab_bridge *b) {
     const int64_t newest_needed = (int64_t)floor(b->out_pos) + b->half;
     const int playable = b->primed && newest_needed < (int64_t)b->in_count;
     if (!playable) b->primed = 0;
+    b->rearm_fast = 0;   /* a depleted sink re-primes at the full target */
     b->resume_left = b->resume_total = 0;
     if (playable && b->in_count) {
         const int64_t last = (int64_t)((b->in_count - 1u) % (uint64_t)b->cap);
@@ -460,6 +477,7 @@ void rab_pull(rab_bridge *b, int16_t *out, int frames) {
                  * intentional startup/refill silence is not another underrun. */
                 b->stats.underrun_events++;
                 b->primed = 0;
+                b->rearm_fast = 1;       /* fast_resume_ms may apply */
                 diag_underrun_now = 1;   /* diagnostics */
             }
         }
@@ -486,7 +504,7 @@ void rab_pull(rab_bridge *b, int16_t *out, int frames) {
         diag_ur_fill_ms = diag_fill_at_pull;
         fprintf(stderr, "[audiodiag] t=%.3fs underrun BEGIN: ring ran dry during a %d-frame request; "
                 "fill at request=%.1f ms; output fades to silence until fill reaches %.0f ms\n",
-                diag_ur_start_t, frames, diag_fill_at_pull, b->cfg.target_ms);
+                diag_ur_start_t, frames, diag_fill_at_pull, rab__prime_ms(b));
         fflush(stderr);
     }
 }

@@ -1552,6 +1552,14 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRECOMP_ROOT}/runtime/src/live_commands.c")
         target_include_directories(live_commands_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
         add_test(NAME live_commands_test COMMAND live_commands_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # Audio bridge fast resume after an underrun (PSX_X_AUDIO_FAST_RESUME).
+        add_executable(audio_fast_resume_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_audio_fast_resume.c")
+        target_include_directories(audio_fast_resume_test PRIVATE "${PSXRECOMP_ROOT}/runtime/src")
+        if(NOT WIN32)
+            target_link_libraries(audio_fast_resume_test PRIVATE m)
+        endif()
+        add_test(NAME audio_fast_resume_test COMMAND audio_fast_resume_test)
         # MinGW test executables need the compiler's bin dir (libstdc++ /
         # libgcc / winpthread DLLs) on PATH, or they die with 0xc0000135 when
         # ctest runs from a plain shell. Applied to every test of the title's
