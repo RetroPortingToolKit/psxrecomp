@@ -4823,6 +4823,12 @@ static int live_set_audio_fast_resume(const char *value, char *msg, size_t cap) 
 
 extern "C" int gpu_vk_texmix_live_set(int on, char *msg, size_t cap);
 
+static int live_set_present_thread(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return vk_renderer_present_thread_live_set(on, msg, cap);
+}
+
 static int live_set_texmix_batch(const char *value, char *msg, size_t cap) {
     int on = psx_live_parse_bool(value);
     if (on < 0) return -1;
@@ -4858,6 +4864,7 @@ static void live_commands_tick() {
         unlocked_read_env();
         psx_live_register("PSX_X_VK_TEXMIX_BATCH", live_set_texmix_batch);
         psx_live_register("PSX_X_VK_ONEPASS_BLEND", live_set_onepass_blend);
+        psx_live_register("PSX_X_VK_PRESENT_THREAD", live_set_present_thread);
         psx_live_set_quit_handler(live_request_quit);
     }
     psx_live_poll((uint64_t)SDL_GetTicks());
@@ -5344,6 +5351,7 @@ static void unlocked_pacer_wait(void) {
             mine = v; s_ul.last_own = v;
             frame_pacer_wait_until(t, g_frame_period_ms);
             const uint64_t p0 = SDL_GetPerformanceCounter();
+            vk_renderer_set_present_target(t);   /* PSX_X_VK_PRESENT_THREAD */
             if (vk_renderer_present_geometry_extra(v)) { s_ul.extras++; any = 1; }
             const double pms = ul_ms(SDL_GetPerformanceCounter() - p0, freq);
             s_ul.est_present_ms = pms > s_ul.est_present_ms ? pms : (s_ul.est_present_ms * 7.0 + pms) / 8.0;
@@ -10991,6 +10999,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         if (!manual_turbo_active && !turbo_load_paced && present_should_wall_pace()) {
             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
             unlocked_pacer_wait();   /* = frame_pacer_wait unless PSX_X_VK_UNLOCKED */
+            /* PSX_X_VK_PRESENT_THREAD: this vblank's present deadline (the pacer has
+             * advanced past it; re-anchored = now). Ignored when the switch is OFF
+             * except for the [vkpresent] lateness diag. */
+            if (g_vk_active && s_frame_pacer.next_deadline && g_frame_period_ms > 0.0)
+                vk_renderer_set_present_target(s_frame_pacer.next_deadline -
+                    (uint64_t)((double)SDL_GetPerformanceFrequency() * (g_frame_period_ms / 1000.0)));
             const uint64_t waited = SDL_GetPerformanceCounter() - dyn_t0;
             if (g_dynres.active) g_dynres.pacer_ticks += waited;
             g_frame_report_wait_ticks += waited;

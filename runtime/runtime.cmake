@@ -1581,6 +1581,12 @@ function(psxrecomp_add_runtime_target target)
         add_executable(pace_divisor_test "${PSXRECOMP_ROOT}/runtime/tests/test_pace_divisor.c")
         target_include_directories(pace_divisor_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
         add_test(NAME pace_divisor_test COMMAND pace_divisor_test)
+        add_executable(present_lag_test "${PSXRECOMP_ROOT}/runtime/tests/test_present_lag.c")
+        target_include_directories(present_lag_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        if(NOT MSVC)
+            target_link_libraries(present_lag_test PRIVATE m)
+        endif()
+        add_test(NAME present_lag_test COMMAND present_lag_test)
         # Vulkan textured/untextured batch-order rule (gpu_vk_batch_order.h,
         # PSX_X_VK_TEXMIX_BATCH): header-only, no Vulkan needed.
         add_executable(vk_batch_order_test

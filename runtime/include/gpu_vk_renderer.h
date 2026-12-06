@@ -74,6 +74,16 @@ void vk_renderer_geometry_alias(uint64_t from, uint64_t to);
  * done; 1 = already done, 2 = waited, 0 = still pending. */
 int  vk_renderer_geometry_wait(uint64_t timeout_ns);
 
+/* PSX_X_VK_PRESENT_THREAD (OFF by default): vkQueuePresentKHR moves to a
+ * present thread that issues each present at its pacer deadline plus a lag
+ * (auto: whole refreshes, follows the measured lateness of the emulation
+ * thread; PSX_X_VK_PRESENT_THREAD_LAG_MS=x fixes it), so a vblank whose guest
+ * work runs past its deadline no longer shifts the present off the refresh
+ * grid. set_present_target: perf-counter deadline of the next present (0 = as
+ * soon as possible). live_set: live key; returns 0 and fills msg. */
+void vk_renderer_set_present_target(uint64_t qpc_deadline);
+int  vk_renderer_present_thread_live_set(int on, char *msg, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

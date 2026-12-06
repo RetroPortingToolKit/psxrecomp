@@ -54,6 +54,8 @@ uint64_t vk_renderer_last_generated_version(void){return 0;}
 uint64_t vk_renderer_geometry_output(void){return 0;}
 void vk_renderer_geometry_alias(uint64_t a,uint64_t b){(void)a;(void)b;}
 int  vk_renderer_geometry_wait(uint64_t t){(void)t;return 0;}
+void vk_renderer_set_present_target(uint64_t q){(void)q;}
+int  vk_renderer_present_thread_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
 int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
@@ -1145,10 +1147,12 @@ static int load_instance_funcs(void) {
         p_vkGetInstanceProcAddr(s_instance, "vkGetDeviceProcAddr");
     return p_vkGetDeviceProcAddr ? 1 : vk_die("missing vkGetDeviceProcAddr");
 }
+static void dp_install_wrappers(void);   /* PSX_X_VK_PRESENT_THREAD, below */
 static int load_device_funcs(void) {
 #define LOAD(n) p_##n = (PFN_##n)p_vkGetDeviceProcAddr(s_dev, #n); if (!p_##n) return vk_die("missing " #n);
     VK_DEVICE_FUNCS(LOAD)
 #undef LOAD
+    dp_install_wrappers();   /* PSX_X_VK_PRESENT_THREAD queue lock; pass-through until the thread starts */
     return 1;
 }
 
@@ -1255,6 +1259,311 @@ static int create_device(void) {
     return 1;
 }
 
+/* ---- PSX_X_VK_PRESENT_THREAD: presents on their deadline, off the emulation thread --
+ * OFF by default (env PSX_X_VK_PRESENT_THREAD=1 or live key of the same name;
+ * logged ON/OFF at the first present and on every live change).
+ *
+ * Problem (sweep 2026-12-06 group A): the emulation thread presents a vblank
+ * at max(pacer deadline, end of that vblank's guest work). A heavy vblank
+ * (guest work 17-20 ms > the 16.7 ms period) presents late, the next one on
+ * its deadline: the two intervals land off the refresh grid and the panel
+ * shows them as 3/5 refreshes.
+ *
+ * ON: submit_present still records and submits the frame on the emulation
+ * thread, but vkQueuePresentKHR is queued to a present thread that issues it
+ * at (pacer deadline + lag). The lag absorbs late vblanks, so every present
+ * keeps the deadline grid while the next vblank already emulates. Auto lag:
+ * whole refresh periods; raised at once to cover a late present (+0.5 ms),
+ * lowered one refresh after 1800 presents (30 s) whose lateness would fit it
+ * (max 3 refreshes, i.e. 12.5 ms at 240 Hz). PSX_X_VK_PRESENT_THREAD_LAG_MS=x
+ * fixes the lag (0 = present as soon as submitted, thread only).
+ * Thread safety: the queue and the swapchain are externally synchronized by
+ * s_dp_qmx (wrappers around vkQueueSubmit/WaitIdle/DeviceWaitIdle/Acquire/
+ * Present, active once the thread exists; acquire polls with timeout 0 so it
+ * never blocks while holding the lock). destroy_swapchain and shutdown drain
+ * the queued presents first. Everything else stays on the emulation thread. */
+#include "frame_pacing.h"
+#include "host_time.h"
+#include "present_lag.h"
+static PFN_vkQueueSubmit         r_vkQueueSubmit;
+static PFN_vkQueueWaitIdle       r_vkQueueWaitIdle;
+static PFN_vkDeviceWaitIdle      r_vkDeviceWaitIdle;
+static PFN_vkAcquireNextImageKHR r_vkAcquireNextImageKHR;
+static PFN_vkQueuePresentKHR     r_vkQueuePresentKHR;
+static SDL_mutex *s_dp_qmx;          /* queue + swapchain; NULL until the thread starts */
+
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *si, VkFence f) {
+    if (!s_dp_qmx) return r_vkQueueSubmit(q, n, si, f);
+    SDL_LockMutex(s_dp_qmx);
+    const VkResult r = r_vkQueueSubmit(q, n, si, f);
+    SDL_UnlockMutex(s_dp_qmx);
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_QueueWaitIdle(VkQueue q) {
+    if (!s_dp_qmx) return r_vkQueueWaitIdle(q);
+    SDL_LockMutex(s_dp_qmx);
+    const VkResult r = r_vkQueueWaitIdle(q);
+    SDL_UnlockMutex(s_dp_qmx);
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_DeviceWaitIdle(VkDevice d) {
+    if (!s_dp_qmx) return r_vkDeviceWaitIdle(d);
+    SDL_LockMutex(s_dp_qmx);
+    const VkResult r = r_vkDeviceWaitIdle(d);
+    SDL_UnlockMutex(s_dp_qmx);
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_AcquireNextImageKHR(VkDevice d, VkSwapchainKHR sc, uint64_t timeout,
+                                                             VkSemaphore sem, VkFence f, uint32_t *idx) {
+    if (!s_dp_qmx) return r_vkAcquireNextImageKHR(d, sc, timeout, sem, f, idx);
+    const uint64_t freq = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
+    for (;;) {
+        SDL_LockMutex(s_dp_qmx);
+        const VkResult r = r_vkAcquireNextImageKHR(d, sc, 0, sem, f, idx);
+        SDL_UnlockMutex(s_dp_qmx);
+        if ((r != VK_NOT_READY && r != VK_TIMEOUT) || timeout == 0) return r;
+        if (timeout != UINT64_MAX &&
+            (double)(SDL_GetPerformanceCounter() - t0) * 1e9 / (double)freq >= (double)timeout) return VK_TIMEOUT;
+        psx_host_sleep_micros(200);
+    }
+}
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_QueuePresentKHR(VkQueue q, const VkPresentInfoKHR *pi) {
+    if (!s_dp_qmx) return r_vkQueuePresentKHR(q, pi);
+    SDL_LockMutex(s_dp_qmx);
+    const VkResult r = r_vkQueuePresentKHR(q, pi);
+    SDL_UnlockMutex(s_dp_qmx);
+    return r;
+}
+static void dp_install_wrappers(void) {
+    r_vkQueueSubmit = p_vkQueueSubmit;                   p_vkQueueSubmit = dpw_QueueSubmit;
+    r_vkQueueWaitIdle = p_vkQueueWaitIdle;               p_vkQueueWaitIdle = dpw_QueueWaitIdle;
+    r_vkDeviceWaitIdle = p_vkDeviceWaitIdle;             p_vkDeviceWaitIdle = dpw_DeviceWaitIdle;
+    r_vkAcquireNextImageKHR = p_vkAcquireNextImageKHR;   p_vkAcquireNextImageKHR = dpw_AcquireNextImageKHR;
+    r_vkQueuePresentKHR = p_vkQueuePresentKHR;           p_vkQueuePresentKHR = dpw_QueuePresentKHR;
+}
+
+typedef struct DpItem { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind; uint64_t target; } DpItem;
+#define DP_Q 4
+static DpItem s_dp_q[DP_Q];
+static int s_dp_head, s_dp_count, s_dp_quit;
+static SDL_mutex *s_dp_mx;
+static SDL_cond *s_dp_cv;
+static SDL_Thread *s_dp_thread;
+static int s_dp_env = -1;            /* env value: -1 unread, 0 off, 1 on */
+static int s_dp_on;                  /* current (env or live) */
+static double s_dp_fixed_ms = -1.0;  /* >= 0: fixed lag */
+static double s_dp_lag_ms;           /* current lag */
+static uint64_t s_dp_target_next;    /* deadline of the next present (0 = none) */
+static int s_dp_kind_next;           /* 0 native/other, 1 generated, 2 unlocked extra */
+/* stats (emulation thread unless noted) */
+static float s_dp_late[3][512]; static int s_dp_late_n[3];
+static uint32_t s_dp_presents, s_dp_queued, s_dp_lag_up, s_dp_lag_down, s_dp_qmax;
+static double s_dp_quiet_max; static int s_dp_quiet_n;
+static volatile uint32_t s_dp_t_late_n, s_dp_t_miss;   /* present thread: issued > 0.5 ms after target */
+static volatile double s_dp_t_late_max;
+
+static void dp_read_env(void) {
+    if (s_dp_env >= 0) return;
+    const char *e = getenv("PSX_X_VK_PRESENT_THREAD");
+    s_dp_env = e && e[0] && strcmp(e, "0") != 0;
+    s_dp_on = s_dp_env;
+    const char *l = getenv("PSX_X_VK_PRESENT_THREAD_LAG_MS");
+    if (l && l[0]) { s_dp_fixed_ms = atof(l); if (s_dp_fixed_ms < 0.0) s_dp_fixed_ms = 0.0; if (s_dp_fixed_ms > 33.0) s_dp_fixed_ms = 33.0; }
+    if (s_dp_fixed_ms >= 0.0) s_dp_lag_ms = s_dp_fixed_ms;
+}
+
+static const char *dp_mode_name(void) {
+    switch (s_present_mode_req) { case 0: return "immediate"; default: return "mailbox-or-fifo"; }
+}
+
+static void dp_log_state(const char *why) {
+    if (s_dp_fixed_ms >= 0.0)
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD=%s (%s; lag fixed %.2f ms; swapchain images %u; present req %s)\n",
+                s_dp_on ? "ON" : "OFF", why, s_dp_fixed_ms, s_sc_count, dp_mode_name());
+    else
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD=%s (%s; lag auto, whole refreshes, max 3; swapchain images %u; present req %s)\n",
+                s_dp_on ? "ON" : "OFF", why, s_sc_count, dp_mode_name());
+    fflush(stderr);
+}
+
+static int dp_thread_main(void *user) {
+    (void)user;
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    SDL_LockMutex(s_dp_mx);
+    for (;;) {
+        while (!s_dp_count && !s_dp_quit) SDL_CondWait(s_dp_cv, s_dp_mx);
+        if (!s_dp_count) break;   /* quit with an empty queue */
+        const DpItem it = s_dp_q[s_dp_head];
+        SDL_UnlockMutex(s_dp_mx);
+        if (it.target && !s_dp_quit) frame_pacer_wait_until(it.target, 100.0);
+        VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+        pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &it.sem;
+        pi.swapchainCount = 1; pi.pSwapchains = &it.sc;
+        pi.pImageIndices = &it.img;
+        const uint64_t t_issue = SDL_GetPerformanceCounter();
+        SDL_LockMutex(s_dp_qmx);
+        (void)r_vkQueuePresentKHR(s_queue, &pi);
+        SDL_UnlockMutex(s_dp_qmx);
+        perf_cadence_present();
+        if (it.target && t_issue > it.target) {
+            const double late = (double)(t_issue - it.target) * 1000.0 / (double)freq;
+            if (late > 0.5) s_dp_t_miss++;
+            if (late > s_dp_t_late_max) s_dp_t_late_max = late;
+        }
+        s_dp_t_late_n++;
+        SDL_LockMutex(s_dp_mx);
+        s_dp_head = (s_dp_head + 1) % DP_Q;
+        s_dp_count--;
+        SDL_CondBroadcast(s_dp_cv);
+    }
+    SDL_UnlockMutex(s_dp_mx);
+    return 0;
+}
+
+static int dp_start(void) {
+    if (s_dp_thread) return 1;
+    s_dp_mx = SDL_CreateMutex();
+    s_dp_cv = SDL_CreateCond();
+    SDL_mutex *qmx = SDL_CreateMutex();
+    if (!s_dp_mx || !s_dp_cv || !qmx) {
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD: mutex/cond creation failed -> OFF\n");
+        s_dp_on = 0;
+        return 0;
+    }
+    s_dp_quit = 0; s_dp_head = s_dp_count = 0;
+    s_dp_qmx = qmx;   /* from here on the wrappers lock */
+    s_dp_thread = SDL_CreateThread(dp_thread_main, "psx-vk-present", NULL);
+    if (!s_dp_thread) {
+        s_dp_qmx = NULL;
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD: thread creation failed -> OFF\n");
+        s_dp_on = 0;
+        return 0;
+    }
+    return 1;
+}
+
+/* Wait until every queued present was issued. Never called with s_dp_qmx held. */
+static void dp_drain(void) {
+    if (!s_dp_thread) return;
+    SDL_LockMutex(s_dp_mx);
+    while (s_dp_count) SDL_CondWait(s_dp_cv, s_dp_mx);
+    SDL_UnlockMutex(s_dp_mx);
+}
+
+static void dp_stop(void) {
+    if (!s_dp_thread) return;
+    dp_drain();
+    SDL_LockMutex(s_dp_mx);
+    s_dp_quit = 1;
+    SDL_CondBroadcast(s_dp_cv);
+    SDL_UnlockMutex(s_dp_mx);
+    SDL_WaitThread(s_dp_thread, NULL);
+    s_dp_thread = NULL;
+    s_dp_qmx = NULL;   /* single-threaded again (mutexes are leaked on purpose: shutdown only) */
+}
+
+void vk_renderer_set_present_target(uint64_t qpc_deadline) { s_dp_target_next = qpc_deadline; }
+
+int vk_renderer_present_thread_live_set(int on, char *msg, size_t cap) {
+    dp_read_env();
+    const int was = s_dp_on;
+    s_dp_on = on ? 1 : 0;
+    snprintf(msg, cap, "PSX_X_VK_PRESENT_THREAD %s (was %s)", s_dp_on ? "ON" : "OFF", was ? "ON" : "OFF");
+    dp_log_state("live");
+    return 0;
+}
+
+static double dp_pct(float *v, int n, double q) {
+    if (n <= 0) return 0.0;
+    float a[512];
+    memcpy(a, v, sizeof(float) * (size_t)n);
+    for (int i = 1; i < n; i++) { float x = a[i]; int j = i - 1; while (j >= 0 && a[j] > x) { a[j + 1] = a[j]; j--; } a[j + 1] = x; }
+    int idx = (int)(q * n); if (idx >= n) idx = n - 1;
+    return a[idx];
+}
+
+/* [vkpresent] diag (PSX_RUNTIME_PERF_DIAG=1), every ~5 s, ON and OFF: how late
+ * the emulation thread submitted each present vs its pacer deadline, by kind
+ * (nat = native/other, gen = interpolated, ext = unlocked extra), and, ON, the
+ * lag, its changes and the presents the thread issued > 0.5 ms after target. */
+static void dp_report(void) {
+    static int enabled = -1;
+    if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
+    if (!enabled) return;
+    static uint64_t win;
+    const uint64_t now = SDL_GetTicks();
+    if (!win) win = now;
+    if (now - win < 5000) return;
+    win = now;
+    static const char *names[3] = { "nat", "gen", "ext" };
+    fprintf(stderr, "[vkpresent] t=%.1fs thread=%s lag=%.2fms presents=%u queued=%u qmax=%u lag_up=%u lag_down=%u "
+            "thread_late>0.5ms=%u thread_late_max=%.2fms | submit late vs deadline p50/p90/p99/max:",
+            now / 1000.0, s_dp_on ? "ON" : "OFF", s_dp_lag_ms, s_dp_presents, s_dp_queued, s_dp_qmax,
+            s_dp_lag_up, s_dp_lag_down, (unsigned)s_dp_t_miss, (double)s_dp_t_late_max);
+    for (int k = 0; k < 3; k++) {
+        const int n = s_dp_late_n[k];
+        if (!n) continue;
+        int over = 0;
+        for (int i = 0; i < n; i++) over += s_dp_late[k][i] > 0.0f;
+        fprintf(stderr, " %s n=%d late=%d %.2f/%.2f/%.2f/%.2f", names[k], n, over,
+                dp_pct(s_dp_late[k], n, 0.5), dp_pct(s_dp_late[k], n, 0.9), dp_pct(s_dp_late[k], n, 0.99),
+                dp_pct(s_dp_late[k], n, 1.0));
+    }
+    fputc('\n', stderr);
+    fflush(stderr);
+    s_dp_late_n[0] = s_dp_late_n[1] = s_dp_late_n[2] = 0;
+    s_dp_presents = s_dp_queued = s_dp_qmax = s_dp_lag_up = s_dp_lag_down = 0;
+    s_dp_t_miss = 0; s_dp_t_late_max = 0.0;
+}
+
+/* Lateness of this present's submit vs its deadline (ms, may be negative:
+ * early). Updates the auto lag. */
+static void dp_note_late(double late, int kind) {
+    if (kind < 0 || kind > 2) kind = 0;
+    if (s_dp_late_n[kind] < 512) s_dp_late[kind][s_dp_late_n[kind]++] = (float)late;
+    if (!s_dp_on || s_dp_fixed_ms >= 0.0) return;
+    const double r = s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 1.0;
+    PresentLag st = { s_dp_lag_ms, s_dp_quiet_max, s_dp_quiet_n };
+    const int ch = present_lag_update(&st, late, r, 3, 1800, 0.5);   /* include/present_lag.h */
+    s_dp_lag_ms = st.lag_ms; s_dp_quiet_max = st.quiet_max; s_dp_quiet_n = st.quiet_n;
+    if (ch > 0) s_dp_lag_up++;
+    else if (ch < 0) s_dp_lag_down++;
+}
+
+/* Called by submit_present after vkQueueSubmit. Returns 1 when the present was
+ * queued to the thread (caller must not present), 0 to present directly. */
+static int dp_queue_present(uint32_t img_idx) {
+    dp_read_env();
+    const uint64_t now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+    const uint64_t deadline = s_dp_target_next;
+    const int kind = s_dp_kind_next;
+    s_dp_target_next = 0; s_dp_kind_next = 0;
+    {
+        static int logged;
+        if (!logged) { logged = 1; dp_log_state("env"); }
+    }
+    s_dp_presents++;
+    if (deadline)
+        dp_note_late(now >= deadline ? (double)(now - deadline) * 1000.0 / (double)freq
+                                     : -(double)(deadline - now) * 1000.0 / (double)freq, kind);
+    dp_report();
+    if (!s_dp_on || !s_swapchain) { dp_drain(); return 0; }
+    if (!s_dp_thread && !dp_start()) return 0;
+    DpItem it;
+    it.sc = s_swapchain; it.sem = s_sem_present[img_idx]; it.img = img_idx; it.kind = kind;
+    it.target = deadline ? deadline + (uint64_t)(s_dp_lag_ms * (double)freq / 1000.0) : 0;
+    SDL_LockMutex(s_dp_mx);
+    while (s_dp_count >= DP_Q) SDL_CondWait(s_dp_cv, s_dp_mx);
+    s_dp_q[(s_dp_head + s_dp_count) % DP_Q] = it;
+    s_dp_count++;
+    if ((uint32_t)s_dp_count > s_dp_qmax) s_dp_qmax = (uint32_t)s_dp_count;
+    SDL_CondBroadcast(s_dp_cv);
+    SDL_UnlockMutex(s_dp_mx);
+    s_dp_queued++;
+    return 1;
+}
+
 static VkPresentModeKHR choose_present_mode(void) {
     uint32_t n = 0;
     p_vkGetPhysicalDeviceSurfacePresentModesKHR(s_phys, s_surface, &n, NULL);
@@ -1325,6 +1634,8 @@ static int create_swapchain(void) {
     s_sc_extent = ext;
 
     uint32_t img_count = caps.minImageCount + 1;
+    dp_read_env();
+    if (s_dp_env > 0) img_count += 1;   /* PSX_X_VK_PRESENT_THREAD: one image may wait in the present queue */
     if (caps.maxImageCount && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
 
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
@@ -1370,6 +1681,7 @@ static void pp_release_swapchain(void);
 static void pp_destroy_all(void);
 
 static void destroy_swapchain(void) {
+    dp_drain();   /* PSX_X_VK_PRESENT_THREAD: no queued present may outlive the swapchain */
     pp_release_swapchain();   /* present-pass views/framebuffers/pipeline */
     destroy_present_semaphores();
     if (s_swapchain) { p_vkDestroySwapchainKHR(s_dev, s_swapchain, NULL); s_swapchain = VK_NULL_HANDLE; }
@@ -1927,6 +2239,7 @@ static int vk_geometry_source(int x, int y, int w, int h, int force_4_3,
                               VkImageLayout **layout);
 void vk_renderer_shutdown(void) {
     if (!s_dev) return;
+    dp_stop();   /* PSX_X_VK_PRESENT_THREAD: issue queued presents, end the thread */
     /* Test-build shutdown trace: a GPU timeout follows some closes by ~6 s. */
     const uint64_t sd_t0 = SDL_GetPerformanceCounter();
     fprintf(stderr, "[vkshutdown] t=%.3fs enter work_pending=%d pending_staging=%d open_cb=%d\n",
@@ -2211,6 +2524,13 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
     si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s_sem_present[img_idx];
     p_vkQueueSubmit(s_queue, 1, &si, s_fence[fr]);
 
+    if (dp_queue_present(img_idx)) {   /* PSX_X_VK_PRESENT_THREAD: the thread presents on deadline */
+        psx_video_telemetry_compose(PSX_VIDEO_VULKAN, s_scale, 0, 0,
+                                   (int)s_sc_extent.width, (int)s_sc_extent.height, 0, 0);
+        psx_video_telemetry_present(1);
+        s_frame_idx++;
+        return;
+    }
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &s_sem_present[img_idx];
     pi.swapchainCount = 1; pi.pSwapchains = &s_swapchain;
@@ -2651,6 +2971,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
                         crop[0] / (float)VRAM_W, crop[1] / (float)VRAM_H,
                         (crop[0] + w) / (float)VRAM_W, (crop[1] + h) / (float)VRAM_H);
     if (!generated) vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    s_dp_kind_next = generated ? 1 : 0;
     if (drawn) {
         finish_present(cb, sc, idx, fr);
         s_perf_cur.generated = (uint32_t)generated;
@@ -4944,6 +5265,7 @@ int vk_renderer_present_geometry_extra(uint64_t version) {
                          1, &blit, s_ex_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
+    s_dp_kind_next = 2;
     finish_present(cb, sc, idx, fr);
     s_perf_cur.generated = 2;   /* 2 = unlocked extra */
     perf_snapshot_present();
