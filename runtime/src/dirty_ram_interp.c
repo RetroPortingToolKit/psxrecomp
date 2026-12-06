@@ -34,7 +34,7 @@
 #include "psx_instr_cost.h"  /* psx_instr_base_cycles — single-source cycle cost */
 #include "psx_memory.h"
 #include <stdio.h>
-#if PSX_BOARD_EXTERNAL
+#if PSX_BOARD_EXTERNAL && defined(PSX_QA_STOP_ON_MISS)
 static void board_native_required(CPUState *cpu, uint32_t pc) {
     static char reason[128];
     extern void psx_fatal_halt(const char *);
