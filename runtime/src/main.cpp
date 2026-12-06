@@ -60,6 +60,7 @@
 #include "host_span_ring.h"
 #include "headroom_counters.h"
 #include "live_commands.h"
+#include "input_replay.h"
 #ifdef PSX_HAS_OVERLAY_DISPATCH
 extern "C" void psx_overlay_static_get_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *);
 #endif
@@ -4423,6 +4424,7 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
 }
 
 static void shutdown_runtime(void) {
+    input_replay_shutdown();
     psx_local_mouse_clear();
     /* (sljit removed 2026-07-15: overlay_compile_worker_stop joined the
      * off-thread JIT worker here; the worker no longer exists.) */
@@ -8240,8 +8242,30 @@ static void controller_port_swap_sync(void) {
     sio_set_pads_swapped(g_controller_ports_swapped && controller_port_swap_available());
 }
 
+/* Input replay (input_replay.h) owns port 1: keep it a connected pad of the
+ * recorded type even with no host device; sio.c substitutes the values the
+ * game reads. Returns true when it handled port 1. */
+static bool replay_pad_into_sio(void) {
+    uint8_t type = 0;
+    if (input_replay_recording()) {
+        /* Recording: port 1 stays plugged as in the replay (no host pad on
+         * test copies); host input still drives it. */
+        sio_set_pad_connected(0, 1);
+        return false;
+    }
+    if (!input_replay_playing(&type)) return false;
+    sio_set_pad_connected(0, 1);
+    if (type != SIO_PAD_DIGITAL) sio_set_pad_config_capable(0, 1);
+    sio_request_pad_type(0, type);
+    return true;
+}
+
 static void sample_pad_into_sio(int override) {
     controller_port_swap_sync();
+    if (replay_pad_into_sio()) {
+        psx_local_mouse_reset();
+        return;
+    }
     /* Selfcheck fighter mash owns P1 when enabled (headless-safe). */
     if (override < 0) {
         uint16_t mash = 0xFFFFu;
@@ -8307,6 +8331,7 @@ static void env_pad_hold_apply(void) {
 }
 
 static void sample_headless_pad_into_sio(int override) {
+    if (replay_pad_into_sio()) return;
     if (override < 0) {
         uint16_t mash = 0xFFFFu;
         if (psx_selfcheck_mash_override(&mash))
@@ -23375,6 +23400,9 @@ session_reboot:
         savestate_configure(memcard_dir.string().c_str(),
                             memory_get_bios_checksum(), game_entry_pc,
                             bios_token, openbios_ws);
+        /* PSX_X_INPUT_RECORD / PSX_X_INPUT_REPLAY: before any state load. */
+        input_replay_init();
+        input_replay_set_quit_handler(live_request_quit);
         psx_rewind_set_enabled(g_rewind_enabled);
         psx_rewind_set_depth((uint32_t)g_rewind_depth);
         psx_rewind_set_interval((uint32_t)g_rewind_interval);
