@@ -1804,7 +1804,9 @@ def package(args):
             ctx.tc.env['TMPDIR'] = str(scratch)
             tempfile.tempdir = str(scratch)
         try:
-            artifacts.append(package_platform(ctx, args))
+            artifact = package_platform(ctx, args)
+            if artifact is not None:
+                artifacts.append(artifact)
         finally:
             if scratch is not None:
                 tempfile.tempdir = None
@@ -1827,12 +1829,44 @@ def stage_compiled_payload(ctx, args, *, shared_emitters=None):
     if shared_emitters is not None:
         ctx.recompiler = shared_emitters.recompiler
         ctx.recompiler_dir = shared_emitters.recompiler_dir
-    elif needs_emitters:
+    elif needs_emitters and not args.reuse_build:
         build_emitters(ctx)
-    if not args.sources_prepared:
-        prepare_sources(ctx)
-    configure_and_build(ctx)
+    elif args.reuse_build:
+        ctx.recompiler_dir = getattr(ctx, 'recompiler_build', None) or ctx.work / 'recompiler'
+        ctx.recompiler = ctx.recompiler_dir / ('psxrecomp-game' + ctx.tc.exe_suffix)
+    receipt = ctx.runtime_build / 'RELEASE_BUILD.json'
+    if args.reuse_build:
+        if not receipt.is_file():
+            fail('no retained release build receipt: %s' % receipt)
+        saved = json.loads(read_text(receipt))
+        want = dict(source=ctx.prov['source_commit'], framework=ctx.prov['framework_commit'],
+                    ui=ctx.prov['recomp_ui_commit'], config=sha256(ctx.config.path),
+                    channel=ctx.channel, platform=plat)
+        if saved['inputs'] != want:
+            fail('retained release source/configuration differs; build again before packaging')
+        ctx.cache = cmake_cache(ctx.runtime_build)
+        for key, value in (('PSX_BUILD_MODE', 'release'), ('CMAKE_BUILD_TYPE', 'Release'),
+                           ('PSX_EXECUTION_PROFILE', 'ENHANCED'), ('PSX_DEBUG_TOOLS', 'OFF')):
+            if ctx.cache.get(key) != value:
+                fail('retained release requires %s=%s' % (key, value))
+        if sha256(locate_executable(ctx)) != saved['executable_sha256']:
+            fail('retained release executable changed since its build')
+        ctx.runtime_pgo = saved['runtime_pgo']
+    else:
+        if not args.sources_prepared:
+            prepare_sources(ctx)
+        configure_and_build(ctx)
     check_build_outputs(ctx)
+    if not args.reuse_build:
+        receipt.write_text(json.dumps(dict(
+            inputs=dict(source=ctx.prov['source_commit'], framework=ctx.prov['framework_commit'],
+                        ui=ctx.prov['recomp_ui_commit'], config=sha256(ctx.config.path),
+                        channel=ctx.channel, platform=plat),
+            executable_sha256=sha256(ctx.built_exe), runtime_pgo=ctx.runtime_pgo), indent=2) + '\n',
+            encoding='utf-8')
+    if args.build_only:
+        log('BUILT %s (no staging or archive)' % ctx.built_exe)
+        return
     stage_payload(ctx)
 
 
@@ -1860,13 +1894,16 @@ def stage_backend_payloads(ctx, args):
         for attribute in ('static_audit', 'runtime_pgo'):
             child.__dict__.pop(attribute, None)
         stage_compiled_payload(child, args, shared_emitters=ctx)
+        if args.build_only:
+            ctx.backend_contexts.append(child)
+            continue
         destination = ctx.stage / backend['destination']
         if destination.exists():
             fail('backend would overwrite staged content: ' + backend['destination'])
         shutil.copytree(child.stage, destination)
         child.stage = destination
         ctx.backend_contexts.append(child)
-    if ctx.backend_contexts:
+    if ctx.backend_contexts and not args.build_only:
         copy(ctx.config.backend_catalog, ctx.stage / 'regional-launch.toml')
 
 
@@ -1884,6 +1921,8 @@ def package_platform(ctx, args):
     plat = ctx.platform
     stage_compiled_payload(ctx, args)
     stage_backend_payloads(ctx, args)
+    if args.build_only:
+        return None
     artifact = package_windows(ctx) if plat == 'windows' else package_linux(ctx)
     verify_artifact(artifact, ctx.config, ctx.channel, ctx.version,
                     objdump=ctx.tc.objdump if plat == 'windows' else None,
@@ -1951,6 +1990,11 @@ def parse_args(argv):
     pkg.add_argument('--allow-dirty', action='store_true',
                      help='package uncommitted tracked changes (recorded; not for publication)')
     pkg.add_argument('--sources-prepared', action='store_true', help=argparse.SUPPRESS)
+    build_action = pkg.add_mutually_exclusive_group()
+    build_action.add_argument('--build-only', action='store_true',
+                              help='retain optimized release trees; do not stage or package')
+    build_action.add_argument('--reuse-build', action='store_true',
+                              help='package exact retained release trees without recompiling')
 
     existing = sub.add_parser('package-existing', help='stage an already audited regional Release build')
     common(existing)
