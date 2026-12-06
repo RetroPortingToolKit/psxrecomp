@@ -157,6 +157,21 @@ def verify_artifacts(record):
             raise RuntimeError('Retained PGO artifact changed: ' + str(path))
 
 
+def restore_artifacts(build, record):
+    """Restore verified phase outputs, leaving retained evidence untouched."""
+    verify_artifacts(record)
+    identity = record['identity']
+    names = [identity['binary']] + identity['companions']
+    if len(names) != len(record['artifacts']):
+        raise RuntimeError('Retained PGO artifact list is incomplete')
+    for relative, artifact in zip(names, record['artifacts']):
+        destination = (build / relative).resolve()
+        destination.relative_to(build.resolve())
+        if not destination.is_file() or sha(destination) != artifact['sha256']:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(artifact['path'], destination)
+
+
 def retain_artifacts(build, directory, identity, phase):
     """Retain phase binaries/sidecars, not an incomplete claim of a release package."""
     destination = directory / 'artifacts' / phase
@@ -263,10 +278,7 @@ def run(config, phase, jobs):
             subprocess.run(retained['configure'], check=True)
             if compiler_commands(build, framework, target, phase) != retained['commands']:
                 raise RuntimeError('Retained use compilation commands changed')
-            for relative, artifact in zip([identity['binary']] + identity['companions'], retained['artifacts']):
-                destination = build / relative
-                if not destination.is_file() or sha(destination) != artifact['sha256']:
-                    shutil.copyfile(artifact['path'], destination)
+            restore_artifacts(build, retained)
         print('Reused verified selective runtime PGO ' + phase + ' receipt; evidence preserved.')
         return retained
     generated = None
