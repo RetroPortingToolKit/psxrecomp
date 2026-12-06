@@ -264,7 +264,11 @@ int psx_capture_wants_readback(void)
 void psx_capture_store_frame(const uint8_t *rgb, int w, int h)
 {
     size_t need = (size_t)w * (size_t)h * 3u;
-    if (!rgb || w <= 0 || h <= 0) return;
+    if (!rgb || w <= 0 || h <= 0) {
+        fprintf(stderr, "psxrecomp capture: presented-frame readback failed\n");
+        s_failed = 1;
+        return;
+    }
     if (w != s_rgb_w || h != s_rgb_h || !s_rgb) {
         free(s_rgb);
         s_rgb = (uint8_t *)malloc(need);

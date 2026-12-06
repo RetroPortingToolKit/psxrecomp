@@ -778,6 +778,27 @@ def make_psxexe(load_addr: int, entry_pc: int, data: bytes, *,
     return bytes(header) + data
 
 
+def write_module_input(path: str, load_addr: int, entry_pc: int, data: bytes, *,
+                       guard_bytes: int) -> tuple[str, list[str]]:
+    """Keep retail RAM captures unchanged; mapped ROM modules use raw bytes.
+
+    The explicit raw input reuses the decoder/analysis/emitter without asking
+    the retail PS-X EXE parser to accept a non-RAM executable.
+    """
+    if (load_addr & PHYS_MASK) >= 0x800000:
+        path = os.path.splitext(path)[0] + '.bin'
+        payload = data
+        flags = ['--raw-module-base', hex(load_addr),
+                 '--raw-module-entry', hex(entry_pc),
+                 '--raw-module-guard-bytes', str(guard_bytes)]
+    else:
+        payload = make_psxexe(load_addr, entry_pc, data, guard_bytes=guard_bytes)
+        flags = []
+    with open(path, 'wb') as output:
+        output.write(payload)
+    return path, flags
+
+
 # ---------------------------------------------------------------------------
 # Overlay seed and generated-C audits
 # ---------------------------------------------------------------------------
@@ -855,17 +876,19 @@ def recompiler_project_root_args(args) -> list:
     only the fields their recipe needs, so a missing attribute must degrade to
     "pass no flag" — today's behaviour — never raise.
     """
+    profile = getattr(args, 'bios_profile', None)
+    prefix = ['--bios-profile', os.path.abspath(profile)] if profile else []
     explicit = getattr(args, 'project_root', None)
     if explicit:
-        return ['--project-root', os.path.abspath(explicit)]
+        return prefix + ['--project-root', os.path.abspath(explicit)]
     runtime_include = getattr(args, 'runtime_include', None)
     if not runtime_include:
-        return []
+        return prefix
     derived = os.path.abspath(
         os.path.join(os.path.abspath(runtime_include), '..', '..'))
     if os.path.isfile(os.path.join(derived, 'bios', 'SCPH1001.toml')):
-        return ['--project-root', derived]
-    return []
+        return prefix + ['--project-root', derived]
+    return prefix
 
 
 BIOS_RESIDENT_PRODUCER = 'bios_resident_manifest'
@@ -1221,6 +1244,8 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     guard's delay slot, then ADDIU completes the base on the in-range path.
     That exact pair may not overwrite the checked index, and direct edges
     may not bypass the bound (including edges from switch cases).
+    A table-base LUI may also occur immediately after SLL and before ADDU;
+    that form protects the complete bounds-to-JR chain too.
 
     ``table_base`` must be a nearest-definition LUI, optionally followed by a
     nearest-definition ADDIU.  The lower instruction may rename the
@@ -1266,6 +1291,13 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
 
     sll_pc = addu_pc - 4
     sll_word = _word_at(data, load_addr, sll_pc)
+    late_base_reg = 0
+    if sll_word is not None and sll_word >> 26 == 0x0F and not ((sll_word >> 21) & 31):
+        late_base_reg = (sll_word >> 16) & 31
+        if not late_base_reg or sll_pc < entry + 4:
+            return set()
+        sll_pc -= 4
+        sll_word = _word_at(data, load_addr, sll_pc)
     if sll_word is None or ((sll_word >> 26) & 0x3F) != 0 \
             or (sll_word & 0x3F) != 0 \
             or ((sll_word >> 21) & 0x1F) != 0 \
@@ -1276,13 +1308,16 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     if not scaled_reg or not index_reg or scaled_reg not in addu_inputs:
         return set()
     table_reg = addu_inputs[1] if addu_inputs[0] == scaled_reg else addu_inputs[0]
-    if not table_reg or table_reg == scaled_reg:
+    if (not table_reg or table_reg == scaled_reg or
+            late_base_reg and late_base_reg != table_reg):
         return set()
 
     # The bound must guard this exact index on the sole fallthrough into SLL.
     sltiu_pc = sll_pc - 12
     branch_pc = sll_pc - 8
     scheduled_base = _word_at(data, load_addr, sll_pc - 4) != 0
+    base_after_delay = False
+    guard_protected = scheduled_base or bool(late_base_reg)
     if scheduled_base:
         # R3000 load delay: JR must not consume the immediately preceding LW.
         if lw_pc != jr_pc - 8:
@@ -1298,6 +1333,18 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
                 ((upper >> 16) & 31) != ((lower >> 21) & 31) or
                 index_reg in (table_reg, (upper >> 16) & 31)):
             return set()
+        candidate_guard = _word_at(data, load_addr, branch_pc)
+        if candidate_guard is None:
+            return set()
+        if candidate_guard >> 26 != 0x04:
+            # SLTIU; BEQ; independent delay; LUI; ADDIU; SLL.
+            if (sll_pc < entry + 20 or not _is_valid_mips_word(candidate_guard) or
+                    _is_control_flow(candidate_guard) or
+                    _instruction_writes_gpr(candidate_guard, index_reg)):
+                return set()
+            branch_pc -= 4
+            sltiu_pc -= 4
+            base_after_delay = True
     if sltiu_pc < entry or (sltiu_pc >= entry + 4 and
             _is_control_flow(_word_at(data, load_addr, sltiu_pc - 4))):
         return set()
@@ -1319,7 +1366,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     reject_target = _branch_target(branch_pc, branch_word)
     if (not (entry <= reject_target < hard_cap) or
             sll_pc <= reject_target < jr_pc + 8 or
-            (scheduled_base and sltiu_pc < reject_target < jr_pc + 8)):
+            (guard_protected and sltiu_pc < reject_target < jr_pc + 8)):
         return set()
 
     def nearest_writer(reg: int, before: int):
@@ -1358,7 +1405,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
     else:
         return set()
 
-    if scheduled_base and (constant_pc != branch_pc + 4 or
+    if scheduled_base and (constant_pc != branch_pc + (8 if base_after_delay else 4) or
                            table_def_pc != sll_pc - 4):
         return set()
 
@@ -1385,7 +1432,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
         target = _word_at(data, load_addr, table_base + index * 4)
         if (target is None or (target & 3) or
                 not (entry <= target < hard_cap) or
-                (scheduled_base and sltiu_pc < target < jr_pc + 8) or
+                (guard_protected and sltiu_pc < target < jr_pc + 8) or
                 not (range_lo <= target < range_hi) or
                 not _is_valid_mips_word(_word_at(data, load_addr, target))):
             return set()
@@ -1427,7 +1474,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
         elif kind in ('jr', 'jr_ra'):
             case_reachable.add(delay)
 
-    protected_pc = sltiu_pc if scheduled_base else constant_pc
+    protected_pc = sltiu_pc if guard_protected else constant_pc
     for source in range(entry, hard_cap, 4):
         source_word = _word_at(data, load_addr, source)
         if source_word is None:
@@ -1436,7 +1483,7 @@ def _find_jump_table_targets(data: bytes, load_addr: int, size: int,
         if (kind in ('branch', 'j', 'jal') and
                 protected_pc < target <= jr_pc and
                 not (protected_pc <= source <= jr_pc) and
-                (scheduled_base or source not in case_reachable)):
+                (guard_protected or source not in case_reachable)):
             return set()
     if proof_out is not None:
         proof_out.append({
@@ -4916,9 +4963,8 @@ def generate_interior_fragment_static(interior: int, data: bytes,
     else (recompiler exit, missing output) is not."""
     with tempfile.TemporaryDirectory() as tmp:
         psx = os.path.join(tmp, 'frag.psx')
-        with open(psx, 'wb') as f:
-            f.write(make_psxexe(load_addr, interior, data,
-                                guard_bytes=guard_bytes))
+        psx, raw_flags = write_module_input(psx, load_addr, interior, data,
+                                            guard_bytes=guard_bytes)
         seeds_path = os.path.join(tmp, 'seeds.txt')
         with open(seeds_path, 'w') as f:
             f.write(f'dispatch_root 0x{interior:08X}\n')
@@ -4927,7 +4973,7 @@ def generate_interior_fragment_static(interior: int, data: bytes,
         cmd = [args.recompiler, psx, '--seeds', seeds_path,
                '--out-dir', out_dir_tmp, '--overlay',
                '--ws-config', os.path.abspath(args.game_toml)]
-        cmd += recompiler_project_root_args(args)
+        cmd += raw_flags + recompiler_project_root_args(args)
         sub_env = dict(os.environ)
         if args.cps:
             sub_env['PSX_CPS'] = '1'
@@ -5903,9 +5949,8 @@ def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
         first_entry = requested[0]
     with tempfile.TemporaryDirectory() as tmp:
         psx = os.path.join(tmp, 'frag.psx')
-        with open(psx, 'wb') as f:
-            f.write(make_psxexe(load_addr, first_entry, data,
-                                guard_bytes=guard_bytes))
+        psx, raw_flags = write_module_input(psx, load_addr, first_entry, data,
+                                            guard_bytes=guard_bytes)
         seeds_path = os.path.join(tmp, 'seeds.txt')
         with open(seeds_path, 'w') as f:
             for range_lo, range_hi in producer_ranges:
@@ -5943,7 +5988,7 @@ def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
         cmd = [args.recompiler, psx, '--seeds', seeds_path,
                '--out-dir', out_dir_tmp, '--overlay',
                '--ws-config', os.path.abspath(args.game_toml)]
-        cmd += recompiler_project_root_args(args)
+        cmd += raw_flags + recompiler_project_root_args(args)
         r = subprocess.run(cmd, capture_output=True, text=True,
                            cwd=os.path.dirname(os.path.abspath(args.game_toml)),
                            env=sub_env)
@@ -7568,9 +7613,8 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
         # recompiler, so it must be a walk-root seed, never an interior one.
         entry_pc = int(root_seeds[0].split()[-1], 16)
         psx_path = os.path.join(tmp, f'overlay_{load_addr:08X}.psx')
-        with open(psx_path, 'wb') as f:
-            f.write(make_psxexe(load_addr, entry_pc, data,
-                                guard_bytes=guard_bytes))
+        psx_path, raw_flags = write_module_input(psx_path, load_addr, entry_pc, data,
+                                                guard_bytes=guard_bytes)
         seeds_path = os.path.join(tmp, 'seeds.txt')
         with open(seeds_path, 'w') as f:
             for seed in seeds:
@@ -7586,7 +7630,7 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
                '--out-dir', out_dir_tmp,
                '--overlay',
                '--ws-config', os.path.abspath(args.game_toml)]
-        cmd += recompiler_project_root_args(args)
+        cmd += raw_flags + recompiler_project_root_args(args)
         print(f'  recompile: {args.recompiler} ...{" [CPS]" if args.cps else ""}')
         toml_dir = os.path.dirname(os.path.abspath(args.game_toml))
         sub_env = dict(os.environ)
@@ -7807,6 +7851,8 @@ def main():
                          'for manual/offline invocation.')
     ap.add_argument('--game-toml',       required=True,
                     help='game.toml (for game_id)')
+    ap.add_argument('--bios-profile', default=None,
+                    help='explicit BIOS profile for static board modules; otherwise keep the existing project/profile lookup')
     ap.add_argument('--recompiler',      required=True,
                     help='path to psxrecomp-game.exe')
     ap.add_argument('--runtime-include', required=True,
@@ -7894,6 +7940,8 @@ def main():
                          'call evidence (default: [game] exe resolved against '
                          'the game.toml directory, then --project-root)')
     args = ap.parse_args()
+    if args.bios_profile and not args.static:
+        ap.error('--bios-profile currently requires --static; dynamic cache identities are PS1-profile-specific')
     object_cache = None
     if args.release_object_cache:
         from pathlib import Path
@@ -8260,9 +8308,8 @@ def main():
             # one. Root seed lines are either '0x...' or 'dispatch_root 0x...'.
             entry_pc = int(root_seeds[0].split()[-1], 16)
             psx_path = os.path.join(tmp, f'overlay_{load_addr:08X}.psx')
-            with open(psx_path, 'wb') as f:
-                f.write(make_psxexe(load_addr, entry_pc, data,
-                                    guard_bytes=guard_bytes))
+            psx_path, raw_flags = write_module_input(psx_path, load_addr, entry_pc, data,
+                                                    guard_bytes=guard_bytes)
 
             # Write seeds file
             seeds_path = os.path.join(tmp, 'seeds.txt')
@@ -8288,7 +8335,7 @@ def main():
                    # sites that resolve into overlay code) are applied. --ws-config
                    # only adopts the widescreen lists, not the game's exe/paths.
                    '--ws-config', os.path.abspath(args.game_toml)]
-            cmd += recompiler_project_root_args(args)
+            cmd += raw_flags + recompiler_project_root_args(args)
             print(f'  recompile: {args.recompiler} ...{" [CPS]" if args.cps else ""}')
             toml_dir = os.path.dirname(os.path.abspath(args.game_toml))
             sub_env = dict(os.environ)

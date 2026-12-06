@@ -33,6 +33,7 @@
 
 #include <stdint.h>
 #include <setjmp.h>
+#include "psx_board_config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -130,6 +131,18 @@ void psx_hle_scheduler_set_default(int on);
 uint32_t psx_scheduler_return_tcb(void);
 void     psx_scheduler_set_return_tcb(uint32_t tcb);
 int  psx_hle_scheduler_enabled(void);
+/* An external LLE board may restore when every suspended native thread has
+ * committed its guest TCB context. Restore bounces to the scheduler's owning
+ * fiber before discarding continuations; guest BIOS thread selection stays
+ * LLE. Retail PS1 policy is unchanged. */
+int psx_scheduler_lle_restore_safe(void);
+static inline int psx_scheduler_state_restore_allowed(void) {
+#if PSX_BOARD_EXTERNAL && PSX_BOARD_LLE_STATE_RESTORE
+    return psx_hle_scheduler_enabled() || psx_scheduler_lle_restore_safe();
+#else
+    return psx_hle_scheduler_enabled();
+#endif
+}
 
 #ifdef __cplusplus
 }

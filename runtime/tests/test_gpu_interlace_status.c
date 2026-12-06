@@ -16,6 +16,18 @@ void event_ring_record_aux(uint16_t kind, uint8_t detail, uint32_t aux) {
 } } while (0)
 
 int main(void) {
+    vertical_interlace = 0u;
+    interlace_field = 0u;
+#if PSX_BOARD_VRAM_HEIGHT == 1024
+    CHECK(gpu_read_gpustat() & (1u << 13));
+#else
+    CHECK(!(gpu_read_gpustat() & (1u << 13)));
+#endif
+    vertical_interlace = 1u;
+    for (unsigned field=0;field<2;++field) {
+        interlace_field=field;
+        CHECK(((gpu_read_gpustat() >> 13)&1u)==field);
+    }
     vertical_interlace = vres = video_mode = 1u;
     v_display_y1 = 35u;
     v_display_y2 = 291u; /* 256 active + 58 blank scanlines */

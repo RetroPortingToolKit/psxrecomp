@@ -8,6 +8,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <stdexcept>
 #include <algorithm>
 #include <set>
 #include <vector>
@@ -162,6 +163,10 @@ static int psxrecomp_game_main(int argc, char** argv) {
         fmt::print("                        <dir> instead of the CWD. Required whenever the caller\n");
         fmt::print("                        cannot choose its own CWD — e.g. compile_overlays.py,\n");
         fmt::print("                        which runs us with cwd = dirname(game.toml).\n");
+        fmt::print("  --bios-profile <toml> Use an explicit BIOS address model for board modules.\n");
+        fmt::print("  --raw-module-base <addr> --raw-module-entry <addr>\n");
+        fmt::print("                        Read raw mapped code bytes in --overlay mode; requires\n");
+        fmt::print("                        --bios-profile. Optional --raw-module-guard-bytes <n>.\n");
     };
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -219,6 +224,45 @@ static int psxrecomp_game_main(int argc, char** argv) {
     // framework, so every shard died with "no BIOS profile found" and the whole
     // overlay cache silently failed to build (issue #72).
     std::filesystem::path project_root;
+    std::filesystem::path bios_profile_override;
+    std::optional<uint32_t> raw_module_base, raw_module_entry;
+    uint32_t raw_module_guard = 0;
+    bool raw_module_guard_requested = false;
+    auto require_value = [&](int index, const std::string& flag) -> std::string {
+        if (index + 1 >= argc || std::string(argv[index + 1]).rfind("--", 0) == 0)
+            throw std::runtime_error(flag + " requires a value");
+        return argv[index + 1];
+    };
+    auto parse_address = [](const std::string& value) -> uint32_t {
+        size_t end = 0;
+        const auto number = std::stoull(value, &end, 0);
+        if (end != value.size() || number > UINT32_MAX)
+            throw std::runtime_error("invalid raw-module address/size: " + value);
+        return static_cast<uint32_t>(number);
+    };
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--bios-profile") {
+            bios_profile_override = require_value(i, arg);
+            break;
+        }
+        if (arg.rfind("--bios-profile=", 0) == 0) {
+            bios_profile_override = arg.substr(std::string("--bios-profile=").size());
+            if (bios_profile_override.empty()) throw std::runtime_error("--bios-profile requires a value");
+            break;
+        }
+    }
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--raw-module-base" || arg == "--raw-module-entry" ||
+            arg == "--raw-module-guard-bytes") {
+            const auto value = parse_address(require_value(i, arg));
+            ++i;
+            if (arg == "--raw-module-base") raw_module_base = value;
+            else if (arg == "--raw-module-entry") raw_module_entry = value;
+            else { raw_module_guard = value; raw_module_guard_requested = true; }
+        }
+    }
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--config" && i + 1 < argc) {
@@ -439,6 +483,8 @@ static int psxrecomp_game_main(int argc, char** argv) {
                  * needs it before this loop runs). Consume the value here so it
                  * is never mistaken for another flag's argument. */
                 ++i;
+            } else if (arg == "--bios-profile" && i + 1 < argc) {
+                ++i; /* Collected before config loading; applied at the profile probe. */
             } else if (arg == "--overlay") {
                 /* Overlay-compilation contract: this input is a runtime-captured
                  * overlay with execution evidence, so discovery is evidence-scoped
@@ -448,6 +494,12 @@ static int psxrecomp_game_main(int argc, char** argv) {
                 overlay_mode = true;
             }
         }
+    }
+
+    if (raw_module_base || raw_module_entry || raw_module_guard_requested) {
+        if (!raw_module_base || !raw_module_entry || !overlay_mode ||
+            !config_path.empty() || bios_profile_override.empty())
+            throw std::runtime_error("raw modules require base, entry, --overlay and an explicit --bios-profile; --config is not a raw image input");
     }
 
     // --ws-config: merge the [widescreen] site lists from a side config WITHOUT
@@ -533,6 +585,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
      * explicit [recompiler] bios_config; else the SCPH1001 profile in-repo
      * (framework checkout) or under the psxrecomp/ submodule (game repo).
      * No profile -> fatal: there are no built-in windows. */
+    if (!bios_profile_override.empty()) bios_profile_path = bios_profile_override;
     static PSXRecompV4::BiosAddressModel s_bios_model;
     {
         /* The directory the profile probe walks. --project-root when given,
@@ -606,9 +659,34 @@ static int psxrecomp_game_main(int argc, char** argv) {
 
     // Parse the PS1-EXE file
     std::string error_msg;
-    fmt::print("Parsing PS1-EXE: {}\n", exe_path.string());
+    fmt::print("Parsing {}: {}\n", raw_module_base ? "raw native module" : "PS1-EXE", exe_path.string());
 
-    auto exe = PSXRecomp::PS1ExeParser::parse_file(exe_path, error_msg);
+    std::optional<PSXRecomp::PS1Executable> exe;
+    if (raw_module_base) {
+        const uint32_t base = *raw_module_base, entry = *raw_module_entry;
+        const uint64_t size = std::filesystem::file_size(exe_path);
+        if (!PSXRecomp::maps_physical(base) || !PSXRecomp::maps_physical(entry) ||
+            ((base | entry) & 3u) || !size || (size & 3u) ||
+            size > 0x20000000ull - (base & PSXRecomp::kPhysMask) ||
+            (base & PSXRecomp::kSegmentMask) != (entry & PSXRecomp::kSegmentMask) ||
+            raw_module_guard > PSXRecomp::exe_tag::kMaxGuardBytes ||
+            (raw_module_guard & 3u) || raw_module_guard >= size ||
+            entry < base || static_cast<uint64_t>(entry - base) >= size - raw_module_guard)
+            throw std::runtime_error("invalid mapped raw-module bounds, entry segment or analysis guard");
+        PSXRecomp::PS1Executable image{}; /* Shared code-image record, not a retail EXE. */
+        std::copy_n("RAW CODE", 8, image.header.magic);
+        image.header.load_address = base;
+        image.header.initial_pc = entry;
+        image.header.file_size = static_cast<uint32_t>(size);
+        image.analysis_guard_bytes = raw_module_guard;
+        image.code_data.resize(static_cast<size_t>(size));
+        std::ifstream input(exe_path, std::ios::binary);
+        if (!input.read(reinterpret_cast<char*>(image.code_data.data()), static_cast<std::streamsize>(size)))
+            throw std::runtime_error("could not read complete raw module: " + exe_path.string());
+        exe = std::move(image);
+    } else {
+        exe = PSXRecomp::PS1ExeParser::parse_file(exe_path, error_msg);
+    }
 
     if (!exe.has_value()) {
         fmt::print(stderr, "Failed to parse PS1-EXE: {}\n", error_msg);
@@ -646,10 +724,10 @@ static int psxrecomp_game_main(int argc, char** argv) {
     PSXRecompV4::apply_recompiler_patches_to_executable(
         *exe, instruction_patches, overlay_mode);
 
-    fmt::print("✓ Successfully parsed PS1-EXE!\n\n");
+    fmt::print(raw_module_base ? "Successfully parsed raw native module!\n\n" : "✓ Successfully parsed PS1-EXE!\n\n");
 
     // Print header information
-    fmt::print("PS1-EXE Header Info:\n");
+    fmt::print(raw_module_base ? "Raw native module info:\n" : "PS1-EXE Header Info:\n");
     fmt::print("  Entry Point:    0x{:08X}\n", exe->header.initial_pc);
     fmt::print("  Load Address:   0x{:08X}\n", exe->header.load_address);
     fmt::print("  Code Size:      {} bytes ({} KB)\n",

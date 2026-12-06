@@ -13,6 +13,9 @@ extern "C" {
 /* The running product: boot serial, disc image path (.cue or a single image)
  * and BIOS path. Clears the cached disc digest. */
 void replay_identity_set_product(const char *disc_serial, const char *disc_path, const char *bios_path);
+/* Explicit ROM-board identity; never interprets an archive as a PS1 disc. */
+int replay_identity_set_board(const char *board,const char *game,const char *bios_path,
+                              const uint8_t original_digest[32]);
 /* Fills `id` for the running product. The disc digest is taken once per
  * product and kept for the process. 1, or 0 with the reason in `why`. */
 int replay_identity_current(ReplayIdentity *id, int call_hle, int boot_skip, char *why, size_t why_size);

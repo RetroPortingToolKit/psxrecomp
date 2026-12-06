@@ -19,7 +19,8 @@
 extern "C" {
 #endif
 
-#define GPU_VRAM_DIRTY_H 512u
+#include "psx_board_config.h"
+#define GPU_VRAM_DIRTY_H PSX_GPU_VRAM_HEIGHT
 #define GPU_VRAM_DIRTY_W 1024u
 
 /* 0 offline / delay-sync; 1 after psx_netplay_rb_start. */

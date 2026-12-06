@@ -27,6 +27,8 @@
 #include "psx_cycles.h"
 #include "psx_icache.h"
 #include "psx_memory.h"
+#include "psx_board.h"
+extern uint64_t g_psx_cycle_fast_limit;
 #define PSX_MEMORY_INTERNAL 1
 #include "psx_direct_memory.h"
 #include "pgxp.h"
@@ -232,7 +234,13 @@ int psx_peek_word(uint32_t addr, uint32_t *out) {
     } else if (phys >= 0x1FC00000u && phys <= 0x1FC7FFFCu) {
         p = &bios_rom[phys - 0x1FC00000u];
     } else {
+#if PSX_BOARD_EXTERNAL
+        size_t available = 0;
+        p = psx_board_image(phys, &available);
+        if (!p || available < 4u) return 0;
+#else
         return 0;
+#endif
     }
     if (out) memcpy(out, p, sizeof(*out));
     return 1;
@@ -1442,6 +1450,10 @@ static uint32_t s_bios_checksum = 0;
 uint32_t memory_get_bios_checksum(void) { return s_bios_checksum; }
 
 void memory_init(const char* bios_path) {
+#if PSX_BOARD_EXTERNAL
+    if (!psx_board_initialize()) psx_fatal_halt("board_initialization_failed");
+    psx_board_reset();
+#endif
     psx_ram_apply_size_request();
     memset(ram, 0, sizeof(ram));
     memset(scratchpad, 0, sizeof(scratchpad));
@@ -1510,8 +1522,50 @@ static void unmapped_fatal(uint32_t vaddr, uint32_t phys, const char* op) {
      * (typically the last value on the data bus, or 0xFFFFFFFF).
      * The BIOS intentionally probes unmapped regions (RAM size detection,
      * expansion hardware detection). Fatal abort would prevent normal boot. */
+#if PSX_BOARD_EXTERNAL
+    static char reason[96];
+    snprintf(reason, sizeof(reason), "board_unmapped_%s_at_%08X", op, vaddr);
+    (void)phys;
+    psx_fatal_halt(reason);
+#else
     (void)vaddr; (void)phys; (void)op;
+#endif
 }
+
+#if PSX_BOARD_EXTERNAL
+static void board_bus_fault(uint32_t address, unsigned width, int write) {
+    static char reason[96];
+    snprintf(reason, sizeof(reason), "board_bus_%s_%u_at_%08X",
+             write ? "write" : "read", width, address);
+    psx_fatal_halt(reason);
+}
+static int board_read(uint32_t phys, unsigned width, uint32_t *value) {
+    PsxBoardBusResult result;
+    if (phys < PSX_MAIN_RAM_WINDOW_BYTES || !psx_board_claims(phys)) return 0;
+    psx_cyc_batch_flush();
+    psx_devices_mmio_sync_at(phys, 0);
+    result = psx_board_read(phys, width, value, psx_cycle_count);
+    /* A read can consume FIFO data or re-arm an IRQ; recompute from the
+     * resulting board state, never from the entry barrier's old schedule. */
+    psx_next_service_cycle = 0;
+    g_psx_cycle_fast_limit = 0;
+    if (result != PSX_BOARD_HANDLED) board_bus_fault(phys, width, 0);
+    debug_server_trace_mmio_read(phys, *value, (uint8_t)width);
+    return 1;
+}
+static int board_write(uint32_t phys, unsigned width, uint32_t value) {
+    PsxBoardBusResult result;
+    if (phys < PSX_MAIN_RAM_WINDOW_BYTES || !psx_board_claims(phys)) return 0;
+    psx_cyc_batch_flush();
+    psx_devices_mmio_sync_at(phys, 1);
+    debug_server_trace_mmio_write(phys, value, (uint8_t)width);
+    result = psx_board_write(phys, width, value, psx_cycle_count);
+    psx_next_service_cycle = 0;
+    g_psx_cycle_fast_limit = 0;
+    if (result != PSX_BOARD_HANDLED) board_bus_fault(phys, width, 1);
+    return 1;
+}
+#endif
 
 /* --- MMIO read/write helpers --- */
 
@@ -1995,6 +2049,9 @@ static uint32_t psx_read_word_raw(uint32_t addr) {
     }
 
     uint32_t phys = psx_phys_addr(addr);
+#if PSX_BOARD_EXTERNAL
+    { uint32_t value; if (board_read(phys, 4u, &value)) return value; }
+#endif
 
     if (phys < RAM_SIZE) {
         /* Host LE load — same bytes as the shift-or form; VLC/decode hot paths
@@ -2332,6 +2389,9 @@ static void psx_write_word_raw(uint32_t addr, uint32_t val) {
     if (access_is_split(addr, 4u)) { write_split(addr, val, 4u); return; }
 
     uint32_t phys = psx_phys_addr_store(addr);
+#if PSX_BOARD_EXTERNAL
+    if (board_write(phys, 4u, val)) return;
+#endif
 
     /* PSX-SPX kernelbios, "C(07h) - InstallExceptionHandlers()": the BIOS
      * copies the exception opcodes to both RAM 80..8F and 0..0F. Relocated
@@ -2341,6 +2401,7 @@ static void psx_write_word_raw(uint32_t addr, uint32_t val) {
      * device-register polls. Treat these two dummy stores as non-visible; real
      * hardware / Beetle preserve Tomba 2's sector-63 card-management payload
      * when it passes buffer=0 to _card_write. */
+#if !PSX_BOARD_EXTERNAL
     if (fntrace_is_game_started() && phys == 0u) {
         switch (g_debug_last_store_pc) {
         case 0xBFC04E90u:   /* ROM, runs in place */
@@ -2360,6 +2421,8 @@ static void psx_write_word_raw(uint32_t addr, uint32_t val) {
             scph1001_relocated_store(0x80059C50u, 0xBFC41C50u))
             return;
     }
+
+#endif
 
     if (phys < RAM_SIZE) {
         /* Tomba 2 load-game card check: the BIOS card-manager cleanup helper
@@ -2381,7 +2444,7 @@ static void psx_write_word_raw(uint32_t addr, uint32_t val) {
                 const char *e = getenv("PSX_TOMB_CARD_EVCB_PROTECT");
                 s_tomb_evcb_protect = (e && e[0] == '1') ? 1 : 0;
             }
-            if (s_tomb_evcb_protect &&
+            if (!PSX_BOARD_EXTERNAL && s_tomb_evcb_protect &&
                 fntrace_is_game_started() &&
                 scph1001_relocated_store(0x00001CE4u, 0xBFC117E4u) &&  /* kernel */
                 val == 0x2000u &&
@@ -2476,6 +2539,9 @@ static uint16_t psx_read_half_raw(uint32_t addr) {
     if (addr >= 0xC0000000u) { g_kseg2_ignored_reads++; return 0; }
     if (access_is_split(addr, 2u)) return (uint16_t)read_split(addr, 2u);
     uint32_t phys = psx_phys_addr(addr);
+#if PSX_BOARD_EXTERNAL
+    { uint32_t value; if (board_read(phys, 2u, &value)) return (uint16_t)value; }
+#endif
 
     if (phys < RAM_SIZE) {
         return (uint16_t)ram[phys] | ((uint16_t)ram[phys + 1] << 8);
@@ -2534,6 +2600,9 @@ static void psx_write_half_raw(uint32_t addr, uint16_t val) {
     if (addr >= 0xC0000000u) { g_kseg2_ignored_writes++; return; }
     if (access_is_split(addr, 2u)) { write_split(addr, val, 2u); return; }
     uint32_t phys = psx_phys_addr_store(addr);
+#if PSX_BOARD_EXTERNAL
+    if (board_write(phys, 2u, val)) return;
+#endif
 
     if (phys < RAM_SIZE) {
         debug_server_trace_write_check(phys, (uint32_t)read_ram_half(phys), (uint32_t)val, 2);
@@ -2606,6 +2675,9 @@ static uint8_t psx_read_byte_raw(uint32_t addr) {
         /* KSEG2 guard — see psx_read_word_raw. */
     if (addr >= 0xC0000000u) { g_kseg2_ignored_reads++; return 0; }
     uint32_t phys = psx_phys_addr(addr);
+#if PSX_BOARD_EXTERNAL
+    { uint32_t value; if (board_read(phys, 1u, &value)) return (uint8_t)value; }
+#endif
 
     if (phys < RAM_SIZE) {
         return ram[phys];
@@ -2659,7 +2731,6 @@ static uint8_t psx_read_byte_raw(uint32_t addr) {
  * flush their local pending-cycle accumulator before entering these host
  * helpers, so this stays on the host side of that ABI boundary. */
 #if defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM) && !STARVATION_RING_ENABLED
-extern uint64_t g_psx_cycle_fast_limit;
 extern int g_event_step_conservative;
 extern int g_ls_replay_active;
 static inline void psx_load_charge_cycles(uint32_t cycles) {
@@ -2891,16 +2962,31 @@ void psx_write_byte(uint32_t addr, uint8_t val) {
 /* Host stores: the same paths as a guest store, but never cache-isolated
  * (cpu_store_isolated). */
 void psx_host_write_word(uint32_t addr, uint32_t val) {
+#if PSX_BOARD_EXTERNAL
+    int image=psx_board_write_image(addr,val,4);
+    if (image>0) return;
+    if (image<0) {psx_fatal_halt("board_image_write_preparation_failed");return;}
+#endif
     g_host_store_depth++;
     psx_write_word(addr, val);
     g_host_store_depth--;
 }
 void psx_host_write_half(uint32_t addr, uint16_t val) {
+#if PSX_BOARD_EXTERNAL
+    int image=psx_board_write_image(addr,val,2);
+    if (image>0) return;
+    if (image<0) {psx_fatal_halt("board_image_write_preparation_failed");return;}
+#endif
     g_host_store_depth++;
     psx_write_half(addr, val);
     g_host_store_depth--;
 }
 void psx_host_write_byte(uint32_t addr, uint8_t val) {
+#if PSX_BOARD_EXTERNAL
+    int image=psx_board_write_image(addr,val,1);
+    if (image>0) return;
+    if (image<0) {psx_fatal_halt("board_image_write_preparation_failed");return;}
+#endif
     g_host_store_depth++;
     psx_write_byte(addr, val);
     g_host_store_depth--;
@@ -2917,6 +3003,9 @@ static void store_byte(uint32_t addr, uint8_t val) {
         /* KSEG2 guard — see psx_read_word_raw. */
     if (addr >= 0xC0000000u) { g_kseg2_ignored_writes++; return; }
     uint32_t phys = psx_phys_addr_store(addr);
+#if PSX_BOARD_EXTERNAL
+    if (board_write(phys, 1u, val)) return;
+#endif
 
     if (phys < RAM_SIZE) {
         debug_server_trace_write_check(phys, (uint32_t)ram[phys], (uint32_t)val, 1);
