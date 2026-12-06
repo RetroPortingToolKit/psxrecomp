@@ -12,7 +12,7 @@ text_size = "0x80000"
 
 [recompiler]
 seeds = "recompiler/seeds/phase2_ghidra_seeds_SCPH101.json"
-out_dir = "generated"
+out_dir = "build/generated/bios"
 out_stem = "SCPH101"
 strict = true
 

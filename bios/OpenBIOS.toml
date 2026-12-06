@@ -39,7 +39,7 @@ redistributable = true
 
 [recompiler]
 seeds    = "recompiler/seeds/openbios_elf_seeds.json"
-out_dir  = "build/bios"
+out_dir  = "build/generated/bios"
 out_stem = "OpenBIOS"
 strict   = true
 

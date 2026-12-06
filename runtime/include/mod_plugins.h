@@ -1155,8 +1155,6 @@ int psx_mod_set_bezel_artwork(const char* path);
  * uncapped host speed (1 is a no-op, i.e. authentic pacing).
  * release_frames controls how many guest frames acceleration may remain active
  * after the load predicate clears; zero is the precise/speedrun-safe policy.
- * Applies immediately, including at VBlank boundaries; 1 restores normal
- * pacing and presentation, and 0 selects uncapped loading.
  */
 int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
                                   uint32_t release_frames);

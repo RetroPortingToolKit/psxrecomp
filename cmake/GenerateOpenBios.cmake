@@ -87,10 +87,12 @@ function(psxrecomp_generate_bios stem out_dir)
     if(CMAKE_TOOLCHAIN_FILE)
         list(APPEND _args "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
     endif()
-    execute_process(COMMAND "${CMAKE_COMMAND}" ${_args}
-        RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
-    if(NOT _result EQUAL 0)
-        message(FATAL_ERROR "${stem} emitter configure failed:\n${_output}\n${_error}")
+    if(NOT EXISTS "${_build}/CMakeCache.txt")
+        execute_process(COMMAND "${CMAKE_COMMAND}" ${_args}
+            RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
+        if(NOT _result EQUAL 0)
+            message(FATAL_ERROR "${stem} emitter configure failed:\n${_output}\n${_error}")
+        endif()
     endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_build}"
         --config Release --target psxrecomp-bios
