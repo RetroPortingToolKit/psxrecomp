@@ -4172,8 +4172,10 @@ static void apply_present_cadence(void) {
     const int interval = present_effective_swap_interval();
     if (g_gl_active)
         gl_renderer_set_swap_interval(interval);
-    if (g_vk_active)
+    if (g_vk_active) {
         vk_renderer_set_present_mode(interval);
+        vk_renderer_set_refresh_hz(g_host_refresh_hz);
+    }
     if (sdl_renderer)
         (void)SDL_RenderSetVSync(sdl_renderer, interval != 0 ? 1 : 0);
     latency_ring_set_present_mode(interval);

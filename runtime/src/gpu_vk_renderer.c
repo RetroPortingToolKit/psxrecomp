@@ -47,6 +47,7 @@ void vk_renderer_sync_cpu(void){}
 void vk_renderer_restage_vram_after_savestate(void){}
 void vk_renderer_set_present_mode(int m){(void)m;}
 void vk_renderer_set_display_aspect(int n,int d){(void)n;(void)d;}
+void vk_renderer_set_refresh_hz(double hz){(void)hz;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
 int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
@@ -460,6 +461,48 @@ static void perf_tex_burst_report(const VkPerf *f) {
     }
     s_tex_site_n = 0; s_tex_site_other = 0;
     s_semi_joined = 0; s_semi_isolated = 0;
+}
+
+/* Test-build cadence diagnostics (PSX_RUNTIME_PERF_DIAG=1): the interval between
+ * consecutive vkQueuePresentKHR calls, binned by the nearest multiple k of the
+ * display refresh period (within +-1 ms; else "off"), one line per ~5 s:
+ *   [vkcadence] t=..s presents=N refresh=4.167ms hist=k1:N,k2:N,... off=N max=..ms
+ * Perf-Report derives cadence_even_pct (share at the run's modal k) and hitch_2r
+ * (intervals > (k+1) refresh + 1 ms) from it. Log only. */
+static double s_vk_refresh_hz;
+void vk_renderer_set_refresh_hz(double hz) { s_vk_refresh_hz = hz; }
+#define VK_CAD_K 16
+static void perf_cadence_present(void) {
+    static int enabled = -1;
+    if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
+    if (!enabled) return;
+    static uint64_t last_qpc, win_start_ms;
+    static uint32_t hist[VK_CAD_K + 1], off, n;
+    static double max_ms;
+    const uint64_t now = SDL_GetPerformanceCounter();
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const uint64_t now_ms = SDL_GetTicks();
+    if (!win_start_ms) win_start_ms = now_ms;
+    if (last_qpc && freq && s_vk_refresh_hz > 0.0) {
+        const double ms = (double)(now - last_qpc) * 1000.0 / (double)freq;
+        const double r = 1000.0 / s_vk_refresh_hz;
+        int k = (int)(ms / r + 0.5);
+        if (k < 1) k = 1;
+        if (fabs(ms - k * r) <= 1.0) hist[k > VK_CAD_K ? VK_CAD_K : k]++;
+        else off++;
+        if (ms > max_ms) max_ms = ms;
+        n++;
+    }
+    last_qpc = now;
+    if (now_ms - win_start_ms < 5000 || !n) return;
+    fprintf(stderr, "[vkcadence] t=%.1fs presents=%u refresh=%.3fms hist=", now_ms / 1000.0, n,
+            s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 0.0);
+    int first = 1;
+    for (int k = 1; k <= VK_CAD_K; k++)
+        if (hist[k]) { fprintf(stderr, "%sk%d:%u", first ? "" : ",", k, hist[k]); first = 0; }
+    fprintf(stderr, "%s off=%u max=%.1fms\n", first ? "none" : "", off, max_ms);
+    fflush(stderr);
+    memset(hist, 0, sizeof hist); off = n = 0; max_ms = 0.0; win_start_ms = now_ms;
 }
 
 static void perf_snapshot_present(void) {
@@ -1991,6 +2034,7 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
     const VkResult present_result = p_vkQueuePresentKHR(s_queue, &pi);
     psx_video_telemetry_present(present_result == VK_SUCCESS || present_result == VK_SUBOPTIMAL_KHR);
     s_perf_cur.present_us += perf_elapsed_us(present_start);
+    perf_cadence_present();
     s_frame_idx++;
 }
 
