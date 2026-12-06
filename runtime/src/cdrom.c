@@ -3722,9 +3722,7 @@ static int cdrom_snap_emit(PstW *w, int extended) {
     WU(cdrom_intc_latched_generation); WI(irq_present_rem_cycles());
     WB(param_fifo); WI(param_count);
     WB(response_fifo); WI(response_read); WI(response_count);
-    /* Keep the legacy single-buffer prefix readable by the new loader.
-     * New states append the decoder ring and notification indices, so a
-     * snapshot between BFRD and DMA retains both the FIFO and pending data. */
+    /* The prefix stores the visible FIFO; the extension stores the decoder ring. */
     WB(s_data_fifo.data);
     WI(RB_.pos);
     WI(rb_available());
@@ -3752,37 +3750,21 @@ static int cdrom_snap_emit(PstW *w, int extended) {
     W8(queued_cmd.cmd); WB(queued_cmd.params); WI(queued_cmd.param_count); WI(queued_cmd.pending);
     W8(pending_dataready); W8(pending_dataready_stat);
     if (extended) {
-        WU(0x32464443u); /* CDF2 */
+        WU(0x32464443u); /* CDF2: decoder ring */
         WI(s_ring_read); WI(s_ring_write); WI(pending_dataready_slot);
         WI(pending_present_due ? cycles_until_due(pending_present_due) + 1 : 0);
         for (int slot = 0; slot < CDROM_NUM_SECTOR_BUFFERS; slot++) {
             WB(s_sector_ring[slot].data);
             WI(s_sector_ring[slot].pos); WI(s_sector_ring[slot].size);
         }
-        if (extended >= 2) {
-            WU(0x34464443u); /* CDF4: Setloc and decoded-header validity */
-            W8(setloc_pending);
-            W8(last_sector_header_stale);
-            if (extended >= 3) {
-                /* CDF5: the CD audio volume matrix, staged and applied. A
-                 * load used to keep the live matrix, so XA and CD-DA after
-                 * the load played at the volume of the session that loaded. */
-                WU(0x35464443u);
-                WB(cd_pending_vol);
-                WB(cd_decode_vol);
-                if (extended >= 4) {
-                    /* CDF6: the pickup deadline of a held command,
-                     * relative like pending_present_due (0 = not armed). */
-                    WU(0x36464443u);
-                    WI(queued_release_due
-                       ? cycles_until_due(queued_release_due) + 1 : 0);
-                }
-            }
-        }
-        if (extended >= 5) {
-            WU(0x37464443u); /* CDF7: explicit resident physical-stream hold */
-            W8(s_resident_read_held);
-        }
+        WU(0x34464443u); /* CDF4: Setloc and decoded-header validity */
+        W8(setloc_pending); W8(last_sector_header_stale);
+        WU(0x35464443u); /* CDF5: staged and applied audio matrix */
+        WB(cd_pending_vol); WB(cd_decode_vol);
+        WU(0x36464443u); /* CDF6: held command pickup deadline */
+        WI(queued_release_due ? cycles_until_due(queued_release_due) + 1 : 0);
+        WU(0x37464443u); /* CDF7: resident physical-stream hold */
+        W8(s_resident_read_held);
     }
 
 #undef W8
@@ -3793,7 +3775,7 @@ static int cdrom_snap_emit(PstW *w, int extended) {
     return 1;
 }
 
-static int cdrom_snap_parse(PstR *r, int extended) {
+static int cdrom_snap_parse(PstR *r) {
     uint8_t b;
     int32_t i;
     uint32_t u;
@@ -3820,13 +3802,10 @@ static int cdrom_snap_parse(PstR *r, int extended) {
     if (s_data_fifo.pos < 0 || s_data_fifo.pos > s_data_fifo.size)
         s_data_fifo.pos = 0;
     memset(s_sector_ring, 0, sizeof(s_sector_ring));
-    /* Legacy states stored only one sector. Reconstruct that announced
-     * sector; new states restore the exact ring in the extension below. */
+    /* Restore the exact decoder ring from the extension below. */
     s_sector_ring[0] = s_data_fifo;
     s_ring_read = s_ring_write = pending_dataready_slot = 0;
     pending_present_due = 0;
-    /* Older states cannot hold a released-but-unexecuted command: the
-     * pre-CDF6 runtime executed it inside the ack store. */
     queued_release_due = 0;
 
     RB(last_sector_buffer); RI(last_sector_lba); RI(last_sector_size);
@@ -3848,36 +3827,19 @@ static int cdrom_snap_parse(PstR *r, int extended) {
     R8(pending.cmd); RI(pending.pending); RI(pending_rem); RI(pending.phase);
     R8(queued_cmd.cmd); RB(queued_cmd.params); RI(queued_cmd.param_count); RI(queued_cmd.pending);
     R8(pending_dataready); R8(pending_dataready_stat);
-    if (extended) {
-        RU(u); /* extension was validated before mutating controller state */
-        RI(s_ring_read); RI(s_ring_write); RI(pending_dataready_slot);
-        RI(i);
-        pending_present_due = i > 0 ? psx_cycle_count + (uint32_t)(i - 1) : 0;
-        for (int slot = 0; slot < CDROM_NUM_SECTOR_BUFFERS; slot++) {
-            RB(s_sector_ring[slot].data);
-            RI(s_sector_ring[slot].pos); RI(s_sector_ring[slot].size);
-        }
-        if (extended >= 2) {
-            RU(u); /* validated CDF4 marker */
-            R8(setloc_pending);
-            R8(last_sector_header_stale);
-            if (extended >= 3) {
-                RU(u); /* validated CDF5 marker */
-                RB(cd_pending_vol);
-                RB(cd_decode_vol);
-                if (extended >= 4) {
-                    RU(u); /* validated CDF6 marker */
-                    RI(i);
-                    queued_release_due =
-                        i > 0 ? psx_cycle_count + (uint32_t)(i - 1) : 0;
-                }
-            }
-        }
-        if (extended >= 5) {
-            RU(u); /* validated CDF7 marker */
-            R8(s_resident_read_held);
-        }
+    RU(u); /* Extension markers were validated before mutation. */
+    RI(s_ring_read); RI(s_ring_write); RI(pending_dataready_slot);
+    RI(i);
+    pending_present_due = i > 0 ? psx_cycle_count + (uint32_t)(i - 1) : 0;
+    for (int slot = 0; slot < CDROM_NUM_SECTOR_BUFFERS; slot++) {
+        RB(s_sector_ring[slot].data);
+        RI(s_sector_ring[slot].pos); RI(s_sector_ring[slot].size);
     }
+    RU(u); R8(setloc_pending); R8(last_sector_header_stale);
+    RU(u); RB(cd_pending_vol); RB(cd_decode_vol);
+    RU(u); RI(i);
+    queued_release_due = i > 0 ? psx_cycle_count + (uint32_t)(i - 1) : 0;
+    RU(u); R8(s_resident_read_held);
 
 #undef R8
 #undef RI
@@ -3892,12 +3854,7 @@ static int cdrom_snap_parse(PstR *r, int extended) {
     return 1;
 }
 
-#define CDROM_SNAP_CDF4_BYTES 6u
-#define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
-#define CDROM_SNAP_CDF6_BYTES 8u
-#define CDROM_SNAP_CDF7_BYTES 5u
-
-static uint32_t cdrom_snapshot_legacy_bytes(void) {
+static uint32_t cdrom_snapshot_prefix_bytes(void) {
     PstW w;
     pst_w_init(&w, NULL, 0);
     (void)cdrom_snap_emit(&w, 0);
@@ -3905,20 +3862,12 @@ static uint32_t cdrom_snapshot_legacy_bytes(void) {
 }
 
 int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
-    const uint32_t legacy = cdrom_snapshot_legacy_bytes();
-    const uint32_t current = cdrom_snapshot_bytes();
-    if (!p) return 0;
-    if (len == legacy) return 1;
-    /* CDF7, CDF6, CDF5, CDF4 or CDF2. */
-    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
-    const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
-    if (len != current && len != cdf6 && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
-        len != cdf5 - CDROM_SNAP_CDF5_BYTES - CDROM_SNAP_CDF4_BYTES)
-        return 0;
+    const uint32_t prefix = cdrom_snapshot_prefix_bytes();
+    if (!p || len != cdrom_snapshot_bytes()) return 0;
     PstR r;
     uint32_t magic;
     int32_t index, pos, size, delay;
-    pst_r_init(&r, p + legacy, len - legacy);
+    pst_r_init(&r, p + prefix, len - prefix);
     if (!pst_r_u32(&r, &magic) || magic != 0x32464443u) return 0;
     for (int n = 0; n < 3; n++) {
         if (!pst_r_i32(&r, &index) || index < 0 || index >= CDROM_NUM_SECTOR_BUFFERS)
@@ -3932,56 +3881,37 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
             size < 0 || size > SECTOR_BUFFER_SIZE || pos < 0 || pos > size)
             return 0;
     }
-    if (len >= cdf5 - CDROM_SNAP_CDF5_BYTES) {
-        uint8_t pending_loc, stale_header;
-        if (!pst_r_u32(&r, &magic) || magic != 0x34464443u ||
-            !pst_r_u8(&r, &pending_loc) || pending_loc > 1 ||
-            !pst_r_u8(&r, &stale_header) || stale_header > 1) return 0;
-    }
-    if (len >= cdf5) {
-        if (!pst_r_u32(&r, &magic) || magic != 0x35464443u ||
-            !pst_r_bytes(&r, NULL, sizeof cd_pending_vol + sizeof cd_decode_vol))
-            return 0;
-    }
-    if (len >= cdf6) {
-        if (!pst_r_u32(&r, &magic) || magic != 0x36464443u ||
-            !pst_r_i32(&r, &delay) || delay < 0 ||
-            delay > CDROM_IRQ_PRESENT_DELAY + 1)
-            return 0;
-    }
-    if (len == current) {
-        uint8_t held;
-        if (!pst_r_u32(&r, &magic) || magic != 0x37464443u ||
-            !pst_r_u8(&r, &held) || held > 1) return 0;
-    }
+    uint8_t pending_loc, stale_header, held;
+    if (!pst_r_u32(&r, &magic) || magic != 0x34464443u ||
+        !pst_r_u8(&r, &pending_loc) || pending_loc > 1 ||
+        !pst_r_u8(&r, &stale_header) || stale_header > 1) return 0;
+    if (!pst_r_u32(&r, &magic) || magic != 0x35464443u ||
+        !pst_r_bytes(&r, NULL, sizeof cd_pending_vol + sizeof cd_decode_vol)) return 0;
+    if (!pst_r_u32(&r, &magic) || magic != 0x36464443u ||
+        !pst_r_i32(&r, &delay) || delay < 0 ||
+        delay > CDROM_IRQ_PRESENT_DELAY + 1) return 0;
+    if (!pst_r_u32(&r, &magic) || magic != 0x37464443u ||
+        !pst_r_u8(&r, &held) || held > 1) return 0;
     return r.p == r.end;
 }
 
 uint32_t cdrom_snapshot_bytes(void) {
     PstW w;
     pst_w_init(&w, NULL, 0);
-    (void)cdrom_snap_emit(&w, 5);
+    (void)cdrom_snap_emit(&w, 1);
     return (uint32_t)w.written;
 }
 void cdrom_snapshot_write(uint8_t *p) {
     PstW w;
     uint32_t n = cdrom_snapshot_bytes();
     pst_w_init(&w, p, n);
-    (void)cdrom_snap_emit(&w, 5);
+    (void)cdrom_snap_emit(&w, 1);
 }
 int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!cdrom_snapshot_validate(p, len)) return 0;
     pst_r_init(&r, p, len);
-    const uint32_t current = cdrom_snapshot_bytes();
-    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
-    const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
-    const int extended = len == cdrom_snapshot_legacy_bytes() ? 0 :
-                         len == current ? 5 :
-                         len == cdf6 ? 4 :
-                         len == cdf5 ? 3 :
-                         len == cdf5 - CDROM_SNAP_CDF5_BYTES ? 2 : 1;
-    if (!cdrom_snap_parse(&r, extended))
+    if (!cdrom_snap_parse(&r))
         return 0;
     /* Absolute host deadlines are not on the wire — rebuild from restored
      * relative read_delay (psx_cycle_count is resynced by the load caller). */
