@@ -645,9 +645,6 @@ uint32_t interp_step(CPUState* cpu, uint32_t count) {
 #endif
         exec_one(cpu);
         executed++;
-#ifdef PSX_EXECUTION_COUNTS
-        psx_interpreted_instruction_count_add(1u);
-#endif
         if (s_halted) break;
 
         /* Check interrupts periodically (every 16 instructions). */
