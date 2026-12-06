@@ -489,6 +489,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/crash_trace.c
     ${PSXRECOMP_ROOT}/runtime/src/interp_report.c
     ${PSXRECOMP_ROOT}/runtime/src/live_commands.c
+    ${PSXRECOMP_ROOT}/runtime/src/stderr_async.c
     ${PSXRECOMP_ROOT}/runtime/src/input_replay.c
     ${PSXRECOMP_ROOT}/runtime/src/input_replay_format.c
     ${PSXRECOMP_ROOT}/runtime/src/bios_phase_report.c
@@ -1554,6 +1555,16 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRECOMP_ROOT}/runtime/src/live_commands.c")
         target_include_directories(live_commands_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
         add_test(NAME live_commands_test COMMAND live_commands_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # PSX_X_LOG_ASYNC: stderr through a pipe + writer thread (stderr_async.c).
+        add_executable(stderr_async_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_stderr_async.c"
+            "${PSXRECOMP_ROOT}/runtime/src/stderr_async.c")
+        target_include_directories(stderr_async_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        if(NOT WIN32)
+            find_package(Threads REQUIRED)
+            target_link_libraries(stderr_async_test PRIVATE Threads::Threads)
+        endif()
+        add_test(NAME stderr_async_test COMMAND stderr_async_test "${CMAKE_CURRENT_BINARY_DIR}")
         # Audio bridge fast resume after an underrun (PSX_X_AUDIO_FAST_RESUME).
         add_executable(audio_fast_resume_test
             "${PSXRECOMP_ROOT}/runtime/tests/test_audio_fast_resume.c")
