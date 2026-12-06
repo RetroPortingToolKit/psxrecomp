@@ -408,7 +408,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
         try {
             std::filesystem::path go_path =
                 std::filesystem::path(config_path).parent_path() / "game_options.toml";
-            const auto goc = PSXRecompV4::load_game_options(go_path, cfg.game_id);
+            const auto goc = PSXRecompV4::load_game_options(go_path, cfg.id);
             for (const auto& o : goc.options)
                 if (o.init_store_pc) persist_init_sites.insert(o.init_store_pc);
         } catch (const std::exception& e) {
