@@ -5340,6 +5340,10 @@ static void unlocked_pacer_wait(void) {
             if (v || !s_ul2.fence) vk_renderer_geometry_alias(mid, mine);
             else s_ul2.alias_skipped++;
         }
+        /* FENCE: the title's next prepare_live render must not meet our
+         * sample's pending fence (it would fail with "GPU render"): wait now,
+         * in the idle time before the guest vblank deadline. */
+        if (s_ul2.fence && (mine || any)) (void)unlocked2_fence();
         (void)any;
     }
     unlocked_report();
