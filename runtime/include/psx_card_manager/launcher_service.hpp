@@ -5,6 +5,7 @@
 #if defined(_WIN32)
 #include "card_document.hpp"
 #include "card_text_win.hpp"
+#include "../psx_path_utf8.h"
 #include <functional>
 #include <cstdio>
 namespace psx_card_manager {
@@ -19,7 +20,7 @@ struct Service {
     const RecompCardView* view(int slot) {
         if(slot<0 || slot>1)return nullptr;
         auto& d=cards[slot];auto& v=views[slot];v={};
-        paths[slot]=d.snapshot.path.u8string();diagnostics[slot].clear();
+        paths[slot]=psx_path::utf8(d.snapshot.path);diagnostics[slot].clear();
         for(const auto& s:d.card.errors)diagnostics[slot]+=s+"\n";
         for(const auto& s:d.card.warnings)diagnostics[slot]+=s+"\n";
         v.path=paths[slot].c_str();v.error=d.error.c_str();v.diagnostics=diagnostics[slot].c_str();
@@ -76,7 +77,7 @@ inline const RecompCardManager* launcher_service() {
             catch(const std::exception& e){if(cap)std::snprintf(error,cap,"%s",e.what());return 0;}
             catch(...){if(cap)std::snprintf(error,cap,"Card operation failed");return 0;}
         },
-        [](void* p,int second)->const char*{auto& s=*static_cast<Service*>(p);int n=second?1:0;s.backup_paths[n]=(n?s.roots.secondary:s.roots.primary).u8string();return s.backup_paths[n].c_str();}
+        [](void* p,int second)->const char*{auto& s=*static_cast<Service*>(p);int n=second?1:0;s.backup_paths[n]=psx_path::utf8(n?s.roots.secondary:s.roots.primary);return s.backup_paths[n].c_str();}
     };return &api;
 }
 } // namespace psx_card_manager

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <memory>
 #include "ps1_card.hpp"
+#include "../psx_path_utf8.h"
 
 namespace cardstore {
 namespace fs=std::filesystem;
@@ -139,10 +140,10 @@ inline void backups(const Roots& roots,const Locked& source,Fault fault) {
     fs::create_directories(roots.primary);fs::create_directories(roots.secondary);
     // Only writing actions call this. Reuse the same verified content version;
     // do not create another backup for opening, refreshing, selecting or export.
-    auto key=source.path.u8string();std::transform(key.begin(),key.end(),key.begin(),[](unsigned char c){return char(std::tolower(c));});
+    auto key=psx_path::utf8(source.path);std::transform(key.begin(),key.end(),key.begin(),[](unsigned char c){return char(std::tolower(c));});
     std::string name=sha256(source.data)+"-"+sha256(ps1card::Bytes(key.begin(),key.end())).substr(0,16)+(source.data.size()==ps1card::card_size?".mcd":".mcs");
     keep_verified(roots.primary/name,source.data);keep_verified(roots.secondary/name,source.data);
-    std::string provenance="Source: "+source.path.u8string()+"\nSHA-256: "+sha256(source.data)+"\nCreated (UTC FILETIME/PID/sequence): "+unique_id()+"\nFull byte verification: passed on both storage volumes\n";
+    std::string provenance="Source: "+psx_path::utf8(source.path)+"\nSHA-256: "+sha256(source.data)+"\nCreated (UTC FILETIME/PID/sequence): "+unique_id()+"\nFull byte verification: passed on both storage volumes\n";
     ps1card::Bytes note(provenance.begin(),provenance.end());
     for(const auto& root:{roots.primary,roots.secondary})if(!fs::exists(root/(name+".txt")))create_verified(root/(name+".txt"),note);
 }

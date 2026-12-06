@@ -20956,7 +20956,7 @@ int main(int argc, char** argv) {
         try {
             std::filesystem::path go_path =
                 std::filesystem::path(game_config_path).parent_path() / "game_options.toml";
-            const PSXRecompV4::GameOptions go = PSXRecompV4::load_game_options(go_path);
+            const PSXRecompV4::GameOptions go = PSXRecompV4::load_game_options(go_path, game_id);
             if (!go.options.empty()) {
                 std::vector<uint32_t>    go_addrs;
                 std::vector<uint8_t>     go_sizes;

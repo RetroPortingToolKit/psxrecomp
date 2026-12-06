@@ -251,51 +251,9 @@ def _parse_array_items(inner: str) -> list[Any]:
     return items
 
 
-def parse_toml_simple(text: str) -> dict[str, dict[str, Any]]:
-    sections: dict[str, dict[str, Any]] = {"": {}}
-    cur = ""
-    array_key: Optional[str] = None
-    array_buf: list[str] = []
-    for raw in text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if array_key is not None:
-            array_buf.append(line)
-            joined = " ".join(array_buf)
-            if "]" in joined:
-                inner = joined.split("]", 1)[0]
-                if inner.startswith("["):
-                    inner = inner[1:]
-                sections[cur][array_key] = _parse_array_items(inner)
-                array_key = None
-                array_buf = []
-            continue
-        if not line:
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            cur = line[1:-1].strip()
-            sections.setdefault(cur, {})
-            continue
-        if "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        key, val = key.strip(), val.strip()
-        if val.startswith("["):
-            if val.endswith("]") and val.count("[") == val.count("]"):
-                sections[cur][key] = _parse_array_items(val[1:-1])
-            else:
-                array_key = key
-                array_buf = [val[1:]]
-            continue
-        if val.startswith('"') and val.endswith('"'):
-            sections[cur][key] = val[1:-1]
-        elif val.lower() in ("true", "false"):
-            sections[cur][key] = val.lower() == "true"
-        else:
-            try:
-                sections[cur][key] = int(val, 0)
-            except ValueError:
-                sections[cur][key] = val
-    return sections
+def parse_toml_simple(text: str) -> dict:
+    from toml_config import parse_sections
+    return parse_sections(text)
 
 
 def file_hashes(path: Path) -> tuple[str, str, int]:

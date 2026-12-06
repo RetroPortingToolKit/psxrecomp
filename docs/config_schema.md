@@ -219,6 +219,13 @@ replacement = "0x24020001"
 note        = "Why this game-owned instruction change is required" # optional
 ```
 
+Game-only `main_codegen_config` may name a separate TOML file for primary
+code generation when the boot executable and later overlays reuse addresses.
+It resolves relative to this config and must declare the same game ID,
+executable and output directory, without another redirect. Runtime loading and
+overlay `--ws-config` continue using the original config, including its
+overlay-specific widescreen sites.
+
 Output filenames: `<out_dir>/<out_stem>_full.c` and
 `<out_dir>/<out_stem>_dispatch.c`. If `out_stem` is omitted, it's derived
 from the `rom`/`exe` file basename with the trailing `.BIN` or `.EXE`

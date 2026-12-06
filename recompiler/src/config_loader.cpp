@@ -1620,6 +1620,11 @@ BiosConfig load_bios_config(const fs::path& config_path_in) {
             ? toml::find<std::string>(recomp, "out_dir")
             : std::string{"generated"};
     const fs::path out_dir = PSXRecompV4::host_resolve(root, out_dir_field);
+    fs::path main_codegen_config_path;
+    if (recomp.contains("main_codegen_config")) {
+        main_codegen_config_path = PSXRecompV4::host_resolve(
+            root, toml::find<std::string>(recomp, "main_codegen_config"));
+    }
 
     const bool strict = recomp.contains("strict")
                             ? toml::find<bool>(recomp, "strict")
@@ -3067,6 +3072,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
         /*seeds_path*/       seeds_path,
         /*bios_thunks_path*/ bios_thunks_path,
         /*bios_config_path*/ bios_config_path,
+        /*main_codegen_config_path*/ main_codegen_config_path,
         /*out_dir*/          out_dir,
         /*strict*/           strict,
         /*discovery*/        discovery,
@@ -3197,12 +3203,14 @@ GameConfig load_game_config(const fs::path& config_path_in) {
 
 // ---- GameOptions (game_options.toml) — the game's own native settings ----
 
-GameOptions load_game_options(const fs::path& path) {
+GameOptions load_game_options(const fs::path& path, const std::string& game_id) {
     GameOptions go;
     std::error_code ec;
     if (path.empty() || !fs::exists(path, ec)) return go;
 
     const toml::value doc = toml::parse(path.string());
+    if (doc.contains("game_id") && toml::find<std::string>(doc, "game_id") != game_id)
+        return go;
     if (!doc.contains("option")) return go;
     const auto& arr = toml::find<toml::array>(doc, "option");
     for (const auto& item : arr) {
