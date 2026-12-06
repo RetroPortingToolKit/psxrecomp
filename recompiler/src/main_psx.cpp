@@ -324,7 +324,16 @@ static int psxrecomp_game_main(int argc, char** argv) {
     std::filesystem::path bios_profile_path;   // [recompiler] bios_config
 
     if (!config_path.empty()) {
-        const auto cfg = PSXRecompV4::load_game_config(config_path);
+        auto cfg = PSXRecompV4::load_game_config(config_path);
+        if (!cfg.main_codegen_config_path.empty()) {
+            const auto primary = PSXRecompV4::load_game_config(cfg.main_codegen_config_path);
+            if (!primary.main_codegen_config_path.empty() || primary.id != cfg.id ||
+                primary.exe_path != cfg.exe_path || primary.out_dir != cfg.out_dir) {
+                throw std::runtime_error("main_codegen_config must describe the same title, "
+                                         "executable and output, without another redirect");
+            }
+            cfg = primary;
+        }
         exe_path             = cfg.exe_path;
         configured_text_size = cfg.text_size;
         reachable_discovery  = cfg.discovery == "reachable";

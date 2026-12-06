@@ -1620,6 +1620,11 @@ BiosConfig load_bios_config(const fs::path& config_path_in) {
             ? toml::find<std::string>(recomp, "out_dir")
             : std::string{"generated"};
     const fs::path out_dir = PSXRecompV4::host_resolve(root, out_dir_field);
+    fs::path main_codegen_config_path;
+    if (recomp.contains("main_codegen_config")) {
+        main_codegen_config_path = PSXRecompV4::host_resolve(
+            root, toml::find<std::string>(recomp, "main_codegen_config"));
+    }
 
     const bool strict = recomp.contains("strict")
                             ? toml::find<bool>(recomp, "strict")
@@ -3057,6 +3062,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
         /*seeds_path*/       seeds_path,
         /*bios_thunks_path*/ bios_thunks_path,
         /*bios_config_path*/ bios_config_path,
+        /*main_codegen_config_path*/ main_codegen_config_path,
         /*out_dir*/          out_dir,
         /*strict*/           strict,
         /*discovery*/        discovery,

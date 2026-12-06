@@ -1150,6 +1150,9 @@ struct GameConfig {
     // [recompiler] bios_config — BIOS profile this game builds against
     // (empty = main_psx resolves the SCPH1001 profile default).
     std::filesystem::path bios_config_path;
+    // Optional primary-code-generation profile. Runtime and overlay consumers
+    // keep this config, so overlay addresses need not describe the boot image.
+    std::filesystem::path main_codegen_config_path;
     std::filesystem::path out_dir;
     bool                  strict;
     std::string           discovery;     // "whole-image" (default) or "reachable"
