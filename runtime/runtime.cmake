@@ -1542,6 +1542,14 @@ function(psxrecomp_add_runtime_target target)
         target_include_directories(live_commands_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
         add_test(NAME live_commands_test COMMAND live_commands_test "${CMAKE_CURRENT_BINARY_DIR}")
     endif()
+    get_property(_state_override_test_done GLOBAL PROPERTY PSXRECOMP_STATE_OVERRIDE_TEST_ADDED)
+    if(BUILD_TESTING AND NOT _state_override_test_done)
+        set_property(GLOBAL PROPERTY PSXRECOMP_STATE_OVERRIDE_TEST_ADDED TRUE)
+        add_executable(state_profile_override_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_state_profile_override.c")
+        target_include_directories(state_profile_override_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        add_test(NAME state_profile_override_test COMMAND state_profile_override_test)
+    endif()
     # PGXP: build this target's objects with -DPSX_PGXP=1 so the PGXP_*()
     # hook macros the emitter writes into ALL generated C become real calls
     # into the value-propagation engine (pgxp_hooks.h; docs/ENHANCEMENTS.md G1.10),

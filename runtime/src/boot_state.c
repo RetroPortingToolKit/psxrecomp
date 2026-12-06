@@ -22,6 +22,7 @@
 #include "psx_memory.h"
 #include "psx_scheduler.h" /* switch-back TCB in BS_SEC_SCHED */
 #include "pst_wire.h"
+#include "boot_state_profile_override.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +116,32 @@ static uint32_t boot_state_ram_cookie(void) {
 static uint32_t boot_state_layout_cookie(void) {
     return psx_mod_memory_layout_cookie() ^ boot_state_ram_cookie() ^ PSX_EXECUTION_COOKIE ^
            psx_mod_snapshot_layout_cookie();
+}
+/* PSX_X_STATE_ALLOW_PROFILE_MISMATCH (dev-only, OFF by default): see
+ * boot_state_profile_override.h. Returns 1 and logs when a cookie mismatch is
+ * accepted as an execution-profile-only difference. */
+__attribute__((constructor)) static void boot_state_profile_override_announce(void) {
+    const char *env = getenv(PSX_STATE_PROFILE_OVERRIDE_ENV);
+    const int mode = psx_state_profile_override_mode(env);
+    fprintf(stderr, "[state] %s %s%s%s\n", PSX_STATE_PROFILE_OVERRIDE_ENV,
+            mode ? "ON" : "OFF", mode == 2 ? " cookies=" : (mode ? " (any saved profile)" : ""),
+            mode == 2 ? env : "");
+}
+static int boot_state_profile_override_accepts(uint32_t reserved) {
+    const char *env = getenv(PSX_STATE_PROFILE_OVERRIDE_ENV);
+    if (!psx_state_profile_override_mode(env)) return 0;
+    const uint32_t saved = reserved ^ psx_mod_memory_layout_cookie() ^ boot_state_ram_cookie() ^
+                           psx_mod_snapshot_layout_cookie();
+    if (saved == PSX_EXECUTION_COOKIE) return 0; /* not a profile-only mismatch */
+    if (!psx_state_profile_override_allows(env, saved)) {
+        fprintf(stderr, "[state] profile override: saved=%08x not in %s=%s (now=%08x)\n",
+                (unsigned)saved, PSX_STATE_PROFILE_OVERRIDE_ENV, env, (unsigned)PSX_EXECUTION_COOKIE);
+        return 0;
+    }
+    fprintf(stderr, "[state] LOADED WITH PROFILE MISMATCH saved=%08x now=%08x (%s)\n",
+            (unsigned)saved, (unsigned)PSX_EXECUTION_COOKIE, PSX_EXECUTION_ID);
+    fflush(stderr);
+    return 1;
 }
 
 /* CPU regs wire: 32+3+32+32+32 LE u32 = 131 * 4 = 524 bytes (no padding). */
@@ -1355,16 +1382,20 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
     }
     const uint32_t non_provider_cookie = boot_state_layout_cookie() ^
                                         psx_mod_snapshot_layout_cookie();
+    int override_accepted = 0;
     if (!psx_mod_snapshot_layout_cookie_matches(h.reserved ^ non_provider_cookie)) {
         if ((h.reserved ^ BOOT_STATE_RAM_8MB_COOKIE) == boot_state_layout_cookie()) {
             snprintf(part, sizeof(part), "main_ram=%uMiB(want %uMiB)",
                      psx_ram_8mb_active() ? 2u : 8u,
                      (unsigned)(memory_get_ram_bytes() >> 20));
             boot_state_append_reason(reason, reason_cap, part);
-        } else {
+        } else if (!boot_state_profile_override_accepts(h.reserved)) {
             boot_state_append_reason(reason, reason_cap, "enhancement_memory_layout_or_execution_profile_or_host_provider");
+            return 0;
+        } else {
+            override_accepted = 1;
         }
-        return 0;
+        if (!override_accepted) return 0;
     }
     if (h.version < BOOT_STATE_VERSION_MIN_READ ||
         h.version > BOOT_STATE_VERSION) {
