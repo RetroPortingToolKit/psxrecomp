@@ -888,15 +888,80 @@ static void vk_gpu_sync_internal(void);   /* drain queue + reclaim work pool/sta
  * operation. */
 static VkCommandBuffer s_work_cb;
 
+/* ---- PSX_X_VK_CB_REUSE: keep work command buffers and their memory -------
+ * OFF by default (env PSX_X_VK_CB_REUSE=1, read once, logged ON/OFF).
+ * OFF: begin_oneshot allocates a fresh command buffer for every sync interval
+ * and the pool is reset with RELEASE_RESOURCES, so the driver gives back the
+ * command memory every frame and must find new memory while the next frame
+ * records (a one-off 9-20 ms vkCmd* stall ~10 s after a state load, sweep
+ * 20261206 group D); the command buffer handles themselves are never freed.
+ * ON: each work pool keeps the command buffers it allocated; a pool reset
+ * (flags 0: memory kept) returns them to the initial state and begin_oneshot
+ * hands them out again in order. No per-frame allocation, no handle growth. */
+#define CBR_POOLS 4
+typedef struct {
+    VkCommandPool pool;
+    VkCommandBuffer *cb; int n, cap, used;
+} CbReuse;
+static CbReuse s_cbr[CBR_POOLS];
+static int s_cbr_state;   /* 0 unread, 1 on, -1 off */
+static int cbr_on(void) {
+    if (!s_cbr_state) {
+        const char *e = getenv("PSX_X_VK_CB_REUSE");
+        s_cbr_state = (e && e[0] && strcmp(e, "0") != 0) ? 1 : -1;
+        fprintf(stderr, "[x] PSX_X_VK_CB_REUSE=%s\n", s_cbr_state > 0
+                ? "ON (work command buffers reused, pool memory kept)"
+                : "OFF (fresh work command buffer per sync, pool memory released)");
+        fflush(stderr);
+    }
+    return s_cbr_state > 0;
+}
+static CbReuse *cbr_for(VkCommandPool pool) {
+    CbReuse *empty = NULL;
+    for (int i = 0; i < CBR_POOLS; i++) {
+        if (s_cbr[i].pool == pool) return &s_cbr[i];
+        if (!s_cbr[i].pool && !empty) empty = &s_cbr[i];
+    }
+    if (empty) empty->pool = pool;
+    return empty;   /* NULL: untracked pool -> OFF behaviour for it */
+}
+/* Reset a work pool whose command buffers are all finished. */
+static void work_pool_reset(VkCommandPool pool) {
+    CbReuse *r = cbr_on() ? cbr_for(pool) : NULL;
+    if (r) { p_vkResetCommandPool(s_dev, pool, 0); r->used = 0; return; }
+    p_vkResetCommandPool(s_dev, pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
+}
+/* Before vkDestroyCommandPool: forget the pool's command buffers (destroyed with it). */
+static void work_pool_forget(VkCommandPool pool) {
+    for (int i = 0; i < CBR_POOLS; i++) {
+        if (s_cbr[i].pool != pool || !pool) continue;
+        free(s_cbr[i].cb);
+        memset(&s_cbr[i], 0, sizeof s_cbr[i]);
+    }
+}
+
 static VkCommandBuffer begin_oneshot(void) {
     s_perf_cur.oneshots++;
     if (s_work_cb) return s_work_cb;
-    VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-    ai.commandPool = s_work_pool;
-    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 1;
     VkCommandBuffer cb;
-    if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
+    CbReuse *r = cbr_on() ? cbr_for(s_work_pool) : NULL;
+    if (r && r->used < r->n) {
+        cb = r->cb[r->used++];   /* initial state since the pool reset */
+    } else {
+        VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+        ai.commandPool = s_work_pool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
+        if (r) {
+            if (r->n == r->cap) {
+                const int cap = r->cap ? r->cap * 2 : 8;
+                VkCommandBuffer *grown = (VkCommandBuffer *)realloc(r->cb, (size_t)cap * sizeof *grown);
+                if (grown) { r->cb = grown; r->cap = cap; }
+            }
+            if (r->n < r->cap) { r->cb[r->n++] = cb; r->used = r->n; }
+        }
+    }
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     p_vkBeginCommandBuffer(cb, &bi);
@@ -949,7 +1014,7 @@ static void vk_gpu_sync_internal(void) {
         /* RELEASE_RESOURCES so the per-op command buffers allocated since the
          * last sync are actually freed (a plain reset only recycles them, and
          * begin_oneshot always allocates fresh -> unbounded growth). */
-        p_vkResetCommandPool(s_dev, s_work_pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
+        work_pool_reset(s_work_pool);
         s_work_pending = 0;
     }
     for (int i = 0; i < s_pending_n; i++) {
@@ -1895,7 +1960,7 @@ void vk_renderer_shutdown(void) {
         s_fence[i] = VK_NULL_HANDLE;
     }
     destroy_swapchain();
-    if (s_work_pool) p_vkDestroyCommandPool(s_dev, s_work_pool, NULL);
+    if (s_work_pool) { work_pool_forget(s_work_pool); p_vkDestroyCommandPool(s_dev, s_work_pool, NULL); }
     if (s_cmd_pool) p_vkDestroyCommandPool(s_dev, s_cmd_pool, NULL);
     p_vkDestroyDevice(s_dev, NULL); s_dev = VK_NULL_HANDLE;
     if (s_surface) p_vkDestroySurfaceKHR(s_instance, s_surface, NULL);
@@ -2367,7 +2432,7 @@ static void fp_destroy(void) {
     FpSet *p = &s_fp_parked;
     for (int i = 0; i < p->pn; i++) staging_release(p->pbuf[i], p->pmem[i]);
     p->pn = 0;
-    if (p->pool) p_vkDestroyCommandPool(s_dev, p->pool, NULL);
+    if (p->pool) { work_pool_forget(p->pool); p_vkDestroyCommandPool(s_dev, p->pool, NULL); }
     if (p->vbuf) p_vkDestroyBuffer(s_dev, p->vbuf, NULL);
     if (p->vmem) p_vkFreeMemory(s_dev, p->vmem, NULL);
     if (p->tbuf) p_vkDestroyBuffer(s_dev, p->tbuf, NULL);
@@ -2463,7 +2528,7 @@ static void fp_present_sync(void) {
     }
     /* 3. The previous frame's set is free: reclaim it. */
     FpSet *p = &s_fp_parked;
-    p_vkResetCommandPool(s_dev, p->pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
+    work_pool_reset(p->pool);
     for (int i = 0; i < p->pn; i++) staging_release(p->pbuf[i], p->pmem[i]);
     p->pn = 0;
     /* 4. Swap: this frame's resources are parked (in flight), the reclaimed
