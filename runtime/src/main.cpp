@@ -3535,7 +3535,14 @@ static std::string bios_accepted_images() {
 static bool validate_bios_for_launch(const std::filesystem::path& path) {
     uint32_t crc = 0; uint64_t size = 0;
     const PsxBiosBackend* b = bios_backend_for_file(path, &crc, &size);
-    if (b) return psx_bios_activate(b) != 0;
+    if (b) {
+        if (!s_openbios_allowed && b->image->image_bundled) {
+            launcher_warning("Retail BIOS required",
+                "This title requires a retail BIOS. Select your matching retail BIOS image in Settings.");
+            return false;
+        }
+        return psx_bios_activate(b) != 0;
+    }
 
     /* Not linked, but this build can build it from the player's dump
      * (docs/BIOS_SELECTION.md, "player-side backend build"). A cached
@@ -12467,7 +12474,10 @@ namespace {
             const char* requested = explicit_image ? bios_path : s_bundled_bios_rel.c_str();
             const auto image = resolve_bios_path(requested, g_lnch_argv0 ? g_lnch_argv0 : "");
             const auto* backend = bios_backend_for_file(image, nullptr, nullptr);
-            if (backend && (explicit_image || backend == psx_bios_bundled())) {
+            if (backend && !s_openbios_allowed && backend->image->image_bundled) {
+                std::snprintf(out->detail, sizeof(out->detail),
+                    "This title requires a retail BIOS. Select your matching retail BIOS image in Settings.");
+            } else if (backend && (explicit_image || backend == psx_bios_bundled())) {
                 out->ok = 1;
                 std::snprintf(out->detail, sizeof(out->detail), "%s (ready).",
                               backend->image->image_id);
