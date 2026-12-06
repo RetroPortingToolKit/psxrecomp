@@ -1,86 +1,65 @@
 # Bundled releases
 
-> Local title releases (Windows ZIP + Linux AppImage, public or playtest) are
-> cut with one framework command, `tools/package_title_release.py`, from a
-> title's `packaging/release.toml`: see [../RELEASING_A_TITLE.md](../RELEASING_A_TITLE.md).
-> This page describes the CI template built on `package_game_release.sh`.
+Build title releases locally with the shared framework command,
+`tools/package_title_release.py`, using the title's `packaging/release.toml`.
+See [../RELEASING_A_TITLE.md](../RELEASING_A_TITLE.md) for the supported
+commands and artifact verification.
 
-A release built from the template ships the **compiled game**. The title commits its
-recompiled game C under `generated/`; CI links it, packages the executable with
-its runtime data, and attaches one zip per platform. Players download, point
-the game at their own disc, and play. Nothing is generated or compiled on a
-player's machine.
+Hosted title-release workflows are retired. The old
+[`templates/game-release.yml`](templates/game-release.yml) is a historical
+reference, not an installation procedure. Do not recreate a title release
+workflow from it or from the older migration/scaffolding tools.
 
-This replaces the setup-host model (2026-09-30), under which CI wiped
-`generated/`, shipped emitters plus sources plus a wizard, and every player
-regenerated and rebuilt the title locally. That shipped uncompiled work, made
-first-run depend on a toolchain download, and put every generate/build failure
-on the player's machine.
+A player release ships the **compiled game**. The developer generates and
+compiles it from the original retail image outside the player application.
+The player selects that original image on the normal launcher screen; the
+application validates it and extracts the required data automatically.
+There is no first-run setup wizard, Generate/Rebuild action, compiler install
+or BIOS compilation on the player's machine. Build tools do not ship in player
+packages.
 
 ## What the title commits
 
-| Path | Status |
-|------|--------|
-| `generated/<boot>_dispatch.c`, `generated/<boot>_full_*.c`, `generated/<boot>_decls.h`, `.ranges` | **Committed.** `psxrecomp_cli.py generate` writes them; commit after every regenerate. Shards are ~1.4 MB each, far under GitHub's blob limit. |
-| `generated/overlays_static*.c`, `AOT_STATIC_AUDIT.json` | **Committed** when the AOT profile declares `static_output` (`docs/AOT_SHARDING.md`). This is the overlay coverage a release links. |
-| `psxrecomp/generated/OpenBIOS_{full,dispatch}.c` + `OpenBIOS.emitter.sha` | **Committed in the framework** (decision 2026-09-30: the recompiled BIOS carries the same risk as the recompiled game). A title just pins a psxrecomp that carries them. Retail backends (`SCPH1001`, ...) are generated locally from a dump and gitignored. `PSXRECOMP_BIOS_STALE_FATAL=ON` refuses a stamp that predates the emitter. |
-| Disc images, BIOS dumps | Never. The zip carries only the OpenBIOS image; a retail backend still needs the player's own dump at run time. |
+| Input | Source control |
+|---|---|
+| Title configuration, hooks, mod data and release metadata | Commit the authored inputs and the reproducible generation/build recipe. |
+| Generated game C, headers, ranges, overlay units and generation receipts | Never commit recompiler output. Generate it in the developer's ignored build tree from the original retail image. |
+| Framework BIOS backends | Pin the framework on its default-branch history; backend generation and stamp maintenance belong to the framework's developer workflow. |
+| Original disc images and proprietary BIOS data | Never commit or distribute them. The developer uses their own inputs; the player supplies the required matching original image/data. |
 
-`.gitignore` must not carry `/generated/`; the scaffold (`gitignore.in`,
-`docs/ci/templates/game.gitignore`) no longer writes it, and Project Studio's
-`merge_gitignore` removes it from an existing file.
+Keep title generation/build directories ignored, including `generated/` when
+an older recipe still uses that path; see
+[`templates/game.gitignore`](templates/game.gitignore). Do not use an old
+helper's requirement for tracked generated files as release guidance.
 
-## What the CI template does
+## Local release flow
 
-Template: [`templates/game-release.yml`](templates/game-release.yml). Title
-releases are built locally with `tools/package_title_release.py`; these steps
-apply only to a title workflow made from the template.
-
-1. `check_boot_exe.sh` — the three copies of the boot-EXE name agree, so the
-   build looks for the C the checkout actually has.
-2. `check_generated.sh` — `generated/<boot>_dispatch.c` and its shards exist
-   **and are tracked**; no retail BIOS C; no tracked BIOS dump.
-3. Build `psxrecomp-game` / `psxrecomp-bios` (or restore them from the Actions
-   cache when the `psxrecomp` submodule SHA matches a prior run); they ship
-   inside `overlay_toolchain/`.
-4. Configure with `-DPSXRECOMP_REQUIRE_GAME_C=ON -DPSXRECOMP_BIOS_STALE_FATAL=ON`
-   (a checkout without game C fails configure instead of quietly producing a
-   setup host; a BIOS stamp older than the emitter fails it too), assert the
-   configure log says `linking generated game C (full runtime)` and
-   `BIOS backends linked: ...OpenBIOS...`, build `psx-runtime`.
-5. `scripts/package_release.sh` → `tools/package_game_release.sh` — stage the
-   executable, `assets/`, `bios/openbios.bin` + notice, `game.toml`,
-   `game_options.toml`, the mod catalog (verified against the manifest the
-   build published, developer-channel packages pruned), `overlay_toolchain/`,
-   third-party notices (psxrecomp's in `licenses/`, plus recomp-ui's license
-   as `licenses/recomp-ui-LICENSE` and its font/image notices as
-   `assets/{fonts,img}/NOTICE.md`); refuse if anything kit-shaped is in the
-   stage; sign on Windows; bind the execution contract to the final executable
-   bytes; zip.
-6. Verify the zip: executable + OpenBIOS + catalog + recomp-ui license and
-   font/image notices present; no `psxrecomp/`,
-   `recomp-ui/`, CLI, emitters at the root, sources, generated C, dumps,
-   per-machine mod state.
-
-`PSX_SETUP_WIZARD` stays on. In a full build it is the first-run disc picker;
-it never offers Generate & rebuild because the binary already carries the game.
+1. Pin the framework and recomp-ui to default-branch commits and prepare the
+   title's original image locally.
+2. Generate the title's game and overlay code in the developer build tree,
+   then compile the optimized Release binary. Reuse unchanged build outputs
+   where the shared release procedure permits it.
+3. Stage the compiled executable, required runtime data, mod catalog and
+   notices. Use the stable compiled OpenBIOS path by default and include its
+   redistributable image/data with the MIT notice. A retail BIOS backend is
+   compiled by the developer and uses the player's matching image/data; never
+   distribute proprietary BIOS data.
+4. Run the shared packager's payload, dependency, manifest and extracted-artifact
+   verification, then retain each artifact's `.sha256` sidecar for publication.
+   No disc, proprietary BIOS, generated sources, build tools, local settings
+   or saves belong in the player package.
 
 ## Overlays
 
-The overlay **shard cache** is compiled from the disc, so CI cannot build one.
-A release relies on two things instead:
+Generate and compile required overlays during the developer source build from
+the original disc. Static AOT units link into the executable; any separately
+staged compiled cache must retain its normal identity, expected-byte guards
+and audit receipts. Do not commit generated overlay C or ask the player to
+compile an overlay or install a toolchain.
 
-- the **static AOT shard** committed under `generated/` and linked into the
-  executable (titles with an `aot/overlays.json` `static_output`);
-- the bundled **`overlay_toolchain/`** (pinned relocatable Python +
-  `psxrecomp-game` + `psxrecomp-bios` + headers + BIOS profiles and seeds, tcc
-  on Windows), which lets the runtime compile any other overlay it streams
-  from the player's disc, and a retail BIOS backend from the player's dump.
-
-A developer packaging locally with a cache can ship it:
-`PSX_OVERLAY_CACHE_ROOT=<cache root> scripts/package_release.sh …`. The packager
-routes it through `tools/release_stage.py`, the only place that knows the cache
-tag and layout.
+A developer packaging locally with an existing cache can route it through
+`tools/release_stage.py`, the shared staging surface, using
+`PSX_OVERLAY_CACHE_ROOT=<cache root> scripts/package_release.sh ...`.
 
 ## Execution-bound staging and Linux AppImage
 
@@ -127,62 +106,34 @@ checks the pinned SHA256; changed bytes fail verification. The old continuous
 pins are not reused merely because a cache exists. Real tool execution and a
 native Linux artifact test remain necessary before claiming an AppImage.
 
-## Faster host/UI bumps
+## Reusing developer builds
 
-`workflow_dispatch` input **`reuse_cached_emitters`** (default `true`):
+Reuse unchanged artifacts and compiler caches for host/UI-only changes when
+the shared local procedure supports them. The retired workflow's
+`reuse_cached_emitters` input does not describe a live hosted release path.
+Do not change runtime pins to a side branch to obtain a cache hit.
 
-| Situation | Emitters |
-|-----------|----------|
-| Cache miss (new `psxrecomp` SHA) | Always rebuild |
-| Cache hit + reuse on | Skip rebuild; use cached binaries |
-| Cache hit + reuse off | Rebuild anyway |
-
-Linux/macOS game compiles use **ccache**, so a host/UI-only bump is close to a
-link-only rebuild of the tens of MB of generated C.
-
-## What players / Retro do
+## What players do
 
 | Step | Meaning |
-|------|---------|
-| Install | Extract the zip. Run the game. Pick the disc on first run. |
-| Update | Extract the new zip over the old one (raw zip extract: this is a prebuilt Play binary). Saves and settings live beside the exe and are preserved. |
-| Retail BIOS | The SCPH-1001 backend is compiled in; a player who owns that dump picks it in the launcher and it hot-swaps (the image is validated, never shipped). Another known image is built into a backend on their machine, once (`docs/BIOS_SELECTION.md`). |
+|---|---|
+| Install | Extract the compiled release, open the normal launcher and select the original disc. |
+| Update | Replace the compiled package while preserving saves, settings and explicit player choices. |
+| Retail BIOS | Select the matching image/data in normal Settings when using a developer-compiled retail backend; a required missing image produces a clear Play error. |
 
 ## Migrating a title that predates this
 
-A title still on the setup-host shape (a `release.yml` that wipes `generated/`,
-`scripts/package_setup_release.sh`, `generated/` ignored, a psxrecomp pin
-without the BIOS backends) is moved in one pass by
-`tools/migrate_bundled_release.py`, run from the framework checkout the title
-should pin:
+Follow [../RELEASING_A_TITLE.md](../RELEASING_A_TITLE.md#migrating-a-title)
+(the "Migrating a title" section) and use the shared engine tools. Keep title
+configuration and hook bodies in the title repository. Older scaffolding and
+`tools/migrate_bundled_release.py` can write hosted workflows or un-ignore
+`generated/`; those behaviors are obsolete and must not be followed.
 
-```sh
-python3 psxrecomp/tools/migrate_bundled_release.py . --dry-run   # report only
-python3 psxrecomp/tools/migrate_bundled_release.py .             # commit locally
-python3 psxrecomp/tools/migrate_bundled_release.py . --push      # and push
-```
+## Title checklist
 
-In order: bump `psxrecomp` and `recomp-ui` to `--psxrecomp-ref` /
-`--recomp-ui-ref` (default `origin/master`, refused if that ref lacks the
-template or the committed BIOS backends), un-ignore `generated/`, ensure
-`[runtime] overlay_cache = true`, write `scripts/package_release.sh` (retiring
-the setup-host wrapper) and `release.yml` from the pinned template, rebuild the
-emitters and regenerate the game C from the disc (`--disc`, else `disc.cfg`,
-else the single `disc/*.cue`; `--skip-generate` defers it and the release gate
-refuses until done), refresh `framework_pins.txt`, run `check_boot_exe.sh` and
-`check_generated.sh`, commit. The working tree must be clean and the
-submodules free of local changes. The same operation is Project Studio's
-`git migrate-bundled` / `git bulk-migrate-bundled` and Retro Studio's
-**Bulk Migrate** tab, which runs it on every ticked title.
-
-## Title checklist (short)
-
-- `generated/` committed and regenerated whenever seeds, `game.toml` codegen
-  settings, or the framework pin change.
-- `.gitignore` does not ignore `generated/`.
-- `scripts/package_release.sh` (scaffold template `package_release.sh.in`).
-- `.github/workflows/release.yml` from `templates/game-release.yml`
-  (`tools/generate_ci` writes and checks it).
-- `[runtime] overlay_cache = true` in `game.toml`.
-- Release notes say the zip is the compiled game: bring your own disc, no
-  BIOS, no build.
+- Authored inputs and a reproducible developer source-build recipe are committed.
+- Generated code and original disc/BIOS inputs remain ignored and uncommitted.
+- `packaging/release.toml` selects the supported shared local release procedure.
+- The player package contains optimized compiled code and required runtime
+  data/notices, with no build tools or player compilation flow.
+- Each release artifact is verified and published with its `.sha256` sidecar.

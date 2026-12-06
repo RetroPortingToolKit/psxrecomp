@@ -50,6 +50,30 @@ uses its own native emitter directory.
 `verify --channel C ARTIFACT...` extracts finished artifacts and re-runs every
 check. The command already does this after each package.
 
+## Publishing the verified artifacts
+
+Packaging writes local files; publication is a separate step. Treat each
+artifact and its adjacent `<artifact>.sha256` as one upload pair. A release
+with an artifact but no matching checksum is incomplete.
+
+1. After the final archive bytes are fixed, run the shared verification from
+   the title root for every artifact selected for publication, for example:
+
+   ```powershell
+   psxrecomp/tools/package_title_release.ps1 verify --channel public dist/<Name>-v<ver>-windows-x64.zip
+   ```
+
+   Verification refuses a missing or mismatched checksum. If an archive is
+   intentionally repackaged, regenerate its sidecar only after that final
+   packaging step, using the `sha256sum` format (`<hash>  <artifact-basename>`),
+   then repeat the complete verification. Never reuse a checksum for older bytes.
+2. Enumerate the exact artifact/checksum pairs to upload; select both files
+   for each platform. Uploading only `*.zip` or `*.AppImage` omits the sidecars.
+3. Before publishing the release draft, inspect its attached asset list and
+   confirm one matching `.sha256` for every archive/AppImage. Download the
+   selected pairs and run `sha256sum -c ./*.sha256` in their directory. A
+   missing sidecar or failed checksum blocks publication.
+
 ## What the command does
 
 Any failure ends with `PACKAGING FAILED: <reason>` and a non-zero exit code.
