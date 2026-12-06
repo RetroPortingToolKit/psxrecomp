@@ -3,6 +3,12 @@
 function(psxrecomp_generate_bios stem out_dir)
     set(PSXRECOMP_BIOS_AVAILABLE_${stem} OFF PARENT_SCOPE)
     set(_profile "${PSXRECOMP_ROOT}/bios/${stem}.toml")
+    # Optional board consumers own their primary firmware profile outside the
+    # framework. Additional declared backends retain their own stem profiles.
+    if("${stem}" STREQUAL "${PSXRECOMP_BIOS_STEM_PRIMARY}"
+            AND PSXRECOMP_BIOS_PROFILE)
+        set(_profile "${PSXRECOMP_BIOS_PROFILE}")
+    endif()
     if(stem STREQUAL "OpenBIOS")
         set(_image "${PSXRECOMP_ROOT}/bios/openbios.bin")
     else()
