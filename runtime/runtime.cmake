@@ -1529,6 +1529,17 @@ function(psxrt_resolve_memcard_slots out_var value)
     set(${out_var} ${value} PARENT_SCOPE)
 endfunction()
 
+function(psxrecomp_tests_prepend_compiler_path)
+    # Deferred to the end of the directory: arguments of a deferred call are
+    # evaluated then, so the compiler dir is computed here.
+    get_filename_component(dir "${CMAKE_C_COMPILER}" DIRECTORY)
+    get_property(_tests DIRECTORY PROPERTY TESTS)
+    if(_tests AND dir)
+        set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${dir}")
+    endif()
+endfunction()
+
 function(psxrecomp_add_runtime_target target)
     # Live-command file unit test (live_commands.c), registered once per game
     # build here because a title's own CMakeLists.txt is part of its execution
@@ -1541,6 +1552,13 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRECOMP_ROOT}/runtime/src/live_commands.c")
         target_include_directories(live_commands_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
         add_test(NAME live_commands_test COMMAND live_commands_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # MinGW test executables need the compiler's bin dir (libstdc++ /
+        # libgcc / winpthread DLLs) on PATH, or they die with 0xc0000135 when
+        # ctest runs from a plain shell. Applied to every test of the title's
+        # directory once it has been fully processed.
+        if(WIN32 AND NOT MSVC)
+            cmake_language(DEFER CALL psxrecomp_tests_prepend_compiler_path)
+        endif()
     endif()
     # PGXP: build this target's objects with -DPSX_PGXP=1 so the PGXP_*()
     # hook macros the emitter writes into ALL generated C become real calls
