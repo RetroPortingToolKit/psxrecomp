@@ -58,24 +58,14 @@ if [ -d "$payload/mods" ]; then
     chmod -R u+rwX "$data_dir/mods"
 fi
 
-# The bundled overlay cache is a head start, but the cache is also written by
-# the running game as it discovers new code. Seed without clobbering: the
-# release's shards fill in what is missing, and anything the player has already
-# built stays. -n is essential here; -a alone would overwrite user shards on
-# every launch.
+# Seed compiled overlay shards without replacing the player's existing cache.
+# -n is essential here; -a alone would overwrite user shards on every launch.
 if [ -d "$payload/cache" ]; then
     mkdir -p "$data_dir/cache"
     cp -a -n "$payload/cache/." "$data_dir/cache/" 2>/dev/null || true
     chmod -R u+rwX "$data_dir/cache"
 fi
 
-# Link the read-only bundled overlay toolchain into the writable data directory.
-# The runtime looks beside argv[0], and argv[0] is the launcher symlink below.
-if [ -d "$payload/overlay_toolchain" ]; then
-    if [ -L "$data_dir/overlay_toolchain" ] || [ ! -e "$data_dir/overlay_toolchain" ]; then
-        ln -sfn "$payload/overlay_toolchain" "$data_dir/overlay_toolchain"
-    fi
-fi
 for file in game.toml game_options.toml LICENSE PERMISSIONS.md README.md RELEASE.txt START_HERE.txt AOT_CACHE_AUDIT.json VERSION RELEASE_NOTES.md RELEASE_MANIFEST.json framework_pins.txt BUILD_PROVENANCE.json; do
     if [ -f "$payload/$file" ]; then
         cp -f "$payload/$file" "$data_dir/$file"

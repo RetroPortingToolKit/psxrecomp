@@ -4,10 +4,14 @@ Each title keeps `title.toml`, `game.toml`, its seeds, mod data, artwork and its
 own hook bodies. Its CMake entry includes `psxrecomp/cmake/PsxTitle.cmake` and
 calls `psxrecomp_add_title()`. Do not copy a launcher or build/package scripts.
 
+Player builds contain compiled code and open the normal Home image picker.
+There is no first-run wizard, Generate/Rebuild control, player SDK or compiler.
+The CLI below is a developer source-build tool outside that player flow.
+
 Use the shared entry from a recursive clone:
 
 ```
-python psxrecomp/tools/title.py build --project-root . --disc ORIGINAL.cue
+python psxrecomp/tools/title.py build --project-root . --disc ORIGINAL.cue --bios ORIGINAL_SCPH1001.BIN
 ```
 
 `add` creates a new declaration from an original disc and runs generation;

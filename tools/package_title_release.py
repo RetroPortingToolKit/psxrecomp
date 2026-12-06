@@ -88,7 +88,8 @@ PUBLIC_FORBIDDEN_MODS = frozenset((
     'psx.enhancement.cd-speed', 'psx.enhancement.fast-loading'))
 
 # Flags the packager owns. A title's [build].cmake_args may not set them.
-OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_DEBUG_TOOLS', 'PSX_RELEASE_CHANNEL',
+OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_BUILD_MODE', 'PSX_EXECUTION_PROFILE',
+               'PSX_DEBUG_TOOLS', 'PSX_RELEASE_CHANNEL',
                'PSX_PUBLIC_RELEASE', 'PSXRECOMP_BIOS_STEMS', 'PSX_GAME_VERSION',
                'PSX_SOURCE_COMMIT', 'PSXRECOMP_ROOT', 'PSX_RUNTIME_IPO', 'PSX_PGO',
                'CMAKE_EXPORT_COMPILE_COMMANDS', 'CMAKE_PROJECT_INCLUDE',
@@ -530,32 +531,6 @@ def build_emitters(ctx):
     ctx.recompiler = build / ('psxrecomp-game' + ctx.tc.exe_suffix)
 
 
-def ensure_openbios(ctx):
-    if (FRAMEWORK / 'generated/OpenBIOS_dispatch.c').is_file():
-        return
-    log('Recompiled OpenBIOS backend missing; generating it')
-    if not getattr(ctx, 'recompiler_dir', None):
-        build_emitters(ctx)
-    rel_build = os.path.relpath(ctx.recompiler_dir, FRAMEWORK).replace(os.sep, '/')
-    if ctx.platform == 'windows':
-        bash = Path(r'C:\msys64\usr\bin\bash.exe')
-        if not bash.is_file():
-            fail('OpenBIOS C is missing and MSYS2 bash is not installed to regenerate it')
-        posix = lambda p: run([str(bash.parent / 'cygpath.exe'), '-u', str(p)], 'cygpath',
-                              capture=True).strip()
-        script = ("export PATH='%s':/usr/bin:$PATH; cd '%s' && PSXRECOMP_BIOS_BUILD='%s' "
-                  "tools/regen_bios.sh --config bios/OpenBIOS.toml"
-                  % (posix(ctx.tc.bin), posix(FRAMEWORK), rel_build))
-        run([bash, '-c', script], 'regen_bios OpenBIOS', env=ctx.tc.env)
-    else:
-        env = dict(ctx.tc.env, PSXRECOMP_BIOS_BUILD=rel_build)
-        run(['bash', 'tools/regen_bios.sh', '--config', 'bios/OpenBIOS.toml'],
-            'regen_bios OpenBIOS', cwd=FRAMEWORK, env=env)
-    # regen_bios.sh has exited 0 on failure before; check the product.
-    if not (FRAMEWORK / 'generated/OpenBIOS_dispatch.c').is_file():
-        fail('regen_bios produced no generated/OpenBIOS_dispatch.c')
-
-
 def prepare_sources(ctx):
     """Platform-independent source generation: game C and static AOT units."""
     config = ctx.config
@@ -762,6 +737,8 @@ def build_selective_pgo(ctx, args, cache):
 def configure_and_build(ctx):
     owned = {
         'CMAKE_BUILD_TYPE': 'Release',
+        'PSX_BUILD_MODE': 'release',
+        'PSX_EXECUTION_PROFILE': 'ENHANCED',
         'PSX_DEBUG_TOOLS': 'OFF',
         'PSX_NATIVE_KERNEL': 'OFF',
         'PSX_RELEASE_CHANNEL': ctx.channel,
@@ -1698,7 +1675,6 @@ def package(args):
             ctx.work = ctx.work.parent / 'windows'
             ctx.runtime_build = ctx.work / 'runtime'
             build_emitters(ctx)
-            ensure_openbios(ctx)
             prepare_sources(ctx)
             run_in_wsl(args, ctx)
             artifacts.append(ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux'))
@@ -1743,7 +1719,6 @@ def package_platform(ctx, args):
                       ctx.config.aot_mode == 'cache')
     if needs_emitters:
         build_emitters(ctx)
-    ensure_openbios(ctx)
     if not args.sources_prepared:
         prepare_sources(ctx)
     configure_and_build(ctx)
