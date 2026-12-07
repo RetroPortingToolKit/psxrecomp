@@ -17,6 +17,8 @@ extern "C" {
 uint64_t psx_host_mono_ms(void);
 void psx_host_sleep_micros(unsigned usec);
 void psx_host_sleep_ms(unsigned ms);
+/* Compositor vblank phase + refresh period (QPC ticks). 0 = unavailable. */
+int psx_host_vblank_info(uint64_t *qpc_vblank, uint64_t *qpc_period);
 
 #ifdef __cplusplus
 }
