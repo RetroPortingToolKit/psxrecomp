@@ -186,7 +186,9 @@ void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare) {
 #if defined(PSX_HAVE_VULKAN)
     if (gr_backend() == GR_BACKEND_VULKAN) {
         vk_geometry_invalidate();
-        s_vk_display_prepare = prepare;   /* used only by PSX_X_VK_UNLOCKED */
+        vk_ut_title_lock(1);   /* PSX_X_VK_UNLOCKED_THREAD: not while the sampler calls it */
+        s_vk_display_prepare = prepare;   /* used only by PSX_X_VK_UNLOCKED(_THREAD) */
+        vk_ut_title_lock(0);
         return;
     }
 #endif
@@ -386,7 +388,12 @@ uint64_t psx_presentation_gpu_snapshot(void) {
     GL_RT_SYNC("presentation_snapshot");
     return pgpu_snapshot_pool(s_pgpu_versions,PGPU_VERSIONS);
 }
-void psx_presentation_gpu_acquire(void) {GL_RT_SYNC("presentation_owner");}
+void psx_presentation_gpu_acquire(void) {
+#if defined(PSX_HAVE_VULKAN)
+    if (gr_backend() == GR_BACKEND_VULKAN) vk_ut_block();   /* PSX_X_VK_UNLOCKED_THREAD: title reset/activate */
+#endif
+    GL_RT_SYNC("presentation_owner");
+}
 static void presentation_gpu_capture_record(const void *payload) {
     PgpuCapture capture;memcpy(&capture,payload,sizeof capture);
     if(capture.previous)psx_presentation_gpu_release(capture.previous);
@@ -422,10 +429,16 @@ int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready,void 
     if (gr_backend() == GR_BACKEND_VULKAN) {
         if (!ready) return 0;
         const uint64_t snap_t0 = SDL_GetPerformanceCounter(), snap_c0 = vk_diag_thread_cycles();
+        vk_ut_snapshot_begin();   /* PSX_X_VK_UNLOCKED_THREAD: title frames change under this lock */
+        const uint64_t output_before = vk_geometry_output_version();
         const uint64_t version = vk_geometry_snapshot();
-        if (!version) return 0;
+        if (!version) { vk_ut_snapshot_end(0); return 0; }
         const uint64_t snap_t1 = SDL_GetPerformanceCounter();
         ready(user,version);
+        {
+            const uint64_t output_after = vk_geometry_output_version();
+            vk_ut_snapshot_end(output_after && output_after != output_before);
+        }
         {   /* diag (PSX_RUNTIME_PERF_DIAG=1): snapshot vs ready-callback split, events >= 4 ms. */
             static int enabled = -1;
             if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
