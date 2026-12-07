@@ -131,7 +131,14 @@ def save_recipe(archive, cache, key):
                 bundle.writestr(name, data)
                 entries[name] = hashlib.sha256(data).hexdigest()
             bundle.writestr('receipt.json', json.dumps(dict(key=key, files=entries)))
-        os.replace(staging, archive)
+        try:
+            os.replace(staging, archive)
+        except PermissionError:
+            # The caller already has the freshly built DLLs and manifests.
+            # This archive only accelerates a later build; a Windows reader
+            # blocking replacement must not discard the successful result.
+            print('  recipe cache: publication blocked; using built artifacts',
+                  flush=True)
     finally:
         staging.unlink(missing_ok=True)
 
@@ -201,6 +208,7 @@ def compile_overlay(source_path, out_dll, gcc, env, flags, link_flags, includes,
         return False
     shim, units = split
     hits = 0
+    skipped_stores = 0
     with tempfile.TemporaryDirectory(dir=source_path.parent, prefix='objects-') as tmp:
         root = Path(tmp)
         obj_paths = []
@@ -225,7 +233,13 @@ def compile_overlay(source_path, out_dll, gcc, env, flags, link_flags, includes,
                 subprocess.run([gcc, *flags, '-Werror=implicit-function-declaration', '-c', str(compiled_input), '-o', str(obj)],
                                capture_output=True, env=env, check=True)
                 data = obj.read_bytes()
-                publish_bytes(artifact, hashlib.sha256(data).hexdigest().encode() + b'\n' + data)
+                try:
+                    publish_bytes(artifact, hashlib.sha256(data).hexdigest().encode() + b'\n' + data)
+                except PermissionError:
+                    # GCC succeeded and obj is the fresh, readable link input.
+                    # Keep using it when the optional shared cache cannot be
+                    # replaced. Required artifact publication stays separate.
+                    skipped_stores += 1
             else:
                 hits += 1
                 obj.write_bytes(data)
@@ -240,4 +254,7 @@ def compile_overlay(source_path, out_dll, gcc, env, flags, link_flags, includes,
                         '@' + str(response), '-o', out_dll, '-lm'],
                        capture_output=True, env=env, check=True)
     print(f'  overlay objects: {len(units) - hits} compiled, {hits} reused', flush=True)
+    if skipped_stores:
+        print(f'  object cache: {skipped_stores} publication(s) blocked; '
+              'used freshly compiled objects', flush=True)
     return True
