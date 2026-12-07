@@ -29,7 +29,7 @@ extern "C" {
  * ("ON (was OFF)") into msg. Return 0 on success, -1 for a bad value. */
 typedef int (*psx_live_handler)(const char *value, char *msg, size_t msg_cap);
 
-/* Register a live switch (key compared case-sensitively). Up to 32 keys;
+/* Register a live switch (key compared case-sensitively). Up to 64 keys;
  * re-registering a key replaces its handler. Returns 0 on success. */
 int psx_live_register(const char *key, psx_live_handler handler);
 
