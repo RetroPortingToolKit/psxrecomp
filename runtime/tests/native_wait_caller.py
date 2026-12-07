@@ -5,6 +5,7 @@ function text is read from locally generated input and kept in temporary files.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -63,8 +64,15 @@ def main():
             command = [args.cc, '-std=c11', '-O2', '-DPSX_ENABLE_BLOCK_CYCLES=1',
                        '-DPSX_NO_DEBUG_TOOLS=1', *['-I'+p for p in includes],
                        *sources, '-o', str(executable)]
-        subprocess.run(command, cwd=work, check=True)
-        subprocess.run([str(executable)], cwd=work, check=True, timeout=30)
+        # A MinGW gcc given by absolute path (CMAKE_C_COMPILER) only runs when its
+        # bin dir is on PATH (cc1/as and the runtime DLLs the test exe links);
+        # ctest started from a plain shell does not have it.
+        env = dict(os.environ)
+        cc_dir = os.path.dirname(args.cc)
+        if cc_dir and os.path.isabs(args.cc):
+            env['PATH'] = cc_dir + os.pathsep + env.get('PATH', '')
+        subprocess.run(command, cwd=work, check=True, env=env)
+        subprocess.run([str(executable)], cwd=work, check=True, timeout=30, env=env)
     return 0
 
 

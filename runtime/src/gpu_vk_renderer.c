@@ -48,8 +48,23 @@ void vk_renderer_sync_cpu(void){}
 void vk_renderer_restage_vram_after_savestate(void){}
 void vk_renderer_set_present_mode(int m){(void)m;}
 void vk_renderer_set_display_aspect(int n,int d){(void)n;(void)d;}
+void vk_renderer_set_refresh_hz(double hz){(void)hz;}
+int  vk_renderer_last_present_generated(void){return 0;}
+int  vk_renderer_present_geometry_extra(uint64_t v){(void)v;return 0;}
+uint64_t vk_renderer_last_generated_version(void){return 0;}
+uint64_t vk_renderer_geometry_output(void){return 0;}
+void vk_renderer_geometry_alias(uint64_t a,uint64_t b){(void)a;(void)b;}
+int  vk_renderer_geometry_wait(uint64_t t){(void)t;return 0;}
+void vk_renderer_set_present_target(uint64_t q){(void)q;}
+int  vk_renderer_ut_active(void){return 0;}
+void vk_renderer_ut_note_guest_deadline(uint64_t d,uint64_t p){(void)d;(void)p;}
+int  vk_renderer_ut_dump_request(int n, char *msg, size_t cap){(void)n; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
+int  vk_renderer_present_thread_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
+int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
+int  gpu_vk_texmix_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
+int  gpu_vk_onepass_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 
 #else  /* PSX_HAVE_VULKAN */
 
@@ -94,6 +109,8 @@ static PFN_vkGetDeviceProcAddr   p_vkGetDeviceProcAddr;
     X(vkGetPhysicalDeviceQueueFamilyProperties) \
     X(vkGetPhysicalDeviceMemoryProperties) \
     X(vkGetPhysicalDeviceFormatProperties) \
+    X(vkGetPhysicalDeviceFeatures) \
+    X(vkEnumerateDeviceExtensionProperties) \
     X(vkGetPhysicalDeviceSurfaceSupportKHR) \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(vkGetPhysicalDeviceSurfaceFormatsKHR) \
@@ -264,6 +281,20 @@ static VkSemaphore      s_sem_acquire[VK_FRAMES];
 static VkFence          s_fence[VK_FRAMES];
 static uint32_t         s_frame_idx;
 
+/* PSX_X_VK_UNLOCKED_THREAD (gpu_vk_unlocked_thread.inc, included at the end). */
+static int s_ut_ok;   /* requested and prerequisites met */
+static int ut_is_sampler_thread(void);
+static uint64_t ut_output_version(void);
+static int ut_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
+                              const PsxPresentationMaterial *mat, uint32_t materials);
+static void ut_read_env(void);
+static int ut_e_cover(int dx, int dy, int w, int h, int linear, int force43);
+static void ut_e_veto_at(uint64_t deadline);
+static void ut_stop(void);
+static void ut_destroy(void);
+static void ut_sc_lock(void);
+static void ut_sc_unlock(void);
+
 /* GPU-authoritative VRAM image + CPU mirror. */
 static int        s_scale = 1;
 static VkImage    s_vram_img;
@@ -382,7 +413,201 @@ static uint32_t perf_elapsed_us(uint64_t start) {
     return frequency ? (uint32_t)(ticks * 1000000u / frequency) : 0;
 }
 
+/* Test-build stderr summary of the perf ring (debug server is compiled out of
+ * public builds): one line per ~5 s window, sums plus the worst frame. */
+static void perf_log_window(const VkPerf *f) {
+    static uint64_t win_start; static uint32_t n, slow;
+    static uint64_t wait, acq, pres, subs, syncs, blits, copies, geo, tex, wide, allocs, oneshots, uploads;
+    static uint32_t worst_ms, worst_wait, worst_syncs, worst_copies, worst_tex;
+    uint64_t now = SDL_GetTicks();
+    if (!win_start) win_start = now;
+    uint32_t total_ms = (f->wait_us + f->acquire_us + f->present_us) / 1000u;
+    n++; wait += f->wait_us; acq += f->acquire_us; pres += f->present_us; subs += f->submits;
+    syncs += f->syncs; blits += f->blits; copies += f->copy_rects; geo += f->geo_flushes;
+    tex += f->tex_flushes; wide += f->wide_passes; allocs += f->allocs; oneshots += f->oneshots;
+    uploads += f->upload_blocks;
+    if (total_ms > 30) slow++;
+    if (total_ms >= worst_ms) { worst_ms = total_ms; worst_wait = f->wait_us / 1000u;
+        worst_syncs = f->syncs; worst_copies = f->copy_rects; worst_tex = f->tex_flushes; }
+    if (now - win_start < 5000) return;
+    fprintf(stderr, "[vkperf] t=%.1fs presents=%u slow>30ms=%u per-present: wait=%.2fms acquire=%.2fms present=%.2fms "
+        "submits=%.1f syncs=%.1f blits=%.1f copy_rects=%.1f geo=%.1f tex=%.1f wide=%.1f allocs=%.1f oneshots=%.1f uploads=%.1f | "
+        "worst=%ums (wait %ums syncs %u copies %u tex %u)\n",
+        now / 1000.0, n, slow, wait / 1000.0 / n, acq / 1000.0 / n, pres / 1000.0 / n,
+        (double)subs / n, (double)syncs / n, (double)blits / n, (double)copies / n, (double)geo / n,
+        (double)tex / n, (double)wide / n, (double)allocs / n, (double)oneshots / n, (double)uploads / n,
+        worst_ms, worst_wait, worst_syncs, worst_copies, worst_tex);
+    fflush(stderr);
+    win_start = now; n = slow = 0; wait = acq = pres = subs = syncs = blits = copies = geo = tex = wide = allocs = oneshots = uploads = 0;
+    worst_ms = worst_wait = worst_syncs = worst_copies = worst_tex = 0;
+}
+
+/* Test-build diagnostics: per-present histogram of flush_tex_batch call sites
+ * (source line; +100000 = gpu_vk_geometry.inc) and batch sizes. A present with
+ * a burst (>= VK_TEX_BURST flushes) prints its top sites, at most one line per
+ * second, so a burst names its trigger without flooding the log. */
+#define VK_TEX_SITES 32
+#define VK_TEX_BURST 300
+static struct { int site; uint32_t flushes, verts; } s_tex_sites[VK_TEX_SITES];
+static int s_tex_site_n;
+static uint32_t s_tex_site_other;
+static void perf_tex_site(int site, uint32_t verts) {
+    for (int i = 0; i < s_tex_site_n; ++i)
+        if (s_tex_sites[i].site == site) { s_tex_sites[i].flushes++; s_tex_sites[i].verts += verts; return; }
+    if (s_tex_site_n < VK_TEX_SITES) {
+        s_tex_sites[s_tex_site_n].site = site; s_tex_sites[s_tex_site_n].flushes = 1;
+        s_tex_sites[s_tex_site_n].verts = verts; s_tex_site_n++;
+    } else s_tex_site_other++;
+}
+/* semi prims per present that started a new batch / joined an open one */
+static uint32_t s_semi_joined, s_semi_isolated;
+/* PSX_X_VK_TEXMIX_BATCH state (see the texmix block near flush_geometry) and
+ * its per-present counters: cross-kind prims appended with the other batch kept
+ * open / that forced the other batch out. */
+static int s_texmix_on = -1;
+/* PSX_X_VK_ONEPASS_BLEND (OFF by default; see the block above flush_tex_batch):
+ * device caps, switch state, per-present counters (prims appended to one-pass
+ * batches, one-pass batch flushes). */
+static int s_cap_dual_src, s_cap_stencil_export;
+static int s_onepass_on = -1;
+static uint32_t s_op_prims, s_op_flushes, s_op_segs;   /* + segments drawn */
+static uint32_t s_op_miss[6];   /* diag: prims kept out of one-pass batches: 0..3 untextured semi mode, 4 tex mode 2, 5 other (keys/overlay/opaque untex) */
+static uint32_t s_mix_kept, s_mix_forced, s_mix_merged;
+/* diag: why the textured batch was flushed by a textured append (key change) and
+ * why an untextured prim did not merge: 0 isolate(semi overlap) 1 semi mode
+ * 2 mask 3 filter/twin | 4 untex semi 5 untex keys vs tex batch */
+static uint32_t s_why[6];
+/* Test-build [frameslow] diagnostics: session totals read by main.cpp at each
+ * frame boundary (same thread as the renderer calls). Log only. */
+uint64_t g_diag_vk_wait_us_total;
+uint64_t g_diag_vk_tex_flushes_total;
+static void perf_tex_burst_report(const VkPerf *f) {
+    static uint64_t last_ms;
+    if (f->tex_flushes >= VK_TEX_BURST) {
+        const uint64_t now = SDL_GetTicks();
+        if (now - last_ms >= 1000) {
+            last_ms = now;
+            fprintf(stderr, "[vkburst] t=%.3fs present=%u tex=%u geo=%u wait=%.2fms syncs=%u packs=%u uploads=%u copies=%u sites:",
+                    now / 1000.0, s_present_idx, f->tex_flushes, f->geo_flushes, f->wait_us / 1000.0,
+                    f->syncs, f->pack_flushes, f->upload_blocks, f->copy_rects);
+            for (int k = 0; k < 6; ++k) {   /* top 6 by flush count */
+                int best = -1;
+                for (int i = 0; i < s_tex_site_n; ++i)
+                    if (s_tex_sites[i].flushes && (best < 0 || s_tex_sites[i].flushes > s_tex_sites[best].flushes)) best = i;
+                if (best < 0) break;
+                fprintf(stderr, " L%d=%u(avg %u verts)", s_tex_sites[best].site, s_tex_sites[best].flushes,
+                        s_tex_sites[best].verts / s_tex_sites[best].flushes);
+                s_tex_sites[best].flushes = 0;
+            }
+            if (s_tex_site_other) fprintf(stderr, " other=%u", s_tex_site_other);
+            fprintf(stderr, " | semi new_batch=%u joined=%u", s_semi_isolated, s_semi_joined);
+            fputc('\n', stderr);
+            fflush(stderr);
+        }
+    }
+    s_tex_site_n = 0; s_tex_site_other = 0;
+    s_semi_joined = 0; s_semi_isolated = 0;
+}
+
+/* Test-build cadence diagnostics (PSX_RUNTIME_PERF_DIAG=1): the interval between
+ * consecutive vkQueuePresentKHR calls, binned by the nearest multiple k of the
+ * display refresh period (within +-1 ms; else "off"), one line per ~5 s:
+ *   [vkcadence] t=..s presents=N refresh=4.167ms hist=k1:N,k2:N,... off=N max=..ms
+ * Perf-Report derives cadence_even_pct (share at the run's modal k) and hitch_2r
+ * (intervals > (k+1) refresh + 1 ms) from it. Log only. */
+static double s_vk_refresh_hz;
+void vk_renderer_set_refresh_hz(double hz) { s_vk_refresh_hz = hz; }
+#define VK_CAD_K 16
+static void perf_cadence_present(void) {
+    static int enabled = -1;
+    if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
+    if (!enabled) return;
+    static uint64_t last_qpc, win_start_ms;
+    static uint32_t hist[VK_CAD_K + 1], off, n;
+    static double max_ms;
+    const uint64_t now = SDL_GetPerformanceCounter();
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const uint64_t now_ms = SDL_GetTicks();
+    if (!win_start_ms) win_start_ms = now_ms;
+    if (last_qpc && freq && s_vk_refresh_hz > 0.0) {
+        const double ms = (double)(now - last_qpc) * 1000.0 / (double)freq;
+        const double r = 1000.0 / s_vk_refresh_hz;
+        int k = (int)(ms / r + 0.5);
+        if (k < 1) k = 1;
+        if (fabs(ms - k * r) <= 1.0) hist[k > VK_CAD_K ? VK_CAD_K : k]++;
+        else off++;
+        if (ms > max_ms) max_ms = ms;
+        n++;
+    }
+    last_qpc = now;
+    if (now_ms - win_start_ms < 5000 || !n) return;
+    fprintf(stderr, "[vkcadence] t=%.1fs presents=%u refresh=%.3fms hist=", now_ms / 1000.0, n,
+            s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 0.0);
+    int first = 1;
+    for (int k = 1; k <= VK_CAD_K; k++)
+        if (hist[k]) { fprintf(stderr, "%sk%d:%u", first ? "" : ",", k, hist[k]); first = 0; }
+    fprintf(stderr, "%s off=%u max=%.1fms\n", first ? "none" : "", off, max_ms);
+    fflush(stderr);
+    memset(hist, 0, sizeof hist); off = n = 0; max_ms = 0.0; win_start_ms = now_ms;
+}
+
+/* diag: every ~5 s, the top textured-flush sites summed over the window (the
+ * [vkburst] line only prints for presents >= VK_TEX_BURST flushes) and, when
+ * PSX_X_VK_TEXMIX_BATCH is ON, its kept/forced counts. Must run before
+ * perf_tex_burst_report (which resets the per-present site table). */
+#define VK_WIN_SITES 48
+static void perf_tex_sites_window(void) {
+    static struct { int site; uint32_t flushes, verts; } win[VK_WIN_SITES];
+    static int win_n; static uint32_t presents, mix_kept, mix_forced, mix_merged; static uint64_t win_start;
+    uint64_t now = SDL_GetTicks();
+    if (!win_start) win_start = now;
+    presents++; mix_kept += s_mix_kept; mix_forced += s_mix_forced; mix_merged += s_mix_merged;
+    s_mix_kept = 0; s_mix_forced = 0; s_mix_merged = 0;
+    for (int i = 0; i < s_tex_site_n; ++i) {
+        int j = 0;
+        while (j < win_n && win[j].site != s_tex_sites[i].site) j++;
+        if (j == win_n) { if (win_n >= VK_WIN_SITES) continue; win[j].site = s_tex_sites[i].site; win[j].flushes = win[j].verts = 0; win_n++; }
+        win[j].flushes += s_tex_sites[i].flushes; win[j].verts += s_tex_sites[i].verts;
+    }
+    if (now - win_start < 5000) return;
+    fprintf(stderr, "[vksites] t=%.1fs presents=%u tex flushes/present by site:", now / 1000.0, presents);
+    for (int k = 0; k < 6; ++k) {
+        int best = -1;
+        for (int i = 0; i < win_n; ++i)
+            if (win[i].flushes && (best < 0 || win[i].flushes > win[best].flushes)) best = i;
+        if (best < 0) break;
+        fprintf(stderr, " L%d=%.1f(avg %u verts)", win[best].site, (double)win[best].flushes / presents,
+                win[best].verts / win[best].flushes);
+        win[best].flushes = 0;
+    }
+    {
+        static uint32_t op_prims, op_flushes, op_segs;
+        op_prims += s_op_prims; op_flushes += s_op_flushes; op_segs += s_op_segs; s_op_prims = 0; s_op_flushes = 0; s_op_segs = 0;
+        if (s_onepass_on > 0) {
+            fprintf(stderr, " | onepass prims=%.1f batches=%.1f segs=%.1f out: untex m0=%.1f m1=%.1f m2=%.1f m3=%.1f tex m2=%.1f other=%.1f",
+                    (double)op_prims / presents, (double)op_flushes / presents, (double)op_segs / presents,
+                    (double)s_op_miss[0] / presents, (double)s_op_miss[1] / presents, (double)s_op_miss[2] / presents,
+                    (double)s_op_miss[3] / presents, (double)s_op_miss[4] / presents, (double)s_op_miss[5] / presents);
+            op_prims = op_flushes = op_segs = 0;
+            memset(s_op_miss, 0, sizeof s_op_miss);
+        }
+    }
+    if (s_texmix_on > 0)
+        fprintf(stderr, " | texmix merged=%.1f kept=%.1f forced=%.1f", (double)mix_merged / presents,
+                (double)mix_kept / presents, (double)mix_forced / presents);
+    fprintf(stderr, " | why tex: isolate=%.1f semi=%.1f mask|ovl=%.1f win=%.1f untex: semi=%.1f keys=%.1f",
+            (double)s_why[0] / presents, (double)s_why[1] / presents, (double)s_why[2] / presents,
+            (double)s_why[3] / presents, (double)s_why[4] / presents, (double)s_why[5] / presents);
+    memset(s_why, 0, sizeof s_why);
+    fputc('\n', stderr);
+    fflush(stderr);
+    win_n = 0; presents = mix_kept = mix_forced = mix_merged = 0; win_start = now;
+}
+
 static void perf_snapshot_present(void) {
+    perf_tex_sites_window();
+    perf_tex_burst_report(&s_perf_cur);
+    perf_log_window(&s_perf_cur);
     s_perf_cur.present_idx = s_present_idx++;
     s_perf_cur.present_qpc = SDL_GetPerformanceCounter();
     s_perf_ring[s_perf_head % VK_PERF_RING] = s_perf_cur;
@@ -402,7 +627,7 @@ static VkPipeline       s_pipe_pack;      /* compute */
  * (+1). stencil: 0 SET (always+replace, dyn ref), 1 CHECK keep, 2 CHECK
  * invert. cmask: 0 writes colour, 1 disables ALL colour writes (stencil-only
  * fixup pass of an opaque textured batch — mirrors GL's glColorMask off). */
-#define PIPE_PROGS 3
+#define PIPE_PROGS 4   /* 0 GEO, 1 TEX, 2 BLIT, 3 TEX one-pass (PSX_X_VK_ONEPASS_BLEND) */
 #define PIPE_TOPOS 2   /* 0 TRIANGLE_LIST, 1 LINE_LIST */
 #define PIPE_BLENDS 5
 #define PIPE_STENCILS 3
@@ -410,6 +635,7 @@ static VkPipeline       s_pipe_pack;      /* compute */
 #define PIPE_CACHE_N (PIPE_PROGS * PIPE_TOPOS * PIPE_BLENDS * PIPE_STENCILS * PIPE_CMASKS)
 static VkPipeline s_pipe_cache[PIPE_CACHE_N];
 static VkShaderModule s_mod_geo_v, s_mod_geo_f, s_mod_tex_v, s_mod_tex_f, s_mod_blit_v, s_mod_blit_f;
+static VkShaderModule s_mod_tex_op_f;   /* geo_tex_op.frag: only with dualSrcBlend + stencil export */
 
 /* Untextured batch (flat/gouraud triangles, lines-as-quads, flat rects). */
 typedef struct { float x, y, r, g, b, a; } Vert;   /* GEO vertex, stride 24 */
@@ -455,7 +681,12 @@ static int            s_tb_semi = -2, s_tb_mask = 0, s_tb_check = 0, s_tb_filter
 static int            s_tb_twin[4] = {0,0,0,0};
 
 static void flush_geometry(void);         /* commit pending untextured batch */
-static void flush_tex_batch(void);        /* commit pending textured batch */
+static void flush_tex_batch_at(int site); /* commit pending textured batch */
+/* Test-build diagnostics: every caller is tagged with its source line so a
+ * texture-flush burst can name what triggered it. Lines in gpu_vk_geometry.inc
+ * are offset by VK_SITE_BASE (100000) to keep the two files apart. */
+#define VK_SITE_BASE 0
+#define flush_tex_batch() flush_tex_batch_at(VK_SITE_BASE + __LINE__)
 static void flush_cpu_upload(void);       /* pending CPU writes -> GPU images */
 static void pack_flush(void);             /* hr -> raw mirror (dirty rect) */
 static void flush_pack_if_sampling(int tpx, int tpy, int depth, int clx, int cly);
@@ -675,7 +906,9 @@ static void destroy_driver_pipeline_cache(int save) {
     s_pipeline_cache_directory = NULL;
 }
 
+static uint32_t s_pipeline_creates;   /* diag: pipelines created at runtime (snapsplit) */
 static void trace_pipeline_creation(const char *kind, uint64_t start) {
+    ++s_pipeline_creates;
     if (s_trace_pipeline_creation)
         fprintf(stderr, "vk_pipeline_create kind=%s present=%u us=%u\n",
                 kind, s_present_idx, perf_elapsed_us(start));
@@ -699,15 +932,80 @@ static void vk_gpu_sync_internal(void);   /* drain queue + reclaim work pool/sta
  * operation. */
 static VkCommandBuffer s_work_cb;
 
+/* ---- PSX_X_VK_CB_REUSE: keep work command buffers and their memory -------
+ * OFF by default (env PSX_X_VK_CB_REUSE=1, read once, logged ON/OFF).
+ * OFF: begin_oneshot allocates a fresh command buffer for every sync interval
+ * and the pool is reset with RELEASE_RESOURCES, so the driver gives back the
+ * command memory every frame and must find new memory while the next frame
+ * records (a one-off 9-20 ms vkCmd* stall ~10 s after a state load, sweep
+ * 20261206 group D); the command buffer handles themselves are never freed.
+ * ON: each work pool keeps the command buffers it allocated; a pool reset
+ * (flags 0: memory kept) returns them to the initial state and begin_oneshot
+ * hands them out again in order. No per-frame allocation, no handle growth. */
+#define CBR_POOLS 4
+typedef struct {
+    VkCommandPool pool;
+    VkCommandBuffer *cb; int n, cap, used;
+} CbReuse;
+static CbReuse s_cbr[CBR_POOLS];
+static int s_cbr_state;   /* 0 unread, 1 on, -1 off */
+static int cbr_on(void) {
+    if (!s_cbr_state) {
+        const char *e = getenv("PSX_X_VK_CB_REUSE");
+        s_cbr_state = (e && e[0] && strcmp(e, "0") != 0) ? 1 : -1;
+        fprintf(stderr, "[x] PSX_X_VK_CB_REUSE=%s\n", s_cbr_state > 0
+                ? "ON (work command buffers reused, pool memory kept)"
+                : "OFF (fresh work command buffer per sync, pool memory released)");
+        fflush(stderr);
+    }
+    return s_cbr_state > 0;
+}
+static CbReuse *cbr_for(VkCommandPool pool) {
+    CbReuse *empty = NULL;
+    for (int i = 0; i < CBR_POOLS; i++) {
+        if (s_cbr[i].pool == pool) return &s_cbr[i];
+        if (!s_cbr[i].pool && !empty) empty = &s_cbr[i];
+    }
+    if (empty) empty->pool = pool;
+    return empty;   /* NULL: untracked pool -> OFF behaviour for it */
+}
+/* Reset a work pool whose command buffers are all finished. */
+static void work_pool_reset(VkCommandPool pool) {
+    CbReuse *r = cbr_on() ? cbr_for(pool) : NULL;
+    if (r) { p_vkResetCommandPool(s_dev, pool, 0); r->used = 0; return; }
+    p_vkResetCommandPool(s_dev, pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
+}
+/* Before vkDestroyCommandPool: forget the pool's command buffers (destroyed with it). */
+static void work_pool_forget(VkCommandPool pool) {
+    for (int i = 0; i < CBR_POOLS; i++) {
+        if (s_cbr[i].pool != pool || !pool) continue;
+        free(s_cbr[i].cb);
+        memset(&s_cbr[i], 0, sizeof s_cbr[i]);
+    }
+}
+
 static VkCommandBuffer begin_oneshot(void) {
     s_perf_cur.oneshots++;
     if (s_work_cb) return s_work_cb;
-    VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-    ai.commandPool = s_work_pool;
-    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 1;
     VkCommandBuffer cb;
-    if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
+    CbReuse *r = cbr_on() ? cbr_for(s_work_pool) : NULL;
+    if (r && r->used < r->n) {
+        cb = r->cb[r->used++];   /* initial state since the pool reset */
+    } else {
+        VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+        ai.commandPool = s_work_pool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
+        if (r) {
+            if (r->n == r->cap) {
+                const int cap = r->cap ? r->cap * 2 : 8;
+                VkCommandBuffer *grown = (VkCommandBuffer *)realloc(r->cb, (size_t)cap * sizeof *grown);
+                if (grown) { r->cb = grown; r->cap = cap; }
+            }
+            if (r->n < r->cap) { r->cb[r->n++] = cb; r->used = r->n; }
+        }
+    }
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     p_vkBeginCommandBuffer(cb, &bi);
@@ -752,11 +1050,15 @@ static void vk_gpu_sync_internal(void) {
     if (s_work_pending) {
         uint64_t wait_start = SDL_GetPerformanceCounter();
         p_vkQueueWaitIdle(s_queue);
-        s_perf_cur.wait_us += perf_elapsed_us(wait_start);
+        {
+            const uint64_t waited_us = perf_elapsed_us(wait_start);
+            s_perf_cur.wait_us += waited_us;
+            g_diag_vk_wait_us_total += waited_us;   /* diagnostics */
+        }
         /* RELEASE_RESOURCES so the per-op command buffers allocated since the
          * last sync are actually freed (a plain reset only recycles them, and
          * begin_oneshot always allocates fresh -> unbounded growth). */
-        p_vkResetCommandPool(s_dev, s_work_pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
+        work_pool_reset(s_work_pool);
         s_work_pending = 0;
     }
     for (int i = 0; i < s_pending_n; i++) {
@@ -863,10 +1165,12 @@ static int load_instance_funcs(void) {
         p_vkGetInstanceProcAddr(s_instance, "vkGetDeviceProcAddr");
     return p_vkGetDeviceProcAddr ? 1 : vk_die("missing vkGetDeviceProcAddr");
 }
+static void dp_install_wrappers(void);   /* PSX_X_VK_PRESENT_THREAD, below */
 static int load_device_funcs(void) {
 #define LOAD(n) p_##n = (PFN_##n)p_vkGetDeviceProcAddr(s_dev, #n); if (!p_##n) return vk_die("missing " #n);
     VK_DEVICE_FUNCS(LOAD)
 #undef LOAD
+    dp_install_wrappers();   /* PSX_X_VK_PRESENT_THREAD queue lock; pass-through until the thread starts */
     return 1;
 }
 
@@ -939,15 +1243,445 @@ static int create_device(void) {
     float prio = 1.0f;
     VkDeviceQueueCreateInfo q = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
     q.queueFamilyIndex = s_qfam; q.queueCount = 1; q.pQueuePriorities = &prio;
-    const char *dev_exts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    const char *dev_exts[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL };
+    uint32_t n_exts = 1;
+    /* PSX_X_VK_ONEPASS_BLEND needs dual-source blending + shader stencil
+     * export. Both are enabled whenever the device has them (enabling them
+     * changes nothing for pipelines that do not use them); the switch itself
+     * decides whether the one-pass path is used. */
+    VkPhysicalDeviceFeatures have = {0}, want = {0};
+    p_vkGetPhysicalDeviceFeatures(s_phys, &have);
+    if (have.dualSrcBlend) { want.dualSrcBlend = VK_TRUE; s_cap_dual_src = 1; }
+    {
+        uint32_t ne = 0;
+        p_vkEnumerateDeviceExtensionProperties(s_phys, NULL, &ne, NULL);
+        VkExtensionProperties *ep = ne ? (VkExtensionProperties *)calloc(ne, sizeof *ep) : NULL;
+        if (ep) {
+            p_vkEnumerateDeviceExtensionProperties(s_phys, NULL, &ne, ep);
+            for (uint32_t i = 0; i < ne; i++)
+                if (!strcmp(ep[i].extensionName, "VK_EXT_shader_stencil_export")) s_cap_stencil_export = 1;
+            free(ep);
+        }
+    }
+    if (s_cap_stencil_export) dev_exts[n_exts++] = "VK_EXT_shader_stencil_export";
+    fprintf(stderr, "[vkonepass] device caps: dualSrcBlend=%d shader_stencil_export=%d\n",
+            s_cap_dual_src, s_cap_stencil_export);
     VkDeviceCreateInfo ci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     ci.queueCreateInfoCount = 1; ci.pQueueCreateInfos = &q;
-    ci.enabledExtensionCount = 1; ci.ppEnabledExtensionNames = dev_exts;
+    ci.enabledExtensionCount = n_exts; ci.ppEnabledExtensionNames = dev_exts;
+    ci.pEnabledFeatures = &want;
     if (p_vkCreateDevice(s_phys, &ci, NULL, &s_dev) != VK_SUCCESS)
         return vk_die("vkCreateDevice failed");
     if (!load_device_funcs()) return 0;
     p_vkGetDeviceQueue(s_dev, s_qfam, 0, &s_queue);
     return 1;
+}
+
+/* ---- PSX_X_VK_PRESENT_THREAD: presents on their deadline, off the emulation thread --
+ * OFF by default (env PSX_X_VK_PRESENT_THREAD=1 or live key of the same name;
+ * logged ON/OFF at the first present and on every live change).
+ *
+ * Problem (sweep 2026-12-06 group A): the emulation thread presents a vblank
+ * at max(pacer deadline, end of that vblank's guest work). A heavy vblank
+ * (guest work 17-20 ms > the 16.7 ms period) presents late, the next one on
+ * its deadline: the two intervals land off the refresh grid and the panel
+ * shows them as 3/5 refreshes.
+ *
+ * ON: submit_present still records and submits the frame on the emulation
+ * thread, but vkQueuePresentKHR is queued to a present thread that issues it
+ * at (pacer deadline + lag). The lag absorbs late vblanks, so every present
+ * keeps the deadline grid while the next vblank already emulates. Auto lag:
+ * whole refresh periods; raised at once to cover a late present (+0.5 ms),
+ * lowered one refresh after 1800 presents (30 s) whose lateness would fit it,
+ * floor 2 refreshes (PSX_X_VK_PRESENT_THREAD_FLOOR=0..3), max 3 refreshes
+ * (12.5 ms at 240 Hz); see include/present_lag.h. PSX_X_VK_PRESENT_THREAD_LAG_MS=x
+ * fixes the lag (0 = present as soon as submitted, thread only).
+ * Thread safety: the queue and the swapchain are externally synchronized by
+ * s_dp_qmx (wrappers around vkQueueSubmit/WaitIdle/DeviceWaitIdle/Acquire/
+ * Present, active once the thread exists; acquire polls with timeout 0 so it
+ * never blocks while holding the lock). destroy_swapchain and shutdown drain
+ * the queued presents first. Everything else stays on the emulation thread. */
+#include "frame_pacing.h"
+#include "host_time.h"
+#include "present_lag.h"
+static PFN_vkQueueSubmit         r_vkQueueSubmit;
+static PFN_vkQueueWaitIdle       r_vkQueueWaitIdle;
+static PFN_vkDeviceWaitIdle      r_vkDeviceWaitIdle;
+static PFN_vkAcquireNextImageKHR r_vkAcquireNextImageKHR;
+static PFN_vkQueuePresentKHR     r_vkQueuePresentKHR;
+static SDL_mutex *s_dp_qmx;          /* queue + swapchain; NULL until the thread starts */
+
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_QueueSubmit(VkQueue q, uint32_t n, const VkSubmitInfo *si, VkFence f) {
+    if (!s_dp_qmx) return r_vkQueueSubmit(q, n, si, f);
+    SDL_LockMutex(s_dp_qmx);
+    const VkResult r = r_vkQueueSubmit(q, n, si, f);
+    SDL_UnlockMutex(s_dp_qmx);
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_QueueWaitIdle(VkQueue q) {
+    if (!s_dp_qmx) return r_vkQueueWaitIdle(q);
+    SDL_LockMutex(s_dp_qmx);
+    const VkResult r = r_vkQueueWaitIdle(q);
+    SDL_UnlockMutex(s_dp_qmx);
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_DeviceWaitIdle(VkDevice d) {
+    if (!s_dp_qmx) return r_vkDeviceWaitIdle(d);
+    SDL_LockMutex(s_dp_qmx);
+    const VkResult r = r_vkDeviceWaitIdle(d);
+    SDL_UnlockMutex(s_dp_qmx);
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_AcquireNextImageKHR(VkDevice d, VkSwapchainKHR sc, uint64_t timeout,
+                                                             VkSemaphore sem, VkFence f, uint32_t *idx) {
+    if (!s_dp_qmx) return r_vkAcquireNextImageKHR(d, sc, timeout, sem, f, idx);
+    const uint64_t freq = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
+    for (;;) {
+        SDL_LockMutex(s_dp_qmx);
+        const VkResult r = r_vkAcquireNextImageKHR(d, sc, 0, sem, f, idx);
+        SDL_UnlockMutex(s_dp_qmx);
+        if ((r != VK_NOT_READY && r != VK_TIMEOUT) || timeout == 0) return r;
+        if (timeout != UINT64_MAX &&
+            (double)(SDL_GetPerformanceCounter() - t0) * 1e9 / (double)freq >= (double)timeout) return VK_TIMEOUT;
+        psx_host_sleep_micros(200);
+    }
+}
+static VKAPI_ATTR VkResult VKAPI_CALL dpw_QueuePresentKHR(VkQueue q, const VkPresentInfoKHR *pi) {
+    if (!s_dp_qmx) return r_vkQueuePresentKHR(q, pi);
+    SDL_LockMutex(s_dp_qmx);
+    const VkResult r = r_vkQueuePresentKHR(q, pi);
+    SDL_UnlockMutex(s_dp_qmx);
+    return r;
+}
+static void dp_install_wrappers(void) {
+    r_vkQueueSubmit = p_vkQueueSubmit;                   p_vkQueueSubmit = dpw_QueueSubmit;
+    r_vkQueueWaitIdle = p_vkQueueWaitIdle;               p_vkQueueWaitIdle = dpw_QueueWaitIdle;
+    r_vkDeviceWaitIdle = p_vkDeviceWaitIdle;             p_vkDeviceWaitIdle = dpw_DeviceWaitIdle;
+    r_vkAcquireNextImageKHR = p_vkAcquireNextImageKHR;   p_vkAcquireNextImageKHR = dpw_AcquireNextImageKHR;
+    r_vkQueuePresentKHR = p_vkQueuePresentKHR;           p_vkQueuePresentKHR = dpw_QueuePresentKHR;
+}
+
+typedef struct DpItem { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind; uint64_t target; } DpItem;
+#define DP_Q 16
+static DpItem s_dp_q[DP_Q];
+static int s_dp_head, s_dp_count, s_dp_quit;
+static SDL_mutex *s_dp_mx;
+static SDL_cond *s_dp_cv;
+static SDL_Thread *s_dp_thread;
+static int s_dp_env = -1;            /* env value: -1 unread, 0 off, 1 on */
+static int s_dp_on;                  /* current (env or live) */
+static double s_dp_fixed_ms = -1.0;  /* >= 0: fixed lag */
+static double s_dp_lag_ms;           /* current lag */
+static int s_dp_floor = 2;           /* auto lag floor, refreshes (PSX_X_VK_PRESENT_THREAD_FLOOR) */
+static double s_dp_floor_ms = 0.0;   /* > 0: floor as a time, PSX_X_VK_PRESENT_THREAD_FLOOR_MS (OFF = 0) */
+static uint64_t s_dp_target_next;    /* deadline of the next present (0 = none) */
+static int s_dp_kind_next;           /* 0 native/other, 1 generated, 2 unlocked extra */
+/* stats (emulation thread unless noted) */
+static float s_dp_late[3][512]; static int s_dp_late_n[3];
+static uint32_t s_dp_presents, s_dp_queued, s_dp_lag_up, s_dp_lag_down, s_dp_qmax;
+static double s_dp_quiet_max; static int s_dp_quiet_n;
+static volatile uint32_t s_dp_t_late_n, s_dp_t_miss;   /* present thread: issued > 0.5 ms after target */
+static volatile double s_dp_t_late_max;
+
+static void dp_read_env(void) {
+    if (s_dp_env >= 0) return;
+    const char *e = getenv("PSX_X_VK_PRESENT_THREAD");
+    s_dp_env = e && e[0] && strcmp(e, "0") != 0;
+    s_dp_on = s_dp_env;
+    const char *f = getenv("PSX_X_VK_PRESENT_THREAD_FLOOR");
+    if (f && f[0]) { s_dp_floor = atoi(f); if (s_dp_floor < 0) s_dp_floor = 0; if (s_dp_floor > 3) s_dp_floor = 3; }
+    const char *fm = getenv("PSX_X_VK_PRESENT_THREAD_FLOOR_MS");
+    if (fm && fm[0]) { s_dp_floor_ms = atof(fm); if (s_dp_floor_ms < 0.0) s_dp_floor_ms = 0.0; if (s_dp_floor_ms > 50.0) s_dp_floor_ms = 50.0; }
+    const char *l = getenv("PSX_X_VK_PRESENT_THREAD_LAG_MS");
+    if (l && l[0]) { s_dp_fixed_ms = atof(l); if (s_dp_fixed_ms < 0.0) s_dp_fixed_ms = 0.0; if (s_dp_fixed_ms > 33.0) s_dp_fixed_ms = 33.0; }
+    if (s_dp_fixed_ms >= 0.0) s_dp_lag_ms = s_dp_fixed_ms;
+}
+
+static const char *dp_mode_name(void) {
+    switch (s_present_mode_req) { case 0: return "immediate"; default: return "mailbox-or-fifo"; }
+}
+
+static void dp_log_state(const char *why) {
+    if (s_dp_fixed_ms >= 0.0)
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD=%s (%s; lag fixed %.2f ms; swapchain images %u; present req %s)\n",
+                s_dp_on ? "ON" : "OFF", why, s_dp_fixed_ms, s_sc_count, dp_mode_name());
+    else
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD=%s (%s; lag auto, whole refreshes, floor %d, max 3; swapchain images %u; present req %s)\n",
+                s_dp_on ? "ON" : "OFF", why, s_dp_floor, s_sc_count, dp_mode_name());
+    if (s_dp_fixed_ms < 0.0) {
+        const double rms = s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 0.0;
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD_FLOOR_MS=%s (%.2f ms: floor = smallest whole refresh count >= it, 1..3; "
+                        "%.1f Hz -> floor %d refreshes)\n", s_dp_floor_ms > 0.0 ? "ON" : "OFF", s_dp_floor_ms,
+                s_vk_refresh_hz, present_lag_floor_from_ms(s_dp_floor_ms, rms, s_dp_floor, 3));
+    }
+    fflush(stderr);
+}
+
+static int dp_thread_main(void *user) {
+    (void)user;
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    SDL_LockMutex(s_dp_mx);
+    for (;;) {
+        while (!s_dp_count && !s_dp_quit) SDL_CondWait(s_dp_cv, s_dp_mx);
+        if (!s_dp_count) break;   /* quit with an empty queue */
+        const DpItem it = s_dp_q[s_dp_head];
+        SDL_UnlockMutex(s_dp_mx);
+        if (it.target && !s_dp_quit) frame_pacer_wait_until(it.target, 100.0);
+        VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+        pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &it.sem;
+        pi.swapchainCount = 1; pi.pSwapchains = &it.sc;
+        pi.pImageIndices = &it.img;
+        const uint64_t t_issue = SDL_GetPerformanceCounter();
+        SDL_LockMutex(s_dp_qmx);
+        (void)r_vkQueuePresentKHR(s_queue, &pi);
+        SDL_UnlockMutex(s_dp_qmx);
+        perf_cadence_present();
+        if (it.target && t_issue > it.target) {
+            const double late = (double)(t_issue - it.target) * 1000.0 / (double)freq;
+            if (late > 0.5) s_dp_t_miss++;
+            if (late > s_dp_t_late_max) s_dp_t_late_max = late;
+        }
+        s_dp_t_late_n++;
+        SDL_LockMutex(s_dp_mx);
+        s_dp_head = (s_dp_head + 1) % DP_Q;
+        s_dp_count--;
+        SDL_CondBroadcast(s_dp_cv);
+    }
+    SDL_UnlockMutex(s_dp_mx);
+    return 0;
+}
+
+/* PSX_X_VK_UNLOCKED_THREAD: the emulation thread and the sampler thread both
+ * queue presents, so the thread always issues the EARLIEST target next and
+ * waits in <= 0.5 ms steps (an earlier item queued while it waits is not
+ * delayed). Queue order is irrelevant: removal moves the head item into the
+ * hole. Only used while PSX_X_VK_UNLOCKED_THREAD is ON. */
+static int dp_thread_main_sorted(void *user) {
+    (void)user;
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    SDL_LockMutex(s_dp_mx);
+    for (;;) {
+        while (!s_dp_count && !s_dp_quit) SDL_CondWait(s_dp_cv, s_dp_mx);
+        if (!s_dp_count) break;
+        int best = s_dp_head;
+        uint64_t bt = UINT64_MAX;
+        for (int i = 0; i < s_dp_count; i++) {
+            const int j = (s_dp_head + i) % DP_Q;
+            const uint64_t t = s_dp_q[j].target;
+            if (t < bt) { bt = t; best = j; }
+        }
+        const uint64_t now = SDL_GetPerformanceCounter();
+        if (bt && now < bt && !s_dp_quit) {
+            const double rem_us = (double)(bt - now) * 1e6 / (double)freq;
+            SDL_UnlockMutex(s_dp_mx);
+            if (rem_us > 700.0) {
+                double us = rem_us - 500.0;
+                if (us > 500.0) us = 500.0;
+                psx_host_sleep_micros((unsigned)us);
+            } else {
+                while (SDL_GetPerformanceCounter() < bt) { }
+            }
+            SDL_LockMutex(s_dp_mx);
+            continue;
+        }
+        const DpItem it = s_dp_q[best];
+        s_dp_q[best] = s_dp_q[s_dp_head];
+        s_dp_head = (s_dp_head + 1) % DP_Q;
+        s_dp_count--;
+        SDL_UnlockMutex(s_dp_mx);
+        VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+        pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &it.sem;
+        pi.swapchainCount = 1; pi.pSwapchains = &it.sc;
+        pi.pImageIndices = &it.img;
+        const uint64_t t_issue = SDL_GetPerformanceCounter();
+        SDL_LockMutex(s_dp_qmx);
+        (void)r_vkQueuePresentKHR(s_queue, &pi);
+        SDL_UnlockMutex(s_dp_qmx);
+        perf_cadence_present();
+        if (it.target && t_issue > it.target) {
+            const double late = (double)(t_issue - it.target) * 1000.0 / (double)freq;
+            if (late > 0.5) s_dp_t_miss++;
+            if (late > s_dp_t_late_max) s_dp_t_late_max = late;
+        }
+        s_dp_t_late_n++;
+        SDL_LockMutex(s_dp_mx);
+        SDL_CondBroadcast(s_dp_cv);
+    }
+    SDL_UnlockMutex(s_dp_mx);
+    return 0;
+}
+
+static int dp_start(void) {
+    if (s_dp_thread) return 1;
+    s_dp_mx = SDL_CreateMutex();
+    s_dp_cv = SDL_CreateCond();
+    SDL_mutex *qmx = SDL_CreateMutex();
+    if (!s_dp_mx || !s_dp_cv || !qmx) {
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD: mutex/cond creation failed -> OFF\n");
+        s_dp_on = 0;
+        return 0;
+    }
+    s_dp_quit = 0; s_dp_head = s_dp_count = 0;
+    s_dp_qmx = qmx;   /* from here on the wrappers lock */
+    ut_read_env();
+    s_dp_thread = SDL_CreateThread(s_ut_ok ? dp_thread_main_sorted : dp_thread_main, "psx-vk-present", NULL);
+    if (!s_dp_thread) {
+        s_dp_qmx = NULL;
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD: thread creation failed -> OFF\n");
+        s_dp_on = 0;
+        return 0;
+    }
+    return 1;
+}
+
+/* Wait until every queued present was issued. Never called with s_dp_qmx held. */
+static void dp_drain(void) {
+    if (!s_dp_thread) return;
+    SDL_LockMutex(s_dp_mx);
+    while (s_dp_count) SDL_CondWait(s_dp_cv, s_dp_mx);
+    SDL_UnlockMutex(s_dp_mx);
+}
+
+static void dp_stop(void) {
+    if (!s_dp_thread) return;
+    dp_drain();
+    SDL_LockMutex(s_dp_mx);
+    s_dp_quit = 1;
+    SDL_CondBroadcast(s_dp_cv);
+    SDL_UnlockMutex(s_dp_mx);
+    SDL_WaitThread(s_dp_thread, NULL);
+    s_dp_thread = NULL;
+    s_dp_qmx = NULL;   /* single-threaded again (mutexes are leaked on purpose: shutdown only) */
+}
+
+void vk_renderer_set_present_target(uint64_t qpc_deadline) { s_dp_target_next = qpc_deadline; }
+
+int vk_renderer_present_thread_live_set(int on, char *msg, size_t cap) {
+    dp_read_env();
+    const int was = s_dp_on;
+    s_dp_on = on ? 1 : 0;
+    snprintf(msg, cap, "PSX_X_VK_PRESENT_THREAD %s (was %s)", s_dp_on ? "ON" : "OFF", was ? "ON" : "OFF");
+    dp_log_state("live");
+    return 0;
+}
+
+static double dp_pct(float *v, int n, double q) {
+    if (n <= 0) return 0.0;
+    float a[512];
+    memcpy(a, v, sizeof(float) * (size_t)n);
+    for (int i = 1; i < n; i++) { float x = a[i]; int j = i - 1; while (j >= 0 && a[j] > x) { a[j + 1] = a[j]; j--; } a[j + 1] = x; }
+    int idx = (int)(q * n); if (idx >= n) idx = n - 1;
+    return a[idx];
+}
+
+/* [vkpresent] diag (PSX_RUNTIME_PERF_DIAG=1), every ~5 s, ON and OFF: how late
+ * the emulation thread submitted each present vs its pacer deadline, by kind
+ * (nat = native/other, gen = interpolated, ext = unlocked extra), and, ON, the
+ * lag, its changes and the presents the thread issued > 0.5 ms after target. */
+static void dp_report(void) {
+    static int enabled = -1;
+    if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
+    if (!enabled) return;
+    static uint64_t win;
+    const uint64_t now = SDL_GetTicks();
+    if (!win) win = now;
+    if (now - win < 5000) return;
+    win = now;
+    static const char *names[3] = { "nat", "gen", "ext" };
+    fprintf(stderr, "[vkpresent] t=%.1fs thread=%s lag=%.2fms presents=%u queued=%u qmax=%u lag_up=%u lag_down=%u "
+            "thread_late>0.5ms=%u thread_late_max=%.2fms | submit late vs deadline p50/p90/p99/max:",
+            now / 1000.0, s_dp_on ? "ON" : "OFF", s_dp_lag_ms, s_dp_presents, s_dp_queued, s_dp_qmax,
+            s_dp_lag_up, s_dp_lag_down, (unsigned)s_dp_t_miss, (double)s_dp_t_late_max);
+    for (int k = 0; k < 3; k++) {
+        const int n = s_dp_late_n[k];
+        if (!n) continue;
+        int over = 0;
+        for (int i = 0; i < n; i++) over += s_dp_late[k][i] > 0.0f;
+        fprintf(stderr, " %s n=%d late=%d %.2f/%.2f/%.2f/%.2f", names[k], n, over,
+                dp_pct(s_dp_late[k], n, 0.5), dp_pct(s_dp_late[k], n, 0.9), dp_pct(s_dp_late[k], n, 0.99),
+                dp_pct(s_dp_late[k], n, 1.0));
+    }
+    fputc('\n', stderr);
+    fflush(stderr);
+    s_dp_late_n[0] = s_dp_late_n[1] = s_dp_late_n[2] = 0;
+    s_dp_presents = s_dp_queued = s_dp_qmax = s_dp_lag_up = s_dp_lag_down = 0;
+    s_dp_t_miss = 0; s_dp_t_late_max = 0.0;
+}
+
+/* Lateness of this present's submit vs its deadline (ms, may be negative:
+ * early). Updates the auto lag. */
+static void dp_note_late(double late, int kind) {
+    if (kind < 0 || kind > 2) kind = 0;
+    if (s_dp_late_n[kind] < 512) s_dp_late[kind][s_dp_late_n[kind]++] = (float)late;
+    if (!s_dp_on || s_dp_fixed_ms >= 0.0) return;
+    const double r = s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 1.0;
+    PresentLag st = { s_dp_lag_ms, s_dp_quiet_max, s_dp_quiet_n };
+    const int floor_n = present_lag_floor_from_ms(s_dp_floor_ms, r, s_dp_floor, 3);   /* FLOOR_MS OFF: s_dp_floor */
+    const int ch = present_lag_update(&st, late, r, floor_n, 3, 1800, 0.5);   /* include/present_lag.h */
+    s_dp_lag_ms = st.lag_ms; s_dp_quiet_max = st.quiet_max; s_dp_quiet_n = st.quiet_n;
+    if (ch > 0) s_dp_lag_up++;
+    else if (ch < 0) s_dp_lag_down++;
+}
+
+/* Called by submit_present after vkQueueSubmit. Returns 1 when the present was
+ * queued to the thread (caller must not present), 0 to present directly. */
+static int dp_queue_present(uint32_t img_idx) {
+    dp_read_env();
+    const uint64_t now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+    const uint64_t deadline = s_dp_target_next;
+    const int kind = s_dp_kind_next;
+    s_dp_target_next = 0; s_dp_kind_next = 0;
+    {
+        static int logged;
+        if (!logged) { logged = 1; dp_log_state("env"); }
+    }
+    s_dp_presents++;
+    if (deadline)
+        dp_note_late(now >= deadline ? (double)(now - deadline) * 1000.0 / (double)freq
+                                     : -(double)(deadline - now) * 1000.0 / (double)freq, kind);
+    dp_report();
+    if (!s_dp_on || !s_swapchain) { dp_drain(); return 0; }
+    if (!s_dp_thread && !dp_start()) return 0;
+    DpItem it;
+    it.sc = s_swapchain; it.sem = s_sem_present[img_idx]; it.img = img_idx; it.kind = kind;
+    it.target = deadline ? deadline + (uint64_t)(s_dp_lag_ms * (double)freq / 1000.0) : 0;
+    SDL_LockMutex(s_dp_mx);
+    while (s_dp_count >= DP_Q) SDL_CondWait(s_dp_cv, s_dp_mx);
+    s_dp_q[(s_dp_head + s_dp_count) % DP_Q] = it;
+    s_dp_count++;
+    if ((uint32_t)s_dp_count > s_dp_qmax) s_dp_qmax = (uint32_t)s_dp_count;
+    SDL_CondBroadcast(s_dp_cv);
+    SDL_UnlockMutex(s_dp_mx);
+    s_dp_queued++;
+    return 1;
+}
+
+/* Queue one present (PSX_X_VK_UNLOCKED_THREAD sampler thread; thread exists). */
+static void dp_enqueue(const DpItem *it) {
+    SDL_LockMutex(s_dp_mx);
+    while (s_dp_count >= DP_Q) SDL_CondWait(s_dp_cv, s_dp_mx);
+    s_dp_q[(s_dp_head + s_dp_count) % DP_Q] = *it;
+    s_dp_count++;
+    if ((uint32_t)s_dp_count > s_dp_qmax) s_dp_qmax = (uint32_t)s_dp_count;
+    SDL_CondBroadcast(s_dp_cv);
+    SDL_UnlockMutex(s_dp_mx);
+}
+
+/* PSX_X_VK_UNLOCKED_THREAD: the emulation thread's present was skipped (the
+ * sampler thread serves this deadline). Keep the lateness bookkeeping (auto lag)
+ * exactly as if it had been queued. */
+static void dp_account_skip(int kind) {
+    dp_read_env();
+    const uint64_t now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+    const uint64_t deadline = s_dp_target_next;
+    s_dp_target_next = 0; s_dp_kind_next = 0;
+    s_dp_presents++;
+    if (deadline)
+        dp_note_late(now >= deadline ? (double)(now - deadline) * 1000.0 / (double)freq
+                                     : -(double)(deadline - now) * 1000.0 / (double)freq, kind);
+    dp_report();
 }
 
 static VkPresentModeKHR choose_present_mode(void) {
@@ -1020,6 +1754,11 @@ static int create_swapchain(void) {
     s_sc_extent = ext;
 
     uint32_t img_count = caps.minImageCount + 1;
+    dp_read_env();
+    if (s_dp_env > 0) img_count += 1;   /* PSX_X_VK_PRESENT_THREAD: one image may wait in the present queue */
+    ut_read_env();
+    if (s_ut_ok) img_count += 3;        /* PSX_X_VK_UNLOCKED_THREAD: sampler presents queued ahead */
+    if (img_count > 8) img_count = 8;   /* s_sc_images capacity */
     if (caps.maxImageCount && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
 
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
@@ -1065,11 +1804,15 @@ static void pp_release_swapchain(void);
 static void pp_destroy_all(void);
 
 static void destroy_swapchain(void) {
+    ut_sc_lock();   /* PSX_X_VK_UNLOCKED_THREAD: the sampler is not mid-present and queues nothing new */
+    dp_drain();   /* PSX_X_VK_PRESENT_THREAD: no queued present may outlive the swapchain */
+    if (s_ut_ok) p_vkDeviceWaitIdle(s_dev);   /* sampler present submits reference the images */
     pp_release_swapchain();   /* present-pass views/framebuffers/pipeline */
     destroy_present_semaphores();
     if (s_swapchain) { p_vkDestroySwapchainKHR(s_dev, s_swapchain, NULL); s_swapchain = VK_NULL_HANDLE; }
     s_sc_count = 0;
     memset(s_sc_images, 0, sizeof(s_sc_images));
+    ut_sc_unlock();
 }
 
 static int create_sync(void) {
@@ -1144,7 +1887,8 @@ typedef struct { float shift, xoff, xhalf; } GeoPush;          /* 12 bytes */
 typedef struct {
     float shift, xoff, xhalf;        /* 0,4,8 */
     int   semipass, maskset, filter; /* 12,16,20 */
-    int   _pad[2];                   /* 24,28 -> ivec4 16-byte align */
+    int   check;                     /* 24: one-pass shader only (geo_tex_op.frag u_check) */
+    int   _pad;                      /* 28 -> ivec4 16-byte align */
     int   twin[4];                   /* 32..47 */
 } TexPush;                           /* 48 bytes */
 typedef struct {
@@ -1385,6 +2129,8 @@ static int create_render_targets(void) {
     s_mod_blit_f = make_module(spv_blit_frag, spv_blit_frag_size);
     if (!s_mod_geo_v || !s_mod_geo_f || !s_mod_tex_v || !s_mod_tex_f || !s_mod_blit_v || !s_mod_blit_f)
         return vk_die("shader module failed");
+    if (s_cap_dual_src && s_cap_stencil_export)
+        s_mod_tex_op_f = make_module(spv_geo_tex_op_frag, spv_geo_tex_op_frag_size);
 
     /* Pack compute pipeline. */
     {
@@ -1433,8 +2179,8 @@ static VkPipeline get_pipeline(int prog, int topo, int blend, int stencil, int c
         attrs[0] = (VkVertexInputAttributeDescription){ 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 };
         attrs[1] = (VkVertexInputAttributeDescription){ 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 8 };
         nattr = 2;
-    } else if (prog == 1) {     /* TEX */
-        vs = s_mod_tex_v; fs = s_mod_tex_f; layout = s_pl_tex;
+    } else if (prog == 1 || prog == 3) {     /* TEX (3 = one-pass fragment shader) */
+        vs = s_mod_tex_v; fs = prog == 3 ? s_mod_tex_op_f : s_mod_tex_f; layout = s_pl_tex;
         bind = (VkVertexInputBindingDescription){ 0, sizeof(TexVert), VK_VERTEX_INPUT_RATE_VERTEX };
         attrs[0] = (VkVertexInputAttributeDescription){ 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 };
         attrs[1] = (VkVertexInputAttributeDescription){ 1, 0, VK_FORMAT_R32G32_SFLOAT, 8 };
@@ -1479,7 +2225,17 @@ static VkPipeline get_pipeline(int prog, int topo, int blend, int stencil, int c
     VkPipelineColorBlendAttachmentState cba = {0};
     cba.colorWriteMask = cmask ? 0 : 0xF;
     float bc[4] = {1,1,1,1};
-    if (blend == 0) {
+    if (prog == 3) {
+        /* one-pass: blend 0: out = F * src1.a + B * src1.rgb; blend 1 (B-F
+         * segments): out = B * src1.rgb - F * src1.a (geo_tex_op.frag picks the
+         * factors per fragment); alpha (mask mirror) replaced as below. */
+        cba.blendEnable = VK_TRUE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC1_ALPHA;
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR;
+        cba.colorBlendOp = blend ? VK_BLEND_OP_REVERSE_SUBTRACT : VK_BLEND_OP_ADD;
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (blend == 0) {
         cba.blendEnable = VK_FALSE;
     } else {
         cba.blendEnable = VK_TRUE;
@@ -1603,16 +2359,55 @@ int vk_renderer_init_context(SDL_Window *win) {
 static void cpres_cache_free(void);   /* fwd: CPU-present resource cache */
 static void osd_staging_free(void);
 static void vk_geometry_shutdown(void);
+static void fp_destroy(void);
 static int vk_geometry_source(int x, int y, int w, int h, int force_4_3,
                               int crop[4], VkImage *image, VkImageView *view,
                               VkImageLayout **layout);
 void vk_renderer_shutdown(void) {
     if (!s_dev) return;
-    p_vkDeviceWaitIdle(s_dev);
+    ut_stop();   /* PSX_X_VK_UNLOCKED_THREAD: no more sampler renders/presents */
+    dp_stop();   /* PSX_X_VK_PRESENT_THREAD: issue queued presents, end the thread */
+    /* Test-build shutdown trace: a GPU timeout follows some closes by ~6 s. */
+    const uint64_t sd_t0 = SDL_GetPerformanceCounter();
+    fprintf(stderr, "[vkshutdown] t=%.3fs enter work_pending=%d pending_staging=%d open_cb=%d\n",
+            SDL_GetTicks() / 1000.0, (int)s_work_pending, (int)s_pending_n,
+            s_work_cb != VK_NULL_HANDLE);
+    fflush(stderr);
+    /* Submit and drain the still-open work command buffer BEFORE anything is
+     * destroyed. It used to be submitted only after vk_geometry_shutdown() had
+     * freed images/framebuffer it may reference (snapshot copy, geometry pass):
+     * the GPU then executed freed resources -> TDR a few seconds after exit. */
+    {
+        const uint64_t sd_sync0 = SDL_GetPerformanceCounter();
+        vk_gpu_sync_internal();
+        fprintf(stderr, "[vkshutdown] early sync (submit open cb + QueueWaitIdle) after %ums\n",
+                perf_elapsed_us(sd_sync0) / 1000u);
+        fflush(stderr);
+    }
+    const VkResult sd_idle = p_vkDeviceWaitIdle(s_dev);
+    fprintf(stderr, "[vkshutdown] vkDeviceWaitIdle=%d after %ums\n", (int)sd_idle,
+            perf_elapsed_us(sd_t0) / 1000u);
+    fflush(stderr);
     vk_geometry_shutdown();
-    destroy_driver_pipeline_cache(s_ctx_ok);
+    ut_destroy();
+    fp_destroy();
+    {
+        const uint64_t sd_pc0 = SDL_GetPerformanceCounter();
+        destroy_driver_pipeline_cache(s_ctx_ok);
+        fprintf(stderr, "[vkshutdown] pipeline cache save+destroy %ums\n",
+                perf_elapsed_us(sd_pc0) / 1000u);
+    }
     pp_destroy_all();
-    vk_gpu_sync_internal();   /* reclaim deferred staging before tearing down */
+    {
+        /* Should find nothing to submit now; open_cb=1 here would mean work
+         * was recorded during teardown (a new bug). */
+        const int late_open = s_work_cb != VK_NULL_HANDLE, late_pending = (int)s_work_pending;
+        const uint64_t sd_ls0 = SDL_GetPerformanceCounter();
+        vk_gpu_sync_internal();   /* reclaim deferred staging before tearing down */
+        fprintf(stderr, "[vkshutdown] late sync open_cb=%d work_pending=%d %ums\n",
+                late_open, late_pending, perf_elapsed_us(sd_ls0) / 1000u);
+        fflush(stderr);
+    }
     cpres_cache_free();       /* FMV CPU-present cached image + staging */
     osd_staging_free();       /* host toast OSD staging */
     for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
@@ -1627,6 +2422,7 @@ void vk_renderer_shutdown(void) {
     if (s_mod_geo_f)   p_vkDestroyShaderModule(s_dev, s_mod_geo_f, NULL);
     if (s_mod_tex_v)   p_vkDestroyShaderModule(s_dev, s_mod_tex_v, NULL);
     if (s_mod_tex_f)   p_vkDestroyShaderModule(s_dev, s_mod_tex_f, NULL);
+    if (s_mod_tex_op_f) p_vkDestroyShaderModule(s_dev, s_mod_tex_op_f, NULL);
     if (s_mod_blit_v)  p_vkDestroyShaderModule(s_dev, s_mod_blit_v, NULL);
     if (s_mod_blit_f)  p_vkDestroyShaderModule(s_dev, s_mod_blit_f, NULL);
     if (s_pl_geo)  p_vkDestroyPipelineLayout(s_dev, s_pl_geo, NULL);
@@ -1666,12 +2462,14 @@ void vk_renderer_shutdown(void) {
         s_fence[i] = VK_NULL_HANDLE;
     }
     destroy_swapchain();
-    if (s_work_pool) p_vkDestroyCommandPool(s_dev, s_work_pool, NULL);
+    if (s_work_pool) { work_pool_forget(s_work_pool); p_vkDestroyCommandPool(s_dev, s_work_pool, NULL); }
     if (s_cmd_pool) p_vkDestroyCommandPool(s_dev, s_cmd_pool, NULL);
     p_vkDestroyDevice(s_dev, NULL); s_dev = VK_NULL_HANDLE;
     if (s_surface) p_vkDestroySurfaceKHR(s_instance, s_surface, NULL);
     if (s_instance) p_vkDestroyInstance(s_instance, NULL);
     s_ctx_ok = 0;
+    fprintf(stderr, "[vkshutdown] done after %ums\n", perf_elapsed_us(sd_t0) / 1000u);
+    fflush(stderr);
 }
 
 void vk_renderer_set_present_mode(int mode) { s_present_mode_req = mode; }
@@ -1854,6 +2652,13 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
     si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s_sem_present[img_idx];
     p_vkQueueSubmit(s_queue, 1, &si, s_fence[fr]);
 
+    if (dp_queue_present(img_idx)) {   /* PSX_X_VK_PRESENT_THREAD: the thread presents on deadline */
+        psx_video_telemetry_compose(PSX_VIDEO_VULKAN, s_scale, 0, 0,
+                                   (int)s_sc_extent.width, (int)s_sc_extent.height, 0, 0);
+        psx_video_telemetry_present(1);
+        s_frame_idx++;
+        return;
+    }
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &s_sem_present[img_idx];
     pi.swapchainCount = 1; pi.pSwapchains = &s_swapchain;
@@ -1864,6 +2669,7 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
     const VkResult present_result = p_vkQueuePresentKHR(s_queue, &pi);
     psx_video_telemetry_present(present_result == VK_SUCCESS || present_result == VK_SUBOPTIMAL_KHR);
     s_perf_cur.present_us += perf_elapsed_us(present_start);
+    perf_cadence_present();
     s_frame_idx++;
 }
 
@@ -2030,7 +2836,16 @@ static int pp_init_swapchain_objects(void) {
 }
 
 /* Framebuffer for swapchain image idx, created on first use. */
+static VkFramebuffer pp_framebuffer_locked(uint32_t idx);
 static VkFramebuffer pp_framebuffer(uint32_t idx) {
+    if (idx >= 8 || idx >= s_sc_count) return VK_NULL_HANDLE;
+    if (s_pp_fbs[idx]) return s_pp_fbs[idx];
+    ut_sc_lock();   /* PSX_X_VK_UNLOCKED_THREAD: both threads create framebuffers lazily */
+    VkFramebuffer fb = pp_framebuffer_locked(idx);
+    ut_sc_unlock();
+    return fb;
+}
+static VkFramebuffer pp_framebuffer_locked(uint32_t idx) {
     if (idx >= 8 || idx >= s_sc_count) return VK_NULL_HANDLE;
     if (s_pp_fbs[idx]) return s_pp_fbs[idx];
     VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -2093,6 +2908,173 @@ static int pp_draw(VkCommandBuffer cb, uint32_t idx, uint32_t fr, VkImageView sr
     return 1;
 }
 
+/* Unlocked extra presents (PSX_X_VK_UNLOCKED, main.cpp): the last present's
+ * kind and the crop of the last generated (interpolated) present. */
+static int s_last_generated, s_ex_valid, s_ex_crop[4], s_ex_linear, s_ex_force43;
+static uint64_t s_ex_version;
+uint64_t vk_renderer_last_generated_version(void) { return s_ex_version; }
+uint64_t vk_renderer_geometry_output(void) { return vk_geometry_output_version(); }
+int vk_renderer_last_present_generated(void) { return s_last_generated; }
+
+/* ---- PSX_X_VK_FENCE_PACE: per-frame fence instead of vkQueueWaitIdle ------
+ * OFF by default (env PSX_X_VK_FENCE_PACE=1, read once, logged ON/OFF).
+ *
+ * OFF: every present drains the queue (gpu_sync -> vkQueueWaitIdle): the CPU
+ * waits for the GPU to finish the whole frame it just submitted (1.6-5 ms per
+ * present at the test spots), then recycles the vertex buffers, the work
+ * command pool, deferred staging and the blit descriptor ring.
+ *
+ * ON: the per-frame resources exist twice ("sets"). A present submits the
+ * frame's work with the current set's fence and does NOT wait for it; it waits
+ * only for the PREVIOUS frame (its work fence + its present fence), which has
+ * normally finished long ago, reclaims that frame's set and makes it current.
+ * So the GPU runs frame N while the CPU emulates frame N+1, with at most one
+ * frame in flight. Mid-frame full syncs (buffer exhausted, readbacks, FMV)
+ * keep their vkQueueWaitIdle. */
+typedef struct FpSet {
+    VkBuffer vbuf; VkDeviceMemory vmem; Vert *vmap;
+    VkBuffer tbuf; VkDeviceMemory tmem; TexVert *tmap;
+    VkCommandPool pool;
+    VkDescriptorSet ring[BLIT_DESC_RING];
+    VkBuffer pbuf[PENDING_STAGING_MAX]; VkDeviceMemory pmem[PENDING_STAGING_MAX]; int pn;
+    VkFence fence; int submitted;
+} FpSet;
+static int s_fp_state;               /* 0 unread, 1 on (resources ready), -1 off/failed */
+static FpSet s_fp_parked;            /* the set of the frame in flight */
+static VkFence s_fp_cur_fence;       /* work fence of the current set */
+static VkDescriptorPool s_fp_dpool;
+static uint64_t s_fp_presents, s_fp_waits_over_1ms;
+static int create_buffer_mapped(VkDeviceSize size, VkBuffer *buf, VkDeviceMemory *mem, void **map);
+
+static void fp_destroy(void) {
+    FpSet *p = &s_fp_parked;
+    for (int i = 0; i < p->pn; i++) staging_release(p->pbuf[i], p->pmem[i]);
+    p->pn = 0;
+    if (p->pool) { work_pool_forget(p->pool); p_vkDestroyCommandPool(s_dev, p->pool, NULL); }
+    if (p->vbuf) p_vkDestroyBuffer(s_dev, p->vbuf, NULL);
+    if (p->vmem) p_vkFreeMemory(s_dev, p->vmem, NULL);
+    if (p->tbuf) p_vkDestroyBuffer(s_dev, p->tbuf, NULL);
+    if (p->tmem) p_vkFreeMemory(s_dev, p->tmem, NULL);
+    if (p->fence) p_vkDestroyFence(s_dev, p->fence, NULL);
+    if (s_fp_cur_fence) p_vkDestroyFence(s_dev, s_fp_cur_fence, NULL);
+    if (s_fp_dpool) p_vkDestroyDescriptorPool(s_dev, s_fp_dpool, NULL);
+    memset(p, 0, sizeof *p);
+    s_fp_cur_fence = VK_NULL_HANDLE;
+    s_fp_dpool = VK_NULL_HANDLE;
+    if (s_fp_state == 1) s_fp_state = 0;   /* re-created on the next present */
+}
+
+static int fp_create(void) {
+    FpSet *p = &s_fp_parked;
+    memset(p, 0, sizeof *p);
+    VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+    pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    pi.queueFamilyIndex = s_qfam;
+    if (p_vkCreateCommandPool(s_dev, &pi, NULL, &p->pool) != VK_SUCCESS) return 0;
+    if (!create_buffer_mapped((VkDeviceSize)VK_VBUF_VERTS * sizeof(Vert),
+                              &p->vbuf, &p->vmem, (void **)&p->vmap)) return 0;
+    if (!create_buffer_mapped((VkDeviceSize)VK_TBUF_VERTS * sizeof(TexVert),
+                              &p->tbuf, &p->tmem, (void **)&p->tmap)) return 0;
+    VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, BLIT_DESC_RING };
+    VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    pci.maxSets = BLIT_DESC_RING; pci.poolSizeCount = 1; pci.pPoolSizes = &size;
+    if (p_vkCreateDescriptorPool(s_dev, &pci, NULL, &s_fp_dpool) != VK_SUCCESS) return 0;
+    for (int i = 0; i < BLIT_DESC_RING; i++) {
+        VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        ai.descriptorPool = s_fp_dpool; ai.descriptorSetCount = 1; ai.pSetLayouts = &s_dsl_blit;
+        if (p_vkAllocateDescriptorSets(s_dev, &ai, &p->ring[i]) != VK_SUCCESS) return 0;
+    }
+    VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    if (p_vkCreateFence(s_dev, &fi, NULL, &p->fence) != VK_SUCCESS) return 0;
+    if (p_vkCreateFence(s_dev, &fi, NULL, &s_fp_cur_fence) != VK_SUCCESS) return 0;
+    p->submitted = 0;
+    return 1;
+}
+
+static int fp_active(void) {
+    if (s_fp_state < 0) return 0;
+    if (s_fp_state == 0) {
+        static int logged;
+        const char *e = getenv("PSX_X_VK_FENCE_PACE");
+        const int want = e && e[0] && strcmp(e, "0") != 0;
+        if (!want) {
+            fprintf(stderr, "[x] PSX_X_VK_FENCE_PACE=OFF (per-present vkQueueWaitIdle)\n");
+            s_fp_state = -1;
+            return 0;
+        }
+        gpu_sync();   /* start from an idle queue: both sets free */
+        if (!fp_create()) {
+            fp_destroy();
+            fprintf(stderr, "[x] PSX_X_VK_FENCE_PACE=OFF (could not create the second resource set)\n");
+            s_fp_state = -1;
+            return 0;
+        }
+        if (!logged) {
+            fprintf(stderr, "[x] PSX_X_VK_FENCE_PACE=ON (per-frame fences, 1 frame in flight)\n");
+            logged = 1;
+        }
+        s_fp_state = 1;
+    }
+    return 1;
+}
+
+/* Replaces gpu_sync() at the end of a frame, right before acquire_present. */
+static void fp_present_sync(void) {
+    if (!fp_active()) { gpu_sync(); return; }
+    s_fp_presents++;
+    /* 1. Submit this frame's work under the current set's fence (an empty
+     *    submit when nothing was recorded, so the fence still marks the frame). */
+    p_vkResetFences(s_dev, 1, &s_fp_cur_fence);
+    if (s_work_cb) {
+        (void)submit_work(s_fp_cur_fence);
+    } else {
+        VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        p_vkQueueSubmit(s_queue, 1, &si, s_fp_cur_fence);
+    }
+    s_work_pending = 1;
+    /* 2. Wait for the previous frame only: its work fence and its present. */
+    const uint64_t wait_start = SDL_GetPerformanceCounter();
+    VkFence prev[2]; uint32_t nprev = 0;
+    if (s_fp_parked.submitted) prev[nprev++] = s_fp_parked.fence;
+    prev[nprev++] = s_fence[(s_frame_idx + VK_FRAMES - 1) % VK_FRAMES];
+    p_vkWaitForFences(s_dev, nprev, prev, VK_TRUE, UINT64_MAX);
+    {
+        const uint32_t waited_us = perf_elapsed_us(wait_start);
+        s_perf_cur.wait_us += waited_us;
+        g_diag_vk_wait_us_total += waited_us;
+        if (waited_us > 1000) s_fp_waits_over_1ms++;
+    }
+    /* 3. The previous frame's set is free: reclaim it. */
+    FpSet *p = &s_fp_parked;
+    work_pool_reset(p->pool);
+    for (int i = 0; i < p->pn; i++) staging_release(p->pbuf[i], p->pmem[i]);
+    p->pn = 0;
+    /* 4. Swap: this frame's resources are parked (in flight), the reclaimed
+     *    set becomes current. Batches were flushed by the caller. */
+    FpSet t;
+    t.vbuf = s_vbuf; t.vmem = s_vbuf_mem; t.vmap = s_vmap;
+    t.tbuf = s_tbuf; t.tmem = s_tbuf_mem; t.tmap = s_tmap;
+    t.pool = s_work_pool;
+    memcpy(t.ring, s_ds_blit_ring, sizeof t.ring);
+    memcpy(t.pbuf, s_pending_buf, sizeof(VkBuffer) * (size_t)s_pending_n);
+    memcpy(t.pmem, s_pending_mem, sizeof(VkDeviceMemory) * (size_t)s_pending_n);
+    t.pn = s_pending_n;
+    t.fence = s_fp_cur_fence; t.submitted = 1;
+
+    /* An open batch (should not happen: the caller flushed) moves with its
+     * vertices into the new current buffer at offset 0. */
+    if (s_vcount && p->vmap) memcpy(p->vmap, s_vmap + s_vbase, (size_t)s_vcount * sizeof(Vert));
+    if (s_tcount && p->tmap) memcpy(p->tmap, s_tmap + s_tbase, (size_t)s_tcount * sizeof(TexVert));
+    s_vbuf = p->vbuf; s_vbuf_mem = p->vmem; s_vmap = p->vmap;
+    s_tbuf = p->tbuf; s_tbuf_mem = p->tmem; s_tmap = p->tmap;
+    s_work_pool = p->pool;
+    memcpy(s_ds_blit_ring, p->ring, sizeof p->ring);
+    s_pending_n = 0;
+    s_fp_cur_fence = p->fence;
+    *p = t;
+    s_vbase = 0; s_tbase = 0; s_ds_blit_idx = 0;
+}
+
 int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
                              int linear, int force_4_3) {
     if (!s_ctx_ok) return 0;
@@ -2102,8 +3084,19 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     VkImageLayout *layout = &s_vram_layout;
     const int generated = vk_geometry_source(disp_x, disp_y, w, h, force_4_3,
                                               crop, &image, &view, &layout);
+    s_last_generated = generated;
+    if (generated) {
+        memcpy(s_ex_crop, crop, sizeof s_ex_crop);
+        s_ex_linear = linear; s_ex_force43 = force_4_3; s_ex_valid = 1;
+        s_ex_version = vk_geometry_output_version();
+    }
     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
-    flush_tex_batch(); flush_geometry(); gpu_sync();   /* drain all draws; VRAM in TRANSFER_SRC */
+    flush_tex_batch(); flush_geometry(); fp_present_sync();   /* drain (OFF) or fence (ON); VRAM in TRANSFER_SRC */
+    /* PSX_X_VK_UNLOCKED_THREAD: the sampler thread presents this deadline. */
+    if (s_ut_ok && ut_e_cover(disp_x, disp_y, w, h, linear, force_4_3)) {
+        dp_account_skip(generated ? 1 : 0);
+        return 1;
+    }
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1; /* frame skipped/recreated */
 
@@ -2120,6 +3113,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
                         crop[0] / (float)VRAM_W, crop[1] / (float)VRAM_H,
                         (crop[0] + w) / (float)VRAM_W, (crop[1] + h) / (float)VRAM_H);
     if (!generated) vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    s_dp_kind_next = generated ? 1 : 0;
     if (drawn) {
         finish_present(cb, sc, idx, fr);
         s_perf_cur.generated = (uint32_t)generated;
@@ -2155,7 +3149,9 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
 }
 
 void vk_renderer_present_blank(void) {
+    s_last_generated = 0;
     if (!s_ctx_ok) return;
+    ut_e_veto_at(s_dp_target_next);   /* PSX_X_VK_UNLOCKED_THREAD: this deadline is the emulation thread's */
     vk_geometry_invalidate();
     flush_tex_batch(); flush_geometry(); gpu_sync();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
@@ -2200,6 +3196,8 @@ static void cpres_cache_free(void) {
 
 void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
                              int linear, int force_4_3) {
+    s_last_generated = 0;
+    ut_e_veto_at(s_dp_target_next);   /* PSX_X_VK_UNLOCKED_THREAD: this deadline is the emulation thread's */
     (void)force_4_3;
     vk_geometry_invalidate();
     if (!s_ctx_ok || !pixels || src_w <= 0 || src_h <= 0) { vk_renderer_present_blank(); return; }
@@ -2271,13 +3269,15 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
  * the 4:3 native frame widened by EXTRA presents at (4*wide_w : 3*native_w).
  * Returns 0 when no wide surface exists for disp_x (caller falls back). */
 int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
+    s_last_generated = 0;
     if (!s_ctx_ok || !s_ready || s_wide_w <= 0) return 0;
     int i = -1;
     for (int k = 0; k < VK_WIDE_MAX_SURF; k++)
         if (s_wide_img[k] && s_wide_base[k] == disp_x) { i = k; break; }
     if (i < 0) return 0;
+    ut_e_veto_at(s_dp_target_next);   /* PSX_X_VK_UNLOCKED_THREAD: this deadline is the emulation thread's */
     flush_cpu_upload();
-    flush_tex_batch(); flush_geometry(); gpu_sync();
+    flush_tex_batch(); flush_geometry(); fp_present_sync();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1;  /* frame skipped/recreated */
 
@@ -3130,6 +4130,172 @@ static void wide_pass_begin(VkCommandBuffer cb) {
 /* Tight bbox of the open untextured batch (added to s_pack_dirty at flush). */
 static DirtyRect s_geo_bbox;
 
+/* ---- Textured/untextured batch mix (PSX_X_VK_TEXMIX_BATCH, OFF by default) --
+ * OFF: an untextured prim flushes the open textured batch (geo_prim_begin) and
+ * a textured prim flushes the open untextured batch (gpu_textured_triangle), so
+ * stages that interleave the two kinds draw ~9 verts per flush.
+ * ON: both batches may stay open together. A new prim flushes the OTHER kind's
+ * batch only when it is not proven disjoint (gpu_vk_batch_order.h) from every
+ * triangle pending there. Invariant: every textured/untextured pair pending at
+ * the same time covers no common pixel, so the two batches may be drawn in
+ * either order (each batch keeps its own submission order). A textured prim
+ * also flushes the untextured batch when it samples (page or CLUT) the pending
+ * untextured bbox, so the raw mirror sees those draws (pack hazard). */
+#include "gpu_vk_batch_order.h"
+static BoList s_mix_tex, s_mix_geo;   /* tris pending in the open tex / geo batch */
+
+static volatile int s_texmix_req = -1;   /* live request, applied by the renderer */
+
+/* Called at the start of every prim append (renderer thread). Reads the env
+ * once (boot log line), then applies a pending live request. Turning it ON
+ * while a batch is open marks both lists unknown (nothing proven) until each
+ * batch starts afresh; turning it OFF restores the always-flush rule (every
+ * pending pair is disjoint, so either order stays correct). */
+static int texmix_enabled(void) {
+    if (s_texmix_on < 0) {
+        const char *e = getenv("PSX_X_VK_TEXMIX_BATCH");
+        s_texmix_on = (e && e[0] == '1') ? 1 : 0;
+        fprintf(stderr, "[vktexmix] textured/untextured batch mix %s\n",
+                s_texmix_on ? "ON (PSX_X_VK_TEXMIX_BATCH=1)" : "OFF (PSX_X_VK_TEXMIX_BATCH unset/0)");
+        fflush(stderr);
+    }
+    int req = s_texmix_req;
+    if (req >= 0) {
+        s_texmix_req = -1;
+        if (req && !s_texmix_on) {
+            bo_list_clear(&s_mix_tex); s_mix_tex.unknown = 1;
+            bo_list_clear(&s_mix_geo); s_mix_geo.unknown = 1;
+        }
+        s_texmix_on = req;
+        fprintf(stderr, "[vktexmix] textured/untextured batch mix %s (live)\n", req ? "ON" : "OFF");
+        fflush(stderr);
+    }
+    return s_texmix_on;
+}
+
+/* Live switch (PSX_LIVE_FILE: PSX_X_VK_TEXMIX_BATCH=0/1): only records the
+ * request; the renderer applies it before its next prim. */
+int gpu_vk_texmix_live_set(int on, char *msg, size_t cap) {
+    s_texmix_req = on ? 1 : 0;
+    snprintf(msg, cap, "texmix batching %s requested (applied at the next prim)", on ? "ON" : "OFF");
+    return 0;
+}
+
+/* ---- One-pass blended textured batches (PSX_X_VK_ONEPASS_BLEND, OFF by default)
+ * OFF: a semi-transparent textured prim draws in two passes (STP=0 texels
+ * opaque, then STP=1 texels blended), so a semi prim that overlaps blended
+ * content already in the batch must start a new batch (isolate), and a batch
+ * holds one semi mode only. Water/glass meshes of overlapping semi prims then
+ * cost one flush (render pass + submit) per prim (Dexter's Island ~220/present).
+ * ON: every eligible prim (textured, or untextured merged by
+ * PSX_X_VK_TEXMIX_BATCH; opaque or any semi mode) goes into a "one-pass" batch
+ * (s_tb_semi = VK_TB_ONEPASS): ONE render pass of ordered segments (see OpSeg
+ * below) drawn with geo_tex_op.frag. The blend is chosen per fragment by
+ * dual-source blending and the mask bit by shader stencil export, so the PS1
+ * order of all prims in the batch is kept by Vulkan's primitive order (no
+ * overlap test). Mode 2 (B-F) cannot share the ADD formula (no opaque case
+ * with REVERSE_SUBTRACT), so it gets its own segments in the same pass.
+ * Not eligible (classic path, unchanged): check-mask with set-mask 0 (the
+ * stencil test would see the exported value). Needs dualSrcBlend +
+ * VK_EXT_shader_stencil_export; without them the switch stays OFF (logged). */
+
+#define VK_TB_ONEPASS 8
+static volatile int s_onepass_req = -1;
+static void flush_tex_batch_at(int site);
+static int onepass_enabled(void) {
+    if (s_onepass_on < 0) {
+        const char *e = getenv("PSX_X_VK_ONEPASS_BLEND");
+        int want = (e && e[0] == '1') ? 1 : 0;
+        int caps = s_mod_tex_op_f != VK_NULL_HANDLE;
+        s_onepass_on = want && caps;
+        fprintf(stderr, "[vkonepass] one-pass blended textured batches %s\n",
+                s_onepass_on ? "ON (PSX_X_VK_ONEPASS_BLEND=1)"
+                : want ? "OFF (requested, but the device lacks dualSrcBlend/shader_stencil_export)"
+                       : "OFF (PSX_X_VK_ONEPASS_BLEND unset/0)");
+        fflush(stderr);
+    }
+    int req = s_onepass_req;
+    if (req >= 0) {
+        s_onepass_req = -1;
+        int on = req && s_mod_tex_op_f != VK_NULL_HANDLE;
+        if (on != s_onepass_on) flush_tex_batch_at(VK_SITE_BASE + __LINE__);   /* batch kinds never straddle a toggle */
+        s_onepass_on = on;
+        fprintf(stderr, "[vkonepass] one-pass blended textured batches %s (live%s)\n", on ? "ON" : "OFF",
+                req && !on ? ", device lacks caps" : "");
+        fflush(stderr);
+    }
+    return s_onepass_on;
+}
+/* Live switch (PSX_LIVE_FILE: PSX_X_VK_ONEPASS_BLEND=0/1): applied by the
+ * renderer before its next prim (open batch flushed first). */
+int gpu_vk_onepass_live_set(int on, char *msg, size_t cap) {
+    s_onepass_req = on ? 1 : 0;
+    snprintf(msg, cap, "one-pass blend %s requested (applied at the next prim)", on ? "ON" : "OFF");
+    return 0;
+}
+/* 1 = a prim under the current mask state may go into a one-pass batch. */
+static int onepass_usable(int semi) {
+    (void)semi;   /* every semi mode: mode 2 gets its own segments */
+    if (!onepass_enabled()) return 0;
+    if (s_mask_check && !s_mask_set) return 0;
+    return 1;
+}
+/* Blend code carried in the vertex depth (depth + 16 * code), see geo_tex_op.frag.
+ * Mode 2 (B-F) prims are drawn by their own segments (code unused there). */
+static float onepass_code(int semi) { return semi < 0 ? 0.0f : semi == 0 ? 16.0f : semi == 1 ? 32.0f : semi == 2 ? 48.0f : 64.0f; }
+
+/* A one-pass batch is ONE render pass holding an ordered list of segments
+ * (vertex ranges). A segment = consecutive prims with the same draw state:
+ *   OPK_ADD       any prim except mode 2: one draw, ADD dual-source pipeline;
+ *   OPK_SUB_UNTEX untextured mode-2 (B-F) prims: one draw, REVERSE_SUBTRACT
+ *                 pipeline (every pixel B - F, like the classic geo batch);
+ *   OPK_SUB_TEX   ONE textured mode-2 triangle: draw 1 its STP=0 texels opaque
+ *                 (ADD pipeline), draw 2 its STP=1 texels B - F (SUB pipeline);
+ *                 a single triangle covers each pixel once, so the split is exact.
+ * plus the per-segment push constants (set-mask, check-mask, filter, texture
+ * window). Draws inside one render pass keep submission order for blending and
+ * stencil, so the batch is exactly the PS1 draw order without the per-prim
+ * render pass / layout transitions / one-shot that a flush costs. */
+#define VK_OP_SEG_MAX 1024
+enum { OPK_ADD = 0, OPK_SUB_UNTEX = 1, OPK_SUB_TEX = 2 };
+typedef struct {
+    uint32_t first, count;   /* vertex range relative to the batch base */
+    int kind, maskset, check, filter, has_tex, closed;
+    int twin[4];
+} OpSeg;
+static OpSeg s_op_seg[VK_OP_SEG_MAX];
+static int s_op_nseg;
+/* 1 = the next prim (kind, textured?, its filter/window keys) cannot extend the
+ * last segment of the open one-pass batch. */
+static int op_seg_needs_new(int kind, int tex, int filter, const int *twin) {
+    if (s_op_nseg == 0) return 1;
+    const OpSeg *g = &s_op_seg[s_op_nseg - 1];
+    if (g->closed || g->kind != kind || g->maskset != s_mask_set || g->check != s_mask_check) return 1;
+    if (tex && g->has_tex &&
+        (g->filter != filter || g->twin[0] != twin[0] || g->twin[1] != twin[1] ||
+         g->twin[2] != twin[2] || g->twin[3] != twin[3])) return 1;
+    return 0;
+}
+/* Open or extend the segment for a prim about to be appended at s_tcount
+ * (caller made sure there is room); returns the segment. */
+static OpSeg *op_seg_add(int kind, int tex, int filter, const int *twin) {
+    OpSeg *g;
+    if (op_seg_needs_new(kind, tex, filter, twin)) {
+        g = &s_op_seg[s_op_nseg++];
+        memset(g, 0, sizeof *g);
+        g->first = s_tcount; g->kind = kind;
+        g->maskset = s_mask_set; g->check = s_mask_check;
+        g->closed = (kind == OPK_SUB_TEX);
+    } else {
+        g = &s_op_seg[s_op_nseg - 1];
+    }
+    if (tex && !g->has_tex) {
+        g->has_tex = 1; g->filter = filter;
+        g->twin[0] = twin[0]; g->twin[1] = twin[1]; g->twin[2] = twin[2]; g->twin[3] = twin[3];
+    }
+    return g;
+}
+
 /* Flush accumulated untextured geometry: one render pass draws the whole batch
  * (blend/mask per the batch keys), then the image returns to TRANSFER_SRC. */
 static void flush_geometry(void) {
@@ -3198,20 +4364,133 @@ static void ensure_room(uint32_t need) {
 /* Open / continue an untextured batch with the current blend/mask state; drains
  * the textured batch and any differently-keyed untextured batch first (PS1
  * submission order). */
-static void geo_prim_begin(void) {
+/* PSX_X_VK_TEXMIX_BATCH: 1 while the current untextured prim is appended to the
+ * TEXTURED batch (tex vertex with depth 3 = "untextured", see geo_tex.frag) so
+ * it keeps PS1 order with the textured prims around it without a flush. Only
+ * opaque prims whose mask keys match the open opaque textured batch (or with no
+ * textured batch open); never the full-screen overlay rect (needs its own
+ * mirror suppression). */
+static int s_geo_merge;
+/* Semi batching state (see "Batching of NON-OVERLAPPING semi-transparent
+ * prims" below); declared here because the texmix merge also records the
+ * pass-2 content of a semi batch in it. */
+#define VK_SEMI_BATCH_MAX 128
+typedef BoTri SemiTri;   /* same layout as the original SemiTri */
+static SemiTri  s_semi_tris[VK_SEMI_BATCH_MAX];
+static int      s_semi_n;                 /* semi prims in the open batch */
+static int semi_tris_disjoint(const SemiTri *a, const SemiTri *b);
+static int s_tb_has_semi_untex;   /* open (semi) textured batch holds merged semi untextured tris */
+static int s_tb_has_tex;   /* open textured batch holds >= 1 textured prim (filter/twin keys valid) */
+
+static int s_geo_merge_op;   /* the merged untextured prim goes into a one-pass batch */
+static void geo_prim_begin_ex(int allow_merge) {
     flush_cpu_upload();   /* pending CPU writes precede this prim (PS1 order) */
-    flush_tex_batch();
     int semi = s_semi_en ? s_semi_mode : -1;
+    s_geo_merge = 0; s_geo_merge_op = 0;
+    if (texmix_enabled()) {
+        /* One-pass: any eligible prim joins an open one-pass batch (or opens
+         * one); its mask keys ride in its segment; no order question inside. */
+        if (allow_merge && onepass_usable(semi) && (s_tcount == 0 || s_tb_semi == VK_TB_ONEPASS)) {
+            s_geo_merge = 1; s_geo_merge_op = 1;
+            return;
+        }
+        /* Merge into the textured stream when the open textured batch can take
+         * it (or none is open): an opaque prim joins an opaque batch, or a semi
+         * batch if it is disjoint from that batch's blended content (checked
+         * per triangle in tex_append_untextured); a semi prim joins a semi
+         * batch of the same mode (its blend pass runs last, after everything
+         * appended before it). Mask keys must match. */
+        int keys_ok = s_tcount == 0 || (s_tb_mask == s_mask_set && s_tb_check == s_mask_check);
+        if (allow_merge && keys_ok && (s_tcount == 0 || ((semi < 0 || s_tb_semi == semi) && s_tb_semi != VK_TB_ONEPASS))) {
+            s_geo_merge = 1;
+            return;
+        }
+        /* else: own untextured batch; tri3 flushes the textured one on overlap */
+        s_why[semi >= 0 ? 4 : 5]++;
+        if (s_onepass_on > 0) s_op_miss[(s_mask_check && !s_mask_set) || semi < 0 ? 5 : semi]++;
+    } else {
+        flush_tex_batch();
+    }
     if (s_vcount > 0 && (semi != s_geo_semi || s_mask_set != s_geo_mask || s_mask_check != s_geo_check))
         flush_geometry();
     if (s_vcount == 0) { s_geo_semi = semi; s_geo_mask = s_mask_set; s_geo_check = s_mask_check; }
+}
+static void geo_prim_begin(void) { geo_prim_begin_ex(1); }
+
+/* Append one untextured triangle to the textured batch (s_geo_merge). */
+static void tex_append_untextured(float ax, float ay, const float ca[3],
+                                  float bx, float by, const float cb_[3],
+                                  float cx, float cy, const float cc[3]) {
+    float x[3] = { ax, bx, cx }, y[3] = { ay, by, cy };
+    const float *c[3] = { ca, cb_, cc };
+    BoTri t; bo_tri_make(&t, x, y);
+    int semi = s_semi_en ? s_semi_mode : -1;
+    if (s_vcount > 0) {   /* an own untextured batch (e.g. overlay) is still open */
+        if (!bo_list_disjoint(&s_mix_geo, &t, 1)) { flush_geometry(); s_mix_forced++; }
+        else s_mix_kept++;
+    }
+    int op = s_geo_merge_op;
+    if (!op && s_tcount > 0 && s_tb_semi >= 0 && semi < 0) {
+        /* opaque into a semi batch: drawn in pass 1, i.e. BEFORE the blended
+         * content already in the batch -> must not overlap any of it */
+        int ok = s_semi_n < VK_SEMI_BATCH_MAX;
+        for (int i = 0; i < s_semi_n && ok; i++) ok = semi_tris_disjoint(&s_semi_tris[i], &t);
+        if (!ok) { s_why[2]++; flush_tex_batch(); }
+    }
+    int op_kind = semi == 2 ? OPK_SUB_UNTEX : OPK_ADD;
+    if (op && s_tcount > 0 && s_op_nseg >= VK_OP_SEG_MAX && op_seg_needs_new(op_kind, 0, 0, NULL))
+        flush_tex_batch();   /* segment table full */
+    if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
+        flush_tex_batch();
+        if (s_tbase + 3 > VK_TBUF_VERTS)
+            gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
+    }
+    if (s_tcount == 0) {
+        s_tb_semi = op ? VK_TB_ONEPASS : semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
+        s_tb_twin[0] = s_tw_mask_x; s_tb_twin[1] = s_tw_mask_y; s_tb_twin[2] = s_tw_off_x; s_tb_twin[3] = s_tw_off_y;
+        s_semi_n = 0; s_tb_has_tex = 0; s_tb_has_semi_untex = 0; s_op_nseg = 0;
+        bo_list_clear(&s_mix_tex);
+    }
+    if (op) { op_seg_add(op_kind, 0, 0, NULL)->count += 3; s_op_prims++; }
+    else if (semi >= 0) {   /* blended content: later pass-1 content must avoid it */
+        if (s_semi_n < VK_SEMI_BATCH_MAX) s_semi_tris[s_semi_n++] = t;
+        else s_semi_n = VK_SEMI_BATCH_MAX;   /* full: nothing more may join before it */
+        s_tb_has_semi_untex = 1;
+    }
+    for (int i = 0; i < 3; i++) {
+        float *vp = s_tmap[s_tbase + s_tcount + i].v;
+        memset(vp, 0, sizeof(float) * TEXV);
+        vp[0] = x[i]; vp[1] = y[i];
+        vp[4] = c[i][0]; vp[5] = c[i][1]; vp[6] = c[i][2]; vp[7] = 1.0f;
+        vp[12] = (semi >= 0 ? 4.0f : 3.0f) + (op ? onepass_code(semi) : 0.0f);   /* 3 = untextured opaque, 4 = untextured semi (geo_tex.frag) */
+        vp[13] = 1.0f;   /* raw */
+    }
+    s_tcount += 3;
+    bo_list_add(&s_mix_tex, &t, 1);
+    s_mix_merged++;
+    int bx0 = (int)floorf(t.bx0), by0 = (int)floorf(t.by0), bx1 = (int)ceilf(t.bx1), by1 = (int)ceilf(t.by1);
+    if (bx0 < s_da_x1) bx0 = s_da_x1; if (by0 < s_da_y1) by0 = s_da_y1;
+    if (bx1 > s_da_x2) bx1 = s_da_x2; if (by1 > s_da_y2) by1 = s_da_y2;
+    rect_add(&s_pack_dirty, bx0, by0, bx1, by1);
+    s_gpu_dirty = 1;
 }
 
 static void tri3(float ax,float ay,const float ca[3],
                  float bx,float by,const float cb_[3],
                  float cx,float cy,const float cc[3]) {
     if (!s_ready) return;
+    if (s_geo_merge) { tex_append_untextured(ax, ay, ca, bx, by, cb_, cx, cy, cc); return; }
     ensure_room(3);
+    if (s_texmix_on > 0) {
+        float x[3] = { ax, bx, cx }, y[3] = { ay, by, cy };
+        BoTri t; bo_tri_make(&t, x, y);
+        if (s_tcount > 0) {
+            if (!bo_list_disjoint(&s_mix_tex, &t, 1)) { flush_tex_batch(); s_mix_forced++; }
+            else s_mix_kept++;
+        }
+        if (s_vcount == 0) bo_list_clear(&s_mix_geo);
+        bo_list_add(&s_mix_geo, &t, 1);
+    }
     push_vert(ax, ay, ca); push_vert(bx, by, cb_); push_vert(cx, cy, cc);
 }
 static void quad(float x0,float y0,float x1,float y1,float x2,float y2,float x3,float y3,
@@ -3348,7 +4627,7 @@ static void vkb_draw_flat_rect(int x,int y,int w,int h,uint16_t c){
         overlay = (native_w > 0 && lx <= 0 && rx >= native_w);
     }
     if (overlay) { flush_tex_batch(); flush_geometry(); }
-    geo_prim_begin();
+    geo_prim_begin_ex(!overlay);
     float col[3]; col555(c, col);
     if (overlay) s_geo_mirror_suppress = 1;
     quad((float)x,(float)y,(float)(x+w),(float)y,(float)(x+w),(float)(y+h),(float)x,(float)(y+h),col);
@@ -3394,12 +4673,40 @@ static void vkb_draw_shaded_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_
  * semi-transparent texels with PS1 blending). Per-prim texture state rode in the
  * vertex; the batch keys (semi/mask/twin/filter) drive the push constants and
  * pipeline. The raw mirror was made coherent at append time (flush_pack_if_sampling). */
-static void flush_tex_batch(void) {
+/* Record every segment of the open one-pass batch (inside a begun render pass;
+ * tp carries shift/xoff/xhalf). Pipeline: blend 0 = ADD, 1 = REVERSE_SUBTRACT;
+ * stencil: check-mask -> EQUAL 0 + INVERT (set-mask is 1 there, the shader
+ * exports 0), else ALWAYS + REPLACE with the exported value. semipass = the
+ * shader's sub-pass: 0 normal, 1 B-F part, 2 opaque part of a mode-2 tex prim. */
+static void onepass_draw_segments(VkCommandBuffer cb, TexPush tp, uint32_t base) {
+    VkPipeline bound = VK_NULL_HANDLE;
+    p_vkCmdSetStencilReference(cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0u);
+    for (int i = 0; i < s_op_nseg; i++) {
+        const OpSeg *g = &s_op_seg[i];
+        if (!g->count) continue;
+        int stencil = g->check ? 2 : 0;
+        tp.maskset = g->maskset; tp.check = g->check; tp.filter = g->filter;
+        tp.twin[0] = g->twin[0]; tp.twin[1] = g->twin[1]; tp.twin[2] = g->twin[2]; tp.twin[3] = g->twin[3];
+        for (int d = 0; d < (g->kind == OPK_SUB_TEX ? 2 : 1); d++) {
+            int sub = g->kind == OPK_ADD ? 0 : g->kind == OPK_SUB_UNTEX ? 1 : (d == 0 ? 2 : 1);
+            VkPipeline p = get_pipeline(3, 0, sub == 1 ? 1 : 0, stencil, 0);
+            if (p != bound) { p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); bound = p; }
+            tp.semipass = sub;
+            p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+            p_vkCmdDraw(cb, g->count, 1, base + g->first, 0);
+        }
+    }
+}
+static void flush_tex_batch_at(int site) {
     if (s_tcount == 0 || !s_ready) return;
     s_perf_cur.tex_flushes++;
+    g_diag_vk_tex_flushes_total++;   /* diagnostics */
+    perf_tex_site(site, s_tcount);
     uint32_t base = s_tbase, n = s_tcount;
     s_tbase += n; s_tcount = 0;   /* consumed region stays untouched until gpu_sync */
     int semi = s_tb_semi, blend = (semi < 0) ? 0 : (semi + 1);
+    int has_su = s_tb_has_semi_untex;   /* texmix: merged semi untextured tris */
+    s_tb_has_semi_untex = 0;
     VkCommandBuffer cb = begin_oneshot();
     img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vram_to(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -3412,6 +4719,27 @@ static void flush_tex_batch(void) {
     tp.shift = px_shift(); tp.xoff = 0.0f; tp.xhalf = 512.0f;
     tp.maskset = s_tb_mask; tp.filter = s_tb_filter;
     tp.twin[0] = s_tb_twin[0]; tp.twin[1] = s_tb_twin[1]; tp.twin[2] = s_tb_twin[2]; tp.twin[3] = s_tb_twin[3];
+    if (semi == VK_TB_ONEPASS) {
+        /* ONE ordered draw: per-fragment blend (dual source) + per-fragment
+         * mask bit (stencil export; under check-mask the INVERT pipeline with
+         * exported ref 0, set-mask is then always 1). Same pass for the wide
+         * mirror below. */
+        s_op_flushes++;
+        s_op_segs += (uint32_t)s_op_nseg;
+        onepass_draw_segments(cb, tp, base);
+        p_vkCmdEndRenderPass(cb);
+        if (s_wide_cur >= 0) {
+            wide_pass_begin(cb);
+            tp.xoff = (float)wide_dx(); tp.xhalf = (float)s_wide_w / 2.0f;
+            onepass_draw_segments(cb, tp, base);
+            p_vkCmdEndRenderPass(cb);
+        }
+        s_op_nseg = 0;
+        vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        end_oneshot(cb);
+        s_gpu_dirty = 1;
+        return;
+    }
     if (semi < 0) {
         /* OPAQUE batch: the STP bit does not gate COLOUR (every texel is
          * opaque), so colour draws in ONE ordered pass over all texels —
@@ -3442,6 +4770,12 @@ static void flush_tex_batch(void) {
         tp.semipass = 2;
         p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
         p_vkCmdDraw(cb, n, 1, base, 0);
+        if (has_su) {   /* merged semi untextured: blended, mask bit = set-mask */
+            bind_masked(cb, 1, 0, blend, s_tb_check, s_tb_mask);
+            tp.semipass = 3;
+            p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+            p_vkCmdDraw(cb, n, 1, base, 0);
+        }
     }
     p_vkCmdEndRenderPass(cb);
     if (s_wide_cur >= 0) {                 /* native-wide mirror pass (same CB) */
@@ -3465,6 +4799,12 @@ static void flush_tex_batch(void) {
             tp.semipass = 2;
             p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
             p_vkCmdDraw(cb, n, 1, base, 0);
+            if (has_su) {
+                bind_masked(cb, 1, 0, blend, s_tb_check, s_tb_mask);
+                tp.semipass = 3;
+                p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+                p_vkCmdDraw(cb, n, 1, base, 0);
+            }
         }
         p_vkCmdEndRenderPass(cb);
     }
@@ -3476,6 +4816,101 @@ static void flush_tex_batch(void) {
 /* Shared PS1 uv-sampling model (limits + mirrored-2D compensation) — one
  * implementation for GL/VK/SW, see gpu_uv.h. */
 #include "gpu_uv.h"
+
+/* ---- Batching of NON-OVERLAPPING semi-transparent prims (test build) ------
+ * A semi prim draws in two passes (STP=0 texels opaque, then STP=1 texels
+ * blended). Two semi prims may share one batch only when no pixel can be
+ * written by both: every pixel then sees exactly one prim in both passes, so
+ * the result is identical to drawing them one at a time (no painter's-order
+ * question exists for a pixel only one prim touches). Disjointness is proven
+ * either by a separating line with a margin (separating-axis test over the
+ * edge normals of both triangles), or by an exactly shared edge (identical
+ * endpoint coordinates, third vertices strictly on opposite sides): the
+ * rasterizer's fill rule gives every sample on a shared edge to exactly one
+ * side. Anything else (overlap, touching, near-touching, degenerate) keeps
+ * the old behaviour: the prim is isolated in its own batch.
+ * PSX_VK_SEMI_BATCH=0 restores one-semi-prim-per-batch everywhere. */
+#define VK_SEMI_SEP_MARGIN (1.0f / 64.0f)   /* PS1 pixels */
+/* SemiTri / s_semi_tris / s_semi_n / VK_SEMI_BATCH_MAX: declared above the
+ * texmix block (shared with it). */
+static int      s_semi_batch_on = -1;
+
+static int semi_batch_enabled(void) {
+    if (s_semi_batch_on < 0) {
+        const char *e = getenv("PSX_VK_SEMI_BATCH");
+        s_semi_batch_on = !(e && e[0] == '0');
+        fprintf(stderr, "[vksemi] batching of non-overlapping semi-transparent prims %s\n",
+                s_semi_batch_on ? "ON" : "OFF (PSX_VK_SEMI_BATCH=0)");
+        fflush(stderr);
+    }
+    return s_semi_batch_on;
+}
+
+/* Live switch (PSX_LIVE_FILE: PSX_VK_SEMI_BATCH=0/1). Only gates whether the
+ * next semi prim may JOIN an open batch; the disjointness bookkeeping runs
+ * either way, so flipping between prims is safe. */
+int gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap) {
+    int was = semi_batch_enabled();
+    s_semi_batch_on = on ? 1 : 0;
+    snprintf(msg, cap, "semi batching %s (was %s)", on ? "ON" : "OFF", was ? "ON" : "OFF");
+    return 0;
+}
+
+static void semi_tri_make(SemiTri *t, const float *x, const float *y) {
+    t->bx0 = t->bx1 = x[0]; t->by0 = t->by1 = y[0];
+    for (int i = 0; i < 3; i++) {
+        t->x[i] = x[i]; t->y[i] = y[i];
+        if (x[i] < t->bx0) t->bx0 = x[i];
+        if (x[i] > t->bx1) t->bx1 = x[i];
+        if (y[i] < t->by0) t->by0 = y[i];
+        if (y[i] > t->by1) t->by1 = y[i];
+    }
+}
+
+static float semi_tri_area2(const SemiTri *t) {
+    return (t->x[1] - t->x[0]) * (t->y[2] - t->y[0]) - (t->y[1] - t->y[0]) * (t->x[2] - t->x[0]);
+}
+
+/* 1 = proven that no pixel can be covered by both triangles. */
+static int semi_tris_disjoint(const SemiTri *a, const SemiTri *b) {
+    const float m = VK_SEMI_SEP_MARGIN;
+    if (a->bx1 + m < b->bx0 || b->bx1 + m < a->bx0 ||
+        a->by1 + m < b->by0 || b->by1 + m < a->by0) return 1;
+    if (fabsf(semi_tri_area2(a)) < 1e-6f || fabsf(semi_tri_area2(b)) < 1e-6f) return 0;
+    for (int t = 0; t < 2; t++) {               /* separating-axis test */
+        const SemiTri *p = t ? b : a, *q = t ? a : b;
+        for (int e = 0; e < 3; e++) {
+            int i = e, j = (e + 1) % 3;
+            float ex = p->x[j] - p->x[i], ey = p->y[j] - p->y[i];
+            float len = sqrtf(ex * ex + ey * ey);
+            if (len <= 0.0f) continue;
+            float nx = -ey / len, ny = ex / len;
+            float pmn = 1e30f, pmx = -1e30f, qmn = 1e30f, qmx = -1e30f;
+            for (int k = 0; k < 3; k++) {
+                float dp = p->x[k] * nx + p->y[k] * ny, dq = q->x[k] * nx + q->y[k] * ny;
+                if (dp < pmn) pmn = dp;
+                if (dp > pmx) pmx = dp;
+                if (dq < qmn) qmn = dq;
+                if (dq > qmx) qmx = dq;
+            }
+            if (pmx + m < qmn || qmx + m < pmn) return 1;
+        }
+    }
+    for (int e = 0; e < 3; e++) {               /* exactly shared edge */
+        int i = e, j = (e + 1) % 3, k = (e + 2) % 3;
+        for (int f = 0; f < 3; f++) {
+            int u = f, v = (f + 1) % 3, w = (f + 2) % 3;
+            int same = (a->x[i] == b->x[u] && a->y[i] == b->y[u] && a->x[j] == b->x[v] && a->y[j] == b->y[v]) ||
+                       (a->x[i] == b->x[v] && a->y[i] == b->y[v] && a->x[j] == b->x[u] && a->y[j] == b->y[u]);
+            if (!same) continue;
+            float ex = a->x[j] - a->x[i], ey = a->y[j] - a->y[i];
+            float sa = ex * (a->y[k] - a->y[i]) - ey * (a->x[k] - a->x[i]);
+            float sb = ex * (b->y[w] - a->y[i]) - ey * (b->x[w] - a->x[i]);
+            if ((sa > 0.0f && sb < 0.0f) || (sa < 0.0f && sb > 0.0f)) return 1;
+        }
+    }
+    return 0;
+}
 
 /* Append a textured triangle to the batch (per-prim state in the vertex; flush
  * first if the batch keys differ or the raw mirror needs packing). col = 3x RGB
@@ -3501,7 +4936,30 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
     int base_y = ((texpage >> 4) & 1) * 256;
     int depth  = (texpage >> 7) & 3; if (depth > 2) depth = 2;
 
-    flush_geometry();   /* drain untextured (PS1 order) */
+    int mix = texmix_enabled();
+    BoTri mix_cand;
+    int mix_edge_ok = !s_pq_valid;   /* perspective verts go through w: no shared-edge rule */
+    if (mix) {
+        float fx[3], fy[3];
+        for (int i = 0; i < 3; i++) {
+            fx[i] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+            fy[i] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+        }
+        bo_tri_make(&mix_cand, fx, fy);
+        if (s_vcount > 0) {
+            /* drain untextured only if it may cover this prim's pixels, or if
+             * this prim samples (page / CLUT) where it draws (pack hazard) */
+            int page_w = depth == 0 ? 64 : depth == 1 ? 128 : 256;
+            int hit = s_geo_bbox.set &&
+                      (rect_intersects(&s_geo_bbox, base_x, base_y, base_x + page_w - 1, base_y + 255) ||
+                       (depth <= 1 && rect_intersects(&s_geo_bbox, clut_x, clut_y,
+                                                      clut_x + (depth == 0 ? 16 : 256) - 1, clut_y)));
+            if (hit || !bo_list_disjoint(&s_mix_geo, &mix_cand, mix_edge_ok)) { flush_geometry(); s_mix_forced++; }
+            else s_mix_kept++;
+        }
+    } else {
+        flush_geometry();   /* drain untextured (PS1 order) */
+    }
     flush_cpu_upload(); /* uploaded texels/CLUTs must be sampleable + order */
     flush_pack_if_sampling(base_x, base_y, depth, clut_x, clut_y);
 
@@ -3510,20 +4968,67 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
      * STP passes would straddle overlapping prims — painter's-order violation;
      * see flush_tex_batch). It drains the open batch and draws alone; the next
      * append flushes it out again. Opaque prims keep batching. */
-    int isolate = (semi >= 0);
-    if (s_tcount > 0 &&
-        (isolate || semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
+    int op = onepass_usable(semi);
+    if (!op && s_onepass_on > 0) s_op_miss[semi == 2 ? 4 : 5]++;
+    int key_semi = op ? VK_TB_ONEPASS : semi;   /* batch key: one-pass batches mix every eligible mode */
+    int isolate = (semi >= 0) && !op;
+    SemiTri semi_cand;
+    if (semi >= 0 && !op) {
+        float fx[3], fy[3];
+        for (int i = 0; i < 3; i++) {
+            fx[i] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
+            fy[i] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
+        }
+        semi_tri_make(&semi_cand, fx, fy);
+        /* Join the open batch only if it holds semi prims of the same mode
+         * (the other batch keys are still compared below) and this prim is
+         * proven disjoint from every one of them. */
+        if (semi_batch_enabled() && s_tcount > 0 && s_tb_semi == semi &&
+            s_semi_n > 0 && s_semi_n < VK_SEMI_BATCH_MAX) {
+            int ok = 1;
+            for (int i = 0; i < s_semi_n && ok; i++)
+                ok = semi_tris_disjoint(&s_semi_tris[i], &semi_cand);
+            isolate = !ok;
+        }
+    }
+    if (mix && s_tcount > 0 && !s_tb_has_tex) {   /* only merged untextured so far */
+        s_tb_filter = s_texfilter;
+        s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
+    }
+    int op_kind = semi == 2 ? OPK_SUB_TEX : OPK_ADD;
+    int op_twin[4] = { twx, twy, tox, toy };
+    if (op) {
+        /* one-pass: per-segment keys; only a classic batch or a full segment
+         * table ends the open batch */
+        if (s_tcount > 0 && (s_tb_semi != VK_TB_ONEPASS ||
+                             (s_op_nseg >= VK_OP_SEG_MAX && op_seg_needs_new(op_kind, 1, s_texfilter, op_twin)))) {
+            s_why[1]++;
+            flush_tex_batch();
+        }
+    } else if (s_tcount > 0 &&
+        (isolate || key_semi != s_tb_semi || s_mask_set != s_tb_mask || s_mask_check != s_tb_check ||
          s_texfilter != s_tb_filter ||
-         twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
+         twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3])) {
+        s_why[isolate ? 0 : key_semi != s_tb_semi ? 1 : (s_mask_set != s_tb_mask || s_mask_check != s_tb_check) ? 2 : 3]++;
         flush_tex_batch();
+    }
     if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
         flush_tex_batch();
         if (s_tbase + 3 > VK_TBUF_VERTS)
             gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
     }
     if (s_tcount == 0) {
-        s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
+        s_tb_semi = key_semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
         s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
+        s_semi_n = 0; s_tb_has_semi_untex = 0; s_op_nseg = 0;
+        if (mix) bo_list_clear(&s_mix_tex);
+    }
+    if (mix) bo_list_add(&s_mix_tex, &mix_cand, mix_edge_ok);
+    s_tb_has_tex = 1;
+    if (op) { op_seg_add(op_kind, 1, s_texfilter, op_twin)->count += 3; s_op_prims++; }
+    else if (semi >= 0) {
+        if (s_tcount == 0) s_semi_isolated++; else s_semi_joined++;   /* diagnostics */
+        if (s_semi_n < VK_SEMI_BATCH_MAX) s_semi_tris[s_semi_n++] = semi_cand;
     }
     int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];
     for (int i = 0; i < 3; i++) {
@@ -3534,7 +5039,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
         vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2]; vp[7] = 1.0f;
         vp[8]  = (float)base_x;  vp[9]  = (float)base_y;
         vp[10] = (float)clut_x;  vp[11] = (float)clut_y;
-        vp[12] = (float)depth;   vp[13] = (float)rawtex;
+        vp[12] = (float)depth + (op ? onepass_code(semi) : 0.0f);   vp[13] = (float)rawtex;
         vp[14] = (float)lim[0];  vp[15] = (float)lim[1];
         vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
         vp[18] = s_pq_valid ? s_pq[i] : 0.0f;   /* a_q; 0 = affine */
@@ -3877,6 +5382,58 @@ static const GpuRenderBackend VK_BACKEND = {
  * failure main.cpp switches the facade back to software. */
 const GpuRenderBackend *vk_backend_get(void) { return &VK_BACKEND; }
 
+#undef VK_SITE_BASE
+#define VK_SITE_BASE 100000   /* flush sites inside gpu_vk_geometry.inc */
 #include "gpu_vk_geometry.inc"
+#include "gpu_vk_unlocked_thread.inc"
+
+/* Unlocked (PSX_X_VK_UNLOCKED): present the private geometry output `version`
+ * (an in-between sample rendered by the display-rate callback) with the crop,
+ * filter and aspect of the last generated present. No VRAM is read. Returns 1
+ * when a frame was presented. */
+int vk_renderer_present_geometry_extra(uint64_t version) {
+    if (!s_ctx_ok || !s_ready || !s_ex_valid || !version || version != s_geometry.output ||
+        s_geometry.scale != s_scale || !s_geometry.color.view) return 0;
+    flush_cpu_upload();
+    flush_tex_batch(); flush_geometry(); fp_present_sync();
+    VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
+    if (!acquire_present(&sc, &cb, &idx, &fr)) return 0;
+    VkOffset3D dst[2];
+    s_perf_cur.aspect_num = s_ex_force43 ? 4 : s_aspect_num;
+    s_perf_cur.aspect_den = s_ex_force43 ? 3 : s_aspect_den;
+    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
+              s_perf_cur.aspect_num, s_perf_cur.aspect_den, dst);
+    VkGeometryImage *color = &s_geometry.color;
+    img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const int *c = s_ex_crop;
+    if (!pp_draw(cb, idx, fr, color->view, s_ex_linear, dst,
+                 c[0] / (float)VRAM_W, c[1] / (float)VRAM_H,
+                 (c[0] + c[2]) / (float)VRAM_W, (c[1] + c[3]) / (float)VRAM_H)) {
+        const int S = s_geometry.scale;
+        img_barrier(cb, sc, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        sc_clear_black(cb, sc);
+        VkImageBlit blit = {0};
+        blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        blit.srcSubresource.layerCount = 1;
+        blit.srcOffsets[0].x = c[0] * S;           blit.srcOffsets[0].y = c[1] * S;
+        blit.srcOffsets[1].x = (c[0] + c[2]) * S;  blit.srcOffsets[1].y = (c[1] + c[3]) * S;
+        blit.srcOffsets[1].z = 1;
+        blit.dstSubresource = blit.srcSubresource;
+        blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+        img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        p_vkCmdBlitImage(cb, color->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         1, &blit, s_ex_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    s_dp_kind_next = 2;
+    finish_present(cb, sc, idx, fr);
+    s_perf_cur.generated = 2;   /* 2 = unlocked extra */
+    perf_snapshot_present();
+    return 1;
+}
+
 
 #endif /* PSX_HAVE_VULKAN */

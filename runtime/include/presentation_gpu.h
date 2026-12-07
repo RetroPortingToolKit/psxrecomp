@@ -74,6 +74,11 @@ void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *us
  * Display-rate extras currently require OpenGL. Passing NULL disables them. */
 typedef uint64_t (*PsxPresentationPrepareFn)(void *user, double alpha);
 void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare);
+/* Vulkan (PSX_X_VK_UNLOCKED): render the display-rate sample for alpha with the
+ * registered callback (0 = refused / none registered), and whether a callback
+ * is registered. Emulation thread only. */
+uint64_t psx_presentation_vk_prepare(double alpha);
+int psx_presentation_vk_available(void);
 /* Debug/export only: RGBA bytes, row zero is native VRAM row y. This explicit
  * readback is never part of snapshot capture or regular intermediate rendering. */
 int psx_presentation_gpu_read_rgba(uint8_t *out, size_t capacity,

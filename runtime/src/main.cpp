@@ -69,6 +69,9 @@ static bool s_replay_terminal_boundary;
 #include "code_provider.h"
 #include "host_span_ring.h"
 #include "headroom_counters.h"
+#include "live_commands.h"
+#include "stderr_async.h"
+#include "input_replay.h"
 #ifdef PSX_HAS_OVERLAY_DISPATCH
 extern "C" void psx_overlay_static_get_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *);
 #endif
@@ -4170,8 +4173,10 @@ static void apply_present_cadence(void) {
     const int interval = present_effective_swap_interval();
     if (g_gl_active)
         gl_renderer_set_swap_interval(interval);
-    if (g_vk_active)
+    if (g_vk_active) {
         vk_renderer_set_present_mode(interval);
+        vk_renderer_set_refresh_hz(g_host_refresh_hz);
+    }
     if (sdl_renderer)
         (void)SDL_RenderSetVSync(sdl_renderer, interval != 0 ? 1 : 0);
     latency_ring_set_present_mode(interval);
@@ -4421,6 +4426,7 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
 }
 
 static void shutdown_runtime(void) {
+    input_replay_shutdown();
     psx_capture_finish();
     if (s_replay_terminal_boundary)
         replay_session_checkpoint_at_boundary();
@@ -4763,6 +4769,120 @@ static bool runtime_perf_parse_window(const char *text, uint64_t *start,
     return true;
 }
 
+/* ---- PSX_LIVE_FILE live commands (live_commands.h); OFF unless the env var is set ---- */
+extern "C" int gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap);
+
+static int live_set_semi_batch(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return gpu_vk_semi_batch_live_set(on, msg, cap);
+}
+
+/* PSX_X_AUDIO_FAST_RESUME (experimental, OFF by default): after an audio
+ * underrun the bridge normally stays silent until its ring is back at the full
+ * target (180 ms), so a short producer stall costs >= ~200 ms of silence. ON =
+ * resume (with the bridge's usual 3 ms fade-in) once a small reserve exists and
+ * refill toward target while playing. Value: 0/off, 1/on (= 30 ms), or a
+ * reserve in ms (10..1000; >= target means no effect). Live-switchable (only
+ * changes the re-prime threshold the audio callback reads under the lock). */
+static const double kAudioFastResumeDefaultMs = 30.0;
+
+static int audio_fast_resume_parse(const char *value, double *ms) {
+    if (!value || !*value) { *ms = 0.0; return 0; }
+    const int b = psx_live_parse_bool(value);
+    if (b == 0) { *ms = 0.0; return 0; }
+    if (b == 1) { *ms = kAudioFastResumeDefaultMs; return 0; }
+    char *end = nullptr;
+    const double v = std::strtod(value, &end);
+    if (end == value || *end || v < 10.0 || v > 1000.0) return -1;
+    *ms = v;
+    return 0;
+}
+
+static void audio_fast_resume_describe(double ms, double target, char *msg, size_t cap) {
+    if (ms > 0.0 && ms < target)
+        std::snprintf(msg, cap, "ON (after an underrun resume at %.0f ms fill; normal re-prime %.0f ms)", ms, target);
+    else if (ms > 0.0)
+        std::snprintf(msg, cap, "ON but inactive (%.0f ms >= target %.0f ms)", ms, target);
+    else
+        std::snprintf(msg, cap, "OFF (after an underrun re-prime at target %.0f ms)", target);
+}
+
+static int live_set_audio_fast_resume(const char *value, char *msg, size_t cap) {
+    double ms = 0.0;
+    if (audio_fast_resume_parse(value, &ms) != 0) return -1;
+    if (!sdl_audio_device || !s_drc_ready) {
+        std::snprintf(msg, cap, "ignored (no audio bridge)");
+        return 0;
+    }
+    psx_sdl_audio_lock(sdl_audio_device);
+    const double was = s_drc.cfg.fast_resume_ms;
+    s_drc.cfg.fast_resume_ms = ms;
+    const double target = s_drc.cfg.target_ms;
+    psx_sdl_audio_unlock(sdl_audio_device);
+    char now_s[160];
+    audio_fast_resume_describe(ms, target, now_s, sizeof now_s);
+    std::snprintf(msg, cap, "%s (was %.0f ms)", now_s, was);
+    return 0;
+}
+
+extern "C" int gpu_vk_texmix_live_set(int on, char *msg, size_t cap);
+
+static int live_set_present_thread(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return vk_renderer_present_thread_live_set(on, msg, cap);
+}
+
+static int live_set_texmix_batch(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return gpu_vk_texmix_live_set(on, msg, cap);
+}
+
+extern "C" int gpu_vk_onepass_live_set(int on, char *msg, size_t cap);
+
+static int live_set_onepass_blend(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return gpu_vk_onepass_live_set(on, msg, cap);
+}
+
+static void live_request_quit() {
+    /* Same path as closing the window: drain_host_events() sees SDL_QUIT and
+     * runs shutdown_runtime() before exit. */
+    SDL_Event ev;
+    std::memset(&ev, 0, sizeof ev);
+    ev.type = SDL_QUIT;
+    SDL_PushEvent(&ev);
+}
+
+static int live_set_unlocked(const char *value, char *msg, size_t cap);
+static void unlocked_read_env();
+static int live_ut_dump(const char *value, char *msg, size_t cap) {
+    if (!value || !value[0]) return -1;
+    char *end = nullptr;
+    const long n = std::strtol(value, &end, 10);
+    if (!end || *end || n < 0) return -1;
+    return vk_renderer_ut_dump_request((int)n, msg, cap);
+}
+static void live_commands_tick() {
+    static bool registered = false;
+    if (!registered) {
+        registered = true;
+        psx_live_register("PSX_VK_SEMI_BATCH", live_set_semi_batch);
+        psx_live_register("PSX_X_AUDIO_FAST_RESUME", live_set_audio_fast_resume);
+        psx_live_register("PSX_X_VK_UNLOCKED", live_set_unlocked);
+        unlocked_read_env();
+        psx_live_register("PSX_X_VK_TEXMIX_BATCH", live_set_texmix_batch);
+        psx_live_register("PSX_X_VK_ONEPASS_BLEND", live_set_onepass_blend);
+        psx_live_register("PSX_X_VK_PRESENT_THREAD", live_set_present_thread);
+        psx_live_register("PSX_X_VK_UT_DUMP", live_ut_dump);   /* diag */
+        psx_live_set_quit_handler(live_request_quit);
+    }
+    psx_live_poll((uint64_t)SDL_GetTicks());
+}
+
 static void runtime_perf_init() {
     if (g_runtime_perf.initialized) return;
     g_runtime_perf.initialized = true;
@@ -4903,10 +5023,389 @@ static void runtime_perf_bench_tick(uint64_t now) {
     }
 }
 
+/* ---- Test-build [frameslow] diagnostics (log only) -------------------------
+ * Tracks how far the host has fallen behind real time ("behind" = sum of
+ * (frame interval - frame period), floored at 0: while the pacer can wait,
+ * frames stay on period and it stays ~0). Once behind > 50 ms, prints at most
+ * one line per second breaking the frames since the previous line into:
+ * interval, guest work (everything except present span + pacer wait), the
+ * Geometry Interpolation part of guest work (snapshot + preparation, reported
+ * by the plugin), Vulkan queue waits, present span, pacer wait, texture
+ * flushes. An "end" line closes the episode. Nothing here changes timing. */
+extern "C" {
+extern uint64_t g_diag_vk_wait_us_total;
+extern uint64_t g_diag_vk_tex_flushes_total;
+static std::atomic<uint64_t> g_diag_interp_ns_total{0};
+/* Called by the Geometry Interpolation plugin with the duration of each
+ * snapshot call (which includes its nested preparation on Vulkan). */
+void psx_diag_frame_add_interp_ns(uint64_t ns) { g_diag_interp_ns_total += ns; }
+}
+
+static void frameslow_tick(double t, double c, double p, uint64_t now_ticks) {
+    struct Rec { float t, work, interp, vkw, canon, pacer; uint32_t tex; };
+    static std::vector<Rec> recs;
+    static uint64_t prev_interp = 0, prev_wait = 0, prev_tex = 0;
+    static double behind = 0.0, ep_max = 0.0, ep_start_s = 0.0;
+    static bool in_episode = false;
+    static uint64_t last_print = 0;
+    const uint64_t interp_ns = g_diag_interp_ns_total.load(), wait_us = g_diag_vk_wait_us_total,
+                   tex = g_diag_vk_tex_flushes_total;
+    Rec r;
+    r.t = (float)t; r.canon = (float)c; r.pacer = (float)p; r.work = (float)(t - c - p);
+    r.interp = (float)((interp_ns - prev_interp) / 1.0e6);
+    r.vkw = (float)((wait_us - prev_wait) / 1000.0);
+    r.tex = (uint32_t)(tex - prev_tex);
+    prev_interp = interp_ns; prev_wait = wait_us; prev_tex = tex;
+
+    const double period = g_frame_period_ms > 0.0 ? g_frame_period_ms : PSX_FRAME_PERIOD_MS;
+    behind += t - period;
+    /* The pacer only waits when it is on schedule (after catching up, or after
+     * it forgave a long stall): then the host is not behind. Without this the
+     * sum stayed at the forgiven amount for the rest of the session (user log
+     * 20261207_070442: one "SLOW behind=860ms" line per second for 16 min). */
+    if (p > 0.5) behind = 0.0;
+    if (behind < 0.0) behind = 0.0;
+    if (behind > 1000.0) behind = 1000.0;   /* the pacer forgives beyond ~200 ms anyway */
+    recs.push_back(r);
+    if (recs.size() > 240) recs.erase(recs.begin(), recs.begin() + 120);
+
+    const double now_s = SDL_GetTicks() / 1000.0;
+    const double freq_ms = (double)g_runtime_perf.frequency / 1000.0;
+    if (!in_episode && behind > 50.0) {
+        in_episode = true; ep_max = behind; ep_start_s = now_s; last_print = 0;
+    }
+    if (!in_episode) { if (recs.size() > 120) recs.erase(recs.begin(), recs.end() - 120); return; }
+    if (behind > ep_max) ep_max = behind;
+    const bool ending = behind < 5.0;
+    if (!ending && last_print && (now_ticks - last_print) / freq_ms < 1000.0) return;
+
+    /* summarize the frames since the previous line (up to the last 120) */
+    const size_t n = recs.size() > 120 ? 120 : recs.size();
+    double s_t = 0, s_w = 0, s_i = 0, s_v = 0, s_c = 0, s_p = 0, m_t = 0, m_w = 0, m_i = 0, m_v = 0;
+    uint64_t s_x = 0; uint32_t m_x = 0; size_t over = 0;
+    for (size_t k = recs.size() - n; k < recs.size(); ++k) {
+        const Rec &q = recs[k];
+        s_t += q.t; s_w += q.work; s_i += q.interp; s_v += q.vkw; s_c += q.canon; s_p += q.pacer; s_x += q.tex;
+        if (q.t > m_t) m_t = q.t;
+        if (q.work > m_w) m_w = q.work;
+        if (q.interp > m_i) m_i = q.interp;
+        if (q.vkw > m_v) m_v = q.vkw;
+        if (q.tex > m_x) m_x = q.tex;
+        over += q.t > period + 0.5;
+    }
+    const double dn = (double)(n ? n : 1);
+    std::fprintf(stderr,
+        "[frameslow] t=%.3fs %s behind=%.1fms (episode max %.1f, since t=%.1fs) | %zu frames: interval avg %.2f max %.1f "
+        "(over period %zu) | guest_work avg %.2f max %.1f [of which interp avg %.2f max %.1f -> emu+other %.2f] "
+        "| vk_wait avg %.2f max %.1f | present_span avg %.2f | pacer_wait avg %.2f | tex_flushes avg %.0f max %u\n",
+        now_s, ending ? "END" : "SLOW", behind, ep_max, ep_start_s, n, s_t / dn, m_t, over,
+        s_w / dn, m_w, s_i / dn, m_i, (s_w - s_i) / dn, s_v / dn, m_v, s_c / dn, s_p / dn, (double)s_x / dn, m_x);
+    std::fflush(stderr);
+    recs.clear();
+    last_print = now_ticks;
+    if (ending) in_episode = false;
+}
+
+/* Test-build per-frame split (PSX_RUNTIME_PERF_DIAG=1): the 5 s averages hide
+ * alternating long/short frames, so keep per-frame guest work, present span
+ * and pacer wait and print p50/p90/max per window on stderr ([frametime]). */
+static void frametime_window_tick(uint64_t now) {
+    static uint64_t prev_begin = 0, prev_canon = 0, prev_pacer = 0, win_start = 0;
+    static std::vector<float> work, canon, pacer, total;
+    const double f = (double)g_runtime_perf.frequency / 1000.0;
+    if (prev_begin) {
+        const double t = (now - prev_begin) / f;
+        const double c = (g_runtime_perf.canonical_ticks - prev_canon) / f;
+        const double p = (g_runtime_perf.pacer_ticks - prev_pacer) / f;
+        total.push_back((float)t); canon.push_back((float)c); pacer.push_back((float)p);
+        work.push_back((float)(t - c - p));
+        frameslow_tick(t, c, p, now);   /* [frameslow] diagnostics, log only */
+    }
+    prev_begin = now; prev_canon = g_runtime_perf.canonical_ticks; prev_pacer = g_runtime_perf.pacer_ticks;
+    if (!win_start) win_start = now;
+    if ((now - win_start) / f < 5000.0 || total.empty()) return;
+    auto stat = [](std::vector<float> &v, double out[3]) {
+        std::sort(v.begin(), v.end());
+        out[0] = v[v.size() / 2]; out[1] = v[v.size() * 9 / 10]; out[2] = v.back();
+    };
+    size_t over20 = 0, over25 = 0, over34 = 0;
+    for (float t : total) { over20 += t > 20.f; over25 += t > 25.f; over34 += t > 34.f; }
+    double a[3], b[3], c[3], d[3];
+    const size_t n = total.size();
+    stat(total, a); stat(work, b); stat(canon, c); stat(pacer, d);
+    std::fprintf(stderr, "[frametime] t=%.1fs frames=%zu interval p50/p90/max=%.1f/%.1f/%.1f >20ms=%zu >25ms=%zu >34ms=%zu | "
+        "guest_work %.1f/%.1f/%.1f | present_span %.1f/%.1f/%.1f | pacer_wait %.1f/%.1f/%.1f\n",
+        SDL_GetTicks() / 1000.0, n, a[0], a[1], a[2], over20, over25, over34,
+        b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+    std::fflush(stderr);
+    total.clear(); work.clear(); canon.clear(); pacer.clear(); win_start = now;
+}
+
+/* ---- PSX_X_VK_UNLOCKED: unlocked presentation rate on Vulkan ---------------
+ * OFF by default. Env PSX_X_VK_UNLOCKED=1 (or live key PSX_X_VK_UNLOCKED=0|1);
+ * PSX_X_VK_UNLOCKED_DIV=N forces the divisor (1 = every refresh) instead of the
+ * automatic choice (pace_pick_divisor). Logged ON/OFF at boot and on change.
+ *
+ * Geometry interpolation presents one in-between frame per 30 Hz game frame
+ * at the repeated guest vblank (60 FPS). On OpenGL extra samples come from the
+ * render thread (PSX_GEOMETRY_DISPLAY_RATE); on Vulkan the display-rate
+ * callback was never driven. Here the emulation thread's pacer wait (time left
+ * before the next guest vblank present) presents extra samples at evenly
+ * spaced slots: k = (refreshes per guest frame) / divisor presents per guest
+ * frame, sample alpha = position of the slot in the 2-vblank interpolation
+ * window (0..0.5 before the midpoint vblank, 0.5..1 after it). Slots that the
+ * emulation thread cannot reach (guest work still running) are skipped; the
+ * divisor follows the measured busy time so the rate settles on a steady
+ * 240/120/60 instead of mixing. */
+extern "C" uint64_t psx_presentation_vk_prepare(double alpha);
+extern "C" int psx_presentation_vk_available(void);
+
+static struct {
+    int env_read, on, forced_div, div;
+    double cost[64]; int cost_n, cost_head;
+    double est_render_ms, est_present_ms;
+    uint64_t extras, missed, refused, rerender, periods, active_periods;
+    uint64_t win_start_ms;
+    int div_changes;
+    uint64_t last_own;
+} s_ul = { 0, 0, 0, 0, {0}, 0, 0, 3.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+/* PSX_X_VK_UNLOCKED_HOLD=1: divisor via pace_hold_step (frame_pacing.h); the
+ * cost of EVERY guest period is recorded, also those whose guest work overran
+ * the deadline (the original path returned before recording them, so the p90
+ * saw only light periods and picked 120 Hz that the heavy period cannot hold).
+ * PSX_X_VK_UNLOCKED_FENCE=1: before each unlocked sample render wait (bounded)
+ * for the previous geometry render's fence; vk_geometry_render refuses while it
+ * is pending ("GPU render"), which made every alpha-0.5 re-render after a
+ * first-half extra fail and the midpoint vblank show the extra again. If the
+ * re-render still fails, the midpoint is NOT aliased to the extra (the vblank
+ * falls back to its native frame instead of showing a wrong-time sample).
+ * Both OFF by default; env only; logged at boot. */
+static struct {
+    int env_read, hold, fence;
+    PaceHold ph;
+    double lin[PACE_HOLD_WINDOW]; int lin_n;
+    uint64_t overrun_periods, fence_waited, fence_timeouts, rerender_fail, alias_skipped;
+    double fence_wait_max_ms;
+} s_ul2;
+
+static void unlocked2_read_env() {
+    if (s_ul2.env_read) return;
+    s_ul2.env_read = 1;
+    const char *h = std::getenv("PSX_X_VK_UNLOCKED_HOLD");
+    const char *f = std::getenv("PSX_X_VK_UNLOCKED_FENCE");
+    s_ul2.hold = h && h[0] && std::strcmp(h, "0") != 0;
+    s_ul2.fence = f && f[0] && std::strcmp(f, "0") != 0;
+    pace_hold_reset(&s_ul2.ph);
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED_HOLD=%s (divisor hold: every period costed, up after %d fits, back-off %d..%d)\n",
+                 s_ul2.hold ? "ON" : "OFF", (int)PACE_HOLD_STREAK, (int)PACE_HOLD_BACKOFF_MIN, (int)PACE_HOLD_BACKOFF_MAX);
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED_FENCE=%s (wait for geometry fence before unlocked samples)\n",
+                 s_ul2.fence ? "ON" : "OFF");
+    std::fflush(stderr);
+}
+
+static void unlocked2_cost(double ms) {
+    if (s_ul2.lin_n < PACE_HOLD_WINDOW) { s_ul2.lin[s_ul2.lin_n++] = ms; return; }
+    std::memmove(s_ul2.lin, s_ul2.lin + 1, sizeof(double) * (PACE_HOLD_WINDOW - 1));
+    s_ul2.lin[PACE_HOLD_WINDOW - 1] = ms;
+}
+
+/* HOLD/FENCE: render/present estimates were only updated by a render or a
+ * present, so one slow present (e.g. 6 ms during a load) made every later slot
+ * "missed" and the estimate never came back (forced div 2 run: 0 extras for
+ * 60 s). Age them back toward small floors on every missed slot. */
+static void unlocked2_age(void) {
+    if (!s_ul2.hold && !s_ul2.fence) return;
+    s_ul.est_render_ms = std::max(0.5, s_ul.est_render_ms * 7.0 / 8.0);
+    s_ul.est_present_ms = std::max(0.2, s_ul.est_present_ms * 7.0 / 8.0);
+}
+
+/* 1 = render may go ahead (fence done or switch OFF). */
+static int unlocked2_fence(void) {
+    if (!s_ul2.fence) return 1;
+    const uint64_t f = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
+    const int r = vk_renderer_geometry_wait(8000000ull);   /* 8 ms bound */
+    if (r == 2) {
+        s_ul2.fence_waited++;
+        const double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)f;
+        if (ms > s_ul2.fence_wait_max_ms) s_ul2.fence_wait_max_ms = ms;
+    }
+    if (!r) s_ul2.fence_timeouts++;
+    return r != 0;
+}
+
+static void unlocked_read_env() {
+    if (s_ul.env_read) return;
+    s_ul.env_read = 1;
+    const char *e = std::getenv("PSX_X_VK_UNLOCKED");
+    s_ul.on = e && e[0] && std::strcmp(e, "0") != 0;
+    const char *d = std::getenv("PSX_X_VK_UNLOCKED_DIV");
+    s_ul.forced_div = d ? std::atoi(d) : 0;
+    if (s_ul.forced_div < 0) s_ul.forced_div = 0;
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED=%s (divisor %s%d)\n", s_ul.on ? "ON" : "OFF",
+                 s_ul.forced_div ? "forced " : "auto", s_ul.forced_div);
+    std::fflush(stderr);
+}
+
+static int live_set_unlocked(const char *value, char *msg, size_t cap) {
+    const int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    unlocked_read_env();
+    const int was = s_ul.on;
+    s_ul.on = on;
+    s_ul.div = 0; s_ul.cost_n = 0; s_ul.cost_head = 0;
+    pace_hold_reset(&s_ul2.ph); s_ul2.lin_n = 0;
+    std::snprintf(msg, cap, "PSX_X_VK_UNLOCKED %s (was %s)", on ? "ON" : "OFF", was ? "ON" : "OFF");
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED=%s (live)\n", on ? "ON" : "OFF");
+    return 0;
+}
+
+static double ul_ms(uint64_t ticks, uint64_t freq) { return freq ? (double)ticks * 1000.0 / (double)freq : 0.0; }
+
+static void unlocked_report(void) {
+    if (!g_runtime_perf.enabled) return;
+    const uint64_t now_ms = SDL_GetTicks();
+    if (!s_ul.win_start_ms) s_ul.win_start_ms = now_ms;
+    if (now_ms - s_ul.win_start_ms < 5000) return;
+    double c[64]; int n = s_ul.cost_n;
+    for (int i = 0; i < n; i++) c[i] = s_ul.cost[i];
+    std::sort(c, c + n);
+    std::fprintf(stderr, "[unlocked] t=%.1fs div=%d periods=%llu active=%llu extras=%llu missed=%llu refused=%llu "
+        "rerender=%llu div_changes=%d cost p50/p90=%.2f/%.2fms est render/present=%.2f/%.2fms\n",
+        now_ms / 1000.0, s_ul.div, (unsigned long long)s_ul.periods, (unsigned long long)s_ul.active_periods,
+        (unsigned long long)s_ul.extras, (unsigned long long)s_ul.missed, (unsigned long long)s_ul.refused,
+        (unsigned long long)s_ul.rerender, s_ul.div_changes, n ? c[n / 2] : 0.0, n ? c[(n * 9) / 10 < n ? (n * 9) / 10 : n - 1] : 0.0,
+        s_ul.est_render_ms, s_ul.est_present_ms);
+    if (s_ul2.hold || s_ul2.fence) {
+        std::fprintf(stderr, "[unlocked2] t=%.1fs hold=%d fence=%d overrun_periods=%llu downs=%d ups=%d cooldown=%u "
+            "fence_waited=%llu wait_max=%.2fms timeouts=%llu rerender_fail=%llu alias_skipped=%llu\n",
+            now_ms / 1000.0, s_ul2.hold, s_ul2.fence, (unsigned long long)s_ul2.overrun_periods,
+            s_ul2.ph.downs, s_ul2.ph.ups, s_ul2.ph.cooldown, (unsigned long long)s_ul2.fence_waited,
+            s_ul2.fence_wait_max_ms, (unsigned long long)s_ul2.fence_timeouts,
+            (unsigned long long)s_ul2.rerender_fail, (unsigned long long)s_ul2.alias_skipped);
+        s_ul2.overrun_periods = s_ul2.fence_waited = s_ul2.fence_timeouts = 0;
+        s_ul2.rerender_fail = s_ul2.alias_skipped = 0;
+        s_ul2.fence_wait_max_ms = 0.0;
+    }
+    std::fflush(stderr);
+    s_ul.extras = s_ul.missed = s_ul.refused = s_ul.rerender = s_ul.periods = s_ul.active_periods = 0;
+    s_ul.div_changes = 0;
+    s_ul.win_start_ms = now_ms;
+}
+
+/* Called instead of frame_pacer_wait() in the offline pacing branch. */
+static void unlocked_pacer_wait(void) {
+    unlocked_read_env();
+    unlocked2_read_env();
+    if (g_vk_active) vk_renderer_set_refresh_hz(g_host_refresh_hz);   /* [vkcadence]; cheap store */
+    /* PSX_X_VK_UNLOCKED_THREAD: the sampler thread presents in-between frames;
+     * no emulation-thread extras. */
+    if (g_vk_active && vk_renderer_ut_active()) {
+        frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+        return;
+    }
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const uint64_t D = s_frame_pacer.next_deadline;
+    const uint64_t P = (uint64_t)((double)freq * (g_frame_period_ms / 1000.0));
+    uint64_t now = SDL_GetPerformanceCounter();
+    /* HOLD: an overrun period (guest work past the deadline) is a period the
+     * current/faster rate could not serve: record it before the early return. */
+    if (s_ul2.hold && s_ul.on && g_vk_active && D && P && now >= D && g_host_refresh_hz > 0.0 &&
+        psx_presentation_vk_available()) {
+        s_ul2.overrun_periods++;
+        unlocked2_cost(ul_ms(now - (D - P), freq) + s_ul.est_render_ms + s_ul.est_present_ms);
+        const double ghz = 1000.0 / g_frame_period_ms;
+        const int d = s_ul.forced_div ? std::min(s_ul.forced_div, pace_max_divisor(g_host_refresh_hz, ghz))
+                                      : pace_hold_step(&s_ul2.ph, g_host_refresh_hz, ghz, s_ul2.lin, s_ul2.lin_n);
+        if (d != s_ul.div) { s_ul.div_changes++; s_ul.div = d; }
+    }
+    if (!s_ul.on || !g_vk_active || !D || !P || now >= D || g_host_refresh_hz <= 0.0 ||
+        !psx_presentation_vk_available()) {
+        frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+        return;
+    }
+    s_ul.periods++;
+    const uint64_t prev = D - P;   /* the last guest vblank present's deadline */
+    const double guest_hz = 1000.0 / g_frame_period_ms;
+    const double busy = now > prev ? ul_ms(now - prev, freq) : 0.0;
+    s_ul.cost[s_ul.cost_head] = busy + s_ul.est_render_ms + s_ul.est_present_ms;
+    s_ul.cost_head = (s_ul.cost_head + 1) % 64;
+    if (s_ul.cost_n < 64) s_ul.cost_n++;
+    /* ring -> oldest-first order is not needed: p90 is order-free */
+    const int m = pace_max_divisor(g_host_refresh_hz, guest_hz);
+    if (s_ul2.hold) unlocked2_cost(busy + s_ul.est_render_ms + s_ul.est_present_ms);
+    int div = s_ul.forced_div ? std::min(s_ul.forced_div, m)
+            : s_ul2.hold ? pace_hold_step(&s_ul2.ph, g_host_refresh_hz, guest_hz, s_ul2.lin, s_ul2.lin_n)
+                         : pace_pick_divisor(g_host_refresh_hz, guest_hz, s_ul.cost, s_ul.cost_n, s_ul.div);
+    if (div != s_ul.div) { s_ul.div_changes++; s_ul.div = div; }
+    const int k = std::max(1, m / std::max(1, div));
+    if (k >= 2) {
+        const int last_generated = vk_renderer_last_present_generated();
+        const double base = last_generated ? 0.5 : 0.0;
+        const uint64_t tol = freq / 2000;   /* 0.5 ms late is still on time */
+        /* Before the midpoint vblank: the title's prepared midpoint output (to be
+         * re-rendered after the extras, then aliased). After it: the output that
+         * vblank showed; a different current output means the title prepared a
+         * new pair meanwhile, so the window is over. */
+        uint64_t mid = last_generated ? 0 : vk_renderer_geometry_output();
+        /* fresh only: a pair whose midpoint was already shown (output = that
+         * vblank's or one of our samples) must not be replayed from alpha 0 */
+        if (mid && (mid == vk_renderer_last_generated_version() || mid == s_ul.last_own)) mid = 0;
+        uint64_t mine = last_generated ? vk_renderer_last_generated_version() : 0;
+        int any = 0;
+        s_ul.active_periods++;
+        if (last_generated || mid) for (int j = 1; j < k; j++) {
+            const uint64_t t = prev + (P * (uint64_t)j) / (uint64_t)k;
+            const uint64_t lead = (uint64_t)(s_ul.est_render_ms * (double)freq / 1000.0);
+            const uint64_t pres = (uint64_t)(s_ul.est_present_ms * (double)freq / 1000.0);
+            now = SDL_GetPerformanceCounter();
+            if (now + lead > t + tol) { s_ul.missed++; unlocked2_age(); continue; }
+            /* first half: leave time to re-render the midpoint before D */
+            if (!last_generated && t + pres + lead + tol >= D) { s_ul.missed++; unlocked2_age(); break; }
+            if (last_generated && vk_renderer_geometry_output() != mine) { s_ul.refused++; break; }
+            frame_pacer_wait_until(t - lead, g_frame_period_ms);
+            if (!unlocked2_fence()) { s_ul.refused++; break; }
+            const uint64_t r0 = SDL_GetPerformanceCounter();
+            const uint64_t v = psx_presentation_vk_prepare(base + 0.5 * (double)j / (double)k);
+            const uint64_t r1 = SDL_GetPerformanceCounter();
+            const double rms = ul_ms(r1 - r0, freq);
+            /* follow spikes at once, age back slowly */
+            s_ul.est_render_ms = rms > s_ul.est_render_ms ? rms : (s_ul.est_render_ms * 7.0 + rms) / 8.0;
+            if (!v) { s_ul.refused++; break; }
+            mine = v; s_ul.last_own = v;
+            frame_pacer_wait_until(t, g_frame_period_ms);
+            const uint64_t p0 = SDL_GetPerformanceCounter();
+            vk_renderer_set_present_target(t);   /* PSX_X_VK_PRESENT_THREAD */
+            if (vk_renderer_present_geometry_extra(v)) { s_ul.extras++; any = 1; }
+            const double pms = ul_ms(SDL_GetPerformanceCounter() - p0, freq);
+            s_ul.est_present_ms = pms > s_ul.est_present_ms ? pms : (s_ul.est_present_ms * 7.0 + pms) / 8.0;
+        }
+        /* The extras replaced the prepared midpoint: render alpha 0.5 again and
+         * let the title's prepared version resolve to it (or, if that fails, to
+         * the last extra, so the midpoint vblank never steps back to native). */
+        if (mid && mine) {
+            const uint64_t v = unlocked2_fence() ? psx_presentation_vk_prepare(0.5) : 0;
+            if (v) { s_ul.rerender++; mine = v; s_ul.last_own = v; }
+            else s_ul2.rerender_fail++;
+            /* FENCE: never let the midpoint vblank show a wrong-time extra. */
+            if (v || !s_ul2.fence) vk_renderer_geometry_alias(mid, mine);
+            else s_ul2.alias_skipped++;
+        }
+        /* FENCE: the title's next prepare_live render must not meet our
+         * sample's pending fence (it would fail with "GPU render"): wait now,
+         * in the idle time before the guest vblank deadline. */
+        if (s_ul2.fence && (mine || any)) (void)unlocked2_fence();
+        (void)any;
+    }
+    unlocked_report();
+    frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+}
+
 static void runtime_perf_frame_begin() {
     runtime_perf_init();
     if (!g_runtime_perf.enabled) return;
     uint64_t now = SDL_GetPerformanceCounter();
+    frametime_window_tick(now);
     if (g_runtime_perf.last_frame_exit_counter &&
         now >= g_runtime_perf.last_frame_exit_counter) {
         g_runtime_perf.guest_work_ticks +=
@@ -6904,31 +7403,53 @@ static int savestate_input_guard_active(void) {
  * the resolved type goes through the same coherent request channel as real
  * sampling — never slammed mid-
  * handshake (the v0.5.0 phantom-input lesson). */
-#ifndef PSX_NO_DEBUG_TOOLS
+/* Debug-server set_input stick axes, pad_type and connected: always on in
+ * debug-tools builds. Lean (PSX_NO_DEBUG_TOOLS) builds keep only the button
+ * word unless PSX_X_INPUT_INJECT_FULL=1 (one boot line says ON/OFF), so
+ * scripted runs on a release-style build can drive the analog sticks and plug
+ * port 1 on a copy with no host pad. */
+#ifdef PSX_NO_DEBUG_TOOLS
+static bool inject_full_enabled() {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = std::getenv("PSX_X_INPUT_INJECT_FULL");
+        on = (e && e[0] == '1') ? 1 : 0;
+        std::fprintf(stderr, "[inject] debug-server stick/type/connected injection %s (PSX_X_INPUT_INJECT_FULL)\n",
+                     on ? "ON" : "OFF");
+    }
+    return on != 0;
+}
+#else
+static bool inject_full_enabled() { return true; }
+#endif
+static int inject_axis_override(uint8_t st[4]) {
+    return inject_full_enabled() ? debug_server_get_axis_override(st) : 0;
+}
+static int inject_pad_type_override() {
+    return inject_full_enabled() ? debug_server_get_pad_type_override() : -1;
+}
+static int inject_pad_connected_override(int slot) {
+    return inject_full_enabled() ? debug_server_get_pad_connected_override(slot) : -1;
+}
 static bool s_debug_profile_injected[2]{};
 static void restore_input_override_profile(int slot) {
     if (!s_debug_profile_injected[slot]) return;
     assert_sio_pad_profile(slot, slot == 0 && dev_any_input_enabled());
     s_debug_profile_injected[slot] = false;
 }
-#endif
 static void apply_input_override_to_sio(int override_word) {
-#ifndef PSX_NO_DEBUG_TOOLS
-    if (debug_server_get_pad_type_override() < 0 &&
-        debug_server_get_pad_connected_override(0) < 0)
+    if (inject_pad_type_override() < 0 &&
+        inject_pad_connected_override(0) < 0)
         restore_input_override_profile(0);
     else
         s_debug_profile_injected[0] = true;
-#endif
     PlayerInput& p = g_players[0];
     const uint16_t w = (uint16_t)override_word;
     sio_set_pad_state_slot(0, w);
 
     uint8_t st[4] = { 0x80, 0x80, 0x80, 0x80 };
     int axes = 0;
-#ifndef PSX_NO_DEBUG_TOOLS
-    axes = debug_server_get_axis_override(st);
-#endif
+    axes = inject_axis_override(st);
     const bool stick_live = axes != 0 && (st[0] != 0x80 || st[1] != 0x80 ||
                                           st[2] != 0x80 || st[3] != 0x80);
     const bool dpad_live  = ((uint16_t)~w & 0x00F0u) != 0;   /* up/right/down/left */
@@ -6942,9 +7463,7 @@ static void apply_input_override_to_sio(int override_word) {
      * so scripted input never presents ID 0x73 before the game asked for it
      * (the BIOS shell ignores such a pad). */
     bool game_owned_type = live_pad_mode(0);
-#ifndef PSX_NO_DEBUG_TOOLS
-    game_owned_type = game_owned_type && debug_server_get_pad_type_override() < 0;
-#endif
+    game_owned_type = game_owned_type && inject_pad_type_override() < 0;
     int mode;
     if (game_owned_type)              mode = sampled_pad_mode(0);
     else if (p.kind != 0)             mode = effective_player_mode(p);
@@ -6955,11 +7474,9 @@ static void apply_input_override_to_sio(int override_word) {
         0, 1, mode, w, st, stick_live, dpad_live);
     int eff_analog =
         effective_mode == (int)PSXRecompV4::PAD_MODE_ANALOG ? 1 : 0;
-#ifndef PSX_NO_DEBUG_TOOLS
-    const int debug_type = debug_server_get_pad_type_override();
+    const int debug_type = inject_pad_type_override();
     if (debug_type == SIO_PAD_DUALSHOCK || debug_type == SIO_PAD_JOGCON)
         eff_analog = 1;
-#endif
     /* Injected input only (set_input / dev routing): fold the injected D-pad
      * word onto the left stick so stick-only menu/move paths respond to a
      * button-bit injection that has no physical stick behind it.
@@ -6982,17 +7499,13 @@ static void apply_input_override_to_sio(int override_word) {
     int injected_type = p.steering_wheel ? SIO_PAD_JOGCON
                                          : (eff_analog ? SIO_PAD_DUALSHOCK
                                                        : SIO_PAD_DIGITAL);
-#ifndef PSX_NO_DEBUG_TOOLS
     if (debug_type >= SIO_PAD_DIGITAL && debug_type <= SIO_PAD_JOGCON) {
         injected_type = debug_type;
         sio_set_pad_config_capable(0, injected_type != SIO_PAD_DIGITAL);
     }
-#endif
     if (!game_owned_type) sio_request_pad_type(0, injected_type);
-#ifndef PSX_NO_DEBUG_TOOLS
-    const int debug_connected = debug_server_get_pad_connected_override(0);
+    const int debug_connected = inject_pad_connected_override(0);
     if (debug_connected >= 0) sio_set_pad_connected(0, debug_connected);
-#endif
     psx_selfcheck_note_pad(0, w, st[0], st[1], st[2], st[3],
                            (uint8_t)injected_type);
 }
@@ -8121,9 +8634,7 @@ static void apply_input_override_port2(int override_word) {
     static int s_was_driven;
     if (replay_session_owns_p1()) return;
     if (override_word < 0) {
-#ifndef PSX_NO_DEBUG_TOOLS
         restore_input_override_profile(1);
-#endif
         /* Ending an injection releases its buttons: with no device in the
          * port, nothing else would write the word again. A real device in
          * port 2 is resampled each frame anyway. */
@@ -8137,13 +8648,11 @@ static void apply_input_override_port2(int override_word) {
         sio_set_pad_analog(1, 0, 0x80, 0x80, 0x80, 0x80);
     }
     sio_set_pad_state_slot(1, (uint16_t)override_word);
-#ifndef PSX_NO_DEBUG_TOOLS
-    const int debug_connected = debug_server_get_pad_connected_override(1);
+    const int debug_connected = inject_pad_connected_override(1);
     if (debug_connected >= 0) {
         s_debug_profile_injected[1] = true;
         sio_set_pad_connected(1, debug_connected);
     }
-#endif
 }
 
 static void sample_mouse_ports(void);
@@ -8169,9 +8678,31 @@ static void controller_port_swap_sync(void) {
     sio_set_pads_swapped(g_controller_ports_swapped && controller_port_swap_available());
 }
 
+/* Input replay (input_replay.h) owns port 1: keep it a connected pad of the
+ * recorded type even with no host device; sio.c substitutes the values the
+ * game reads. Returns true when it handled port 1. */
+static bool replay_pad_into_sio(void) {
+    uint8_t type = 0;
+    if (input_replay_recording()) {
+        /* Recording: port 1 stays plugged as in the replay (no host pad on
+         * test copies); host input still drives it. */
+        sio_set_pad_connected(0, 1);
+        return false;
+    }
+    if (!input_replay_playing(&type)) return false;
+    sio_set_pad_connected(0, 1);
+    if (type != SIO_PAD_DIGITAL) sio_set_pad_config_capable(0, 1);
+    sio_request_pad_type(0, type);
+    return true;
+}
+
 static void sample_pad_into_sio(int override) {
     controller_port_swap_sync();
     if (replay_session_owns_p1()) { apply_replay_p1_to_sio(); return; }
+    if (replay_pad_into_sio()) {
+        psx_local_mouse_reset();
+        return;
+    }
     /* Selfcheck fighter mash owns P1 when enabled (headless-safe). */
     if (override < 0) {
         uint16_t mash = 0xFFFFu;
@@ -8183,9 +8714,7 @@ static void sample_pad_into_sio(int override) {
         apply_input_override_to_sio(override);
         return;
     }
-#ifndef PSX_NO_DEBUG_TOOLS
     restore_input_override_profile(0);
-#endif
     int n = g_offline_pad_count;
     if(mouse_seat_configured() && n<2) n=2;
     if (n < 1) n = 1;
@@ -8239,6 +8768,7 @@ static void env_pad_hold_apply(void) {
 
 static void sample_headless_pad_into_sio(int override) {
     if (replay_session_owns_p1()) { apply_replay_p1_to_sio(); return; }
+    if (replay_pad_into_sio()) return;
     if (override < 0) {
         uint16_t mash = 0xFFFFu;
         if (psx_selfcheck_mash_override(&mash))
@@ -8248,9 +8778,7 @@ static void sample_headless_pad_into_sio(int override) {
         apply_input_override_to_sio(override);
         return;
     }
-#ifndef PSX_NO_DEBUG_TOOLS
     restore_input_override_profile(0);
-#endif
     if (host_pad_layer(nullptr, nullptr, nullptr, nullptr)) {
         /* Debug host layer: P1 goes through the full offline resolution
          * (source, title transform) exactly as a windowed gamepad would. */
@@ -10373,6 +10901,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     } probe_scope{&probe_turbo, &probe_reached};
 
     /* Passive history uses the same established FMV quiet window in both builds. */
+    /* PSX_X_DEBUG_PAUSE=1 pause/step gate (no-op unless paused). */
+    debug_server_pause_gate_vblank();
     debug_server_set_fmv_quiet(mdec_recently_active(2));
 #ifndef PSX_NO_DEBUG_TOOLS
     /* Debug server: pause gate, poll commands, record frame, check watchpoints. */
@@ -10431,6 +10961,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         openxr_ready_report_tick(s_frame_count);
         frame_report_tick(s_frame_count);
     }
+    live_commands_tick();
     runtime_perf_frame_begin();
     RuntimePerfFrameScope runtime_perf_frame_scope;
     runtime_perf_diag_tick();
@@ -10990,7 +11521,18 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         uint64_t perf_start = runtime_perf_section_begin();
         if (!manual_turbo_active && !turbo_load_paced && present_should_wall_pace()) {
             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
-            frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+            unlocked_pacer_wait();   /* = frame_pacer_wait unless PSX_X_VK_UNLOCKED */
+            /* PSX_X_VK_PRESENT_THREAD: this vblank's present deadline (the pacer has
+             * advanced past it; re-anchored = now). Ignored when the switch is OFF
+             * except for the [vkpresent] lateness diag. */
+            if (g_vk_active && s_frame_pacer.next_deadline && g_frame_period_ms > 0.0) {
+                const uint64_t period_ticks =
+                    (uint64_t)((double)SDL_GetPerformanceFrequency() * (g_frame_period_ms / 1000.0));
+                vk_renderer_set_present_target(s_frame_pacer.next_deadline - period_ticks);
+                /* PSX_X_VK_UNLOCKED_THREAD: the guest work that follows leads to the
+                 * present at next_deadline; a pair it publishes starts there. */
+                vk_renderer_ut_note_guest_deadline(s_frame_pacer.next_deadline, period_ticks);
+            }
             const uint64_t waited = SDL_GetPerformanceCounter() - dyn_t0;
             if (g_dynres.active) g_dynres.pacer_ticks += waited;
             g_frame_report_wait_ticks += waited;
@@ -19314,6 +19856,7 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
     std::setvbuf(stderr, nullptr, _IOLBF, BUFSIZ);
     std::fprintf(stderr, "psxrecomp: main() entered\n");
+    psx_stderr_async_init();   /* PSX_X_LOG_ASYNC (OFF by default) */
 #ifdef _WIN32
     /* The embedded manifest's UTF-8 code page needs Windows 10 1903+. Say so
      * when it is not in effect: narrow file calls then disagree with the
@@ -22981,6 +23524,26 @@ session_reboot:
                 cfg.source_rate = 44100.0;            /* SPU render rate */
                 cfg.host_rate   = (double)have.freq;  /* actual device rate */
                 cfg.target_ms   = (double)resolved_audio_buffer_ms;
+                /* Test-build [audiodiag] clocks: "t=" matches the other logs
+                 * (SDL ticks); gaps use the high-resolution counter. Log only. */
+                rab_diag_clock_s  = []() -> double { return SDL_GetTicks() / 1000.0; };
+                spu_shadow_clock_s = rab_diag_clock_s;
+                rab_diag_clock_ms = []() -> double {
+                    return (double)SDL_GetPerformanceCounter() * 1000.0 /
+                           (double)SDL_GetPerformanceFrequency(); };
+                fprintf(stderr, "[audiodiag] bridge init: device %d Hz, %d frames/request, target %.0f ms\n",
+                        have.freq, (int)have.samples, cfg.target_ms);
+                {
+                    const char *fr = getenv("PSX_X_AUDIO_FAST_RESUME");
+                    double ms = 0.0;
+                    const bool bad = audio_fast_resume_parse(fr, &ms) != 0;
+                    if (bad) ms = 0.0;
+                    cfg.fast_resume_ms = ms;
+                    char desc[160];
+                    audio_fast_resume_describe(ms, cfg.target_ms, desc, sizeof desc);
+                    fprintf(stderr, "[audio] PSX_X_AUDIO_FAST_RESUME %s%s\n", desc,
+                            bad ? " - bad value ignored" : "");
+                }
                 if (rab_init(&s_drc, &cfg) == 0) { s_drc_ready = true; ++audio_bridge_inits; }
             }
             g_audio_host_rate = have.freq;
@@ -23599,6 +24162,10 @@ session_reboot:
         savestate_configure(memcard_dir.string().c_str(),
                             memory_get_bios_checksum(), game_entry_pc,
                             bios_token, openbios_ws);
+        /* PSX_X_INPUT_RECORD / PSX_X_INPUT_REPLAY: before any state load. */
+        input_replay_init();
+        input_replay_set_quit_handler(live_request_quit);
+        (void)inject_full_enabled();   /* its boot line */
         psx_rewind_set_enabled(g_rewind_enabled);
         psx_rewind_set_depth((uint32_t)g_rewind_depth);
         psx_rewind_set_interval((uint32_t)g_rewind_interval);
