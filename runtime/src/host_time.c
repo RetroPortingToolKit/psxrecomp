@@ -100,6 +100,30 @@ void psx_host_sleep_micros(unsigned usec)
     Sleep((DWORD)(usec / 1000u));
 }
 
+/* PSX_X_VK_UNLOCKED_THREAD: the desktop compositor's vblank phase and refresh
+ * period in QPC ticks (DwmGetCompositionTimingInfo, loaded at run time so no
+ * import is added). Returns 1 when both are valid. */
+#include <dwmapi.h>
+typedef HRESULT (WINAPI *PsxDwmTimingFn)(HWND, DWM_TIMING_INFO *);
+int psx_host_vblank_info(uint64_t *qpc_vblank, uint64_t *qpc_period)
+{
+    static PsxDwmTimingFn fn;
+    static int loaded;
+    DWM_TIMING_INFO info;
+    if (!loaded) {
+        HMODULE dwm = LoadLibraryA("dwmapi.dll");
+        loaded = 1;
+        if (dwm) fn = (PsxDwmTimingFn)(void (*)(void))GetProcAddress(dwm, "DwmGetCompositionTimingInfo");
+    }
+    if (!fn) return 0;
+    ZeroMemory(&info, sizeof info);
+    info.cbSize = sizeof info;
+    if (FAILED(fn(NULL, &info)) || !info.qpcRefreshPeriod || !info.qpcVBlank) return 0;
+    if (qpc_vblank) *qpc_vblank = (uint64_t)info.qpcVBlank;
+    if (qpc_period) *qpc_period = (uint64_t)info.qpcRefreshPeriod;
+    return 1;
+}
+
 #else /* !_WIN32 */
 
 #include <errno.h>
@@ -143,3 +167,11 @@ void psx_host_sleep_ms(unsigned ms)
         ms = 1000000u;
     psx_host_sleep_micros(ms * 1000u);
 }
+
+#if !defined(_WIN32)
+int psx_host_vblank_info(uint64_t *qpc_vblank, uint64_t *qpc_period)
+{
+    (void)qpc_vblank; (void)qpc_period;
+    return 0;
+}
+#endif

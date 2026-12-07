@@ -313,16 +313,37 @@ static void vk_render_split_log(int ok) {
 }
 int vk_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
                        const PsxPresentationMaterial *mat, uint32_t materials) {
+    if (ut_is_sampler_thread()) return ut_geometry_render(tri, count, mat, materials);   /* PSX_X_VK_UNLOCKED_THREAD */
     memset(s_rnd_t, 0, sizeof s_rnd_t);
     s_rnd_t[0] = SDL_GetPerformanceCounter(); s_rnd_cyc0 = diag_thread_cycles();
     const int rendered = vk_geometry_render_body(tri, count, mat, materials);
     vk_render_split_log(rendered);
     return rendered;
 }
-static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t count,
-                       const PsxPresentationMaterial *mat, uint32_t materials) {
-    if (!tri || !mat || !count || count > VK_GEOMETRY_VERTICES / 3 || !create_geometry_resources() ||
-        p_vkGetFenceStatus(s_dev, s_geometry.ready) != VK_SUCCESS) return 0;
+
+/* Render target of a geometry sample: the emulation thread's private output
+ * (s_geometry) or a PSX_X_VK_UNLOCKED_THREAD ring image (own colour image,
+ * framebuffer and vertex buffer; shared stencil of the sampler thread). */
+typedef struct VkGeomTarget {
+    VkGeometryImage *color, *stencil;
+    VkFramebuffer framebuffer;
+    VkBuffer vertices;
+    unsigned char *mapped;
+    uint32_t max_vertices;
+    int lookup_only;   /* sampler thread: never create pipelines, a missing one fails the sample */
+} VkGeomTarget;
+
+static VkPipeline geometry_pipeline(const VkGeomTarget *t, int prog, int topo, int blend, int stencil, int cmask) {
+    if (!t->lookup_only) return get_pipeline(prog, topo, blend, stencil, cmask);
+    const int key = (((prog * PIPE_TOPOS + topo) * PIPE_BLENDS + blend) * PIPE_STENCILS + stencil)
+                    * PIPE_CMASKS + cmask;
+    return key >= 0 && key < PIPE_CACHE_N ? s_pipe_cache[key] : VK_NULL_HANDLE;
+}
+
+/* Validate the draw list and make sure every pipeline the record step binds exists. */
+static int geometry_validate(const VkGeomTarget *t, const PsxPresentationTriangle *tri, uint32_t count,
+                             const PsxPresentationMaterial *mat, uint32_t materials, int *any_mask_check_out) {
+    if (!tri || !mat || !count || count > t->max_vertices / 3) return 0;
     int any_mask_check = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (tri[i].resource >= materials) return 0;
@@ -340,22 +361,25 @@ static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t 
                 !isfinite(v->reciprocal_z)) return 0;
         }
     }
-    s_rnd_t[1] = SDL_GetPerformanceCounter();
+    if (!t->lookup_only) s_rnd_t[1] = SDL_GetPerformanceCounter();
     for (uint32_t i = 0; i < count; ++i) {
         const PsxPresentationMaterial *m = &mat[tri[i].resource];
         const int texture = (m->flags & PSX_PRESENTATION_TEXTURED) != 0;
         const int mask = (m->flags & PSX_PRESENTATION_MASK_SET) != 0;
         const int check = (m->flags & PSX_PRESENTATION_MASK_CHECK) != 0;
-        if (!get_pipeline(texture, 0, texture ? 0 : m->semi + 1, check ? 1 + mask : 0, 0))
+        if (!geometry_pipeline(t, texture, 0, texture ? 0 : m->semi + 1, check ? 1 + mask : 0, 0))
             return 0;
         if (texture && (m->semi >= 0 || any_mask_check) &&
-            !get_pipeline(1, 0, m->semi + 1, check ? 2 : 0, 0)) return 0;
+            !geometry_pipeline(t, 1, 0, m->semi + 1, check ? 2 : 0, 0)) return 0;
     }
-    s_rnd_t[2] = SDL_GetPerformanceCounter();
+    *any_mask_check_out = any_mask_check;
+    return 1;
+}
 
-    VkCommandBuffer cb = begin_oneshot();
-    if (!cb) return 0;
-    VkGeometryImage *color = &s_geometry.color, *stencil = &s_geometry.stencil;
+/* Record one geometry sample into cb (clear, draw, leave the colour image SHADER_READ_ONLY). */
+static void geometry_record(VkCommandBuffer cb, const VkGeomTarget *t, const PsxPresentationTriangle *tri,
+                            uint32_t count, const PsxPresentationMaterial *mat, int any_mask_check) {
+    VkGeometryImage *color = t->color, *stencil = t->stencil;
     img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const VkClearColorValue black = {{0.f, 0.f, 0.f, 0.f}};
     const VkImageSubresourceRange color_range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -386,14 +410,14 @@ static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t 
     p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, tests, 0, 0, NULL, 0, NULL, 1, &ds);
     VkRenderPassBeginInfo rp = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rp.renderPass = s_rpass;
-    rp.framebuffer = s_geometry.framebuffer;
+    rp.framebuffer = t->framebuffer;
     rp.renderArea.extent = (VkExtent2D){VRAM_W * s_scale, VRAM_H * s_scale};
     p_vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
     set_vp_full(cb);
 
-    const VkDeviceSize flat_offset = 0, tex_offset = sizeof(Vert) * VK_GEOMETRY_VERTICES;
-    Vert *flat = (Vert *)s_geometry.mapped;
-    TexVert *textured = (TexVert *)(s_geometry.mapped + tex_offset);
+    const VkDeviceSize flat_offset = 0, tex_offset = sizeof(Vert) * (VkDeviceSize)t->max_vertices;
+    Vert *flat = (Vert *)t->mapped;
+    TexVert *textured = (TexVert *)(t->mapped + tex_offset);
     for (uint32_t first = 0; first < count;) {
         const PsxPresentationMaterial *m = &mat[tri[first].resource];
         const int textured_batch = (m->flags & PSX_PRESENTATION_TEXTURED) != 0;
@@ -411,7 +435,7 @@ static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t 
                 geometry_tex_vertices(textured + i * 3, &tri[i], &mat[tri[i].resource]);
             const VkDescriptorSet descriptor = geometry_texture(m->texture_version)->descriptor;
             p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 1, &descriptor, 0, NULL);
-            p_vkCmdBindVertexBuffers(cb, 0, 1, &s_geometry.vertices, &tex_offset);
+            p_vkCmdBindVertexBuffers(cb, 0, 1, &t->vertices, &tex_offset);
             TexPush push = {0};
             const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
             const int split = m->semi >= 0 || any_mask_check;
@@ -440,13 +464,28 @@ static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t 
             const GeoPush push = {px_shift(), 0.f, 512.f};
             bind_masked(cb, 0, 0, m->semi + 1, check, mask);
             p_vkCmdPushConstants(cb, s_pl_geo, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof push, &push);
-            p_vkCmdBindVertexBuffers(cb, 0, 1, &s_geometry.vertices, &flat_offset);
+            p_vkCmdBindVertexBuffers(cb, 0, 1, &t->vertices, &flat_offset);
             p_vkCmdDraw(cb, vertices, 1, base, 0);
         }
         first = last;
     }
     p_vkCmdEndRenderPass(cb);
     img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t count,
+                       const PsxPresentationMaterial *mat, uint32_t materials) {
+    if (!tri || !mat || !count || count > VK_GEOMETRY_VERTICES / 3 || !create_geometry_resources() ||
+        p_vkGetFenceStatus(s_dev, s_geometry.ready) != VK_SUCCESS) return 0;
+    const VkGeomTarget target = { &s_geometry.color, &s_geometry.stencil, s_geometry.framebuffer,
+                                  s_geometry.vertices, s_geometry.mapped, VK_GEOMETRY_VERTICES, 0 };
+    int any_mask_check = 0;
+    if (!geometry_validate(&target, tri, count, mat, materials, &any_mask_check)) return 0;
+    s_rnd_t[2] = SDL_GetPerformanceCounter();
+
+    VkCommandBuffer cb = begin_oneshot();
+    if (!cb) return 0;
+    geometry_record(cb, &target, tri, count, mat, any_mask_check);
     end_oneshot(cb);
     s_rnd_t[3] = SDL_GetPerformanceCounter();
     s_geometry.output = 0;
@@ -460,7 +499,10 @@ static int vk_geometry_render_body(const PsxPresentationTriangle *tri, uint32_t 
     return 1;
 }
 
-uint64_t vk_geometry_output_version(void) { return s_geometry.output; }
+uint64_t vk_geometry_output_version(void) {
+    if (ut_is_sampler_thread()) return ut_output_version();   /* PSX_X_VK_UNLOCKED_THREAD */
+    return s_geometry.output;
+}
 
 /* PSX_X_VK_UNLOCKED_FENCE: vk_geometry_render refuses (-> interp "GPU render")
  * while the previous geometry render's fence is unsignalled. With FENCE_PACE

@@ -5281,6 +5281,12 @@ static void unlocked_pacer_wait(void) {
     unlocked_read_env();
     unlocked2_read_env();
     if (g_vk_active) vk_renderer_set_refresh_hz(g_host_refresh_hz);   /* [vkcadence]; cheap store */
+    /* PSX_X_VK_UNLOCKED_THREAD: the sampler thread presents in-between frames;
+     * no emulation-thread extras. */
+    if (g_vk_active && vk_renderer_ut_active()) {
+        frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+        return;
+    }
     const uint64_t freq = SDL_GetPerformanceFrequency();
     const uint64_t D = s_frame_pacer.next_deadline;
     const uint64_t P = (uint64_t)((double)freq * (g_frame_period_ms / 1000.0));
@@ -11003,9 +11009,14 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             /* PSX_X_VK_PRESENT_THREAD: this vblank's present deadline (the pacer has
              * advanced past it; re-anchored = now). Ignored when the switch is OFF
              * except for the [vkpresent] lateness diag. */
-            if (g_vk_active && s_frame_pacer.next_deadline && g_frame_period_ms > 0.0)
-                vk_renderer_set_present_target(s_frame_pacer.next_deadline -
-                    (uint64_t)((double)SDL_GetPerformanceFrequency() * (g_frame_period_ms / 1000.0)));
+            if (g_vk_active && s_frame_pacer.next_deadline && g_frame_period_ms > 0.0) {
+                const uint64_t period_ticks =
+                    (uint64_t)((double)SDL_GetPerformanceFrequency() * (g_frame_period_ms / 1000.0));
+                vk_renderer_set_present_target(s_frame_pacer.next_deadline - period_ticks);
+                /* PSX_X_VK_UNLOCKED_THREAD: the guest work that follows leads to the
+                 * present at next_deadline; a pair it publishes starts there. */
+                vk_renderer_ut_note_guest_deadline(s_frame_pacer.next_deadline, period_ticks);
+            }
             const uint64_t waited = SDL_GetPerformanceCounter() - dyn_t0;
             if (g_dynres.active) g_dynres.pacer_ticks += waited;
             g_frame_report_wait_ticks += waited;

@@ -83,6 +83,11 @@ int  vk_renderer_geometry_wait(uint64_t timeout_ns);
  * soon as possible). live_set: live key; returns 0 and fills msg. */
 void vk_renderer_set_present_target(uint64_t qpc_deadline);
 int  vk_renderer_present_thread_live_set(int on, char *msg, size_t cap);
+/* PSX_X_VK_UNLOCKED_THREAD (OFF by default): 1 when ON and its prerequisites
+ * (PSX_X_VK_PRESENT_THREAD, PSX_X_VK_FENCE_PACE) are set. main.cpp hands over the
+ * pacer deadline of the guest work that follows (and the guest period, QPC). */
+int  vk_renderer_ut_active(void);
+void vk_renderer_ut_note_guest_deadline(uint64_t deadline, uint64_t period_ticks);
 
 #ifdef __cplusplus
 }

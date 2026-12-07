@@ -55,6 +55,8 @@ uint64_t vk_renderer_geometry_output(void){return 0;}
 void vk_renderer_geometry_alias(uint64_t a,uint64_t b){(void)a;(void)b;}
 int  vk_renderer_geometry_wait(uint64_t t){(void)t;return 0;}
 void vk_renderer_set_present_target(uint64_t q){(void)q;}
+int  vk_renderer_ut_active(void){return 0;}
+void vk_renderer_ut_note_guest_deadline(uint64_t d,uint64_t p){(void)d;(void)p;}
 int  vk_renderer_present_thread_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
@@ -276,6 +278,20 @@ static VkCommandBuffer  s_cmd[VK_FRAMES];
 static VkSemaphore      s_sem_acquire[VK_FRAMES];
 static VkFence          s_fence[VK_FRAMES];
 static uint32_t         s_frame_idx;
+
+/* PSX_X_VK_UNLOCKED_THREAD (gpu_vk_unlocked_thread.inc, included at the end). */
+static int s_ut_ok;   /* requested and prerequisites met */
+static int ut_is_sampler_thread(void);
+static uint64_t ut_output_version(void);
+static int ut_geometry_render(const PsxPresentationTriangle *tri, uint32_t count,
+                              const PsxPresentationMaterial *mat, uint32_t materials);
+static void ut_read_env(void);
+static int ut_e_cover(int dx, int dy, int w, int h, int linear, int force43);
+static void ut_e_veto_at(uint64_t deadline);
+static void ut_stop(void);
+static void ut_destroy(void);
+static void ut_sc_lock(void);
+static void ut_sc_unlock(void);
 
 /* GPU-authoritative VRAM image + CPU mirror. */
 static int        s_scale = 1;
@@ -1344,7 +1360,7 @@ static void dp_install_wrappers(void) {
 }
 
 typedef struct DpItem { VkSwapchainKHR sc; VkSemaphore sem; uint32_t img; int kind; uint64_t target; } DpItem;
-#define DP_Q 4
+#define DP_Q 16
 static DpItem s_dp_q[DP_Q];
 static int s_dp_head, s_dp_count, s_dp_quit;
 static SDL_mutex *s_dp_mx;
@@ -1425,6 +1441,67 @@ static int dp_thread_main(void *user) {
     return 0;
 }
 
+/* PSX_X_VK_UNLOCKED_THREAD: the emulation thread and the sampler thread both
+ * queue presents, so the thread always issues the EARLIEST target next and
+ * waits in <= 0.5 ms steps (an earlier item queued while it waits is not
+ * delayed). Queue order is irrelevant: removal moves the head item into the
+ * hole. Only used while PSX_X_VK_UNLOCKED_THREAD is ON. */
+static int dp_thread_main_sorted(void *user) {
+    (void)user;
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    SDL_LockMutex(s_dp_mx);
+    for (;;) {
+        while (!s_dp_count && !s_dp_quit) SDL_CondWait(s_dp_cv, s_dp_mx);
+        if (!s_dp_count) break;
+        int best = s_dp_head;
+        uint64_t bt = UINT64_MAX;
+        for (int i = 0; i < s_dp_count; i++) {
+            const int j = (s_dp_head + i) % DP_Q;
+            const uint64_t t = s_dp_q[j].target;
+            if (t < bt) { bt = t; best = j; }
+        }
+        const uint64_t now = SDL_GetPerformanceCounter();
+        if (bt && now < bt && !s_dp_quit) {
+            const double rem_us = (double)(bt - now) * 1e6 / (double)freq;
+            SDL_UnlockMutex(s_dp_mx);
+            if (rem_us > 700.0) {
+                double us = rem_us - 500.0;
+                if (us > 500.0) us = 500.0;
+                psx_host_sleep_micros((unsigned)us);
+            } else {
+                while (SDL_GetPerformanceCounter() < bt) { }
+            }
+            SDL_LockMutex(s_dp_mx);
+            continue;
+        }
+        const DpItem it = s_dp_q[best];
+        s_dp_q[best] = s_dp_q[s_dp_head];
+        s_dp_head = (s_dp_head + 1) % DP_Q;
+        s_dp_count--;
+        SDL_UnlockMutex(s_dp_mx);
+        VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+        pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &it.sem;
+        pi.swapchainCount = 1; pi.pSwapchains = &it.sc;
+        pi.pImageIndices = &it.img;
+        const uint64_t t_issue = SDL_GetPerformanceCounter();
+        SDL_LockMutex(s_dp_qmx);
+        (void)r_vkQueuePresentKHR(s_queue, &pi);
+        SDL_UnlockMutex(s_dp_qmx);
+        perf_cadence_present();
+        if (it.target && t_issue > it.target) {
+            const double late = (double)(t_issue - it.target) * 1000.0 / (double)freq;
+            if (late > 0.5) s_dp_t_miss++;
+            if (late > s_dp_t_late_max) s_dp_t_late_max = late;
+        }
+        s_dp_t_late_n++;
+        SDL_LockMutex(s_dp_mx);
+        SDL_CondBroadcast(s_dp_cv);
+    }
+    SDL_UnlockMutex(s_dp_mx);
+    return 0;
+}
+
 static int dp_start(void) {
     if (s_dp_thread) return 1;
     s_dp_mx = SDL_CreateMutex();
@@ -1437,7 +1514,8 @@ static int dp_start(void) {
     }
     s_dp_quit = 0; s_dp_head = s_dp_count = 0;
     s_dp_qmx = qmx;   /* from here on the wrappers lock */
-    s_dp_thread = SDL_CreateThread(dp_thread_main, "psx-vk-present", NULL);
+    ut_read_env();
+    s_dp_thread = SDL_CreateThread(s_ut_ok ? dp_thread_main_sorted : dp_thread_main, "psx-vk-present", NULL);
     if (!s_dp_thread) {
         s_dp_qmx = NULL;
         fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD: thread creation failed -> OFF\n");
@@ -1568,6 +1646,32 @@ static int dp_queue_present(uint32_t img_idx) {
     return 1;
 }
 
+/* Queue one present (PSX_X_VK_UNLOCKED_THREAD sampler thread; thread exists). */
+static void dp_enqueue(const DpItem *it) {
+    SDL_LockMutex(s_dp_mx);
+    while (s_dp_count >= DP_Q) SDL_CondWait(s_dp_cv, s_dp_mx);
+    s_dp_q[(s_dp_head + s_dp_count) % DP_Q] = *it;
+    s_dp_count++;
+    if ((uint32_t)s_dp_count > s_dp_qmax) s_dp_qmax = (uint32_t)s_dp_count;
+    SDL_CondBroadcast(s_dp_cv);
+    SDL_UnlockMutex(s_dp_mx);
+}
+
+/* PSX_X_VK_UNLOCKED_THREAD: the emulation thread's present was skipped (the
+ * sampler thread serves this deadline). Keep the lateness bookkeeping (auto lag)
+ * exactly as if it had been queued. */
+static void dp_account_skip(int kind) {
+    dp_read_env();
+    const uint64_t now = SDL_GetPerformanceCounter(), freq = SDL_GetPerformanceFrequency();
+    const uint64_t deadline = s_dp_target_next;
+    s_dp_target_next = 0; s_dp_kind_next = 0;
+    s_dp_presents++;
+    if (deadline)
+        dp_note_late(now >= deadline ? (double)(now - deadline) * 1000.0 / (double)freq
+                                     : -(double)(deadline - now) * 1000.0 / (double)freq, kind);
+    dp_report();
+}
+
 static VkPresentModeKHR choose_present_mode(void) {
     uint32_t n = 0;
     p_vkGetPhysicalDeviceSurfacePresentModesKHR(s_phys, s_surface, &n, NULL);
@@ -1640,6 +1744,9 @@ static int create_swapchain(void) {
     uint32_t img_count = caps.minImageCount + 1;
     dp_read_env();
     if (s_dp_env > 0) img_count += 1;   /* PSX_X_VK_PRESENT_THREAD: one image may wait in the present queue */
+    ut_read_env();
+    if (s_ut_ok) img_count += 3;        /* PSX_X_VK_UNLOCKED_THREAD: sampler presents queued ahead */
+    if (img_count > 8) img_count = 8;   /* s_sc_images capacity */
     if (caps.maxImageCount && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
 
     VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
@@ -1685,12 +1792,15 @@ static void pp_release_swapchain(void);
 static void pp_destroy_all(void);
 
 static void destroy_swapchain(void) {
+    ut_sc_lock();   /* PSX_X_VK_UNLOCKED_THREAD: the sampler is not mid-present and queues nothing new */
     dp_drain();   /* PSX_X_VK_PRESENT_THREAD: no queued present may outlive the swapchain */
+    if (s_ut_ok) p_vkDeviceWaitIdle(s_dev);   /* sampler present submits reference the images */
     pp_release_swapchain();   /* present-pass views/framebuffers/pipeline */
     destroy_present_semaphores();
     if (s_swapchain) { p_vkDestroySwapchainKHR(s_dev, s_swapchain, NULL); s_swapchain = VK_NULL_HANDLE; }
     s_sc_count = 0;
     memset(s_sc_images, 0, sizeof(s_sc_images));
+    ut_sc_unlock();
 }
 
 static int create_sync(void) {
@@ -2243,6 +2353,7 @@ static int vk_geometry_source(int x, int y, int w, int h, int force_4_3,
                               VkImageLayout **layout);
 void vk_renderer_shutdown(void) {
     if (!s_dev) return;
+    ut_stop();   /* PSX_X_VK_UNLOCKED_THREAD: no more sampler renders/presents */
     dp_stop();   /* PSX_X_VK_PRESENT_THREAD: issue queued presents, end the thread */
     /* Test-build shutdown trace: a GPU timeout follows some closes by ~6 s. */
     const uint64_t sd_t0 = SDL_GetPerformanceCounter();
@@ -2266,6 +2377,7 @@ void vk_renderer_shutdown(void) {
             perf_elapsed_us(sd_t0) / 1000u);
     fflush(stderr);
     vk_geometry_shutdown();
+    ut_destroy();
     fp_destroy();
     {
         const uint64_t sd_pc0 = SDL_GetPerformanceCounter();
@@ -2712,7 +2824,16 @@ static int pp_init_swapchain_objects(void) {
 }
 
 /* Framebuffer for swapchain image idx, created on first use. */
+static VkFramebuffer pp_framebuffer_locked(uint32_t idx);
 static VkFramebuffer pp_framebuffer(uint32_t idx) {
+    if (idx >= 8 || idx >= s_sc_count) return VK_NULL_HANDLE;
+    if (s_pp_fbs[idx]) return s_pp_fbs[idx];
+    ut_sc_lock();   /* PSX_X_VK_UNLOCKED_THREAD: both threads create framebuffers lazily */
+    VkFramebuffer fb = pp_framebuffer_locked(idx);
+    ut_sc_unlock();
+    return fb;
+}
+static VkFramebuffer pp_framebuffer_locked(uint32_t idx) {
     if (idx >= 8 || idx >= s_sc_count) return VK_NULL_HANDLE;
     if (s_pp_fbs[idx]) return s_pp_fbs[idx];
     VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -2959,6 +3080,11 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     }
     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
     flush_tex_batch(); flush_geometry(); fp_present_sync();   /* drain (OFF) or fence (ON); VRAM in TRANSFER_SRC */
+    /* PSX_X_VK_UNLOCKED_THREAD: the sampler thread presents this deadline. */
+    if (s_ut_ok && ut_e_cover(disp_x, disp_y, w, h, linear, force_4_3)) {
+        dp_account_skip(generated ? 1 : 0);
+        return 1;
+    }
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1; /* frame skipped/recreated */
 
@@ -3013,6 +3139,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
 void vk_renderer_present_blank(void) {
     s_last_generated = 0;
     if (!s_ctx_ok) return;
+    ut_e_veto_at(s_dp_target_next);   /* PSX_X_VK_UNLOCKED_THREAD: this deadline is the emulation thread's */
     vk_geometry_invalidate();
     flush_tex_batch(); flush_geometry(); gpu_sync();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
@@ -3058,6 +3185,7 @@ static void cpres_cache_free(void) {
 void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
                              int linear, int force_4_3) {
     s_last_generated = 0;
+    ut_e_veto_at(s_dp_target_next);   /* PSX_X_VK_UNLOCKED_THREAD: this deadline is the emulation thread's */
     (void)force_4_3;
     vk_geometry_invalidate();
     if (!s_ctx_ok || !pixels || src_w <= 0 || src_h <= 0) { vk_renderer_present_blank(); return; }
@@ -3135,6 +3263,7 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
     for (int k = 0; k < VK_WIDE_MAX_SURF; k++)
         if (s_wide_img[k] && s_wide_base[k] == disp_x) { i = k; break; }
     if (i < 0) return 0;
+    ut_e_veto_at(s_dp_target_next);   /* PSX_X_VK_UNLOCKED_THREAD: this deadline is the emulation thread's */
     flush_cpu_upload();
     flush_tex_batch(); flush_geometry(); fp_present_sync();
     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
@@ -5227,6 +5356,7 @@ const GpuRenderBackend *vk_backend_get(void) { return &VK_BACKEND; }
 #undef VK_SITE_BASE
 #define VK_SITE_BASE 100000   /* flush sites inside gpu_vk_geometry.inc */
 #include "gpu_vk_geometry.inc"
+#include "gpu_vk_unlocked_thread.inc"
 
 /* Unlocked (PSX_X_VK_UNLOCKED): present the private geometry output `version`
  * (an in-between sample rendered by the display-rate callback) with the crop,
