@@ -4715,6 +4715,27 @@ def current_variant_func_id_coverage(func_ids: list, data: bytes,
     return entries, ranges_out
 
 
+def job_partition_boundaries(job: dict, cache_dir: str,
+                             expected_abi: int | None) -> tuple:
+    """Function entries already served for this job's bytes, frozen once.
+
+    Fragment islands are capped at these entries (``partition_boundary``
+    seeds), so an island ends where the region partition does. The snapshot is
+    taken the first time a job needs it, before any of its fragments is
+    compiled, and reused for every fail-memo key and compile of that job, so
+    the memo identity and the generated fragment always agree.
+    """
+    cached = job.get('partition_boundaries')
+    if cached is None:
+        entries, _ranges = current_variant_func_id_coverage(
+            load_region_current_variant_func_ids(
+                cache_dir, job['phys_addr'], job['data'], job['load_addr'],
+                job['size'], expected_abi, include_supplemental=False),
+            job['data'], job['load_addr'], job['size'])
+        cached = job['partition_boundaries'] = tuple(sorted(entries))
+    return cached
+
+
 # ---------------------------------------------------------------------------
 # Doomed-interior fail memo
 # ---------------------------------------------------------------------------
@@ -4746,13 +4767,17 @@ INTERIOR_FAIL_MEMO = 'interior_fail_memo.txt'
 def _interior_fail_key(phys_addr: int, interior: int, data: bytes,
                        load_addr: int, size: int, producer_ranges,
                        cross_call_allow, expected_abi: int, cps: bool,
-                       toml_doc: dict, guard_bytes: int = 0) -> str:
+                       toml_doc: dict, guard_bytes: int = 0,
+                       partition_boundaries=()) -> str:
     """Stable identity of every input to deterministic fragment generation."""
     recipe = {
         # v3 adds guard_bytes: the analysis bound is an input to generation, so
         # a memo recorded under the old (guard-word-as-code) analysis must not
         # suppress a retry under the corrected one.
-        'schema': 'psxrecomp fragment fail key v3',
+        # v4 adds the region partition boundaries that cap the island walk.
+        'schema': 'psxrecomp fragment fail key v4',
+        'partition_boundaries': sorted({entry & 0x1FFFFFFF
+                                        for entry in partition_boundaries}),
         'phys_addr': phys_addr,
         'interior': interior & 0x1FFFFFFF,
         'load_addr': load_addr,
@@ -5852,13 +5877,26 @@ def fragment_batch_failure_is_partitionable(reason: str) -> bool:
     ))
 
 
+# One generated fragment is one translation unit, and an island root is one C
+# function. Keep it within the budget the recompiler already uses for a main
+# executable shard (main_psx.cpp SHARD_LINE_BUDGET), so no single fragment needs
+# more compiler memory than an ordinary shard.
+FRAGMENT_LINE_BUDGET = 40000
+
+
+def _count_lines(path: str) -> int:
+    with open(path, 'rb') as f:
+        return sum(1 for _line in f)
+
+
 def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
                            size: int, phys_addr: int, cache_dir: str,
                            args, sub_env: dict, toml_doc: dict,
                            producer_ranges=(), cross_call_allow=(),
                            hosted_owners: dict | None = None,
                            manifest_provenance: str | None = None,
-                           *, guard_bytes: int, interior_aliases=()):
+                           *, guard_bytes: int, interior_aliases=(),
+                           partition_boundaries=()):
     """Compile an ISOLATED interior-entry 'island' fragment that ENTERS at an
     executed orphan DISPATCH_INTERIOR PC (a host that static analysis never
     discovered, e.g. an FMV driver reached via a computed jump) and covers the
@@ -5875,7 +5913,13 @@ def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
     rejects any fragment whose bytes don't match. Returns (frag_ids, status):
     status 'built' or 'cached' on success (frag_ids is the func-id list), or
     (None, reason) on failure/skip so the caller can tally WHY a fragment
-    dropped instead of the old silent None."""
+    dropped instead of the old silent None.
+
+    ``partition_boundaries`` are the function entries the region's own shard
+    already serves (``job_partition_boundaries``). Each caps the island walk
+    as a sibling root caps a region function, so a root whose tail jumps reach
+    the region's functions exits to them instead of re-emitting them all as
+    one C function (Ape Escape 0x80100C84: 321,795 lines, GCC out of memory)."""
     requested = sorted({
         (entry & PHYS_MASK) | segment_of(load_addr)
         for entry in requested_entries
@@ -5914,59 +5958,98 @@ def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
         with open(psx, 'wb') as f:
             f.write(make_psxexe(load_addr, first_entry, data,
                                 guard_bytes=guard_bytes))
-        seeds_path = os.path.join(tmp, 'seeds.txt')
-        with open(seeds_path, 'w') as f:
-            for range_lo, range_hi in producer_ranges:
-                f.write(f'producer_range 0x{range_lo:08X} 0x{range_hi:08X}\n')
-            for target in sorted(set(cross_call_allow)):
-                f.write(f'cross_call_allow 0x{target:08X}\n')
-            if hosted_specs is None:
-                for entry in requested:
-                    f.write(f'dispatch_root 0x{entry:08X}\n')
-                # Alias candidates of the roots compiled here, exactly as the
-                # region shard passes them: never walk roots, emitted only
-                # where the recompiler's own walk of a requested root reaches
-                # the PC (orphans are dropped by the recompiler).
-                for alias in sorted({_canonical_guest_addr(a)
-                                     for a in interior_aliases} -
-                                    set(requested)):
-                    f.write(f'interior 0x{alias:08X}\n')
-            else:
-                host_markers = {}
-                for entry, spec in sorted(hosted_specs.items()):
-                    host = _canonical_guest_addr(spec['host'])
-                    marker = seed_line_for_reason(host, spec['host_reason'])
-                    prior = host_markers.setdefault(host, marker)
-                    if prior != marker:
-                        return None, (f'hosted-entry-audit: host '
-                                      f'0x{host:08X} has conflicting markers')
-                for host, marker in sorted(host_markers.items()):
-                    f.write(marker + '\n')
-                for entry in requested:
-                    host = _canonical_guest_addr(hosted_specs[entry]['host'])
-                    f.write(f'hosted_interior 0x{entry:08X} '
-                            f'0x{host:08X}\n')
-        out_dir_tmp = os.path.join(tmp, 'out')
-        os.makedirs(out_dir_tmp)
-        cmd = [args.recompiler, psx, '--seeds', seeds_path,
-               '--out-dir', out_dir_tmp, '--overlay',
-               '--ws-config', os.path.abspath(args.game_toml)]
-        cmd += recompiler_project_root_args(args)
-        r = subprocess.run(cmd, capture_output=True, text=True,
-                           cwd=os.path.dirname(os.path.abspath(args.game_toml)),
-                           env=sub_env)
-        if r.returncode != 0:
-            return None, f'recompiler-error: {(r.stderr or r.stdout or "").strip()}'
-        report_recompiler_guard_absorptions(r.stdout)
-        report_recompiler_seed_drops(r.stdout)
-        full_c = ranges_src = None
-        for fn in os.listdir(out_dir_tmp):
-            if fn.endswith('_full.c'):
-                full_c = os.path.join(out_dir_tmp, fn)
-            elif fn.endswith('_full.ranges'):
-                ranges_src = os.path.join(out_dir_tmp, fn)
-        if not full_c or not ranges_src:
-            return None, 'no-generated-output (_full.c/_full.ranges missing)'
+        seeded = set(requested)
+        if hosted_specs is not None:
+            seeded.update(_canonical_guest_addr(spec['host'])
+                          for spec in hosted_specs.values())
+        seeded_phys = {entry & PHYS_MASK for entry in seeded}
+        image_lo = load_addr & PHYS_MASK
+        boundaries = sorted(
+            boundary | segment_of(load_addr)
+            for boundary in {entry & PHYS_MASK
+                             for entry in partition_boundaries}
+            if boundary not in seeded_phys and not boundary & 3 and
+            image_lo <= boundary < analysable_hi)
+        host_markers = {}
+        if hosted_specs is not None:
+            for entry, spec in sorted(hosted_specs.items()):
+                host = _canonical_guest_addr(spec['host'])
+                marker = seed_line_for_reason(host, spec['host_reason'])
+                prior = host_markers.setdefault(host, marker)
+                if prior != marker:
+                    return None, (f'hosted-entry-audit: host '
+                                  f'0x{host:08X} has conflicting markers')
+
+        def generate(capped: bool):
+            """Run the recompiler; ``capped`` adds the partition boundaries."""
+            name = 'capped' if capped else 'island'
+            seeds_path = os.path.join(tmp, f'seeds-{name}.txt')
+            with open(seeds_path, 'w') as f:
+                for range_lo, range_hi in producer_ranges:
+                    f.write(f'producer_range 0x{range_lo:08X} 0x{range_hi:08X}\n')
+                for target in sorted(set(cross_call_allow)):
+                    f.write(f'cross_call_allow 0x{target:08X}\n')
+                for boundary in (boundaries if capped else ()):
+                    f.write(f'partition_boundary 0x{boundary:08X}\n')
+                if hosted_specs is None:
+                    for entry in requested:
+                        f.write(f'dispatch_root 0x{entry:08X}\n')
+                    # Alias candidates of the roots compiled here, exactly as the
+                    # region shard passes them: never walk roots, emitted only
+                    # where the recompiler's own walk of a requested root reaches
+                    # the PC (orphans are dropped by the recompiler).
+                    for alias in sorted({_canonical_guest_addr(a)
+                                         for a in interior_aliases} -
+                                        set(requested)):
+                        f.write(f'interior 0x{alias:08X}\n')
+                else:
+                    for host, marker in sorted(host_markers.items()):
+                        f.write(marker + '\n')
+                    for entry in requested:
+                        host = _canonical_guest_addr(hosted_specs[entry]['host'])
+                        f.write(f'hosted_interior 0x{entry:08X} '
+                                f'0x{host:08X}\n')
+            out_dir_tmp = os.path.join(tmp, f'out-{name}')
+            os.makedirs(out_dir_tmp)
+            cmd = [args.recompiler, psx, '--seeds', seeds_path,
+                   '--out-dir', out_dir_tmp, '--overlay',
+                   '--ws-config', os.path.abspath(args.game_toml)]
+            cmd += recompiler_project_root_args(args)
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               cwd=os.path.dirname(os.path.abspath(args.game_toml)),
+                               env=sub_env)
+            if r.returncode != 0:
+                return None, f'recompiler-error: {(r.stderr or r.stdout or "").strip()}'
+            report_recompiler_guard_absorptions(r.stdout)
+            report_recompiler_seed_drops(r.stdout)
+            full_c = ranges_src = None
+            for fn in os.listdir(out_dir_tmp):
+                if fn.endswith('_full.c'):
+                    full_c = os.path.join(out_dir_tmp, fn)
+                elif fn.endswith('_full.ranges'):
+                    ranges_src = os.path.join(out_dir_tmp, fn)
+            if not full_c or not ranges_src:
+                return None, 'no-generated-output (_full.c/_full.ranges missing)'
+            return (full_c, ranges_src), None
+
+        # Islands within the compile-unit budget keep their exact historical
+        # output. An island past it has swallowed functions the region already
+        # serves (its tail jumps reach them); regenerate it capped at those
+        # boundaries so it ends where the region partition does.
+        generated, failure = generate(capped=False)
+        if failure:
+            return None, failure
+        full_c, ranges_src = generated
+        if boundaries and _count_lines(full_c) > FRAGMENT_LINE_BUDGET:
+            island_lines = _count_lines(full_c)
+            generated, failure = generate(capped=True)
+            if failure:
+                return None, failure
+            full_c, ranges_src = generated
+            print(f'  fragment 0x{requested[0]:08X}: island of '
+                  f'{island_lines} lines exceeds the {FRAGMENT_LINE_BUDGET}-line '
+                  f'unit budget; capped at {len(boundaries)} region '
+                  f'boundaries -> {_count_lines(full_c)} lines', flush=True)
         with open(full_c) as f:
             src = patch_generated_c(f.read(), load_addr, size)
         c_audit = audit_generated_c(src, load_addr, size,
@@ -6116,7 +6199,7 @@ def compile_interior_fragment(interior: int, data: bytes, load_addr: int,
                               size: int, phys_addr: int, cache_dir: str,
                               args, sub_env: dict, toml_doc: dict,
                               producer_ranges=(), cross_call_allow=(),
-                              *, guard_bytes: int):
+                              *, guard_bytes: int, partition_boundaries=()):
     """Compile one isolated uncertain interior entry.
 
     Executed, operator-forced, and interval-only aliases deliberately use this
@@ -6127,7 +6210,7 @@ def compile_interior_fragment(interior: int, data: bytes, load_addr: int,
         {interior}, data, load_addr, size, phys_addr, cache_dir, args, sub_env,
         toml_doc, producer_ranges, cross_call_allow,
         manifest_provenance=ORPHAN_MANIFEST_PROVENANCE,
-        guard_bytes=guard_bytes)
+        guard_bytes=guard_bytes, partition_boundaries=partition_boundaries)
 
 
 def fragment_shard_key(func_ids: list,
@@ -8591,7 +8674,9 @@ def main():
                         job['load_addr'], job['size'],
                         job['producer_ranges'], job['cross_call_allow'],
                         expected_abi, args.cps, toml,
-                        job['guard_bytes'])
+                        job['guard_bytes'],
+                        partition_boundaries=job_partition_boundaries(
+                            job, cache_dir, expected_abi))
                     if key in fail_memo:
                         memo_entries[entry] = fail_memo[key]
                 if not memo_entries:
@@ -8657,7 +8742,9 @@ def main():
                     phys_addr, entry, data, load_addr, size,
                     job['producer_ranges'], job['cross_call_allow'],
                     expected_abi, args.cps, toml,
-                    job['guard_bytes'])
+                    job['guard_bytes'],
+                    partition_boundaries=job_partition_boundaries(
+                        job, cache_dir, expected_abi))
                 memo_action = interior_fail_memo_action(
                     entry, job, args.force)
                 if key in fail_memo and memo_action != 'retry':
@@ -8709,7 +8796,9 @@ def main():
                         args, frag_env, toml, job['producer_ranges'],
                         job['cross_call_allow'],
                         guard_bytes=job['guard_bytes'],
-                        interior_aliases=alias_list)
+                        interior_aliases=alias_list,
+                        partition_boundaries=job_partition_boundaries(
+                            job, cache_dir, expected_abi))
                 return compile_root_fragment_with_aliases(
                     entries, fragment_interior_aliases(job, entries), build)
 
@@ -8748,7 +8837,9 @@ def main():
                     phys_addr, entry, data, load_addr, size,
                     job['producer_ranges'], job['cross_call_allow'],
                     expected_abi, args.cps, toml,
-                    job['guard_bytes'])
+                    job['guard_bytes'],
+                    partition_boundaries=job_partition_boundaries(
+                        job, cache_dir, expected_abi))
                 optional_reject = optional_static_fragment_rejection(
                     entry, job, status)
                 if optional_reject:
@@ -8970,7 +9061,9 @@ def main():
                     phys_addr, entry, data, load_addr, size,
                     job['producer_ranges'], job['cross_call_allow'],
                     expected_abi, args.cps, toml,
-                    job['guard_bytes'])
+                    job['guard_bytes'],
+                    partition_boundaries=job_partition_boundaries(
+                        job, cache_dir, expected_abi))
                 optional_reject = optional_static_fragment_rejection(
                     entry, job, status)
                 if optional_reject:
@@ -9015,7 +9108,9 @@ def main():
                     specs, data, load_addr, size, phys_addr, cache_dir,
                     args, frag_env, toml, job['producer_ranges'],
                     job['cross_call_allow'], hosted_owners=specs,
-                    guard_bytes=job['guard_bytes'])
+                    guard_bytes=job['guard_bytes'],
+                    partition_boundaries=job_partition_boundaries(
+                        job, cache_dir, expected_abi))
 
             hosted_rejected = set()
             hosted_published = False
@@ -9168,7 +9263,9 @@ def main():
                     phys_addr, a, data, load_addr, size,
                     job['producer_ranges'], job['cross_call_allow'],
                     expected_abi, args.cps, toml,
-                    job['guard_bytes'])
+                    job['guard_bytes'],
+                    partition_boundaries=job_partition_boundaries(
+                        job, cache_dir, expected_abi))
                 memo_action = interior_fail_memo_action(a, job, args.force)
                 if key in fail_memo and memo_action != 'retry':
                     # Deterministically doomed from these exact bytes — skip the
@@ -9186,7 +9283,9 @@ def main():
                     a, data, load_addr, size, phys_addr, cache_dir, args,
                     frag_env, toml, job['producer_ranges'],
                     job['cross_call_allow'],
-                    guard_bytes=job['guard_bytes'])
+                    guard_bytes=job['guard_bytes'],
+                    partition_boundaries=job_partition_boundaries(
+                        job, cache_dir, expected_abi))
                 if frag_ids:
                     built += 1
                     record_fragment_success(
