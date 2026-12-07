@@ -36,3 +36,14 @@ retain source/dependency identities.
 - Preserve runtime mods, guarded guest/image writes and content imports.
 
 Build tools belong to the developer workflow outside player packages.
+
+## Hosted workflows and publication
+
+Hosted title-release workflows are retired. The historical
+`templates/game-release.yml` is not a source for new title workflows; use the
+shared local packager and the title's `packaging/release.toml`.
+
+Retain each verified release artifact's `.sha256` sidecar for publication.
+Upload the artifact and its checksum together. Signing, when configured, runs
+before final artifact verification; it does not replace source, dependency,
+payload or final-byte checks.
