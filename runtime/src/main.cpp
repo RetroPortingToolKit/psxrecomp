@@ -10931,9 +10931,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     } probe_scope{&probe_turbo, &probe_reached};
 
     /* Passive history uses the same established FMV quiet window in both builds. */
-    debug_server_set_fmv_quiet(mdec_recently_active(2));
     /* PSX_X_DEBUG_PAUSE=1 pause/step gate (no-op unless paused). */
     debug_server_pause_gate_vblank();
+    debug_server_set_fmv_quiet(mdec_recently_active(2));
 #ifndef PSX_NO_DEBUG_TOOLS
     /* Debug server: pause gate, poll commands, record frame, check watchpoints. */
     debug_server_wait_if_paused();
