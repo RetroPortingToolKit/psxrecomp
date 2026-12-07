@@ -84,6 +84,7 @@ static double s_ut_dwm_period_ms;
 /* stats: S thread (plain) and E (atomic) */
 static uint32_t st_bursts, st_samples, st_sample_fail, st_ring_full, st_aborted, st_late_render,
                 st_presented, st_late, st_vetoed, st_nocrop, st_present_fail, st_acq_fail, st_fr_busy, st_order;
+static uint32_t st_fail_skip, st_fail_prep;   /* diag: sample not attempted (blocked/superseded/vetoed) vs title returned 0 */
 static double st_burst_max_ms, st_burst_sum_ms, st_sample_max_ms, st_phase_err_max_ms;
 static uint32_t st_grid_snap, st_phase_n, st_dwm_bogus;
 static double st_phase_err_sum_ms;
@@ -776,7 +777,7 @@ static void ut_report(void) {
     fprintf(stderr, "[ut] t=%.1fs grid=%.3fms dwm=%d(%.4fms) phase_err avg/max=%.3f/%.3fms dwm_bogus=%u snaps=%u lag=%.2fms pairs=%u stale=%u bursts=%u samples=%u fail=%u "
             "ring_full=%u aborted=%u late_render=%u burst avg/max=%.2f/%.2fms sample_max=%.2fms | presented=%u (%.1f/s) "
             "late=%u vetoed=%u nocrop=%u present_fail=%u acq_fail=%u fr_busy=%u order=%u | E skipped=%u veto osd=%u fail=%u "
-            "crop=%u other=%u wait_max=%.2fms | S cpu=%.0fMcyc/s\n",
+            "crop=%u other=%u wait_max=%.2fms | S cpu=%.0fMcyc/s | fail_skip=%u fail_prep=%u prep_avail=%d\n",
             now / 1000.0, ut_ticks_ms(s_ut_grid_ticks), s_ut_dwm_ok, s_ut_dwm_period_ms, st_phase_n ? st_phase_err_sum_ms / st_phase_n : 0.0, st_phase_err_max_ms, st_dwm_bogus, st_grid_snap, s_dp_lag_ms,
             (unsigned)atomic_exchange(&st_pairs, 0), (unsigned)atomic_exchange(&st_pair_stale, 0), st_bursts, st_samples,
             st_sample_fail, st_ring_full, st_aborted, st_late_render, st_bursts ? st_burst_sum_ms / st_bursts : 0.0,
@@ -785,8 +786,9 @@ static void ut_report(void) {
             (unsigned)atomic_exchange(&st_e_skipped, 0), (unsigned)atomic_exchange(&st_e_veto_osd, 0),
             (unsigned)atomic_exchange(&st_e_veto_fail, 0), (unsigned)atomic_exchange(&st_e_veto_crop, 0),
             (unsigned)atomic_exchange(&st_e_veto_other, 0), atomic_exchange(&st_e_wait_max_us, 0) / 1000.0,
-            (double)(cyc - st_cyc0) / 1e6 / secs);
+            (double)(cyc - st_cyc0) / 1e6 / secs, st_fail_skip, st_fail_prep, psx_presentation_vk_available());
     fflush(stderr);
+    st_fail_skip = st_fail_prep = 0;
     st_bursts = st_samples = st_sample_fail = st_ring_full = st_aborted = st_late_render = 0;
     st_presented = st_late = st_vetoed = st_nocrop = st_present_fail = st_acq_fail = st_fr_busy = st_order = 0;
     st_burst_max_ms = st_burst_sum_ms = st_sample_max_ms = st_phase_err_max_ms = 0.0;
@@ -822,7 +824,8 @@ static void ut_burst(uint64_t seq) {
             s_ut_cur_img = ii;
             v = psx_presentation_vk_prepare(alpha);
             s_ut_cur_img = -1;
-        }
+            if (!v) st_fail_prep++;
+        } else st_fail_skip++;
         SDL_UnlockMutex(s_ut_pmx);
         const double sms = ut_ticks_ms(SDL_GetPerformanceCounter() - s0);
         if (sms > st_sample_max_ms) st_sample_max_ms = sms;
