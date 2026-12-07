@@ -5055,6 +5055,11 @@ static void frameslow_tick(double t, double c, double p, uint64_t now_ticks) {
 
     const double period = g_frame_period_ms > 0.0 ? g_frame_period_ms : PSX_FRAME_PERIOD_MS;
     behind += t - period;
+    /* The pacer only waits when it is on schedule (after catching up, or after
+     * it forgave a long stall): then the host is not behind. Without this the
+     * sum stayed at the forgiven amount for the rest of the session (user log
+     * 20261207_070442: one "SLOW behind=860ms" line per second for 16 min). */
+    if (p > 0.5) behind = 0.0;
     if (behind < 0.0) behind = 0.0;
     if (behind > 1000.0) behind = 1000.0;   /* the pacer forgives beyond ~200 ms anyway */
     recs.push_back(r);

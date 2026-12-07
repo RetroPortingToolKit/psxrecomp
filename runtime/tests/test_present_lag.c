@@ -94,6 +94,16 @@ int main(void) {
     PresentLag m = { 0.0, 0.0, 0 };
     CHECK(present_lag_update(&m, 3.0, r, 0, 0, 1800, 0.5) == 0 && near(m.lag_ms, 0.0), "max 0: lag stays 0");
 
+    /* PSX_X_VK_PRESENT_THREAD_FLOOR_MS: floor as a time. */
+    CHECK(present_lag_floor_from_ms(8.0, 1000.0 / 240.0, 2, 3) == 2, "8 ms at 240 Hz -> 2 refreshes (8.3 ms)");
+    CHECK(present_lag_floor_from_ms(8.0, 1000.0 / 120.0, 2, 3) == 1, "8 ms at 120 Hz -> 1 refresh");
+    CHECK(present_lag_floor_from_ms(8.0, 1000.0 / 144.0, 2, 3) == 2, "8 ms at 144 Hz -> 2 refreshes (13.9 ms)");
+    CHECK(present_lag_floor_from_ms(8.0, 1000.0 / 60.0, 2, 3) == 1, "8 ms at 60 Hz -> 1 refresh (not 2 = 33 ms)");
+    CHECK(present_lag_floor_from_ms(8.34, 1000.0 / 240.0, 2, 3) == 3, "8.34 ms at 240 Hz -> 3 refreshes");
+    CHECK(present_lag_floor_from_ms(100.0, 1000.0 / 60.0, 2, 3) == 3, "clamped to max");
+    CHECK(present_lag_floor_from_ms(0.0, 1000.0 / 60.0, 2, 3) == 2, "0 = OFF: fallback refresh count");
+    CHECK(present_lag_floor_from_ms(-1.0, 1000.0 / 60.0, 2, 3) == 2, "negative = OFF");
+
     printf("%s (%d failure(s))\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }
