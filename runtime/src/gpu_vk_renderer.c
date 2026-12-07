@@ -57,6 +57,7 @@ int  vk_renderer_geometry_wait(uint64_t t){(void)t;return 0;}
 void vk_renderer_set_present_target(uint64_t q){(void)q;}
 int  vk_renderer_ut_active(void){return 0;}
 void vk_renderer_ut_note_guest_deadline(uint64_t d,uint64_t p){(void)d;(void)p;}
+int  vk_renderer_ut_dump_request(int n, char *msg, size_t cap){(void)n; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 int  vk_renderer_present_thread_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
 const GpuRenderBackend *vk_backend_get(void) { return 0; }
