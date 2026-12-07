@@ -79,6 +79,10 @@ int main(int argc, char **argv) {
     psx_live_poll(t += 300);
     assert(s_calls == 5 && !strcmp(s_last, "on"));
     remove(path);
+    /* psx_live_apply: the same handler from code, no file involved */
+    assert(psx_live_apply("SW", "1", NULL, 0) == 0 && s_calls == 6 && !strcmp(s_last, "1"));
+    assert(psx_live_apply("SW", "bad", NULL, 0) == -1 && s_calls == 6);
+    assert(psx_live_apply("NOPE", "1", NULL, 0) == -2 && s_calls == 6);
     printf("live_commands_test OK\n");
     return 0;
 }
