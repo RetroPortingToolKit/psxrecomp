@@ -1673,7 +1673,8 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     const std::vector<std::pair<uint32_t, uint32_t>>& producer_ranges,
     const std::set<uint32_t>& cross_call_allow,
     bool no_split_guard,
-    const std::set<uint32_t>& trusted_entries) {
+    const std::set<uint32_t>& trusted_entries,
+    const std::set<uint32_t>& partition_boundaries) {
     FunctionAnalysisResult result;
     result.total_instructions = 0;
     result.jr_ra_count = 0;
@@ -1738,6 +1739,13 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     };
 
     auto walk = [&](uint32_t entry, uint32_t hard_cap) {
+        // A partition boundary is a function another shard of this region
+        // already owns. It caps every walk below it exactly like a sibling
+        // root would, so an island stops where the region partition does
+        // instead of swallowing every function it reaches by tail jumps.
+        const auto boundary = partition_boundaries.upper_bound(entry);
+        if (boundary != partition_boundaries.end() && *boundary < hard_cap)
+            hard_cap = *boundary;
         ExactWalkResult wr;
         std::queue<uint32_t> work;
         work.push(entry);
@@ -1978,7 +1986,10 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         derived_entries.clear();
         derived_evidence.clear();
         for (uint32_t target : candidate_targets)
-            if (!explicit_entries.count(target)) {
+            // A call into a partition boundary stays an external call: its
+            // owner is another shard, so this unit never re-emits it.
+            if (!explicit_entries.count(target) &&
+                !partition_boundaries.count(target)) {
                 derived_entries.insert(target);
                 auto evidence = candidate_evidence.find(target);
                 if (evidence != candidate_evidence.end())
