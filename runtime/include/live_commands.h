@@ -33,6 +33,12 @@ typedef int (*psx_live_handler)(const char *value, char *msg, size_t msg_cap);
  * re-registering a key replaces its handler. Returns 0 on success. */
 int psx_live_register(const char *key, psx_live_handler handler);
 
+/* Apply VALUE to a registered key from code (same handler as a live.txt line,
+ * nothing logged: the caller logs). Used to push a mod default into a switch
+ * that was read once at static init. Returns 0 = applied, -1 = bad value,
+ * -2 = no such key. msg may be NULL. */
+int psx_live_apply(const char *key, const char *value, char *msg, size_t msg_cap);
+
 /* Called once per frame. Cheap: returns at once unless PSX_LIVE_FILE is set
  * and >= 250 ms passed since the last check. now_ms = any monotonic ms clock. */
 void psx_live_poll(uint64_t now_ms);

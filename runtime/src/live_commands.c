@@ -97,6 +97,17 @@ int psx_live_register(const char *key, psx_live_handler handler) {
 
 void psx_live_set_quit_handler(void (*quit)(void)) { s_quit = quit; }
 
+int psx_live_apply(const char *key, const char *value, char *msg, size_t msg_cap) {
+    char scratch[160];
+    if (!msg || !msg_cap) { msg = scratch; msg_cap = sizeof scratch; }
+    msg[0] = 0;
+    if (!key || !value) return -2;
+    for (int i = 0; i < s_nkeys; i++)
+        if (!strcmp(s_keys[i].key, key))
+            return s_keys[i].handler(value, msg, msg_cap) == 0 ? 0 : -1;
+    return -2;
+}
+
 /* ---- file polling ---- */
 
 static int file_stamp(uint64_t *mtime, uint64_t *size) {
