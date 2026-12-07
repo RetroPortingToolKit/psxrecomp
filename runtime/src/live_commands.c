@@ -13,7 +13,7 @@
 #include <sys/stat.h>
 #endif
 
-#define LIVE_MAX_KEYS   32
+#define LIVE_MAX_KEYS   64
 #define LIVE_KEY_CAP    64
 #define LIVE_VALUE_CAP  256
 #define LIVE_MAX_BYTES  65536
@@ -85,7 +85,10 @@ int psx_live_register(const char *key, psx_live_handler handler) {
     if (!key || !key[0] || strlen(key) >= LIVE_KEY_CAP || !handler) return -1;
     for (int i = 0; i < s_nkeys; i++)
         if (!strcmp(s_keys[i].key, key)) { s_keys[i].handler = handler; return 0; }
-    if (s_nkeys >= LIVE_MAX_KEYS) return -1;
+    if (s_nkeys >= LIVE_MAX_KEYS) {
+        fprintf(stderr, "[live] registry full (%d keys): live key %s NOT registered%c", LIVE_MAX_KEYS, key, 10);
+        return -1;
+    }
     strcpy(s_keys[s_nkeys].key, key);
     s_keys[s_nkeys].handler = handler;
     s_nkeys++;
