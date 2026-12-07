@@ -1608,6 +1608,8 @@ function(psxrecomp_add_runtime_target target)
         # Unlocked presentation rate choice (frame_pacing.c pure part).
         add_executable(pace_divisor_test "${PSXRECOMP_ROOT}/runtime/tests/test_pace_divisor.c")
         target_include_directories(pace_divisor_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        # frame_pacing.h includes retro_presentation/pacing.h (recomp-presentation-core).
+        target_link_libraries(pace_divisor_test PRIVATE retro-runtime::presentation)
         add_test(NAME pace_divisor_test COMMAND pace_divisor_test)
         add_executable(present_lag_test "${PSXRECOMP_ROOT}/runtime/tests/test_present_lag.c")
         target_include_directories(present_lag_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
