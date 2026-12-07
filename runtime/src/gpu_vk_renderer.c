@@ -1407,6 +1407,12 @@ static void dp_log_state(const char *why) {
     else
         fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD=%s (%s; lag auto, whole refreshes, floor %d, max 3; swapchain images %u; present req %s)\n",
                 s_dp_on ? "ON" : "OFF", why, s_dp_floor, s_sc_count, dp_mode_name());
+    if (s_dp_fixed_ms < 0.0) {
+        const double rms = s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 0.0;
+        fprintf(stderr, "[x] PSX_X_VK_PRESENT_THREAD_FLOOR_MS=%s (%.2f ms: floor = smallest whole refresh count >= it, 1..3; "
+                        "%.1f Hz -> floor %d refreshes)\n", s_dp_floor_ms > 0.0 ? "ON" : "OFF", s_dp_floor_ms,
+                s_vk_refresh_hz, present_lag_floor_from_ms(s_dp_floor_ms, rms, s_dp_floor, 3));
+    }
     fflush(stderr);
 }
 
