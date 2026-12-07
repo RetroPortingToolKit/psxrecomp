@@ -481,7 +481,7 @@ static uint64_t ut_slot_first(uint64_t d0) {
 #define UT_DUMP_MAX 480
 #define UT_DUMP_W 736
 #define UT_DUMP_H 512
-typedef struct { uint64_t tau, target, d0, period, seq; int w, h; } UtDumpRec;
+typedef struct { uint64_t tau, target, d0, period, seq; int w, h, cx, cy; } UtDumpRec;
 static int s_ut_dump_env = -1;
 static char s_ut_dump_dir[512];
 static _Atomic int s_ut_dump_req;
@@ -610,7 +610,7 @@ static void ut_dump_record(VkCommandBuffer cb, UtImg *m, const UtPair *p, const 
     vis.buffer = s_ut_dbuf; vis.offset = copy.bufferOffset; vis.size = (VkDeviceSize)UT_DUMP_W * UT_DUMP_H * 4;
     p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &vis, 0, NULL);
     UtDumpRec *r = &s_ut_drec[s_ut_dump_k++];
-    r->tau = sl->tau; r->target = target; r->d0 = p->d0; r->period = p->period; r->seq = p->seq; r->w = w; r->h = h;
+    r->tau = sl->tau; r->target = target; r->d0 = p->d0; r->period = p->period; r->seq = p->seq; r->w = w; r->h = h; r->cx = c[0]; r->cy = c[1];
 }
 
 /* After the n-th capture was submitted: wait, write, free. */
@@ -622,16 +622,16 @@ static void ut_dump_finish(void) {
     char path[600];
     snprintf(path, sizeof path, "%s/ut%02d.csv", s_ut_dump_dir, s_ut_dump_burst);
     FILE *idx = fopen(path, "w");
-    if (idx) fprintf(idx, "k,tau_ms,target_ms,d0_ms,period_ms,seq,alpha,w,h\n");
+    if (idx) fprintf(idx, "k,tau_ms,target_ms,d0_ms,period_ms,seq,alpha,w,h,crop_x,crop_y\n");
     const uint64_t base = s_ut_drec[0].tau;
     int written = 0;
     unsigned char *row = (unsigned char *)malloc((size_t)UT_DUMP_W * 3);
     for (int k = 0; k < s_ut_dump_n && row; k++) {
         const UtDumpRec *r = &s_ut_drec[k];
         const double alpha = r->tau > r->d0 ? (double)(r->tau - r->d0) / (double)(2 * r->period) : 0.0;
-        if (idx) fprintf(idx, "%d,%.3f,%.3f,%.3f,%.3f,%llu,%.4f,%d,%d\n", k, ut_ticks_ms(r->tau - base),
+        if (idx) fprintf(idx, "%d,%.3f,%.3f,%.3f,%.3f,%llu,%.4f,%d,%d,%d,%d\n", k, ut_ticks_ms(r->tau - base),
                          ut_ticks_ms(r->target - base), r->d0 >= base ? ut_ticks_ms(r->d0 - base) : -ut_ticks_ms(base - r->d0),
-                         ut_ticks_ms(r->period), (unsigned long long)r->seq, alpha, r->w, r->h);
+                         ut_ticks_ms(r->period), (unsigned long long)r->seq, alpha, r->w, r->h, r->cx, r->cy);
         snprintf(path, sizeof path, "%s/ut%02d_%03d.ppm", s_ut_dump_dir, s_ut_dump_burst, k);
         FILE *f = fopen(path, "wb");
         if (!f) continue;
