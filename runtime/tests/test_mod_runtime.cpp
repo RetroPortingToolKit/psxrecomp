@@ -8,6 +8,8 @@
 #include "mod_packages.h"
 #include "mod_plugins.h"
 #include "mod_immediate.h"
+#include "replay_frontend.h"
+#include "../src/mod_builtin_replay.c"
 #include "psx_sha256.h"
 #include "psx_lobby_client.h"
 #if defined(RECOMP_LAUNCHER)
@@ -22,6 +24,7 @@
 #include <csetjmp>
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -31,6 +34,19 @@
 #include <iterator>
 #include <string>
 #include <vector>
+#if defined(_WIN32)
+#include <io.h>
+static int fd_dup(int fd) { return _dup(fd); }
+static int fd_dup2(int from, int to) { return _dup2(from, to); }
+static int fd_close(int fd) { return _close(fd); }
+static int fd_of(FILE* file) { return _fileno(file); }
+#else
+#include <unistd.h>
+static int fd_dup(int fd) { return dup(fd); }
+static int fd_dup2(int from, int to) { return dup2(from, to); }
+static int fd_close(int fd) { return close(fd); }
+static int fd_of(FILE* file) { return fileno(file); }
+#endif
 
 namespace fs = std::filesystem;
 
@@ -451,6 +467,45 @@ static void write_text(const fs::path& path, const std::string& text) {
     out << text;
 }
 
+/* What `fn` prints on stdout, sent through `file` meanwhile, then passed on
+ * to the real stdout so the test log keeps it. */
+template<class Fn>
+static std::string captured_stdout(const fs::path& file, Fn&& fn) {
+    std::fflush(stdout);
+    FILE* sink = std::fopen(file.string().c_str(), "w+b");
+    const int saved = sink ? fd_dup(fd_of(stdout)) : -1;
+    if (saved < 0 || fd_dup2(fd_of(sink), fd_of(stdout)) < 0) {
+        check(false, "redirect stdout into a capture file");
+        if (saved >= 0) fd_close(saved);
+        if (sink) {
+            std::fclose(sink);
+            fs::remove(file);
+        }
+        fn();
+        return {};
+    }
+    fn();
+    std::fflush(stdout);
+    const bool restored = fd_dup2(saved, fd_of(stdout)) >= 0;
+    fd_close(saved);
+    std::fclose(sink);
+    check(restored, "restore stdout after a capture");
+    std::ifstream in(file, std::ios::binary);
+    std::string text{std::istreambuf_iterator<char>(in), {}};
+    in.close();
+    fs::remove(file);
+    std::fwrite(text.data(), 1, text.size(), stdout);
+    std::fflush(stdout);
+    return text;
+}
+
+static bool mentions(const std::string& text, const char* line) {
+    return text.find(line) != std::string::npos;
+}
+
+static constexpr const char* kVanillaNetplay =
+    "psxrecomp: mods cleared for netplay (vanilla session)";
+
 static void write_bytes(const fs::path& path, const std::vector<uint8_t>& bytes) {
     fs::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary);
@@ -789,6 +844,7 @@ int main(int argc, char** argv) {
 
     std::string error;
     PSXRecompV4::mod_clear_plugins_for_tests();
+    psx_register_builtin_replay_plugin();
     check(psx_mod_register_pcm_plugin("runtime.test-vblank", test_pcm) == 1,
           "active PCM plugin registers");
     check(psx_mod_register_pcm_plugin("runtime.test-disabled-entry", test_pcm) == 1,
@@ -981,7 +1037,12 @@ int main(int argc, char** argv) {
     check(disabled_entry_hits == 0 && unselected_entry_hits == 0,
           "hooks of plugins the plan does not activate must never run");
     /* A replaced plan drops every hook until its own activation. */
-    check(PSXRecompV4::mod_runtime_clear_for_netplay(&error), error.c_str());
+    bool vanilla_cleared = false;
+    const std::string vanilla_log = captured_stdout(root / "vanilla-stdout.txt", [&]() {
+        vanilla_cleared = PSXRecompV4::mod_runtime_clear_for_netplay(&error);
+    });
+    check(vanilla_cleared, error.c_str());
+    check(mentions(vanilla_log, kVanillaNetplay), "a vanilla netplay commit says so");
     check(!psx_mod_function_entry_has_hook(0x80003000u),
           "clearing the active plan releases native overlay hook guards");
     psx_mod_instruction(&entry_cpu, 0x80003004u, 0x90A30014u);
@@ -1904,7 +1965,30 @@ int main(int argc, char** argv) {
     check(!PSXRecompV4::mod_runtime_commit_for_direct_netplay(iso_path, &error), "LAN also refuses unverified resources");
     test_match_caps = {};
     test_match_caps.valid = 1;
-    check(PSXRecompV4::mod_runtime_commit_for_netplay(iso_path, &error), "explicit empty host plan remains vanilla");
+    bool empty_host_plan_ok = false;
+    const std::string empty_host_plan_log = captured_stdout(root / "empty-plan-stdout.txt", [&]() {
+        empty_host_plan_ok = PSXRecompV4::mod_runtime_commit_for_netplay(iso_path, &error);
+    });
+    check(empty_host_plan_ok, "explicit empty host plan remains vanilla");
+    check(mentions(empty_host_plan_log, kVanillaNetplay) && !mentions(empty_host_plan_log, "netplay keeps"),
+          "an empty host plan with nothing host-only to keep announces a vanilla session");
+    {
+        const auto dep_root = root / "unresolved-netplay";
+        write_text(dep_root / "packages/dep.test/1.0.0/manifest.toml",
+            "format_version = 8\nid = \"dep.test\"\nversion = \"1.0.0\"\nname = \"Dep\"\n"
+            "[[target]]\ngame_id = \"READER\"\n[[dependency]]\nid = \"absent.pkg\"\n"
+            "[[feature]]\nid = \"active\"\nname = \"Active\"\ndefault_enabled = true\n");
+        write_text(dep_root / "state.toml",
+            "format_version = 2\n[[feature]]\npackage_id = \"dep.test\"\nid = \"active\"\nenabled = true\n");
+        check(PSXRecompV4::mod_runtime_initialize(dep_root, "READER", 0, {}, &error), "unresolved selection initializes");
+        bool ok = false;
+        const std::string log = captured_stdout(root / "unresolved-stdout.txt", [&]() {
+            ok = PSXRecompV4::mod_runtime_commit_for_netplay(iso_path, &error);
+        });
+        check(ok, "an unresolved selection still commits a netplay session");
+        check(mentions(log, kVanillaNetplay) && !mentions(log, "netplay keeps"),
+              "an unresolved selection announces a vanilla session");
+    }
     // A guest may own the source without ever enabling/preparing the host's
     // feature offline. Preparation must precede the portable hash comparison.
     {
@@ -1939,6 +2023,41 @@ int main(int argc, char** argv) {
               "prepared guest resolves identical verified bytes");
         std::ifstream saved(prepared_root / "state.toml");
         check(std::string(std::istreambuf_iterator<char>(saved), {}) == disabled, "prepared online launch preserves disabled offline choice");
+        PSXRecompV4::mod_runtime_end_netplay(); test_match_caps = {};
+    }
+    // The actual shipped replay package, real saved selections, registered
+    // plugin and plan-reset owner: default On, persisted Off, then On again.
+    {
+        const auto replay_root = root / "playable-replays";
+        const auto manifest = replay_root / "packages/psx.integration.playable-replays/1.0.0/manifest.toml";
+        fs::create_directories(manifest.parent_path());
+        fs::copy_file(fs::path(__FILE__).parent_path().parent_path().parent_path() /
+                      "mods/builtin/packages/psx.integration.playable-replays/1.0.0/manifest.toml",
+                      manifest, fs::copy_options::overwrite_existing);
+        std::string on_fp, on_local_fp;
+        for (int enabled : {1, 0, 0, 1}) {
+            PSXRecompV4::mod_runtime_end_netplay(); test_match_caps = {};
+            if (!on_fp.empty())
+                write_text(replay_root / "state.toml", std::string("format_version = 2\n[[feature]]\n") +
+                    "package_id = \"psx.integration.playable-replays\"\nid = \"playable-replays\"\nenabled = " +
+                    (enabled ? "true\n" : "false\n"));
+            const bool committed = PSXRecompV4::mod_runtime_initialize(replay_root, "READER", 0, {}, &error) &&
+                  PSXRecompV4::mod_runtime_commit(iso_path, &error);
+            check(committed, ("saved replay choice initializes and commits: " + error).c_str());
+            mod_runtime_activate_plugins();
+            check(replay_recording_requested() == enabled, "real replay activation/reset preserves saved On/Off");
+            check(PSXRecompV4::mod_runtime_feature_host_only("psx.integration.playable-replays", "playable-replays"),
+                  "local replay choice is host-only");
+            const std::string fp = PSXRecompV4::mod_runtime_plan_fingerprint_portable();
+            if (on_fp.empty()) on_fp = fp;
+            check(fp == on_fp, "recording choice does not change simulation identity");
+            if (on_local_fp.empty()) on_local_fp = PSXRecompV4::mod_runtime_fingerprint();
+            check(PSXRecompV4::mod_runtime_fingerprint() == on_local_fp,
+                  "recording choice does not change the active canonical mod fingerprint");
+            check(PSXRecompV4::mod_runtime_commit_netplay_view(iso_path, &error), "online plan accepts local replay choice");
+            mod_runtime_activate_plugins();
+            check(replay_recording_requested() == enabled, "online plan preserves local replay choice");
+        }
         PSXRecompV4::mod_runtime_end_netplay(); test_match_caps = {};
     }
     // Host-only features ([[plugin]] netplay = "host_only": the CRT Filter,
@@ -1979,8 +2098,13 @@ int main(int argc, char** argv) {
         PSXRecompV4::mod_runtime_end_netplay();
         // Vanilla netplay: the player's host-only feature stays, the rest goes.
         look_runs = plain_runs = 0;
-        check(PSXRecompV4::mod_runtime_commit_netplay_view(iso_path, &error),
-              "vanilla netplay commit");
+        bool view_ok = false;
+        const std::string view_log = captured_stdout(root / "view-stdout.txt", [&]() {
+            view_ok = PSXRecompV4::mod_runtime_commit_netplay_view(iso_path, &error);
+        });
+        check(view_ok, "vanilla netplay commit");
+        check(mentions(view_log, "psxrecomp: netplay keeps ") && !mentions(view_log, kVanillaNetplay),
+              "a commit that keeps own-view features logs the kept feature and does not claim a vanilla session");
         mod_runtime_activate_plugins();
         check(look_runs == 1 && plain_runs == 0,
               "vanilla netplay keeps only the player's host-only feature");
@@ -2589,7 +2713,14 @@ int main(int argc, char** argv) {
         return std::string(std::istreambuf_iterator<char>(file), {});
     };
     std::string offline_selection = read_selection();
-    check(PSXRecompV4::mod_runtime_commit_for_direct_netplay(iso_path, &error), error.c_str());
+    bool profile_committed = false;
+    const std::string profile_log = captured_stdout(root / "profile-stdout.txt", [&]() {
+        profile_committed = PSXRecompV4::mod_runtime_commit_for_direct_netplay(iso_path, &error);
+    });
+    check(profile_committed, error.c_str());
+    check(mentions(profile_log, "psxrecomp: title netplay profile runtime-coop-delay-v1") &&
+          !mentions(profile_log, kVanillaNetplay),
+          "a profile session names its profile and never claims to be vanilla");
     check(psx_mod_netplay_is_active() && !psx_mod_netplay_savestates_supported(),
           "profile activates host-state snapshot policy");
     const int activations_before = activation_calls;
@@ -2700,7 +2831,10 @@ int main(int argc, char** argv) {
               std::string(value) == "unified", "omitted host options use defaults rather than guest preferences");
         check(read_selection() == offline_selection, "host defaults preserve the guest's split preference");
     }
-    PSXRecompV4::mod_runtime_end_netplay();
+    const std::string end_log = captured_stdout(root / "end-stdout.txt", []() {
+        PSXRecompV4::mod_runtime_end_netplay();
+    });
+    check(!mentions(end_log, kVanillaNetplay), "ending netplay does not announce a vanilla session");
     check(!psx_mod_netplay_is_active() && psx_mod_netplay_savestates_supported() &&
           PSXRecompV4::mod_runtime_fingerprint().empty(), "profile end clears hooks and snapshot policy");
     check(read_selection() == offline_selection, "profile end preserves offline selection file");
@@ -2843,6 +2977,76 @@ id = "override.test"
         mod_runtime_activate_plugins();
         check(!mod_runtime_activation_error() && func_override_count()==1,"vanilla session clears failure and retains direct tier");
     }
+
+#ifdef RECOMP_LAUNCHER
+    {
+        const auto install = root / "feature-progress";
+        const auto mods = install / "mods";
+        const auto status_file = install / "hd-pack" / "status.txt";
+        write_text(mods / "bundled/progress/1.0.0/manifest.toml", R"toml(
+format_version = 14
+id = "progress"
+version = "1.0.0"
+name = "Progress"
+[[target]]
+game_id = "SLUS-RUNTIME"
+[[feature]]
+id = "build"
+name = "Build texture pack"
+default_enabled = true
+status_file = "hd-pack/status.txt"
+[[feature]]
+id = "alternate"
+name = "Alternate texture setup"
+[[patch]]
+feature = "build"
+target = "main_exe"
+address = 2147495936
+expected = "01"
+replace = "02"
+[[patch]]
+feature = "alternate"
+target = "main_exe"
+address = 2147495936
+expected = "01"
+replace = "03"
+)toml");
+        write_text(status_file, "HD pack: 41% built\n");
+        check(PSXRecompV4::mod_runtime_initialize(mods, "SLUS-RUNTIME", 0, {}, &error),
+              "initialize launcher with a feature status file beside the mods folder");
+        const auto* provider = PSXRecompV4::mod_runtime_launcher_provider();
+        const auto read_feature = [&]() {
+            RecompLauncherCModFeature feature{};
+            check(provider->feature_get(provider->ctx, 0, &feature) &&
+                      std::string(feature.id) == "build", "find the producer's launcher feature");
+            return feature;
+        };
+        check(std::string(read_feature().status) == "HD pack: 41% built",
+              "an enabled feature displays its current producer status");
+        const auto updated_status = status_file.parent_path() / "status.tmp";
+        write_text(updated_status, "HD pack ready\nnext line\n");
+        fs::rename(updated_status, status_file);
+        check(std::string(read_feature().status) == "HD pack ready",
+              "the next provider read sees a rewritten status file");
+        fs::remove(status_file);
+        check(read_feature().status[0] == '\0', "a removed status file clears the shown line");
+        write_text(status_file, "HD pack ready\n");
+        check(provider->feature_enable(provider->ctx, "progress", "build", 0),
+              "disable the feature through the launcher");
+        const auto disabled = read_feature();
+        check(!disabled.enabled && disabled.status[0] == '\0',
+              "an off feature hides the retained producer status");
+        check(provider->feature_enable(provider->ctx, "progress", "build", 1),
+              "enable the feature through the launcher");
+        check(provider->feature_enable(provider->ctx, "progress", "alternate", 1),
+              "enable the alternate texture setup");
+        check(!PSXRecompV4::mod_runtime_commit({}, &error), "overlapping feature patches fail validation");
+        const auto invalid = read_feature();
+        check(invalid.enabled && invalid.has_error && invalid.status[0] != '\0' &&
+                  std::string(invalid.status).find("collides") != std::string::npos,
+              "feature validation takes precedence over the producer status");
+    }
+#endif
 
 #ifdef RECOMP_LAUNCHER
     {

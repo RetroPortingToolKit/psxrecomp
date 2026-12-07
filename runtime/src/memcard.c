@@ -16,6 +16,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "memcard.h"
+#include <recomp_persistence/atomic_file.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -47,6 +48,9 @@ typedef struct {
 static MemCard cards[MAX_CARDS];
 static MemcardExtensionLoad extension_load;
 static MemcardExtensionSave extension_save;
+/* Replay playback: the player's cards, put back by memcard_replay_end. */
+static MemCard player_cards[MAX_CARDS];
+static int replay_active;
 
 void memcard_set_extension_codec(MemcardExtensionLoad load,
                                 MemcardExtensionSave save) {
@@ -111,56 +115,15 @@ static int load_card_image(int card, FILE* f) {
 /* Publish base and tail together. The exclusive temporary is beside the card,
  * so rename never crosses filesystems. Failed writes never replace the card. */
 static int publish_card(const MemCard* c, const uint8_t* tail, uint32_t size) {
-    static unsigned sequence;
-    char temporary[576];
-    FILE* f = NULL;
-    int descriptor = -1;
-    for (unsigned attempt = 0; attempt < 32u; ++attempt) {
-#ifdef _WIN32
-        snprintf(temporary, sizeof temporary, "%s.tmp.%lu.%u", c->filepath,
-                 (unsigned long)_getpid(), ++sequence);
-        descriptor = _open(temporary, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
-                           _S_IREAD | _S_IWRITE);
-#else
-        snprintf(temporary, sizeof temporary, "%s.tmp.%lu.%u", c->filepath,
-                 (unsigned long)getpid(), ++sequence);
-        descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL, 0600);
-#endif
-        if (descriptor >= 0) break;
-    }
-    if (descriptor < 0) return -1;
-#ifdef _WIN32
-    f = _fdopen(descriptor, "wb");
-#else
-    f = fdopen(descriptor, "wb");
-#endif
-    if (!f) {
-#ifdef _WIN32
-        _close(descriptor);
-#else
-        close(descriptor);
-#endif
-        remove(temporary);
-        return -1;
-    }
-    int ok = fwrite(c->data, 1, MEMCARD_SIZE, f) == MEMCARD_SIZE;
-    if (ok && size) ok = fwrite(tail, 1, size, f) == size;
-    if (fflush(f) != 0) ok = 0;
-#ifdef _WIN32
-    if (ok && _commit(_fileno(f)) != 0) ok = 0;
-#else
-    if (ok && fsync(fileno(f)) != 0) ok = 0;
-#endif
-    if (fclose(f) != 0) ok = 0;
-    if (ok) {
-#ifdef _WIN32
-        ok = MoveFileExA(temporary, c->filepath,
-                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-        ok = rename(temporary, c->filepath) == 0;
-#endif
-    }
-    if (!ok) remove(temporary);
+    if (size && !tail) return -1;
+    if ((size_t)size > SIZE_MAX - MEMCARD_SIZE) return -1;
+    const size_t bytes = MEMCARD_SIZE + (size_t)size;
+    uint8_t* snapshot = (uint8_t*)malloc(bytes);
+    if (!snapshot) return -1;
+    memcpy(snapshot, c->data, MEMCARD_SIZE);
+    if (size) memcpy(snapshot + MEMCARD_SIZE, tail, size);
+    const int ok = recomp_atomic_file_store(c->filepath, snapshot, bytes);
+    free(snapshot);
     return ok ? 0 : -1;
 }
 
@@ -252,6 +215,7 @@ static void memcard_ensure_dir(const char* dir) {
 }
 
 void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
+    if (replay_active) return;
     for (int i = 0; i < MAX_CARDS; ++i) discard_extension(&cards[i]);
     memset(cards, 0, sizeof(cards));
     memcard_ensure_dir(dir);
@@ -476,7 +440,7 @@ int memcard_import_raw(int card, const uint8_t *src) {
 
 int memcard_rebind_dir(const char *dir) {
     int i;
-    if (!dir || !dir[0]) return -1;
+    if (!dir || !dir[0] || replay_active) return -1;
     memcard_ensure_dir(dir);
     for (i = 0; i < MAX_CARDS; i++) {
         if (!cards[i].present && cards[i].filepath[0] == '\0')
@@ -492,6 +456,7 @@ int memcard_rebind_dir(const char *dir) {
 }
 
 int memcard_rebind_paths(const char *path0, const char *path1) {
+    if (replay_active) return -1;
     if (path0 && path0[0]) {
         snprintf(cards[0].filepath, sizeof(cards[0].filepath), "%s", path0);
     }
@@ -502,7 +467,7 @@ int memcard_rebind_paths(const char *path0, const char *path1) {
 }
 
 int memcard_rebind_path(int card, const char *path) {
-    if (card < 0 || card >= MAX_CARDS) return -1;
+    if (card < 0 || card >= MAX_CARDS || replay_active) return -1;
     if (path && path[0]) {
         snprintf(cards[card].filepath, sizeof(cards[card].filepath), "%s", path);
         /* The first flush must not fail on a missing directory (the host's
@@ -528,6 +493,7 @@ int memcard_rebind_path(int card, const char *path) {
 
 int memcard_reload_bound(void) {
     int i;
+    if (replay_active) return 0;
     for (i = 0; i < MAX_CARDS; i++) {
         FILE *f;
         if (cards[i].filepath[0] == '\0') {
@@ -553,4 +519,36 @@ int memcard_reload_bound(void) {
         fclose(f);
     }
     return 0;
+}
+
+int memcard_replay_supported(void) {
+    const MemCard* c = replay_active ? player_cards : cards;
+    if (memcard_extension_codec_active()) return 0;
+    for (int i = 0; i < MAX_CARDS; ++i)
+        if (c[i].extension || c[i].extension_read_failed) return 0;
+    return 1;
+}
+
+int memcard_replay_begin(const uint8_t *images, uint32_t mask) {
+    if (!images || mask > 3u || !memcard_replay_supported()) return -1;
+    if (!replay_active) {
+        /* The player's pending saves reach their files before the swap. */
+        memcard_flush_all();
+        memcpy(player_cards, cards, sizeof cards);
+        replay_active = 1;
+    }
+    memset(cards, 0, sizeof cards);
+    for (int i = 0; i < MAX_CARDS; ++i) {
+        if (!(mask >> i & 1u)) continue;
+        /* No file path: guest saves stay in memory. */
+        memcpy(cards[i].data, images + (size_t)i * MEMCARD_SIZE, MEMCARD_SIZE);
+        cards[i].present = 1;
+    }
+    return 0;
+}
+
+void memcard_replay_end(void) {
+    if (!replay_active) return;
+    memcpy(cards, player_cards, sizeof cards);
+    replay_active = 0;
 }

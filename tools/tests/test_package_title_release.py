@@ -90,7 +90,8 @@ class Fixture:
         self.tmp.cleanup()
 
 
-def write_stage(stage, channel, version='v1.2.3', exe='Fixture.exe'):
+def write_stage(stage, channel, version='v1.2.3', exe='Fixture.exe',
+                package_id='fixture.diagnostics'):
     stage.mkdir(parents=True)
     (stage / exe).write_bytes(b'MZ fixture')
     (stage / 'psx_game_version.txt').write_text(version + '\n')
@@ -99,14 +100,14 @@ def write_stage(stage, channel, version='v1.2.3', exe='Fixture.exe'):
     (stage / 'replay-diagnostics.py').write_text('# helper\n')
     (stage / 'bios').mkdir()
     (stage / 'bios/openbios.bin').write_bytes(b'\0' * ptr.OPENBIOS_SIZE)
-    package = stage / 'mods/bundled/fixture.diagnostics/1.0.0'
+    package = stage / 'mods/bundled' / package_id / '1.0.0'
     package.mkdir(parents=True)
     (package / 'manifest.toml').write_text(
-        DIAG.format(recording='true', osd='false'))
+        DIAG.format(recording='true', osd='false').replace('fixture.diagnostics', package_id))
     files = {p.relative_to(stage).as_posix(): ptr.sha256(p)
              for p in sorted(stage.rglob('*')) if p.is_file()}
     manifest = dict(channel=channel, version=version, product='FixtureRecomp', executable=exe,
-                    mod_packages=['fixture.diagnostics'],
+                    mod_packages=[package_id],
                     playtest_diagnostics_default_enabled=True, files=files)
     (stage / 'RELEASE_MANIFEST.json').write_text(json.dumps(manifest))
 
@@ -243,12 +244,18 @@ class ConfigTests(unittest.TestCase):
         for flag in ('PSX_PUBLIC_RELEASE', 'PSX_RELEASE_CHANNEL', 'PSX_DEBUG_TOOLS',
                      'PSXRECOMP_BIOS_STEMS', 'CMAKE_BUILD_TYPE', 'PSX_PGO',
                      'PSX_RUNTIME_IPO', 'CMAKE_PROJECT_INCLUDE',
-                     'PSX_RUNTIME_HOT_PGO_MODE', 'PSX_RUNTIME_HOT_PGO_TARGET'):
+                     'PSX_RUNTIME_HOT_PGO_MODE', 'PSX_RUNTIME_HOT_PGO_TARGET', 'PSX_NATIVE_KERNEL'):
             text = CONFIG.format(extra='').replace(
                 '"-DPSX_PGXP_VARIANT=OFF"', '"-D%s=ON"' % flag)
             (self.fixture.root / 'release.toml').write_text(text)
             with self.assertRaisesRegex(ptr.PackagingError, 'packager owns'):
                 self.fixture.config()
+
+    def test_explicit_stable_bios_default_is_compatible(self):
+        text = CONFIG.format(extra='').replace(
+            '"-DPSX_PGXP_VARIANT=OFF"', '"-DPSX_NATIVE_KERNEL=OFF"')
+        (self.fixture.root / 'release.toml').write_text(text)
+        self.assertEqual(self.fixture.config().cmake_args, ['-DPSX_NATIVE_KERNEL=OFF'])
 
     def test_unknown_key_is_an_error(self):
         (self.fixture.root / 'release.toml').write_text(
@@ -287,6 +294,17 @@ class GateTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.stage = Path(self.tmp.name) / 'stage'
         write_stage(self.stage, 'public')
+
+    def test_stable_bios_kernel_contract_is_required(self):
+        sidecar = self.stage / 'Fixture.execution.json'
+        for contract in ('compiled-openbios-v1', 'native-executive-0-v1', 'native-executive-1-v1'):
+            sidecar.write_text(json.dumps({'implementations': [
+                {'name': 'bios-kernel', 'contract': contract}]}))
+            if contract == 'compiled-openbios-v1':
+                ptr.payload_gates(self.stage, 'windows', 'Fixture.exe')
+            else:
+                with self.assertRaisesRegex(ptr.PackagingError, 'stable compiled BIOS'):
+                    ptr.payload_gates(self.stage, 'windows', 'Fixture.exe')
 
     def test_clean_stage_passes(self):
         ptr.payload_gates(self.stage, 'windows', 'Fixture.exe')
@@ -569,6 +587,21 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         process.wait.assert_called_once_with()
         self.assertTrue((directory / 'training.json').is_file())
 
+    def test_explicit_headless_training_uses_existing_no_window_backend(self):
+        self.training_files()
+        self.ctx.config.pgo_train_headless = True
+        process = self.training_process()
+        with mock.patch.object(ptr.subprocess, 'Popen', side_effect=self.frame_boot(process)) as launch, \
+                mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs'), \
+                mock.patch.object(ptr.runtime_hot_pgo, 'profiles', return_value={'validated': True}):
+            result = ptr.train_release_pgo(self.ctx, {'commands': {}})
+        self.assertIn('--headless', launch.call_args.args[0])
+        self.assertNotIn('--hidden-window', launch.call_args.args[0])
+        self.assertEqual(result['presentation'], 'headless-software')
+        self.assertEqual(result['frame_completion'], {'first': 1, 'last': 601, 'frames': 600})
+        self.assertEqual(result['close']['exit_code'], 0)
+        self.assertEqual(launch.call_args.kwargs['env']['SDL_AUDIO_DRIVER'], 'dummy')
+
     def test_early_exit_is_not_training_even_with_exit_zero(self):
         directory = self.training_files()
         process = self.training_process()
@@ -579,6 +612,28 @@ class SelectiveReleasePgoTests(unittest.TestCase):
                 ptr.train_release_pgo(self.ctx, {})
         profiles.assert_not_called()
         self.assertEqual(json.loads((directory / 'training.json').read_text())['status'], 'failed')
+
+    def test_guest_completion_survives_transient_drvfs_read_without_stopping_child(self):
+        process = self.training_process()
+        stream = mock.MagicMock()
+        stream.tell.return_value = 27
+        stream.readline.side_effect = [OSError(ptr.errno.ENODATA, 'No data available'),
+                                      b'[BENCH] window=1:601 frames=600 mean_us=1\n']
+        with mock.patch.object(Path, 'open') as opened, mock.patch.object(ptr.time, 'sleep'):
+            opened.return_value.__enter__.return_value = stream
+            result = ptr.wait_training_guest_frames(process, Path('stdout.log'), 600)
+        self.assertEqual(result, dict(first=1, last=601, frames=600))
+        stream.seek.assert_called_once_with(27)
+        process.terminate.assert_not_called()
+        process.kill.assert_not_called()
+
+    def test_unrelated_guest_log_read_error_is_still_reported(self):
+        stream = mock.MagicMock()
+        stream.readline.side_effect = OSError(ptr.errno.EIO, 'I/O failure')
+        with mock.patch.object(Path, 'open') as opened:
+            opened.return_value.__enter__.return_value = stream
+            with self.assertRaises(OSError):
+                ptr.wait_training_guest_frames(self.training_process(), Path('stdout.log'), 600)
 
     def test_nonzero_self_exit_still_rejects_training(self):
         directory = self.training_files()
@@ -673,6 +728,25 @@ class DiagnosticsTests(unittest.TestCase):
                         ptr.verify_payload(stage, None, self.fixture.config(),
                                            channel, 'windows', 'v1.2.3')
 
+    def test_recording_only_catalog_preserves_legacy_control_and_required_default(self):
+        for channel in ptr.CHANNELS:
+            for name in ('recording', 'input-recording'):
+                with self.subTest(channel=channel, feature=name):
+                    stage = Path(self.tmp.name) / (channel + '-' + name)
+                    write_stage(stage, channel)
+                    manifest = stage / 'mods/bundled/fixture.diagnostics/1.0.0/manifest.toml'
+                    text = DIAG.format(recording='true', osd='false')
+                    text = text.replace('[[feature]]\nid = "osd"\ndefault_enabled = false\n', '')
+                    text = text.replace('[[plugin]]\nfeature = "osd"\nid = "fixture.diagnostics.osd"\n', '')
+                    text = text.replace('"recording"', '"' + name + '"')
+                    manifest.write_text(text)
+                    ptr.check_diagnostics(self.ctx(channel), stage)
+                    refresh_manifest(stage)
+                    ptr.verify_payload(stage, None, self.fixture.config(), channel, 'windows', 'v1.2.3')
+                    manifest.write_text(text.replace('default_enabled = true', 'default_enabled = false'))
+                    with self.assertRaisesRegex(ptr.PackagingError, 'default_enabled'):
+                        ptr.check_diagnostics(self.ctx(channel), stage)
+
     def test_undeclared_diagnostics_package_fails(self):
         (self.fixture.root / 'release.toml').write_text(
             CONFIG.format(extra='').replace(
@@ -681,6 +755,42 @@ class DiagnosticsTests(unittest.TestCase):
         write_stage(stage, 'public')
         with self.assertRaisesRegex(ptr.PackagingError, 'no \\[diagnostics\\]'):
             ptr.check_diagnostics(self.ctx('public'), stage)
+
+    def test_legacy_inputs_control_uses_all_recording_gates(self):
+        for package in ('mmx4.diagnostics', 'mmx5.diagnostics'):
+            for channel in ptr.CHANNELS:
+                with self.subTest(package=package, channel=channel):
+                    stage = Path(self.tmp.name) / (package + '-' + channel)
+                    write_stage(stage, channel, package_id=package)
+                    manifest = stage / 'mods/bundled' / package / '1.0.0/manifest.toml'
+                    text = manifest.read_text().replace('"recording"', '"inputs"')
+                    manifest.write_text(text)
+                    ctx = self.ctx(channel)
+                    ctx.config.diagnostics['package_id'] = package
+                    ptr.check_diagnostics(ctx, stage)
+                    ptr.check_diagnostics_dir(SimpleNamespace(
+                        bundled=stage / 'mods/bundled', channel=channel))
+                    refresh_manifest(stage)
+                    ptr.verify_payload(stage, None, ctx.config, channel, 'windows', 'v1.2.3')
+                    self.assertEqual(manifest.read_text(), text)
+                    manifest.write_text(text.replace('default_enabled = true', 'default_enabled = false'))
+                    with self.assertRaisesRegex(ptr.PackagingError, 'default_enabled'):
+                        ptr.check_diagnostics(ctx, stage)
+                    with self.assertRaisesRegex(ptr.PackagingError, 'default_enabled'):
+                        ptr.check_diagnostics_dir(SimpleNamespace(
+                            bundled=stage / 'mods/bundled', channel=channel))
+                    refresh_manifest(stage)
+                    with self.assertRaisesRegex(ptr.PackagingError, 'default_enabled'):
+                        ptr.verify_payload(stage, None, ctx.config, channel, 'windows', 'v1.2.3')
+
+    def test_legacy_inputs_alias_does_not_mask_other_recording_controls(self):
+        inputs = {'id': 'inputs', 'default_enabled': True}
+        recording = {'id': 'recording', 'default_enabled': False}
+        self.assertNotIn('recording', ptr.diagnostics_features({
+            'id': 'fixture.diagnostics', 'feature': [inputs]}))
+        for package in ('mmx4.diagnostics', 'mmx5.diagnostics'):
+            self.assertIs(ptr.diagnostics_features({
+                'id': package, 'feature': [inputs, recording]})['recording'], recording)
 
 
 class VerifyZipTests(unittest.TestCase):
@@ -795,16 +905,15 @@ class PublicModPolicyTests(unittest.TestCase):
         refresh_manifest(self.stage)
         self.verify()
 
-    def test_non_public_catalog_policy_is_unchanged(self):
-        # Development/playtest packages retain their existing policy. This
-        # release gate neither edits manifests nor changes runtime defaults.
+    def test_playtest_release_also_rejects_loading_packages(self):
         self.stage = self.fixture.root / 'stage-playtest'
         write_stage(self.stage, 'playtest')
         package = self.stage / 'mods/bundled/psx.enhancement.fast-loading/1.0.0'
         package.mkdir(parents=True)
         (package / 'manifest.toml').write_text('id = "psx.enhancement.fast-loading"\n')
         refresh_manifest(self.stage)
-        self.verify('playtest')
+        with self.assertRaisesRegex(ptr.PackagingError, 'forbidden loading mod'):
+            self.verify('playtest')
 
 
 if __name__ == '__main__':

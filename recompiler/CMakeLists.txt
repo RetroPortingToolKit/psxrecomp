@@ -3,6 +3,7 @@ project(PSXRecomp C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(CTest)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SharedCoreIntegration.cmake")
 
 # libchdr is needed by exactly one target here: the user-facing `psxrecomp`
 # media CLI. It arrives via FetchContent + ExternalProject, which is by far the
@@ -35,6 +36,10 @@ if(PSXRECOMP_ENABLE_CHD)
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
     endif()
+endif()
+
+if(PSXRECOMP_ENABLE_CHD AND NOT TARGET recomp-image-core::core)
+  psx_shared_core(recomp-image-core)
 endif()
 
 add_subdirectory(lib/fmt)
@@ -1424,11 +1429,15 @@ if(BUILD_TESTING)
         # (PSXRECOMP_LIBCHDR); its container/selection cases always run.
         # test_bundled_release_layout pins the bundled-release contract (CI
         # template, scaffold, check_generated.sh, Project Studio audit/ops).
+        # test_apprun_template runs the scaffold's rendered AppImage entry
+        # point against a fake AppDir (skipped on Windows).
         foreach(_t IN ITEMS
                 aligned_lzss_banks
+                apprun_template
                 bpe_container
                 audit_playtest_diagnostics_package
                 package_title_release
+                package_setup_host_lookup
                 bundled_release_layout
                 collect_game_misses
                 cursor_writers
@@ -1570,6 +1579,7 @@ if(BUILD_TESTING)
                 launcher_pad_mode_wiring
                 netplay_start_failure_wiring
                 netplay_lan_identity_wiring
+                netplay_rb_stale_begin_wiring
                 start_refusal_wiring
                 launcher_serial_status_wiring
                 jalr_link_register_guards
@@ -1672,6 +1682,18 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID STREQUAL 
     add_test(NAME resume_sections_resync
         COMMAND ${Python3_EXECUTABLE}
             "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_resume_sections_resync.py"
+            --cc ${CMAKE_C_COMPILER})
+endif()
+
+# Misaligned halfword/word reads and stores at the end of the scratchpad, the
+# BIOS ROM and the live RAM (retail and 8 MB maps, render passes, the inline
+# load fast path) split into bytes instead of indexing past a host array: the
+# production memory.c in a fixture, built with AddressSanitizer where available.
+if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+   AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    add_test(NAME memory_unaligned_access
+        COMMAND ${Python3_EXECUTABLE} -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_memory_unaligned_access.py"
             --cc ${CMAKE_C_COMPILER})
 endif()
 
@@ -1794,6 +1816,12 @@ endforeach()
 # project from whichever one is being configured. Placed before the collision
 # guard, which must stay last because it needs every target declared; this one
 # inspects files on disk and has no such ordering requirement.
+if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    add_test(NAME debug_transport COMMAND ${Python3_EXECUTABLE} -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_debug_transport.py")
+    add_test(NAME audited_region_cache COMMAND ${Python3_EXECUTABLE} -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_audited_region_cache.py")
+endif()
 include(${CMAKE_CURRENT_SOURCE_DIR}/../runtime/check_test_registration.cmake)
 psxrecomp_check_all_tests_registered()
 
@@ -1803,6 +1831,18 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_${_t}.py")
     endforeach()
 endif()
+
+# Every target compiling the compatibility facade resolves into the shared decoder.
+get_property(_shared_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_target IN LISTS _shared_targets)
+  get_target_property(_sources ${_target} SOURCES)
+  if("${_sources}" MATCHES "mips_decoder[.]cpp")
+    target_link_libraries(${_target} PRIVATE mips-recomp-core::core)
+  endif()
+  if("${_sources}" MATCHES "(iso_reader|cue_sheet)[.]cpp")
+    target_link_libraries(${_target} PRIVATE recomp-image-core::core)
+  endif()
+endforeach()
 
 # ---- output-name collision guard (must stay LAST) ---------------------------
 # Fails configure if any two targets here would write the same file on a

@@ -1,141 +1,110 @@
-# CI helpers for bundled releases
+# CI helpers and local title releases
 
-Shared scripts and GitHub Actions so every PSXRecomp title uses one
-standardized release flow: CI builds the title's **committed `generated/`
-game C** and ships the **compiled game**.
+Title releases are built locally through the shared framework tools using
+`packaging/release.toml`. Start with
+[`../RELEASING_A_TITLE.md`](../RELEASING_A_TITLE.md), then
+[`BUNDLED_RELEASES.md`](BUNDLED_RELEASES.md) for source-input and payload rules.
 
-**Start here:** [`../GAME_PROJECT_SETUP.md`](../GAME_PROJECT_SETUP.md), then
-[`BUNDLED_RELEASES.md`](BUNDLED_RELEASES.md) for what ships and why.
+## Retired hosted title releases
 
-## Workflow template
+The hosted title-release workflow is gone from the default branch and its
+title callers have been retired. The old
+[`templates/game-release.yml`](templates/game-release.yml) remains a historical
+reference. Do not copy it into a title repository or use older scaffolding,
+`tools/generate_ci` or `tools/migrate_bundled_release.py` to restore that flow.
+Their advice to commit generated game C is obsolete: generated output stays
+in the developer build tree.
 
-**New Project Layout** (`tools/new_project_layout/setup_project.{sh,ps1}`) copies
-this template into the title repo and replaces `YOUR_*` / `yourgame-release`
-using `--zip-prefix` (or a derived acronym) plus the window title. It also
-writes `scripts/package_release.sh`, `README.md`, and an optional
-`framework_pins.txt` snapshot, and can opt in wizard/netplay via
-`--enable-wizard` / `--enable-netplay`. Release CI pins via submodule gitlinks
-and only logs SHAs with `record_pins.sh` (no `verify_pins` gate).
+Note: the project scaffolding (`tools/new_project_layout/`),
+`tools/ci/check_generated.sh` and the templates in `templates/` still
+implement the retired layout in which a title commits `generated/`. They are
+due for removal; until then, do not follow them.
 
-**Existing titles:** `tools/generate_ci` writes (and `--check`s) the filled
-workflow; Project Studio (`tools/new_project_layout/migrate_project.py apply` /
-`gui`) emits the same packager wrapper + `release.yml` and un-ignores
-`generated/`.
-A title still on the retired setup-host shape is moved whole by
-`tools/migrate_bundled_release.py` (pins, workflow, packager, regenerate,
-commit) -- see `BUNDLED_RELEASES.md`, "Migrating a title that predates this".
+The historical template's OS matrix, version-bumping inputs, emitter cache
+and configure assertions describe that template, not a currently supported
+hosted release service. Keep the actual local release procedure and the
+framework's current checks as the authority.
 
-Manual:
+## Shared helpers
 
-```bash
-mkdir -p .github/workflows
-cp psxrecomp/docs/ci/templates/game-release.yml .github/workflows/release.yml
-# edit YOUR_* placeholders — or use fill_tokens.py --ci-placeholders
-# Release name is YAML-quoted so titles with ':' (e.g. Marvel vs. Capcom: …) parse.
-```
-
-Template: [`templates/game-release.yml`](templates/game-release.yml)
-
-**Versioning:** `workflow_dispatch` with an empty `version` auto-bumps the next
-`X.Y.Z` from the latest `v*.*.*` git tag (`bump`: patch / minor / major; default
-patch). Pass an explicit version to override. Shared helper:
-`tools/ci/normalize_version.sh --next [patch|minor|major]`.
-
-Matrix: `ubuntu-24.04` (linux-x64), `windows-2022` (windows-x64),
-`macos-15` (macos-arm64), `macos-15-intel` (macos-x64).
-
-Release builds always configure with Vulkan headers + `glslc` (MSYS2 /
-apt / Homebrew packages), verify `vulkan.h` + `glslc` before configure, and
-fail the job if CMake does not select `PSX_HAVE_VULKAN`. Runtime still loads
-the ICD dynamically via SDL; CI only needs headers and the shader compiler.
-
-## Tools under `psxrecomp/tools/`
+These tools remain shared framework mechanisms; titles must not copy them.
+Some checks retain assumptions from the historical template, as noted below.
 
 | Script | Role |
-|--------|------|
-| `ci/normalize_version.sh` | Normalize / write `VERSION` + `TAG`; `--next` auto-bumps from latest tag |
-| `ci/check_boot_exe.sh` | The three copies of the boot-EXE name agree |
-| `ci/check_generated.sh` | Committed game C present + tracked; framework BIOS backends present; no BIOS dump |
-| `ci/record_pins.sh` | Log `psxrecomp` / `recomp-ui` / `recomp-net` SHAs (CI + scaffold) |
-| `ci/verify_pins.sh` | Optional local check vs `framework_pins.txt` (not used by release CI) |
-| `ci/build_emitters.sh` | Build `psxrecomp-game` + `psxrecomp-bios` |
-| `ci/sign_windows.sh` | Authenticode-sign the staged Windows binaries (no-op without a certificate) |
-| `fetch_toolchain.sh` | Download/unpack cmake-clang-v1 (Windows emitter builds on the CI machine only) |
-| `package_game_release.sh` | Bundled zip: compiled game + runtime data + OpenBIOS + mods + overlay toolchain |
-| `release_stage.py` | Shared staging surface (mod catalog, overlay toolchain incl. the BIOS emitter/profiles/seeds, overlay cache tag/shards) |
-| `bios_module_build.py` | Ships inside the toolchain; builds a retail BIOS backend from the player's dump at runtime |
-| `bundle_mingw_dlls.sh` | Copy imported non-system DLLs next to Windows PEs |
-| `../cmake/toolchain-macos-osxcross.cmake` | Linux→macOS (x86_64 / arm64) osxcross cross toolchain |
-| `templates/game.gitignore` | Suggested gitignore for title repos (`generated/` tracked) |
+|---|---|
+| `tools/package_title_release.py` | Supported local title release command; generates artifact checksums and verifies finished artifacts. |
+| `tools/ci/check_bios_stamps.sh` | Check the framework's committed BIOS emitter stamps; used by `pr-bios-stamps`. |
+| `tools/ci/normalize_version.sh` | Normalize/write `VERSION` and `TAG`; `--next` derives a version from existing tags. |
+| `tools/ci/check_boot_exe.sh` | Check agreement between the configured boot-EXE names. |
+| `tools/ci/check_generated.sh` | Historical check for tracked generated C; its tracked-output requirement is not source-build guidance. |
+| `tools/ci/record_pins.sh` | Log framework, recomp-ui and recomp-net revisions. |
+| `tools/ci/verify_pins.sh` | Optional local check against `framework_pins.txt`. |
+| `tools/ci/build_emitters.sh` | Build developer-side game/BIOS emitters. |
+| `tools/ci/sign_windows.sh` | Sign staged Windows binaries when a certificate is supplied. |
+| `tools/package_game_release.sh` | Shared staging/ZIP helper used by developer packaging procedures. |
+| `tools/release_stage.py` | Shared staging surface for the mod catalog and compiled overlay cache. |
+| `tools/bundle_mingw_dlls.sh` | Resolve imported non-system DLLs beside Windows executables. |
+| `cmake/toolchain-macos-osxcross.cmake` | Developer cross-toolchain configuration. |
+| `templates/game.gitignore` | Historical title ignores for build outputs and original retail inputs; it leaves `generated/` tracked (retired layout). |
 
-`package_setup_host.sh` / `stage_setup_sdk.sh` are the retired setup-host
-packagers; they are not part of the release flow.
-
-## Composite actions
-
-```yaml
-- uses: ./psxrecomp/.github/actions/build-emitters
-- uses: ./psxrecomp/.github/actions/fetch-toolchain   # Windows emitter build only
-```
+`package_setup_host.sh` / `stage_setup_sdk.sh` are retired setup-host helpers;
+they are not a player release procedure. Player packages contain compiled
+code. `[overlay_toolchain] ship` in `packaging/release.toml` defaults to
+`false`, so by default no build tools ship and nothing is compiled on the
+player's machine. A title that sets it to `true` ships `overlay_toolchain/`,
+which compiles further overlays from the player's disc and a backend for
+another known retail BIOS image from the player's dump
+([`../BIOS_SELECTION.md`](../BIOS_SELECTION.md)).
 
 ## Title responsibilities
 
-Keep only this in the game repo:
+Keep authored game data, hook bodies, mod content, configuration and
+`packaging/release.toml` in the title repository. Use engine/shared-library
+mechanisms for the launcher, build and packaging. Keep generated output and
+original disc/proprietary BIOS inputs out of Git. The normal launcher selects
+and validates the original image; leave `PSX_SETUP_WIZARD` at its default
+(`OFF`).
 
-- `generated/` committed, regenerated (and re-committed) whenever seeds,
-  codegen settings, or the framework pin change
-- CMake via `psxrecomp_add_game_runtime` with `GEN_MARKER` / `GEN_FULL_GLOB`
-  naming the committed C, and the wizard on (first-run disc picker)
-- Thin `codegen_setup.c` / `.h` with `psx_game_codegen_forward_if_built`
-  (scaffold: `tools/new_project_layout/templates/codegen_setup.c.in`) —
-  `main.cpp` always calls it; in a full build it is a no-op
-- For netplay titles: `PSX_NETPLAY ON` **before** `include(runtime.cmake)`
-  (`ENABLE_NETPLAY_IF_PRESENT` alone is too late), plus `-DPSX_NETPLAY=ON`
-  in the release workflow configure step
-- Thin `scripts/package_release.sh` wrapping `package_game_release.sh`
-- Zip prefix / display name / disc hint in that wrapper
-- Release notes / GitHub Release job naming
-
-Release CI configures with `-DPSXRECOMP_REQUIRE_GAME_C=ON
--DPSXRECOMP_BIOS_STALE_FATAL=ON` after `check_generated.sh`, and asserts from
-the configure log that the generated game C and both committed BIOS backends
-(OpenBIOS, SCPH-1001) were linked.
+For netplay titles, retain the existing `PSX_NETPLAY ON` setting before
+`include(runtime.cmake)`; `ENABLE_NETPLAY_IF_PRESENT` alone is too late.
 
 ## Windows code signing
 
 Windows 11 **Smart App Control** (on by default on new installs) allows an
 executable only if it carries a valid Authenticode signature or its exact
-hash already has reputation. Every CI build is a new hash, so an unsigned
+hash already has reputation. Every build is a new hash, so an unsigned
 release is blocked outright, with no "run anyway".
 
-`package_game_release.sh` therefore runs `tools/ci/sign_windows.sh` over the
-staged tree before zipping. It signs the game exe and every DLL (the
-`overlay_toolchain/` bundle is left alone) with SHA-256 and an RFC 3161
-timestamp, then verifies each file.
+When a certificate is configured, the shared packager
+(`tools/package_title_release.py`) runs `tools/ci/sign_windows.sh` over the
+staged Windows tree before zipping. It signs the game executable and every
+DLL (an embedded `toolchain/` pack is left alone) with SHA-256 and an RFC 3161
+timestamp, then verifies each signed file.
 
 | Secret / variable | Meaning |
 |---|---|
-| `WINDOWS_SIGN_PFX_BASE64` | the PKCS#12 certificate, base64 (`base64 -w0 cert.pfx`) |
-| `WINDOWS_SIGN_PFX_PASSWORD` | its password (omit for a passwordless .pfx) |
-| `WINDOWS_SIGN_TIMESTAMP_URL` | optional; default `http://timestamp.digicert.com` |
-| `WINDOWS_SIGN_DESCRIPTION` | optional; text shown in the file's properties / UAC |
+| `WINDOWS_SIGN_PFX_BASE64` | PKCS#12 certificate encoded as base64 (`base64 -w0 cert.pfx`). |
+| `WINDOWS_SIGN_PFX` | Path to the `.pfx`, for local use instead of the base64 form. |
+| `WINDOWS_SIGN_PFX_PASSWORD` | Certificate password; omit for a passwordless certificate. |
+| `WINDOWS_SIGN_TIMESTAMP_URL` | Optional timestamp service; defaults to `http://timestamp.digicert.com`. |
+| `WINDOWS_SIGN_DESCRIPTION` | Optional description shown in Windows file properties/UAC. |
 
-**No certificate = no signing, and the build still succeeds** (a notice is
-printed). A certificate that is present but fails to sign is fatal. The
-workflow template passes the two secrets to the *Package game zip* step;
-forks without them package unsigned exactly as before.
+**No certificate = no signing, and the package still builds** (the packager
+logs that the binaries ship unsigned). A certificate that is present but
+fails to sign is fatal. Code signing does not replace the normal artifact
+verification or authorize a release upload.
 
 Certificate choice: an OV certificate satisfies Smart App Control at once,
 while SmartScreen reputation still builds over downloads. An EV certificate
 or Azure Trusted Signing is trusted by both immediately. Trusted Signing
-does not hand out a .pfx; wiring it means a different signing step, not
+does not hand out a `.pfx`; wiring it means a different signing step, not
 this script.
 
-Because the shipped executable **is** the game, the signature now covers
-what the player runs. The setup-host model could not offer that: the binary
-players ran was built on their own machine after Generate and carried no
-signature.
+Because the shipped executable **is** the game, the signature covers what
+the player runs. The retired setup-host model could not offer that: the
+binary players ran was built on their own machine and carried no signature.
 
 ## Release checklist
 
-See [`../GAME_PROJECT_SETUP.md`](../GAME_PROJECT_SETUP.md#bundled-release-checklist).
+Use [`../RELEASING_A_TITLE.md`](../RELEASING_A_TITLE.md) and
+[`BUNDLED_RELEASES.md`](BUNDLED_RELEASES.md#title-checklist).

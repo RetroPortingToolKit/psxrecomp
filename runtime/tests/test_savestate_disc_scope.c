@@ -11,7 +11,9 @@
  *   - the load is refused, and disc 1 stays mounted, when disc 2 cannot be
  *     mounted, when the state is refused after the mount, or when its header
  *     is not this build's;
- *   - netplay, and a recorded input replay, see only the mounted disc.
+ *   - netplay, and a recorded input replay, see only the mounted disc;
+ *   - the BIOS folder is named after the booted image, and its old states
+ *     move out of scph1001/ once (PS1B-291).
  *
  *   savestate_disc_scope_test DIR   (DIR must exist; the test works in a
  *                                    subfolder and removes its own files)
@@ -45,6 +47,7 @@ static char s_loaded_path[700];
 static int  s_load_result = 1;
 static int  s_header_ok = 1;
 static int  s_rollbacks;
+static const char kExternalState[] = "external state";
 
 int boot_state_save(const CPUState* cpu, uint32_t bios, uint32_t entry, const char* path) {
     (void)cpu; (void)bios; (void)entry; (void)path; return 0;
@@ -58,7 +61,10 @@ int boot_state_load_checked(const char* path, uint32_t bios, uint32_t entry,
 }
 int boot_state_load_buffer_checked(const uint8_t* data, size_t size, uint32_t bios,
                                    uint32_t entry, CPUState* cpu, BootStateResumeAccept accept) {
-    (void)data; (void)size; (void)bios; (void)entry; (void)cpu; (void)accept; return 0;
+    if (bios != BIOS_SUM || entry != ENTRY_PC || size != sizeof(kExternalState) - 1 ||
+        memcmp(data, kExternalState, size) != 0 || !accept(RESUME_PC)) return 0;
+    cpu->pc = RESUME_PC;
+    return 1;
 }
 int boot_state_load_buffer_quiet(const uint8_t* data, size_t size, uint32_t bios,
                                  uint32_t entry, CPUState* cpu) {
@@ -72,6 +78,11 @@ int boot_state_save_buffer_raw(const CPUState* cpu, uint32_t bios, uint32_t entr
     *data = (uint8_t*)malloc(1);
     *size = 1;
     return *data != NULL;
+}
+/* The replay recorder saves its anchors through the checked wrapper. */
+int boot_state_save_buffer(const CPUState* cpu, uint32_t bios, uint32_t entry,
+                           uint8_t** data, size_t* size) {
+    return boot_state_save_buffer_raw(cpu, bios, entry, data, size);
 }
 int boot_state_check_buffer(const uint8_t* data, size_t size, uint32_t bios,
                             uint32_t entry, char* reason, size_t cap) {
@@ -354,6 +365,106 @@ static void single_disc_unchanged(void) {
     unplant(0, 8);
 }
 
+static void file_load_preserves_slot(CPUState* cpu) {
+    char path[700];
+    uint8_t* slot = NULL;
+    size_t slot_size = 0;
+    launch(1, 1);
+    plant(0, 0, T_NEW);
+    snprintf(path, sizeof(path), "%s/external.pst", s_work);
+    FILE* f = fopen(path, "wb");
+    if (!f) exit(2);
+    fputs(kExternalState, f);
+    fclose(f);
+
+    CHECK(savestate_request_load_file_quiet(path));
+    CHECK(savestate_pending() && s_load_blob_quiet);
+    CHECK(s_load_blob_len == sizeof(kExternalState) - 1 &&
+          !memcmp(s_load_blob, kExternalState, sizeof(kExternalState) - 1));
+    savestate_poll(cpu, 0x80010000u);
+    CHECK(!savestate_pending() && savestate_take_load_completed() && cpu->pc == RESUME_PC);
+    CHECK(savestate_read_slot(0, &slot, &slot_size) && slot_size == 10 &&
+          !memcmp(slot, "stub state", 10));
+    free(slot);
+
+    s_header_ok = 0;
+    CHECK(!savestate_request_load_file_quiet(path) && !savestate_pending());
+    s_header_ok = 1;
+    CHECK(remove(path) == 0);
+    CHECK(!savestate_request_load_file_quiet(path) && !savestate_pending());
+    unplant(0, 0);
+}
+
+/* PS1B-291: the BIOS folder is named after the booted image, and that image's
+ * older build snapshots stay untouched in the old folder. */
+static void plant_header(const char* path, uint32_t cksum) {
+    uint8_t hdr[16];
+    uint32_t words[3];
+    int i;
+    FILE* f;
+    words[0] = BOOT_STATE_MAGIC;
+    words[1] = BOOT_STATE_VERSION;
+    words[2] = cksum;
+    for (i = 0; i < 12; ++i) hdr[i] = (uint8_t)(words[i / 4] >> ((i % 4) * 8));
+    memset(hdr + 12, 0, 4);
+    f = fopen(path, "wb");
+    if (!f) { CHECK(!"cannot plant a header"); return; }
+    fwrite(hdr, 1, sizeof(hdr), f);
+    fclose(f);
+}
+
+static int bios_file_exists(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+static void bios_folder_named_after_image(void) {
+    char token[32], root[700], dir[720], a[800], b[800], c[800], other[800];
+    char current[800];
+    const char* sd;
+    size_t sl;
+
+    savestate_bios_token_for_image("SCPH-5552", 0, token, sizeof(token));
+    CHECK(strcmp(token, "scph5552") == 0);
+    savestate_bios_token_for_image("SCPH-1001", 0, token, sizeof(token));
+    CHECK(strcmp(token, "scph1001") == 0);
+    savestate_bios_token_for_image("SCPH-5500", 0, token, sizeof(token));
+    CHECK(strcmp(token, "scph5500") == 0);
+    savestate_bios_token_for_image("SCPH-5552", 1, token, sizeof(token));
+    CHECK(strcmp(token, "openbios") == 0);
+    savestate_bios_token_for_image(NULL, 0, token, sizeof(token));
+    CHECK(strcmp(token, "scph1001") == 0);
+    savestate_bios_token_for_image("", 0, token, sizeof(token));
+    CHECK(strcmp(token, "scph1001") == 0);
+
+    snprintf(root, sizeof(root), "%s/bios_token", s_work);
+    savestate_set_disc_scope(0);
+    savestate_set_disc_roster(NULL, 0);
+    /* An earlier build: every retail state under scph1001/. */
+    savestate_configure(root, BIOS_SUM, ENTRY_PC, "scph1001", 0);
+    snprintf(dir, sizeof(dir), "%s/scph1001", root);
+    snprintf(a, sizeof(a), "%s/state_%08X_slot00.pst", dir, (unsigned)ENTRY_PC);
+    snprintf(b, sizeof(b), "%s/state_%08X_slot00.thumb", dir, (unsigned)ENTRY_PC);
+    snprintf(c, sizeof(c), "%s/state_%08X_disc2_slot03.pst", dir, (unsigned)ENTRY_PC);
+    snprintf(other, sizeof(other), "%s/state_%08X_slot01.pst", dir, (unsigned)ENTRY_PC);
+    plant_header(a, BIOS_SUM);
+    plant_header(b, 0);               /* thumb: no header, moves with its state */
+    plant_header(c, BIOS_SUM);
+    plant_header(other, 0x0BADF00Du); /* another image's state: stays */
+
+    savestate_configure(root, BIOS_SUM, ENTRY_PC, "scph5552", 0);
+    sd = savestate_dir();
+    sl = strlen(sd);
+    CHECK(sl > 9 && strcmp(sd + sl - 9, "/scph5552") == 0);
+    snprintf(current, sizeof(current), "%s/scph5552/state_%08X_slot00.pst", root, (unsigned)ENTRY_PC);
+    CHECK(!bios_file_exists(current));
+    CHECK(bios_file_exists(a) && bios_file_exists(b));
+    CHECK(bios_file_exists(c) && bios_file_exists(other));
+    remove(a); remove(b); remove(c); remove(other);
+
+}
+
 int main(int argc, char** argv) {
     CPUState cpu;
     if (argc < 2) {
@@ -374,6 +485,8 @@ int main(int argc, char** argv) {
     refusals_keep_the_disc(&cpu);
     mounted_disc_only();
     single_disc_unchanged();
+    file_load_preserves_slot(&cpu);
+    bios_folder_named_after_image();
 
     if (s_fails) {
         fprintf(stderr, "savestate_disc_scope_test: %d check(s) failed\n", s_fails);

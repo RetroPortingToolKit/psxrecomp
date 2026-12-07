@@ -520,6 +520,7 @@ void psx_netplay_pad_trace_dev(int card, int fallback, int sdl_start,
 void psx_netplay_on_rb_snap_loaded(void) {}
 int psx_netplay_collective_transfer_active(void) { return 0; }
 int psx_netplay_defer_recovery_for_transfer(uint32_t t, int s) { (void)t; (void)s; return 0; }
+int psx_netplay_requeue_correction(uint32_t t, int s) { (void)t; (void)s; return 0; }
 void psx_netplay_hc_fork_recovery_restart(void) {}
 void psx_netplay_hc_fork_recovery_clear(void) {}
 void psx_netplay_cd_bisect_arm(uint32_t from_sim, uint32_t ticks)
@@ -706,9 +707,19 @@ typedef struct NpPartSlot {
     uint32_t spu;
     uint32_t mdec;
     uint32_t aux;
+    /* Rows actually applied for this execution. Promoting mutable history
+     * cannot certify a core produced by different inputs. */
+    PsxNetPad executed[NP_SLOT_CAP];
+    uint32_t executed_mask;
+    uint32_t authoritative_mask;
     uint8_t  valid;
+    /* Executed, but deliberately left without a digest (live hot movie,
+     * TipHold invent). Never compared; it must not stop the producer. */
+    uint8_t  omitted;
 } NpPartSlot;
 static NpPartSlot s_part_ring[NP_PART_RING];
+static uint32_t s_commit_next_tick;
+static int s_commit_anchor_ready;
 static int s_core_diverge_logged;
 static uint32_t s_live_dig_last_tick = 0xffffffffu;
 /* §54: HC-fork recovery — a live core fork with no pad mispredict never
@@ -730,6 +741,8 @@ static int s_deferred_rw_logged;
 static void np_part_ring_reset(void)
 {
     memset(s_part_ring, 0, sizeof(s_part_ring));
+    s_commit_next_tick = 0;
+    s_commit_anchor_ready = 0;
     s_core_diverge_logged = 0;
     s_live_dig_last_tick = 0xffffffffu;
     s_fork_tick = 0xffffffffu;
@@ -741,12 +754,95 @@ static void np_part_ring_reset(void)
     s_deferred_rw_logged = 0;
 }
 
+/* The rollback owner calls this only for its accepted execution baseline. */
+void psx_netplay_execution_anchor(uint32_t tick)
+{
+    unsigned i;
+    for (i = 0; i < NP_PART_RING; ++i) {
+        NpPartSlot *part = &s_part_ring[i];
+        if (part->tick > tick)
+            memset(part, 0, sizeof(*part));
+    }
+    s_commit_next_tick = tick + 1u;
+    s_commit_anchor_ready = 1;
+}
+
+/* Companion to the rollback owner's explicit movie-gap HC re-prime. This
+ * retires omitted producer rows only: it does not accept a state baseline,
+ * change executed inputs, or waive the boot / post-movie peer checks. */
+void psx_netplay_frame_commit_prime_after(uint32_t tick)
+{
+    if (!g_np.rollback || !s_commit_anchor_ready ||
+        psx_netplay_rb_is_resimulating())
+        return;
+    if (s_commit_next_tick <= tick)
+        s_commit_next_tick = tick + 1u;
+}
+
+static NpPartSlot *np_part_ring_execution(uint32_t tick)
+{
+    NpPartSlot *part = &s_part_ring[tick % NP_PART_RING];
+    if (part->tick != tick) {
+        memset(part, 0, sizeof(*part));
+        part->tick = tick;
+    }
+    return part;
+}
+
+static void np_note_executed_pad(int slot, uint32_t tick,
+                                 const PsxNetPad *pad, int authoritative)
+{
+    NpPartSlot *part;
+    uint32_t bit;
+    if (!pad || slot < 0 || slot >= g_np.slot_count || slot >= NP_SLOT_CAP)
+        return;
+    part = np_part_ring_execution(tick);
+    /* A later publication cannot rewrite a completed execution. An accepted
+     * load retires its provisional descendants before republishing them. */
+    if (part->valid || part->omitted) return;
+    bit = 1u << slot;
+    part->executed[slot] = *pad;
+    part->executed_mask |= bit;
+    if (authoritative) part->authoritative_mask |= bit;
+    else part->authoritative_mask &= ~bit;
+}
+
+static int np_execution_inputs_confirmed(NpPartSlot *part)
+{
+    int slot;
+    for (slot = 0; slot < g_np.slot_count; ++slot) {
+        uint32_t bit = 1u << slot;
+        RNetRbFrame row;
+        PsxNetPad truth;
+        if (!(part->executed_mask & bit)) return 0;
+        if (part->authoritative_mask & bit) continue;
+        if (!netplay_ih_get(&g_np.ih, slot, part->tick, &row) ||
+            !row.is_valid || row.is_predicted) return 0;
+        netplay_ih_frame_to_pad(&row, &truth);
+        if (memcmp(&truth, &part->executed[slot], sizeof(truth))) return 0;
+        part->authoritative_mask |= bit;
+    }
+    return 1;
+}
+
+static void np_invalidate_execution_from(uint32_t tick)
+{
+    unsigned i;
+    for (i = 0; i < NP_PART_RING; ++i) {
+        NpPartSlot *part = &s_part_ring[i];
+        if (part->tick >= tick)
+            memset(part, 0, sizeof(*part));
+    }
+    /* Correct current pads cannot validate descendants of a wrong old pad.
+     * The existing sealed replay must rebuild them from an agreed anchor. */
+    if (s_commit_next_tick > tick) s_commit_next_tick = tick;
+}
+
 static void np_part_ring_put(uint32_t tick, const NetplayCoreParts *parts,
                              uint32_t av, uint32_t cd, uint32_t spu,
                              uint32_t mdec, uint32_t aux)
 {
-    NpPartSlot *s = &s_part_ring[tick % NP_PART_RING];
-    s->tick = tick;
+    NpPartSlot *s = np_part_ring_execution(tick);
     s->parts = *parts;
     s->av = av;
     s->cd = cd;
@@ -754,6 +850,7 @@ static void np_part_ring_put(uint32_t tick, const NetplayCoreParts *parts,
     s->mdec = mdec;
     s->aux = aux;
     s->valid = 1u;
+    s->omitted = 0u;
 }
 
 static const NpPartSlot *np_part_ring_get(uint32_t tick)
@@ -815,15 +912,35 @@ int psx_netplay_collective_transfer_active(void)
     return g_np.xfer != NP_XFER_NONE;
 }
 
-int psx_netplay_defer_recovery_for_transfer(uint32_t tick, int slot)
+static void np_defer_rewind(uint32_t tick, int slot)
 {
-    if (!psx_netplay_collective_transfer_active()) return 0;
     if (!s_deferred_rw_valid || tick < s_deferred_rw_tick) {
         s_deferred_rw_valid = 1;
         s_deferred_rw_tick = tick;
         s_deferred_rw_slot = slot;
         s_deferred_rw_logged = 0;
     }
+}
+
+int psx_netplay_defer_recovery_for_transfer(uint32_t tick, int slot)
+{
+    if (!psx_netplay_collective_transfer_active()) return 0;
+    np_defer_rewind(tick, slot);
+    return 1;
+}
+
+int psx_netplay_requeue_correction(uint32_t tick, int slot)
+{
+    if (!g_np.rollback || !g_np.session || slot < 0 || slot >= g_np.slot_count)
+        return 0;
+    np_defer_rewind(tick, slot);
+    np_invalidate_execution_from(s_deferred_rw_tick);
+    /* Reuse the existing owner and its safety gates. A refused request stays
+     * queued; authoritative history alone cannot repair already-run state. */
+    if (!psx_netplay_rb_begin_rewind(s_deferred_rw_tick, s_deferred_rw_slot))
+        return 0;
+    g_np.needs_advance = 0;
+    s_deferred_rw_valid = 0;
     return 1;
 }
 
@@ -1167,6 +1284,48 @@ static void np_drain_peer_frame_commits(void)
     np_check_core_diverge();
 }
 
+static void np_flush_confirmed_frame_commits(void)
+{
+    unsigned count;
+    if (!g_np.session || psx_netplay_collective_transfer_active()) return;
+    for (count = 0; count < NP_PART_RING; ++count) {
+        uint32_t tick = s_commit_next_tick;
+        NpPartSlot *part = &s_part_ring[tick % NP_PART_RING];
+        if (!(part->valid || part->omitted) || part->tick != tick) break;
+        /* Preserve boot-dig0. Later executions inherit it only once both
+         * peers have actually accepted that initial state. */
+        if (tick != 0u && !s_commit_anchor_ready) {
+            if (psx_netplay_rb_boot_dig0_gate()) break;
+            s_commit_anchor_ready = 1;
+        }
+        if (tick != 0u && !np_execution_inputs_confirmed(part)) break;
+        /* Confirmed but undigested: nothing to publish, and its descendants
+         * still have a confirmed lineage. Waiting here for a digest that is
+         * never coming froze FRAME_COMMIT for the rest of the session. */
+        if (part->omitted) {
+            s_commit_next_tick = tick + 1u;
+            continue;
+        }
+        netplay_hc_note_local(&g_np.hc, tick, part->parts.core);
+        if (tick == 0u) psx_netplay_rb_boot_dig0_note_local(part->parts.core);
+        (void)rnet_session_send_rb_frame_commit(g_np.session, tick,
+                                               part->parts.core);
+        s_commit_next_tick = tick + 1u;
+    }
+    (void)netplay_hc_heal_stale_gap(&g_np.hc);
+    np_check_core_diverge();
+}
+
+/* The commit producer is contiguous, so a tick executed without a digest
+ * still has to be recorded as completed for it to move past. */
+static void np_omit_frame_commit(uint32_t tick)
+{
+    NpPartSlot *part = np_part_ring_execution(tick);
+    if (!part->valid)
+        part->omitted = 1u;
+    np_flush_confirmed_frame_commits();
+}
+
 static void np_emit_frame_commit(uint32_t tick)
 {
     NetplayCoreParts parts;
@@ -1181,16 +1340,22 @@ static void np_emit_frame_commit(uint32_t tick)
     /* TipHold Live invents are not sealed-input truth — emitting them poisoned
      * tip-extend Replay (stale peer digests → false resim core diverge). */
     if (g_np.rollback && psx_netplay_rb_tip_holding() &&
-        !psx_netplay_rb_is_resimulating())
+        !psx_netplay_rb_is_resimulating()) {
+        np_omit_frame_commit(tick);
         return;
-    /* Live depth24 + hot MDEC: skip full-RAM FRAME_COMMIT (rewind already
+    }
+    /* Rollback live depth24 + hot MDEC: skip full-RAM FRAME_COMMIT (rewind already
      * deferred). Resim still commits every tick. MDEC-idle cutover still
      * commits so FMV1→FMV2 forks are visible (digs used to go dark for the
-     * whole movie). Leaving FMV primes hash_confirm so the watermark is not
-     * stuck on missing movie slots. */
-    if (gpu_display_is_depth24() && mdec_recently_active(8) &&
-        !(g_np.rollback && psx_netplay_rb_is_resimulating()))
+     * whole movie). The skipped tick is marked omitted, so the contiguous
+     * producer passes it once its inputs are confirmed. Delay-sync has no
+     * movie-exit re-prime: commit each real executed state so its contiguous
+     * producer cannot stop forever at an omitted movie tick. */
+    if (g_np.rollback && gpu_display_is_depth24() && mdec_recently_active(8) &&
+        !psx_netplay_rb_is_resimulating()) {
+        np_omit_frame_commit(tick);
         return;
+    }
     /* Present-edge: clear PC so parked-0 vs live-BB does not fork FRAME_COMMIT
      * while GPRs/RAM/clk match (was aborting good Replay on dig_cpu alone). */
     psx_netplay_rb_cpu_for_present_digest(&dig_cpu, g_np.cpu);
@@ -1209,11 +1374,7 @@ static void np_emit_frame_commit(uint32_t tick)
         aux = aux_crc ^ 0xFFFFFFFFu;
     }
     np_part_ring_put(tick, &parts, av, cd, spu, mdec, aux);
-    netplay_hc_note_local(&g_np.hc, tick, parts.core);
-    if (tick == 0u)
-        psx_netplay_rb_boot_dig0_note_local(parts.core);
-    (void)rnet_session_send_rb_frame_commit(g_np.session, tick, parts.core);
-    (void)netplay_hc_heal_stale_gap(&g_np.hc);
+    np_flush_confirmed_frame_commits();
     /* Breadcrumbs so both peers' logs line up by sim tick. Tag is local-only
      * (not peer agreement — that is hash_confirm resolved_through). */
     if (crumb && s_live_dig_last_tick != tick) {
@@ -1303,7 +1464,6 @@ static uint32_t np_mono_ms(void)
 static void np_enter_load_ready(int slot);
 static void np_commit_load_sync(void);
 static void np_begin_load_apply(int slot);
-static void np_starv_reset(void);
 static void np_maybe_stage_target_save(void);
 static void np_note_save_complete(void);
 
@@ -2079,9 +2239,7 @@ static void np_prime_after_hard_resync(void)
  * Ready probe must also leave INPUT unstalled (recomp-net size==0 LOAD). */
 static void np_begin_load_apply(int slot)
 {
-    /* Transfer admit failures (state_xfer) often latch starvation; lead can sit
-     * at D-1 after ICE xfer and would block the only frame savestate_poll needs. */
-    np_starv_reset();
+    /* The staged restore owns admission until savestate_poll applies it. */
     g_np.xfer = NP_XFER_LOAD_APPLYING;
     g_np.load_applied_local = 0;
     g_np.load_sync_done = 0;
@@ -2554,9 +2712,11 @@ static PsxNetplaySimPadCache s_sim_pad_cache;
 /* Host-only presentation request; see psx_netplay_present_local_view. */
 static PsxNetplayLocalView s_local_view;
 
-static void note_sim_pad(int slot, uint32_t tick, const PsxNetPad *pad)
+static void note_sim_pad(int slot, uint32_t tick, const PsxNetPad *pad,
+                         int authoritative)
 {
     psx_netplay_sim_pad_cache_publish(&s_sim_pad_cache, slot, tick, pad);
+    np_note_executed_pad(slot, tick, pad, authoritative);
 }
 
 static void apply_pad_slot(int slot, const PsxNetPad *pad)
@@ -2674,7 +2834,7 @@ static void host_publish(rnet_u32 tick, const RNetInputSample *by_slot, int slot
         PsxNetPad pad;
         decode_pad(&by_slot[i], &pad);
         apply_pad_slot(i, &pad);
-        note_sim_pad(i, tick, &pad);
+        note_sim_pad(i, tick, &pad, 1);
     }
 }
 
@@ -2701,13 +2861,13 @@ static void np_publish_hist_sio(uint32_t tick)
             continue;
         netplay_ih_frame_to_pad(&row, &pad);
         apply_pad_slot(i, &pad);
-        note_sim_pad(i, tick, &pad);
+        note_sim_pad(i, tick, &pad, !row.is_predicted);
     }
 }
 
 static void np_rb_apply_frame_slot(int slot, uint32_t tick, uint16_t buttons,
                                    int8_t sx, int8_t sy, uint8_t analog,
-                                   uint8_t rx, uint8_t ry)
+                                   uint8_t rx, uint8_t ry, uint8_t authoritative)
 {
     RNetRbFrame row;
     PsxNetPad pad;
@@ -2720,10 +2880,13 @@ static void np_rb_apply_frame_slot(int slot, uint32_t tick, uint16_t buttons,
     row.rx = rx;
     row.ry = ry;
     row.is_valid = 1;
+    row.is_predicted = authoritative ? 0u : 1u;
     netplay_ih_frame_to_pad(&row, &pad);
     force_session_pads_connected(g_np.slot_count);
     apply_pad_slot(slot, &pad);
-    note_sim_pad(slot, tick, &pad);
+    note_sim_pad(slot, tick, &pad, authoritative);
+    /* These inputs were actually replayed, not retroactively promoted. */
+    (void)netplay_ih_put(&g_np.ih, slot, &row);
 }
 
 static void np_rb_bind_and_start(void)
@@ -3092,6 +3255,9 @@ static void np_rollback_reconcile_wire(void)
                           (pub_c.stick_x != wire_c.stick_x) ||
                           (pub_c.stick_y != wire_c.stick_y);
             completed = (sim > t) ? 1u : 0u;
+            if (pads_differ && completed &&
+                !netplay_hc_confirm_through(&g_np.hc, t))
+                np_invalidate_execution_from(t);
 
             /* §46: digital mispredict whose FRAME_COMMIT digests already
              * matched through t — both peers agree the guest state after
@@ -3299,6 +3465,7 @@ static void np_rollback_reconcile_wire(void)
             fflush(stderr);
         }
     }
+    np_flush_confirmed_frame_commits();
 }
 
 
@@ -4768,29 +4935,8 @@ void psx_netplay_bind_guest_saves(void)
     np_enter_guest_sandbox();
 }
 
-/* Delay-sync starvation hold (lockstep-safe; mirrors snes_host_barrier_admit). */
-#define PSX_STARVATION_ENTER_DEFAULT 4
-#define PSX_STARVATION_EXIT_DEFAULT 3
-#define PSX_STARVATION_EXIT_HR_LEAD_DEFAULT 0
-#define PSX_STARVATION_GRACE_TICKS 60
-/* Default 0: after starvation clears, resume ~1 sim/wall frame and let
- * remote_lead rebuild toward D instead of a turbo recovery burst.
- * Override: PSX_NET_STARVATION_RECOVERY_BURST / PSX_NET_CATCHUP_CAP. */
-#define PSX_STARVATION_RECOVERY_BURST_DEFAULT 0
+/* Explicit optional catch-up only; ordinary admission belongs to RNet. */
 #define PSX_CATCHUP_CAP_DEFAULT 0
-
-static struct {
-    int latched;
-    int enter_run;
-    int exit_run;
-    int recovery_amount;
-    int latch_logged;
-    int just_cleared;
-} g_starv;
-
-/* Defined below poll_admit; used by the starvation runway check. */
-int psx_netplay_remote_lead(void);
-int psx_netplay_input_delay(void);
 
 static int np_starv_env_int(const char *name, int def)
 {
@@ -4803,22 +4949,6 @@ static int np_starv_env_int(const char *name, int def)
     if (end == v || *end != '\0' || n < 0 || n > 64)
         return def;
     return (int)n;
-}
-
-static void np_starv_reset(void)
-{
-    memset(&g_starv, 0, sizeof(g_starv));
-}
-
-static int np_starv_runway_ok(void)
-{
-    int lead = psx_netplay_remote_lead();
-    int delay = psx_netplay_input_delay();
-    int hr_lead = np_starv_env_int("PSX_NET_STARVATION_EXIT_HR_LEAD",
-                                   PSX_STARVATION_EXIT_HR_LEAD_DEFAULT);
-    if (delay < 0)
-        delay = 0;
-    return lead >= delay + hr_lead;
 }
 
 void psx_netplay_cold_reset(void)
@@ -4857,7 +4987,6 @@ void psx_netplay_cold_reset(void)
     s_cd_bisect_arm_until = 0;
     s_cd_bisect_last_tick = 0xffffffffu;
     np_part_ring_reset();
-    np_starv_reset();
     psx_netplay_rb_cold_reset();
     overlay_loader_clear_lazy_miss();
     psx_irq_clear_resume_latches();
@@ -4894,7 +5023,6 @@ void psx_netplay_shutdown(void)
         netplay_hc_reset(&g_np.hc);
         np_part_ring_reset();
     }
-    np_starv_reset();
     /* Lobby idle + rematch: wipe pad/CD/overlay residue a cold peer lacks. */
     psx_netplay_cold_reset();
 }
@@ -5000,21 +5128,6 @@ static int np_diag_enabled(void)
     static int cached = -1;
     if (cached < 0) {
         const char *v = getenv("PSX_NET_DIAG");
-        cached = (v && v[0] && v[0] != '0') ? 1 : 0;
-    }
-    return cached;
-}
-
-/* Verbose delay-sync starvation latch/clear spam. Off by default — the latch
- * can toggle every few frames under jitter and floods stderr. Enable with
- * PSX_NET_DELAY_SYNC_DIAG=1 (alias: PSX_NET_STARVATION_DIAG=1). */
-static int np_delay_sync_diag_enabled(void)
-{
-    static int cached = -1;
-    if (cached < 0) {
-        const char *v = getenv("PSX_NET_DELAY_SYNC_DIAG");
-        if (!v || !v[0])
-            v = getenv("PSX_NET_STARVATION_DIAG");
         cached = (v && v[0] && v[0] != '0') ? 1 : 0;
     }
     return cached;
@@ -5484,8 +5597,6 @@ int psx_netplay_live_realign_admit(void)
 int psx_netplay_poll_admit(void)
 {
     rnet_u32 sim;
-    int enter_need;
-    int exit_need;
 
     if (!psx_netplay_active()) return 1;
 
@@ -5493,7 +5604,6 @@ int psx_netplay_poll_admit(void)
 
     if (!rnet_session_is_running(g_np.session)) {
         psx_netplay_release_pads();
-        np_starv_reset();
         psx_netplay_diag_tick();
         return 0;
     }
@@ -5516,10 +5626,8 @@ int psx_netplay_poll_admit(void)
     if (g_np.xfer == NP_XFER_LOAD_APPLYING && !savestate_pending())
         return 0;
 
-    /* Staged load must run guest cycles — bypass starvation latch. ICE xfer
-     * often leaves lead=D-1 and would otherwise block try_admit forever.
-     * Neither netplay mode can wait for confirmation from an already-frozen
-     * peer during the apply barrier. */
+    /* Staged load must run guest cycles. Neither netplay mode can wait for
+     * confirmation from an already-frozen peer during the apply barrier. */
     if (g_np.xfer == NP_XFER_LOAD_APPLYING && savestate_pending()) {
         if (g_np.needs_advance)
             return 1;
@@ -5582,20 +5690,10 @@ int psx_netplay_poll_admit(void)
     if (g_np.rollback && g_np.xfer == NP_XFER_NONE)
         return np_try_admit_rollback();
 
-    sim = rnet_session_sim_tick(g_np.session);
-    enter_need = np_starv_env_int("PSX_NET_STARVATION_ENTER_FRAMES",
-                                  PSX_STARVATION_ENTER_DEFAULT);
-    exit_need = np_starv_env_int("PSX_NET_STARVATION_EXIT_FRAMES",
-                                 PSX_STARVATION_EXIT_DEFAULT);
-
     /* SAVE coord: run admit until both reach save_target_tick and flush the
      * staged write. After the local .pst exists, freeze (host also freezes
      * unless the guest tip is behind and still needs catch-up admits). */
     if (g_np.xfer == NP_XFER_SAVE_COORD) {
-        g_starv.enter_run = 0;
-        g_starv.exit_run = 0;
-        g_starv.latched = 0;
-        g_starv.just_cleared = 0;
         np_maybe_stage_target_save();
         if (!g_np.local_save_staged || savestate_pending())
             return np_try_admit_gameplay();
@@ -5612,83 +5710,14 @@ int psx_netplay_poll_admit(void)
         g_np.xfer == NP_XFER_SAVE_PROBE || g_np.xfer == NP_XFER_SAVE_SEND ||
         g_np.xfer == NP_XFER_MC_PROBE || g_np.xfer == NP_XFER_MC_SEND ||
         g_np.xfer == NP_XFER_MC_UPLOAD) {
-        g_starv.enter_run = 0;
-        g_starv.exit_run = 0;
-        g_starv.latched = 0;
-        g_starv.just_cleared = 0;
         return np_try_admit_gameplay();
     }
 
-    /* Startup grace: do not latch before the delay rings warm up. */
-    if (sim < (rnet_u32)PSX_STARVATION_GRACE_TICKS) {
-        g_starv.enter_run = 0;
-        g_starv.exit_run = 0;
-        g_starv.latched = 0;
-        g_starv.just_cleared = 0;
-        return np_try_admit_gameplay();
-    }
-
-    if (g_starv.latched) {
-        /* Pump already ran; hold try_admit until remote tip refills. */
-        if (np_starv_runway_ok()) {
-            g_starv.exit_run++;
-            if (g_starv.exit_run >= exit_need) {
-                g_starv.latched = 0;
-                g_starv.exit_run = 0;
-                g_starv.latch_logged = 0;
-                g_starv.just_cleared = 1;
-            } else {
-                return 0;
-            }
-        } else {
-            g_starv.exit_run = 0;
-            return 0;
-        }
-    }
-
-    if (np_try_admit_gameplay()) {
-        g_starv.enter_run = 0;
-        if (g_starv.just_cleared) {
-            int burst = np_starv_env_int("PSX_NET_STARVATION_RECOVERY_BURST",
-                                         PSX_STARVATION_RECOVERY_BURST_DEFAULT);
-            g_starv.just_cleared = 0;
-            g_starv.recovery_amount = burst;
-            if (np_delay_sync_diag_enabled()) {
-                if (burst > 0) {
-                    fprintf(stderr,
-                            "psxrecomp: delay_sync_starvation cleared sim=%u lead=%d "
-                            "D=%d — recovery burst %d\n",
-                            (unsigned)psx_netplay_sim_tick(), psx_netplay_remote_lead(),
-                            psx_netplay_input_delay(), burst);
-                } else {
-                    fprintf(stderr,
-                            "psxrecomp: delay_sync_starvation cleared sim=%u lead=%d "
-                            "D=%d — resume 1:1 (rebuild input buffer)\n",
-                            (unsigned)psx_netplay_sim_tick(), psx_netplay_remote_lead(),
-                            psx_netplay_input_delay());
-                }
-            }
-        }
-        return 1;
-    }
-
-    g_starv.just_cleared = 0;
-    g_starv.enter_run++;
-    if (g_starv.enter_run >= enter_need) {
-        g_starv.latched = 1;
-        g_starv.enter_run = 0;
-        if (!g_starv.latch_logged) {
-            if (np_delay_sync_diag_enabled()) {
-                fprintf(stderr,
-                        "psxrecomp: delay_sync_starvation latched sim=%u lead=%d "
-                        "D=%d (enter=%d)\n",
-                        (unsigned)psx_netplay_sim_tick(), psx_netplay_remote_lead(),
-                        psx_netplay_input_delay(), enter_need);
-            }
-            g_starv.latch_logged = 1;
-        }
-    }
-    return 0;
+    /* RNet samples T+D, refreshes future confirmations, and admits T only
+     * after its actual inputs and peer INPUT_CONFIRM agree. Retrying it must
+     * remain possible while remote lead is below D: a separate full-runway
+     * hold also suppresses those confirmations and drains the pipeline. */
+    return np_try_admit_gameplay();
 }
 
 /* The resume PC a tick snapshot is saved with. Live finish_frame and the
@@ -5699,11 +5728,14 @@ int psx_netplay_poll_admit(void)
  * PSX_RB_DET_SELFTEST: 106 of 262 replayed saves). */
 uint32_t psx_netplay_snap_resume_hint(const CPUState *cpu)
 {
-    uint32_t hint = psx_compiled_irq_resume_pc();
-    if (!psx_is_dispatchable(hint))
-        hint = psx_last_irq_check_pc();
+    uint32_t hint = psx_irq_resume_context_snapshot_site() != 0
+                        ? psx_irq_resume_context_snapshot_pc() : 0u;
     if (!psx_is_dispatchable(hint) && cpu)
         hint = cpu->pc;
+    if (!psx_is_dispatchable(hint))
+        hint = psx_compiled_irq_resume_pc();
+    if (!psx_is_dispatchable(hint))
+        hint = psx_last_irq_check_pc();
     return hint;
 }
 
@@ -5836,7 +5868,7 @@ int psx_netplay_catchup_budget(void)
     if (psx_netplay_rb_fmv_desync_hold() || psx_netplay_rb_post_fmv_heal_sticky())
         return 0;
     cap = np_starv_env_int("PSX_NET_CATCHUP_CAP", PSX_CATCHUP_CAP_DEFAULT);
-    if (cap <= 0 && g_starv.recovery_amount <= 0)
+    if (cap <= 0)
         return 0;
     lead = psx_netplay_remote_lead();
     delay = psx_netplay_input_delay();
@@ -5847,8 +5879,6 @@ int psx_netplay_catchup_budget(void)
     if (extra < 0)
         extra = 0;
     budget = extra;
-    if (g_starv.recovery_amount > budget)
-        budget = g_starv.recovery_amount;
     if (budget > cap)
         budget = cap;
     return budget;
@@ -5856,8 +5886,8 @@ int psx_netplay_catchup_budget(void)
 
 void psx_netplay_catchup_consume_frame(void)
 {
-    if (g_starv.recovery_amount > 0)
-        g_starv.recovery_amount--;
+    /* Kept for existing callers; the optional budget is derived from the
+     * remaining remote lead rather than a separate recovery counter. */
 }
 
 void psx_netplay_wait_recv(int timeout_ms)
@@ -5949,10 +5979,7 @@ void psx_netplay_admit_wait_info(char *stall_out, size_t stall_cap,
             break;
         case NP_XFER_LOAD_APPLYING:
             if (savestate_pending()) {
-                if (g_starv.latched)
-                    snprintf(phase, sizeof(phase), "load_applying+starv_%s", name);
-                else
-                    snprintf(phase, sizeof(phase), "load_applying+%s", name);
+                snprintf(phase, sizeof(phase), "load_applying+%s", name);
             } else {
                 snprintf(phase, sizeof(phase), "load_apply_done+%s", name);
             }

@@ -7,6 +7,9 @@
 if(NOT DEFINED PSXRECOMP_ROOT)
     get_filename_component(PSXRECOMP_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 endif()
+file(TO_CMAKE_PATH "${PSXRECOMP_ROOT}" PSXRECOMP_ROOT)
+
+include("${PSXRECOMP_ROOT}/cmake/SharedCoreIntegration.cmake")
 
 # The rebuild CLI configures this as `generate` for its instrumented pass and
 # `use` after it has merged the collected profile.  Keep the switch here,
@@ -39,6 +42,9 @@ include("${PSXRECOMP_ROOT}/cmake/psx_build_revision.cmake")
 include("${PSXRECOMP_ROOT}/cmake/psx_dependency_archive.cmake")
 include("${PSXRECOMP_ROOT}/cmake/psx_windows_manifest.cmake")
 include("${PSXRECOMP_ROOT}/runtime/chd_dependency.cmake")
+if(NOT TARGET recomp-image-core::core)
+  psx_shared_core(recomp-image-core)
+endif()
 include("${PSXRECOMP_ROOT}/runtime/openxr_dependency.cmake")
 include("${PSXRECOMP_ROOT}/runtime/overlay_static_sources.cmake")
 include("${PSXRECOMP_ROOT}/runtime/netplay_dependency.cmake")
@@ -405,6 +411,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/gpu_sw_renderer.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu_vram_dirty.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu_render.c
+    ${PSXRECOMP_ROOT}/runtime/src/gpu_render_record.c
     ${PSXRECOMP_ROOT}/runtime/src/render_thread.c
     ${PSXRECOMP_ROOT}/runtime/src/present_thread.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu_gl_renderer.c
@@ -479,6 +486,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/psx_savestate_menu.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_rewind.c
     ${PSXRECOMP_ROOT}/runtime/src/host_osd.c
+    ${PSXRECOMP_ROOT}/runtime/src/psx_capture.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_disc_tray.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_runtime_menu.c
     ${PSXRECOMP_ROOT}/runtime/src/psx_host_menu.c
@@ -504,8 +512,14 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/psx_sha256.c
     ${PSXRECOMP_ROOT}/runtime/src/source_stateio_identity.c
     ${PSXRECOMP_ROOT}/runtime/src/tas_checkpoint.c
+    ${PSXRECOMP_ROOT}/runtime/src/replay_checkpoint.cpp
     ${PSXRECOMP_ROOT}/runtime/src/replay_file.c
     ${PSXRECOMP_ROOT}/runtime/src/replay_identity.c
+    ${PSXRECOMP_ROOT}/runtime/src/replay_session.c
+    ${PSXRECOMP_ROOT}/runtime/src/replay_frontend.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/replay_recording_policy.c
+    ${PSXRECOMP_ROOT}/runtime/src/replay_input_scope.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_replay.c
     ${PSXRECOMP_ROOT}/runtime/src/disc_identity.cpp
     ${PSXRECOMP_ROOT}/runtime/src/cue_sheet.cpp
     ${PSXRECOMP_ROOT}/runtime/src/disc_path.cpp
@@ -958,6 +972,7 @@ if(NOT PSXRECOMP_SKIP_BIOS_STALE_CHECK AND _psxrt_bios_linked)
             execute_process(
                 COMMAND "${CMAKE_COMMAND}" "-DROOT=${PSXRECOMP_ROOT}"
                         "-DPROFILE=${_psxrt_chk_profile}"
+                        -DRECOMP_SHARED_CORE_ROOT=${RECOMP_SHARED_CORE_ROOT}
                         -P "${PSXRECOMP_ROOT}/tools/bios_emitter_fingerprint.cmake"
                 WORKING_DIRECTORY "${PSXRECOMP_ROOT}"
                 OUTPUT_VARIABLE _psxrt_cur_fp OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -1137,6 +1152,8 @@ endfunction()
 # EXCLUDE_BUILTIN_MODS; the selection (and its loud failures) lives in
 # psx_mod_catalog_select.cmake so the tests can drive it via `cmake -P`.
 include("${CMAKE_CURRENT_LIST_DIR}/psx_mod_catalog_select.cmake")
+# psxrecomp_add_game_runtime keeps forwarded keywords out of its own lists.
+include("${CMAKE_CURRENT_LIST_DIR}/psx_partition_game_runtime_args.cmake")
 
 # Immediate subdirectory names of `root` (package ids), sorted.
 function(_psxrt_package_ids root out_var)
@@ -1677,6 +1694,13 @@ function(psxrecomp_add_runtime_target target)
     set(multiValueArgs EXTRAS_SOURCES GAME_GENERATED_FULL_C EXCLUDE_BUILTIN_MODS
         AUDIT_MOD_DIRS NATIVE_IDLE_WAIT_SITES)
     cmake_parse_arguments(PSXRT "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    # An argument no keyword claims (a misspelt or retired keyword, or one a
+    # wrapper handed on) would otherwise be dropped without a word.
+    if(PSXRT_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR
+            "psxrecomp_add_runtime_target(${target}): unknown argument(s): "
+            "${PSXRT_UNPARSED_ARGUMENTS}")
+    endif()
 
     _psxrt_validate_bios()
 
@@ -1820,7 +1844,7 @@ function(psxrecomp_add_runtime_target target)
         ${generated_sources}
         ${PSXRT_EXTRAS_SOURCES}
     )
-    target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode)
+    target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(PSX_MEMORY_CARD_MANAGER)
         target_compile_definitions(${target} PRIVATE PSX_MEMORY_CARD_MANAGER=1)
         if(WIN32)
@@ -2221,7 +2245,7 @@ function(psxrecomp_add_runtime_target target)
     # can be correlated to an exact build (issue #1 user reports had no version).
     # Computed at configure time from the psxrecomp repo (this file's dir); empty
     # on failure (no git / not a repo) -> crash_trace.c falls back to "unknown".
-    psxrecomp_build_revision(PSX_GIT_REV "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    psxrecomp_build_revision(PSX_GIT_REV "${PSXRECOMP_ROOT}" PSX_GIT_COMMIT)
 
     # Release pin for lobby matching (create/join/list). Override via
     # GAME_VERSION arg or -DPSX_GAME_VERSION=...; default "dev".
@@ -2284,6 +2308,10 @@ function(psxrecomp_add_runtime_target target)
     set_source_files_properties(
         "${PSXRECOMP_ROOT}/runtime/src/crash_trace.c"
         PROPERTIES COMPILE_DEFINITIONS "PSX_BUILD_REV=\"${PSX_GIT_REV}\""
+    )
+    set_source_files_properties(
+        "${PSXRECOMP_ROOT}/runtime/src/replay_identity.c"
+        PROPERTIES COMPILE_DEFINITIONS "PSX_FRAMEWORK_COMMIT=\"${PSX_GIT_COMMIT}\""
     )
 
     # Stamp the lobby pin next to the exe (and, on multi-config, in the build
@@ -2887,6 +2915,7 @@ endfunction()
 #     GEN_MARKER "generated/SLUS_01234_dispatch.c"
 #     GEN_FULL_GLOB "generated/SLUS_01234_full_*.c"
 #     CODEGEN_SETUP_SOURCES codegen_setup.c
+#     EXTRAS_SOURCES src/title_plugin.c   # optional; built with or without recomp-ui
 #     DEFAULT_GAME_CONFIG_PATH "game.toml"
 #     LAUNCHER_BOXART "${CMAKE_CURRENT_SOURCE_DIR}/launcher_assets/img/boxart.tga"
 #     LAUNCHER_THEME "${CMAKE_CURRENT_SOURCE_DIR}/launcher_assets/theme.ini" # optional game colors
@@ -2919,12 +2948,16 @@ function(psxrecomp_add_game_runtime target)
         NETPLAY_LOBBY_URL
         PRELOADED_MODS_DIR
     )
-    # EXCLUDE_BUILTIN_MODS is parsed here (not left in the unparsed tail) for
-    # the same reason as PRELOADED_MODS_DIR: an unknown keyword written after
-    # CODEGEN_SETUP_SOURCES would otherwise be swallowed as more source files.
+    # EXCLUDE_BUILTIN_MODS and EXTRAS_SOURCES are parsed here (not left in the
+    # unparsed tail) for the same reason as PRELOADED_MODS_DIR: written after
+    # CODEGEN_SETUP_SOURCES they would otherwise be collected as more codegen
+    # setup sources, and those are dropped when recomp-ui is off.
     set(multiValueArgs GEN_FULL_GLOB CODEGEN_SETUP_SOURCES EXCLUDE_BUILTIN_MODS
-        NATIVE_IDLE_WAIT_SITES)
-    cmake_parse_arguments(PSXG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+        NATIVE_IDLE_WAIT_SITES EXTRAS_SOURCES)
+    psx_partition_game_runtime_args(_psxg_wrapper_args _psxg_forwarded_args
+        "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    cmake_parse_arguments(PSXG "${options}" "${oneValueArgs}" "${multiValueArgs}"
+        ${_psxg_wrapper_args})
 
     if(NOT PSXRECOMP_ROOT)
         message(FATAL_ERROR
@@ -3103,8 +3136,9 @@ function(psxrecomp_add_game_runtime target)
         list(APPEND _psxg_extras
             "${PSXRECOMP_ROOT}/host/psxrecomp_codegen_host.c")
     endif()
+    # The title's own sources, in every mode.
+    list(APPEND _psxg_extras ${PSXG_EXTRAS_SOURCES})
 
-    set(_psxg_forwarded_args ${PSXG_UNPARSED_ARGUMENTS})
     if(PSXG_NATIVE_IDLE_WAIT_SITES)
         list(APPEND _psxg_forwarded_args NATIVE_IDLE_WAIT_SITES ${PSXG_NATIVE_IDLE_WAIT_SITES})
     endif()
@@ -3116,15 +3150,8 @@ function(psxrecomp_add_game_runtime target)
             PRELOADED_MODS_DIR "${PSXG_PRELOADED_MODS_DIR}")
     endif()
     if(PSXG_EXCLUDE_BUILTIN_MODS)
-        # Hand back any forwarded keyword (and its values) the multi-value
-        # parse swallowed after EXCLUDE_BUILTIN_MODS; see the helper.
-        psx_split_exclude_builtin_mods(_psxg_exclude_ids _psxg_exclude_tail
-            ${PSXG_EXCLUDE_BUILTIN_MODS})
-        if(_psxg_exclude_ids)
-            list(APPEND _psxg_forwarded_args
-                EXCLUDE_BUILTIN_MODS ${_psxg_exclude_ids})
-        endif()
-        list(APPEND _psxg_forwarded_args ${_psxg_exclude_tail})
+        list(APPEND _psxg_forwarded_args
+            EXCLUDE_BUILTIN_MODS ${PSXG_EXCLUDE_BUILTIN_MODS})
     endif()
 
     set(_psxg_rt_args

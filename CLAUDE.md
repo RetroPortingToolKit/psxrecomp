@@ -158,6 +158,9 @@ generated code is wrong, the fix is in the recompiler source
 (`recompiler/src/code_generator.cpp` and friends), not in the
 generated file.
 
+Before pushing a BIOS emitter input change, run the BIOS stamp steps in
+[AGENTS.md](AGENTS.md); without them the `pr-bios-stamps` check fails.
+
 This is the same rule as v3 had, and it stays.
 
 ---

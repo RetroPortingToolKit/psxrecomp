@@ -51,6 +51,7 @@ re-checks a finished ZIP or AppImage by extracting it.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -80,7 +81,7 @@ DIAGNOSTICS_DEFAULTS = {'recording': True, 'osd': False}
 PLATFORMS = ('windows', 'linux')
 ARTIFACT_SUFFIX = {'windows': 'windows-x64.zip', 'linux': 'linux-x86_64.AppImage'}
 TOOLCHAIN_PLATFORM = {'windows': 'win', 'linux': 'linux'}
-AOT_MODES = ('cache', 'static', 'none')
+AOT_MODES = ('cache', 'static', 'audited-cache', 'none')
 OPENBIOS_SIZE = 524288
 CREATE_NO_WINDOW = 0x08000000
 PUBLIC_FORBIDDEN_MODS = frozenset((
@@ -91,7 +92,7 @@ OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_DEBUG_TOOLS', 'PSX_RELEASE_CHANNEL',
                'PSX_PUBLIC_RELEASE', 'PSXRECOMP_BIOS_STEMS', 'PSX_GAME_VERSION',
                'PSX_SOURCE_COMMIT', 'PSXRECOMP_ROOT', 'PSX_RUNTIME_IPO', 'PSX_PGO',
                'CMAKE_EXPORT_COMPILE_COMMANDS', 'CMAKE_PROJECT_INCLUDE',
-               'PSX_RUNTIME_HOT_PGO_MODE', 'PSX_RUNTIME_HOT_PGO_TARGET')
+               'PSX_RUNTIME_HOT_PGO_MODE', 'PSX_RUNTIME_HOT_PGO_TARGET', 'PSX_NATIVE_KERNEL')
 
 # Windows system DLLs a self-contained release executable may import.
 SYSTEM_DLLS = frozenset('''
@@ -191,11 +192,12 @@ class Config:
         'product': {'name', 'display_name', 'exe_name', 'version_file', 'game_toml',
                     'player_game_toml', 'runtime_target', 'zip_folder', 'launcher_boxart'},
         'build': {'cmake_args', 'linux_cmake_args', 'windows_cmake_args', 'regenerate',
-                  'binary_identity', 'selective_pgo', 'pgo_train_seconds', 'pgo_train_frames'},
+                  'binary_identity', 'selective_pgo', 'pgo_train_seconds', 'pgo_train_frames',
+                  'pgo_train_headless'},
         'aot': {'mode', 'profile', 'cps'},
         'overlay_toolchain': {'ship'},
         'diagnostics': {'game_id', 'package_id', 'replay_helper', 'allow_hd_textures'},
-        'payload': {'start_here', 'files', 'build_files'},
+        'payload': {'start_here', 'files', 'build_files', 'game_options'},
         'linux': {'app_run', 'desktop_file', 'icon', 'payload_dir', 'env_prefix',
                   'prune_unreferenced_libs'},
         'hooks': {'prepare', 'post_build', 'post_stage'},
@@ -244,12 +246,13 @@ class Config:
         self.pgo_train_frames = build.get('pgo_train_frames', self.pgo_train_seconds * 60)
         if type(self.pgo_train_frames) is not int or not 1 <= self.pgo_train_frames <= 18000:
             fail('%s: pgo_train_frames must be an integer from 1 to 18000' % self.path)
+        self.pgo_train_headless = self._bool(build, 'pgo_train_headless', False)
 
         aot = self._table(data, 'aot')
         self.aot_mode = self._str(aot, 'mode', 'none')
         if self.aot_mode not in AOT_MODES:
             fail('%s: [aot] mode must be one of %s' % (self.path, ', '.join(AOT_MODES)))
-        self.aot_profile = self._file(aot, 'profile', required=self.aot_mode != 'none')
+        self.aot_profile = self._file(aot, 'profile', required=self.aot_mode in ('cache', 'static'))
         self.aot_cps = self._bool(aot, 'cps', self.aot_mode == 'static')
 
         self.ship_toolchain = self._bool(self._table(data, 'overlay_toolchain'), 'ship', False)
@@ -263,6 +266,7 @@ class Config:
                                     allow_hd_textures=self._bool(diag, 'allow_hd_textures', False))
 
         payload = self._table(data, 'payload', required=True)
+        self.ship_game_options = self._bool(payload, 'game_options', True)
         self.start_here = self._file(payload, 'start_here', required=True)
         self.files = []
         for item in payload.get('files', []):
@@ -310,6 +314,9 @@ class Config:
         for args in [self.cmake_args] + list(self.platform_cmake_args.values()):
             for arg in args:
                 match = re.match(r'^-D([A-Za-z0-9_]+)', arg)
+                # Maintained older builders accept this explicit safe default.
+                if re.fullmatch(r'-DPSX_NATIVE_KERNEL(?::BOOL)?=OFF', arg, re.IGNORECASE):
+                    continue
                 if match and match.group(1) in OWNED_CMAKE:
                     fail('%s: [build] cmake args may not set %s; the packager owns it '
                          '(channel via --channel)' % (self.path, match.group(1)))
@@ -447,15 +454,20 @@ class Toolchain:
         self.env = dict(os.environ)
         if plat == 'windows':
             self.bin = Path(toolchain_bin).resolve()
-            for tool in ('cmake.exe', 'ninja.exe', 'gcc.exe', 'g++.exe', 'objdump.exe'):
+            for tool in ('cmake.exe', 'ninja.exe'):
                 if not (self.bin / tool).is_file():
                     fail('%s missing from %s (pass --toolchain-bin)' % (tool, self.bin))
+            def native_tool(*names):
+                found = next((self.bin / name for name in names if (self.bin / name).is_file()), None)
+                if not found:
+                    fail('%s missing from %s (pass --toolchain-bin)' % (' or '.join(names), self.bin))
+                return str(found)
             self.env['PATH'] = str(self.bin) + os.pathsep + self.env.get('PATH', '')
             self.cmake = str(self.bin / 'cmake.exe')
-            self.gcc = str(self.bin / 'gcc.exe')
-            self.gxx = str(self.bin / 'g++.exe')
+            self.gcc = native_tool('gcc.exe', 'clang.exe')
+            self.gxx = native_tool('g++.exe', 'clang++.exe')
             self.make = str(self.bin / 'ninja.exe')
-            self.objdump = str(self.bin / 'objdump.exe')
+            self.objdump = native_tool('objdump.exe', 'llvm-objdump.exe')
             self.exe_suffix = '.exe'
         else:
             for tool in ('cmake', 'gcc', 'g++'):
@@ -595,7 +607,18 @@ def wait_training_guest_frames(process, stdout_path, frames):
     pending = b''
     with Path(stdout_path).open('rb') as output:
         while True:
-            raw = output.readline()
+            position = output.tell()
+            try:
+                raw = output.readline()
+            except OSError as error:
+                if error.errno != errno.ENODATA:
+                    raise
+                # DrvFs can briefly report ENODATA while a native child grows
+                # this log. Preserve the exact byte cursor and finite-frame
+                # requirement; a read transport error does not stop the child.
+                output.seek(position)
+                time.sleep(0.025)
+                continue
             if raw:
                 pending += raw
                 if not pending.endswith(b'\n'):
@@ -630,7 +653,7 @@ def train_release_pgo(ctx, generated):
         fail('PGO boot training needs the build-staged OpenBIOS')
     env = {key: value for key, value in ctx.tc.env.items()
            if not key.startswith(('PSX_', 'SDL_', 'GCOV_', 'LLVM_PROFILE_'))}
-    env.update(SDL_AUDIODRIVER='dummy', SDL_NO_SIGNAL_HANDLERS='0',
+    env.update(SDL_AUDIODRIVER='dummy', SDL_AUDIO_DRIVER='dummy', SDL_NO_SIGNAL_HANDLERS='0',
                PSX_RUNTIME_PERF_DIAG='1',
                PSX_BENCH_WINDOW='1:%d' % (ctx.config.pgo_train_frames + 1),
                PSX_BENCH_EXIT='1',
@@ -642,13 +665,15 @@ def train_release_pgo(ctx, generated):
                XDG_DATA_HOME=str(private / 'userdata'),
                XDG_CONFIG_HOME=str(private / 'userdata'))
     argv = [str(exe), '--game', str(ctx.config.game_toml), '--bios', str(bios),
-            '--memcard-dir', str(private / 'state'), '--no-launcher', '--hidden-window']
+            '--memcard-dir', str(private / 'state'), '--no-launcher',
+            '--headless' if ctx.config.pgo_train_headless else '--hidden-window']
     record = dict(status='training', purpose='Build-stage boot profiles only; no gameplay QA or performance qualification',
                   binary_sha256=sha256(exe), config_sha256=sha256(ctx.config.game_toml),
                   generate_receipt_sha256=sha256(directory / 'generate.json'),
-                  seconds=ctx.config.pgo_train_seconds, argv=argv, private=str(private))
-    log('Build-stage PGO boot profiles: %d guest frames, hidden and muted; no gameplay QA claim'
-        % ctx.config.pgo_train_frames)
+                  seconds=ctx.config.pgo_train_seconds, argv=argv, private=str(private),
+                  presentation='headless-software' if ctx.config.pgo_train_headless else 'hidden-window')
+    log('Build-stage PGO boot profiles: %d guest frames, %s, muted; no gameplay QA claim'
+        % (ctx.config.pgo_train_frames, record['presentation']))
     process = None
     try:
         with (private / 'stdout.log').open('wb') as out, (private / 'stderr.log').open('wb') as err:
@@ -731,6 +756,7 @@ def configure_and_build(ctx):
     owned = {
         'CMAKE_BUILD_TYPE': 'Release',
         'PSX_DEBUG_TOOLS': 'OFF',
+        'PSX_NATIVE_KERNEL': 'OFF',
         'PSX_RELEASE_CHANNEL': ctx.channel,
         'PSXRECOMP_BIOS_STEMS': 'OpenBIOS',
         'PSX_GAME_VERSION': ctx.version,
@@ -915,7 +941,7 @@ def stage_payload(ctx):
 
     copy(config.player_game_toml, stage / 'game.toml')
     options = config.root / 'game_options.toml'
-    if options.is_file():
+    if config.ship_game_options and options.is_file():
         copy(options, stage / 'game_options.toml')
     game = tomllib.loads(read_text(stage / 'game.toml'))
     ctx.game_id = game.get('game', {}).get('id')
@@ -925,14 +951,18 @@ def stage_payload(ctx):
     # Mod catalog: the build's own catalog list is the invariant.
     run([sys.executable, TOOLS / 'release_stage.py', 'stage-mods', '--build-path', exe_dir,
          '--stage', stage, '--runtime-target', config.runtime_target], 'mod catalog staging')
+    # Loading/pacing packages never belong in any player release channel.
+    for package_id in PUBLIC_FORBIDDEN_MODS:
+        package = stage / 'mods/bundled' / package_id
+        if package.is_dir():
+            shutil.rmtree(package)
     if ctx.channel == 'public':
         run([sys.executable, TOOLS / 'mod_channel_filter.py', stage / 'mods/bundled'],
             'developer-channel pruning')
     ctx.mod_packages = staged_mod_ids(stage)
     if not ctx.mod_packages:
         fail('staged mod catalog is empty')
-    if ctx.channel == 'public':
-        check_public_mod_packages(stage, ctx.mod_packages)
+    check_public_mod_packages(stage, ctx.mod_packages)
     check_diagnostics(ctx, stage)
 
     for rel in config.build_files:
@@ -955,6 +985,9 @@ def stage_payload(ctx):
             'original-disc AOT cache', cwd=ctx.root, env=ctx.tc.env)
         if not (stage / 'AOT_CACHE_AUDIT.json').is_file():
             fail('AOT release staged no AOT_CACHE_AUDIT.json')
+    elif config.aot_mode == 'audited-cache':
+        stage_audited_cache(ctx)
+        strip_staged_cache(ctx)
     if config.ship_toolchain:
         command = [sys.executable, TOOLS / 'release_stage.py', 'stage-toolchain', '--stage', stage,
                    '--recomp-dir', ctx.recompiler_dir, '--recomp-tools', TOOLS,
@@ -963,6 +996,8 @@ def stage_payload(ctx):
         if ctx.platform == 'windows':
             command += ['--mingw-bin', ctx.tc.bin]
         run(command, 'overlay toolchain staging', env=ctx.tc.env)
+        if config.aot_mode == 'audited-cache':
+            strip_regional_toolchain(ctx)
 
     licenses = stage / 'licenses'
     licenses.mkdir(exist_ok=True)
@@ -993,6 +1028,122 @@ def stage_payload(ctx):
     run_hooks(ctx, 'post_stage', stage=str(stage))
 
 
+def stage_audited_cache(ctx):
+    """Reuse only the original-disc artifacts named by an exact audit receipt."""
+    import aot_overlay_pipeline as pipeline
+    receipt = json.loads(read_text(ctx.aot_attempt / 'audit.json'))
+    if (receipt.get('game_id') != ctx.game_id or not receipt.get('all_pairs_valid') or
+            not receipt.get('all_guards_match_known_input_bytes')):
+        fail('native cache audit failed or belongs to another game/region')
+    from release_stage import _flavor_from_build
+    flavor = _flavor_from_build(str(ctx.runtime_build), ctx.config.runtime_target)
+    if receipt.get('flavor', 0) != flavor:
+        fail('native cache flavor differs from the actual runtime build')
+    tag = pipeline.compiler.cache_tag(str(FRAMEWORK / 'runtime/include'),
+        str(ctx.recompiler), str(ctx.config.player_game_toml), flavor)
+    if receipt.get('cache_tag') != tag:
+        fail('native cache configuration differs from the packaged config')
+    cache = ctx.aot_cache or ctx.aot_attempt / 'cache'
+    pipeline.stage(cache, ctx.stage, receipt)
+def strip_staged_cache(ctx):
+    if ctx.platform == 'windows':
+        stripper = next((Path(ctx.tc.bin) / name for name in ('llvm-strip.exe', 'strip.exe')
+                         if (Path(ctx.tc.bin) / name).is_file()), None)
+    else:
+        stripper = shutil.which('strip')
+    if not stripper or not Path(stripper).is_file():
+        fail('native strip tool missing for audited cache staging')
+    staged_hashes = {}
+    for module in sorted((ctx.stage / 'cache').rglob('*.dll' if ctx.platform == 'windows' else '*.so')):
+        run([stripper, '--strip-debug', module], 'strip staged native cache')
+        staged_hashes[module.name] = sha256(module)
+    receipt = json.loads(read_text(ctx.stage / 'AOT_CACHE_AUDIT.json'))
+    receipt['staged_dll_sha256_after_debug_strip'] = staged_hashes
+    (ctx.stage / 'AOT_CACHE_AUDIT.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+
+
+def strip_regional_toolchain(ctx):
+    """Keep reused developer emitters relocatable without changing source inputs."""
+    toolchain = ctx.stage / 'overlay_toolchain'
+    if ctx.platform == 'windows':
+        stripper = next((Path(ctx.tc.bin) / name for name in ('llvm-strip.exe', 'strip.exe')
+                         if (Path(ctx.tc.bin) / name).is_file()), None)
+        if not stripper:
+            fail('native strip tool missing for regional emitter staging')
+        for name in ('psxrecomp-game.exe', 'psxrecomp-bios.exe'):
+            run([stripper, '--strip-debug', toolchain / name], 'strip staged emitter')
+        compiler_root = Path(ctx.tc.bin).parent
+        llvm_notice = compiler_root / 'LICENSE.TXT'
+        if llvm_notice.is_file():
+            copy(llvm_notice, ctx.stage / 'licenses/LLVM-LICENSE.txt')
+        for source in (compiler_root / 'x86_64-w64-mingw32/share/mingw32').glob('COPYING*'):
+            copy(source, ctx.stage / 'licenses' / source.name)
+        for relative in ('deps/share/licenses/SDL3/LICENSE.txt', 'share/licenses/SDL3/LICENSE.txt'):
+            notice = compiler_root / relative
+            if notice.is_file():
+                copy(notice, ctx.stage / 'licenses/SDL3-LICENSE.txt')
+                break
+        for relative in ('deps/include/zlib.h', 'include/zlib.h'):
+            header = compiler_root / relative
+            if header.is_file():
+                text = read_text(header)
+                if '*/' in text:
+                    notice = ctx.stage / 'licenses/zlib-NOTICE.txt'
+                    notice.parent.mkdir(parents=True, exist_ok=True)
+                    notice.write_text(text[:text.index('*/') + 2] + '\n', encoding='utf-8')
+                break
+    for relative, old, new in (
+            ('compile_overlays.py', 'C:/Users/...', '<Windows user path>'),
+            ('include/audio_trace.h', 'F:/Projects/_audio_round2/ROUND2_PLAN.md',
+             'the shared audio measurement design')):
+        path = toolchain / relative
+        if path.is_file():
+            path.write_text(read_text(path).replace(old, new), encoding='utf-8', newline='\n')
+
+
+def package_existing(args):
+    """Stage a previously built region without recompiling other regional products."""
+    plat = args.platform or host_platform()
+    if plat != host_platform():
+        fail('package-existing runs on the target platform host')
+    ctx = make_context(args, plat)
+    if ctx.config.aot_mode != 'audited-cache':
+        fail('package-existing requires [aot] mode = "audited-cache"')
+    ctx.runtime_build = Path(args.build_dir).resolve()
+    ctx.cache = cmake_cache(ctx.runtime_build)
+    if cmake_bool(ctx.cache.get('PSX_DEBUG_TOOLS', 'ON')):
+        fail('cannot package a private debug-tools build')
+    if ctx.cache.get('CMAKE_BUILD_TYPE') != 'Release':
+        fail('package-existing requires an audited Release build')
+    if ctx.cache.get('PSX_EXECUTION_PROFILE') != 'ENHANCED':
+        fail('package-existing requires the host-native ENHANCED build profile')
+    # The bound execution contract below identifies the built provider.
+    # Legacy stable builds can retain an unused old cache flag.
+    for key, value in ctx.cache.items():
+        if key.endswith('GEOMETRY_VALIDATE') and cmake_bool(value):
+            fail('cannot package a private geometry-validation build')
+    ctx.prov = provenance(ctx.root, ctx.root / 'recomp-ui')
+    if ctx.prov['source_dirty'] and not args.allow_dirty:
+        fail('tracked release source changes; commit them before packaging')
+    ctx.tc = Toolchain(plat, args.toolchain_bin)
+    ctx.recompiler = Path(args.recompiler).resolve()
+    if not ctx.recompiler.is_file():
+        fail('audited emitter not found: %s' % ctx.recompiler)
+    ctx.recompiler_dir = ctx.recompiler.parent
+    ctx.aot_attempt = Path(args.aot_attempt).resolve()
+    ctx.aot_cache = Path(args.aot_cache).resolve() if args.aot_cache else None
+    ctx.source_date_epoch = ctx.prov['source_date_epoch']
+    ctx.runtime_pgo = dict(status='reused-audited-build',
+                          source_commit=ctx.cache.get('PSX_SOURCE_COMMIT'))
+    check_build_outputs(ctx)
+    stage_payload(ctx)
+    artifact = package_windows(ctx) if plat == 'windows' else package_linux(ctx)
+    verify_artifact(artifact, ctx.config, args.channel, ctx.version,
+                    objdump=ctx.tc.objdump if plat == 'windows' else None, scratch=ctx.work)
+    log('PACKAGED %s' % artifact)
+    return 0
+
+
 def staged_mod_ids(stage):
     bundled = Path(stage) / 'mods/bundled'
     ids = []
@@ -1005,22 +1156,30 @@ def check_public_mod_packages(payload, package_ids):
     """Enforce release policy independently of a title's exclusion manifest."""
     forbidden = sorted({str(name).casefold() for name in package_ids} & PUBLIC_FORBIDDEN_MODS)
     if forbidden:
-        fail('public release contains forbidden loading mod package(s): %s' % ', '.join(forbidden))
+        fail('release contains forbidden loading mod package(s): %s' % ', '.join(forbidden))
     payload = Path(payload)
     for path in sorted(payload.rglob('*')):
         relative = path.relative_to(payload)
         if any(part.casefold() in PUBLIC_FORBIDDEN_MODS for part in relative.parts):
-            fail('public release contains a forbidden loading mod package path: %s' % relative.as_posix())
+            fail('release contains a forbidden loading mod package path: %s' % relative.as_posix())
 
 
 def diagnostics_features(data):
     features = {f.get('id'): f for f in data.get('feature', [])}
-    # X4's maintained recording control predates the shared feature spelling.
-    # Normalize only this known package; preserve its public ID and bindings.
-    if (data.get('id') == 'mmx4.diagnostics' and
+    if 'recording' not in features and 'input-recording' in features:
+        features['recording'] = features['input-recording']
+    # These maintained recording controls predate the shared feature spelling.
+    # Normalize only the known packages; preserve their public IDs and bindings.
+    if (data.get('id') in ('mmx4.diagnostics', 'mmx5.diagnostics') and
             'recording' not in features and 'inputs' in features):
         features['recording'] = features['inputs']
     return features
+
+
+def diagnostics_defaults(features):
+    # NO_OSD catalogs deliberately provide only their recording control.
+    return {name: default for name, default in DIAGNOSTICS_DEFAULTS.items()
+            if name == 'recording' or name in features}
 
 
 def diagnostics_manifests(mods_root):
@@ -1028,7 +1187,7 @@ def diagnostics_manifests(mods_root):
     for manifest in sorted(Path(mods_root).glob('*/*/manifest.toml')):
         data = tomllib.loads(read_text(manifest))
         features = set(diagnostics_features(data))
-        if {'recording', 'osd'} <= features and str(data.get('id', '')).endswith('.diagnostics'):
+        if 'recording' in features and str(data.get('id', '')).endswith('.diagnostics'):
             found.setdefault(data['id'], []).append((manifest, data))
     return found
 
@@ -1050,7 +1209,7 @@ def check_diagnostics(ctx, stage):
         if data.get('channel') == 'developer':
             fail('%s must stay player-selectable' % manifest)
         features = diagnostics_features(data)
-        for feature, want in DIAGNOSTICS_DEFAULTS.items():
+        for feature, want in diagnostics_defaults(features).items():
             got = features[feature].get('default_enabled')
             if got is not want or features[feature].get('channel') == 'developer':
                 fail('%s: %s default_enabled=%r, a %s package needs %r'
@@ -1082,10 +1241,28 @@ def declared_overlay_assets(stage):
 
 
 def payload_gates(stage, plat, exe_name):
+    for sidecar in Path(stage).glob('*.execution.json'):
+        data = json.loads(read_text(sidecar))
+        if any(item.get('name') == 'bios-kernel' and
+               item.get('contract', '').startswith('native-executive-')
+               for item in data.get('implementations', [])):
+            fail('release requires the stable compiled BIOS/kernel path')
     """Content that must never ship, whatever the title config says."""
     stage = Path(stage)
     overlay_assets = declared_overlay_assets(stage)
     present = [name for name in BUILD_KIT if (stage / name).exists()]
+    if 'seeds' in present:
+        # Some original-disc runtimes read their declared seed map after launch.
+        # Permit that one data file, never a copied developer seeds directory.
+        game = tomllib.loads(read_text(stage / 'game.toml'))
+        seed = game.get('recompiler', {}).get('seeds', '')
+        relative = PurePosixPath(seed.replace('\\', '/'))
+        declared = stage / relative
+        files = {p for p in (stage / 'seeds').rglob('*') if p.is_file()}
+        if (not relative.is_absolute() and '..' not in relative.parts and
+                relative.parts[:1] == ('seeds',) and relative.suffix == '.txt' and
+                files == {declared} and not declared.is_symlink()):
+            present.remove('seeds')
     if present:
         fail('package contains build-kit/user content: %s' % ', '.join(present))
     for path in sorted(stage.rglob('*')):
@@ -1306,8 +1483,7 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
     if version not in start or '@VERSION@' in start:
         problems.append('START_HERE.txt is not stamped with %s' % version)
     staged = staged_mod_ids(payload)
-    if channel == 'public':
-        check_public_mod_packages(payload, [*staged, *manifest.get('mod_packages', [])])
+    check_public_mod_packages(payload, [*staged, *manifest.get('mod_packages', [])])
     if staged != manifest.get('mod_packages'):
         problems.append('mod catalog %s != manifest %s' % (staged, manifest.get('mod_packages')))
     found = diagnostics_manifests(payload / 'mods/bundled')
@@ -1317,7 +1493,7 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
             problems.append('diagnostics package missing')
         for manifest_file, data in entries:
             features = diagnostics_features(data)
-            for feature, want in DIAGNOSTICS_DEFAULTS.items():
+            for feature, want in diagnostics_defaults(features).items():
                 if features[feature].get('default_enabled') is not want:
                     problems.append('%s %s default_enabled is not %r' % (manifest_file, feature, want))
     elif found:
@@ -1474,6 +1650,8 @@ def package(args):
     artifacts = []
     for plat in platforms:
         ctx = make_context(args, plat)
+        if ctx.config.aot_mode == 'audited-cache':
+            fail('audited-cache uses package-existing with an exact build and audit attempt')
         ui_root = ctx.root / 'recomp-ui'
         ctx.prov = provenance(ctx.root, ui_root)
         if ctx.prov['source_dirty'] and not args.allow_dirty:
@@ -1565,7 +1743,7 @@ def check_diagnostics_dir(args):
     for package, entries in sorted(found.items()):
         for manifest, data in entries:
             features = diagnostics_features(data)
-            for feature, want in DIAGNOSTICS_DEFAULTS.items():
+            for feature, want in diagnostics_defaults(features).items():
                 got = features[feature].get('default_enabled')
                 if got is not want or features[feature].get('channel') == 'developer':
                     fail('%s: %s default_enabled=%r, a %s package needs %r'
@@ -1606,6 +1784,18 @@ def parse_args(argv):
                      help='package uncommitted tracked changes (recorded; not for publication)')
     pkg.add_argument('--sources-prepared', action='store_true', help=argparse.SUPPRESS)
 
+    existing = sub.add_parser('package-existing', help='stage an already audited regional Release build')
+    common(existing)
+    existing.add_argument('--platform', choices=PLATFORMS)
+    existing.add_argument('--jobs', type=int, default=2)
+    existing.add_argument('--out-dir')
+    existing.add_argument('--work-dir')
+    existing.add_argument('--build-dir', required=True)
+    existing.add_argument('--recompiler', required=True)
+    existing.add_argument('--aot-attempt', required=True)
+    existing.add_argument('--aot-cache')
+    existing.add_argument('--allow-dirty', action='store_true')
+
     ver = sub.add_parser('verify', help='extract and verify finished artifacts')
     common(ver)
     ver.add_argument('artifacts', nargs='+')
@@ -1615,7 +1805,7 @@ def parse_args(argv):
     chk.add_argument('--channel', required=True, choices=CHANNELS)
     chk.add_argument('bundled', type=Path)
 
-    if not argv or argv[0] not in ('package', 'verify', 'check-diagnostics', '-h', '--help'):
+    if not argv or argv[0] not in ('package', 'package-existing', 'verify', 'check-diagnostics', '-h', '--help'):
         argv = ['package'] + list(argv)
     args = parser.parse_args(argv)
     if args.command == 'package' and args.jobs < 1:
@@ -1635,6 +1825,8 @@ def main(argv=None):
     try:
         if args.command == 'check-diagnostics':
             return check_diagnostics_dir(args)
+        if args.command == 'package-existing':
+            return package_existing(args)
         return package(args) if args.command == 'package' else verify(args)
     except PackagingError as error:
         print('\nPACKAGING FAILED: %s' % error, file=sys.stderr, flush=True)

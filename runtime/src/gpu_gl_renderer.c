@@ -92,6 +92,7 @@
 #include "psx_video_timing.h"
 #include "mod_plugins.h"      /* PSX_MOD_RENDER_PASS_* reasons */
 #include "host_osd.h"
+#include "psx_capture.h"
 #include "psx_savestate_menu.h"
 #include "psx_host_menu.h"
 #include "host_time.h"
@@ -7950,6 +7951,7 @@ static StereoPair s_stereo_pair[2];
 static StereoPair s_stereo_parked;
 static uint64_t s_stereo_parked_lease,s_stereo_parked_next=1;
 static int s_stereo_current, s_stereo_valid, s_stereo_mode;
+static int s_local_pair_wide;
 static _Atomic int s_local_pair_canvas;
 static GLuint s_local_shared_tex;
 static int s_local_shared_w, s_local_shared_h;
@@ -8541,23 +8543,29 @@ static void stereo_invalidate(void) {
 }
 void gl_renderer_stereo_reset(void) {
     GL_RT_SYNC("stereo_reset");
-    stereo_invalidate(); s_stereo_mode = 0; atomic_store(&s_local_pair_canvas,0);s_stereo_dump_left = 0;
+    stereo_invalidate(); s_stereo_mode = 0; s_local_pair_wide = 0;
+    atomic_store(&s_local_pair_canvas,0);s_stereo_dump_left = 0;
     s_stereo_capture_count = 0;
     s_stereo_presents = 0;
 }
 int gl_renderer_stereo_set_presentation(uint32_t mode) {
     GL_RT_SYNC("stereo_set_presentation");
     if (mode > 1u) return 0;
+    if (s_local_pair_wide) stereo_invalidate();
+    s_local_pair_wide = 0;
     s_stereo_mode = (int)mode;
     atomic_store(&s_local_pair_canvas,0);
     return 1;
 }
-int gl_renderer_local_pair_set_presentation(int enabled) {
+int gl_renderer_local_pair_set_presentation(int layout) {
     GL_RT_SYNC("local_pair_set_presentation");
-    int mode = enabled ? 2 : 0;
-    if (s_stereo_mode != mode) stereo_invalidate();
+    if (layout < GL_LOCAL_PAIR_OFF || layout > GL_LOCAL_PAIR_WIDE) return 0;
+    const int mode = layout == GL_LOCAL_PAIR_OFF ? 0 : 2;
+    const int wide = layout == GL_LOCAL_PAIR_WIDE;
+    if (s_stereo_mode != mode || s_local_pair_wide != wide) stereo_invalidate();
     s_stereo_mode = mode;
-    atomic_store(&s_local_pair_canvas,enabled!=0);
+    s_local_pair_wide = wide;
+    atomic_store(&s_local_pair_canvas,mode!=0);
     return 1;
 }
 int gl_renderer_local_pair_presentation_active(void) {return atomic_load(&s_local_pair_canvas);}
@@ -8586,7 +8594,8 @@ int gl_renderer_stereo_end(uint32_t eye, int keep) {
     /* Capture the SAME native-wide image the ordinary compositor presents.
      * The transaction already journals/restores its wide band. Do not flatten
      * a real wider private view back into its canonical VRAM rectangle. */
-    if(s_pass_kind==3 && g_wide_w>s_pass_w) {
+    if(s_pass_kind==3 && s_local_pair_wide &&
+       (int64_t)s_aspect_num*3 > (int64_t)s_aspect_den*4 && g_wide_w>s_pass_w) {
         const GLuint wide=pass_wide_fbo_for(s_pass_x);
         if(wide){
             /* Same canonical-centre rule as ordinary wide presentation, but
@@ -9570,16 +9579,20 @@ static void gl_swap_with_osd(void) {
             if (ui < 1) ui = 1;
             if (ui > 8) ui = 8;
             margin = 8 * ui;
-            if (ov_image(0, &px, &ow, &oh) && px)
+            /* Unattended capture shows the game's own picture: no host toasts,
+             * volume bar, rewind strip, save-state menu or overlay menu. The
+             * title's HUD layer (psx_host_hud_draw) is part of the image. */
+            const int cap_on = psx_capture_active();
+            if (!cap_on && ov_image(0, &px, &ow, &oh) && px)
                 gl_draw_osd_image(px, ow, oh, ow * ui, oh * ui,
                                   margin, margin, ww, wh);
-            if (ov_image(1, &px, &ow, &oh) && px) {
+            if (!cap_on && ov_image(1, &px, &ow, &oh) && px) {
                 const int dw = ow * ui, dh = oh * ui;
                 int vx = (ww > dw + margin) ? (ww - dw - margin) : margin;
                 int vy = (wh > dh) ? ((wh - dh) / 2) : margin;
                 gl_draw_osd_image(px, ow, oh, dw, dh, vx, vy, ww, wh);
             }
-            if (ov_image(2, &px, &ow, &oh) && px) {
+            if (!cap_on && ov_image(2, &px, &ow, &oh) && px) {
                 float slide = ov_rewind_slide();
                 int dw = ww;
                 int dh = (wh * oh) / 480;
@@ -9588,13 +9601,13 @@ static void gl_swap_with_osd(void) {
                 vy = wh - (int)((float)dh * slide + 0.5f);
                 gl_draw_osd_image(px, ow, oh, dw, dh, 0, vy, ww, wh);
             }
-            if (ov_image(3, &px, &ow, &oh) && px)
+            if (!cap_on && ov_image(3, &px, &ow, &oh) && px)
                 gl_draw_osd_image(px, ow, oh, ww, wh, 0, 0, ww, wh);
             /* The title's HUD layer, then the in-game overlay provider
              * (host_overlay.h P2) over everything; each a no-op unless one
              * registered. */
             psx_host_hud_draw(ww, wh);
-            psx_host_overlay_draw(ww, wh);
+            if (!cap_on) psx_host_overlay_draw(ww, wh);
         }
     }
     if (!rth_replaying()) host_osd_present_done();   /* replay: done at record */
@@ -9703,6 +9716,31 @@ static void gl_swap_with_osd(void) {
                 free(rows);
             }
             present_shot_done(wrote);
+        }
+    }
+    /* Unattended capture (psx_capture.h): hold the composed frame for the
+     * vblank handler to write. Same readback as present_shot above. */
+    if (psx_capture_wants_readback()) {
+        static uint8_t *cap_rows = NULL, *cap_flip = NULL;
+        static size_t cap_bytes = 0;
+        int ww = 0, wh = 0;
+        SDL_GL_GetDrawableSize(s_win, &ww, &wh);
+        if (ww > 0 && wh > 0) {
+            size_t need = (size_t)ww * wh * 3;
+            if (need != cap_bytes) {
+                free(cap_rows); free(cap_flip);
+                cap_rows = (uint8_t *)malloc(need);
+                cap_flip = (uint8_t *)malloc(need);
+                cap_bytes = (cap_rows && cap_flip) ? need : 0;
+            }
+            if (cap_bytes) {
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glReadPixels(0, 0, ww, wh, GL_RGB, GL_UNSIGNED_BYTE, cap_rows);
+                for (int y = 0; y < wh; y++)
+                    memcpy(cap_flip + (size_t)y * ww * 3,
+                           cap_rows + (size_t)(wh - 1 - y) * ww * 3, (size_t)ww * 3);
+                psx_capture_store_frame(cap_flip, ww, wh);
+            }
         }
     }
     gl_swap_now(0);

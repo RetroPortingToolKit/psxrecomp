@@ -47,6 +47,13 @@ int savestate_title_blocked(void);
 void savestate_configure(const char* dir, uint32_t bios_checksum, uint32_t entry_pc,
                          const char* bios_token, uint32_t openbios_wordsum);
 
+/* The <bios_token> folder for the image a build boots (PS1B-291): "openbios"
+ * when bundled, else the profile id lower-cased without punctuation
+ * ("SCPH-5552" -> "scph5552"); "scph1001" when the id is unknown.
+ * Execution snapshots are build-specific; older snapshots are not moved. */
+void savestate_bios_token_for_image(const char* image_id, int bundled,
+                                    char* out, size_t cap);
+
 /* Scope savestates to one disc of a multi-image set. The disc appears as a
  * token in the slot FILENAME inside the existing BIOS directory:
  * <saves>/<bios>/state_<entry>_disc<N>_slot<NN>.pst. Call before
@@ -152,6 +159,16 @@ int savestate_request_load_protocol(int slot);
 /* Netplay LOAD transfer: stage an in-memory .pst (no disk write). Copied
  * internally; applied by savestate_poll like a normal slot load. */
 int savestate_request_load_blob_protocol(const void* data, size_t size);
+/* The same, for a replay anchor: no load toast and no input guard. */
+int savestate_request_load_blob_quiet(const void* data, size_t size);
+/* Read a state in place and stage a quiet load, with no slot file writes. */
+int savestate_request_load_file_quiet(const char* path);
+/* Replay anchor: save the machine to memory at the next safe boundary and
+ * reload it quietly. take: 1 = *data (malloc'd; the caller frees it) holds
+ * the state and the reload is done, -1 = failed, 0 = pending. */
+int savestate_request_anchor(void);
+/* Card bytes/mask are captured at the same safe boundary as the anchor. */
+int savestate_take_anchor(uint8_t** data, size_t* size, uint8_t* cards, uint32_t* mask);
 
 /* 1 while a staged save/load has not yet been consumed by savestate_poll. */
 int savestate_pending(void);

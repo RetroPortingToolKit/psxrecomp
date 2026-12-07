@@ -174,6 +174,9 @@ void sio_set_pad_sticks(int slot, uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry
  * a device swap that applies anyway and clears the lock, config latch and
  * motor map (a different controller in the port). */
 void sio_request_pad_type(int slot, int type);
+/* Host mode/device requests for the two standalone pads. Guest 0x44 mode
+ * negotiation does not advance this host-only recording observer. */
+uint64_t sio_pad_host_type_generation(void);
 /* NeGcon analog buttons I, II and L for the next poll (0 released .. 0xFF
  * fully pressed). Host input like the sticks; ignored unless the slot reports
  * SIO_PAD_NEGCON. */
@@ -241,6 +244,7 @@ int      sio_peek_ack_visible_reads(void);
 /* Debug accessors: is a logical pad connected, and is it in analog mode. */
 int sio_get_pad_connected(int slot);
 int sio_get_pad_analog(int slot);
+int sio_get_pad_config_capable(int slot);
 void sio_get_pad_sticks(int slot, uint8_t out[4]);
 
 /* Native PS1 Mouse port. Device kind is a host preference, retained across
@@ -304,6 +308,9 @@ uint32_t sio_get_seq(void);
  * transaction by issuing 0x01 on the SIO bus mid-read. */
 int sio_card_protocol_active(void);
 
+/* Card backing was replaced. In-flight transactions cannot use the new cards. */
+void sio_cards_replaced(void);
+
 /* Post-probe handoff ring: diagnostic device state only, no guest-RAM probes. */
 typedef struct {
     uint8_t  kind;   /* 1=probe_abort 2=b7_set 3=b7_clear 4=tx 5=card_ack */
@@ -344,12 +351,13 @@ void sio_get_freeze_diag(int *out_irq_pending, int *out_irq_countdown,
 
 typedef enum {
     SIO_TXN_END_OPEN          = 0, /* still in progress (only on the live txn) */
-    SIO_TXN_END_SUCCESS       = 1, /* mc_state reached IDLE via natural progression */
+    SIO_TXN_END_SUCCESS       = 1, /* read/write returned 0x47, or GET ID completed */
     SIO_TXN_END_ABORT_RESELECT= 2, /* 0x81 received while txn already non-IDLE */
     SIO_TXN_END_ABORT_RESET   = 3, /* CTRL.RESET written */
     SIO_TXN_END_ABORT_SLOT    = 4, /* slot mismatch reset (DEV_NONE non-0x81 path) */
     SIO_TXN_END_ABORT_BAD_CMD = 5, /* CMD byte not 0x52/0x57/0x53 */
     SIO_TXN_END_ABORT_OTHER   = 6, /* state machine fell through */
+    SIO_TXN_END_CARD_REJECTED = 7, /* read/write ended without the 0x47 success byte */
 } SioTxnEndReason;
 
 typedef struct {

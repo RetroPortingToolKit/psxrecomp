@@ -7,6 +7,8 @@
  * restores the full machine then unwinds to the scheduler and re-dispatches. */
 
 #include "savestate.h"
+#include <recomp_persistence/atomic_file.h>
+#include "memcard.h"
 #include "mod_netplay.h"
 #include "mod_snapshot.h"
 #include "boot_state.h"
@@ -57,7 +59,7 @@ static double savestate_mono_ms(void) {
 
 static char     s_dir[512];
 static char     s_root[512];          /* memcard/save root (pre-token) */
-static char     s_bios_token[32];     /* "openbios" / "scph1001", or empty */
+static char     s_bios_token[32];     /* "openbios" / "scph1001" / "scph5552"..., or empty */
 static uint32_t s_openbios_wordsum;   /* bundled OpenBIOS wordsum for migrate */
 static uint32_t s_bios_checksum;
 static uint32_t s_entry_pc;
@@ -81,6 +83,14 @@ static uint32_t s_last_save_pc = 0;
 static int      s_save_defer_slot = -1;
 static double   s_save_defer_t0 = 0.0;
 static uint8_t *s_load_blob = NULL;   /* optional in-memory .pst for netplay */
+static int      s_load_blob_quiet = 0; /* replay anchors: no toast or input guard */
+/* A replay anchor: saved to memory at the next safe boundary, then reloaded
+ * quietly; the result is 1 after that reload, -1 when either step failed. */
+static int      s_anchor_pending, s_anchor_wait_load, s_anchor_result;
+static uint8_t* s_anchor_blob;
+static size_t   s_anchor_len;
+static uint8_t  s_anchor_cards[2u * MEMCARD_SIZE];
+static uint32_t s_anchor_cards_mask;
 static size_t   s_load_blob_len = 0;
 #if defined(PSX_HAS_RECOMP_NET)
 static uint32_t s_load_trace_generation;
@@ -200,6 +210,7 @@ static void ensure_dir(const char* dir) {
 }
 
 static void clear_load_blob(void) {
+    s_load_blob_quiet = 0;
     free(s_load_blob);
     s_load_blob = NULL;
     s_load_blob_len = 0;
@@ -212,6 +223,11 @@ static void cancel_pending_states(void) {
     s_last_save_pc = 0;
     g_psx_savestate_pending = 0;
     clear_load_blob();
+    if (s_anchor_pending || s_anchor_wait_load) s_anchor_result = -1;
+    s_anchor_pending = s_anchor_wait_load = 0;
+    free(s_anchor_blob);
+    s_anchor_blob = NULL;
+    s_anchor_len = 0;
 }
 
 int savestate_title_blocked(void) { return s_title_blocked; }
@@ -391,6 +407,30 @@ static void migrate_legacy_pst_by_bios(const char* root, uint32_t openbios_words
                moved, skipped, root);
         fflush(stdout);
     }
+}
+
+/* Folder name for the retail image a build boots: its profile id without
+ * punctuation, lower case ("SCPH-5552" -> "scph5552"). Before PS1B-291 every
+ * retail image filed its states under scph1001/, so an EU or JP player's
+ * states sat in a folder named after the US BIOS. The bundled OpenBIOS keeps
+ * "openbios"; an image with no recorded id keeps the historical "scph1001". */
+void savestate_bios_token_for_image(const char* image_id, int bundled,
+                                    char* out, size_t cap) {
+    size_t n = 0;
+    const char* p;
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (bundled) {
+        snprintf(out, cap, "%s", "openbios");
+        return;
+    }
+    for (p = image_id; p && *p && n + 1 < cap; ++p) {
+        if (isalnum((unsigned char)*p))
+            out[n++] = (char)tolower((unsigned char)*p);
+    }
+    out[n] = '\0';
+    if (n == 0 || strcmp(out, "openbios") == 0)
+        snprintf(out, cap, "%s", "scph1001");
 }
 
 /* "_disc2", or empty for a single-disc title. Part of the slot FILENAME, not
@@ -594,11 +634,7 @@ static void savestate_write_hd_residency(int slot) {
     size_t size = 0;
     if (!savestate_hd_path(slot, path, sizeof(path))) return;
     if (!gpu_hd_textures_residency_save(&data, &size)) { remove(path); return; }
-    FILE* f = fopen(path, "wb");
-    if (f) {
-        const int ok = fwrite(data, 1, size, f) == size;
-        if (fclose(f) != 0 || !ok) remove(path);
-    }
+    (void)recomp_atomic_file_store(path, data, size);
     free(data);
 }
 static void savestate_read_hd_residency(int slot) {
@@ -695,7 +731,7 @@ int savestate_slot_mtime(int slot, int64_t* out_time) {
 
 int savestate_capture_thumb(int slot) {
     char path[600];
-    FILE* f;
+    RecompAtomicFile* f;
     SavestateThumbHeader hdr;
     uint32_t thumb[SAVESTATE_THUMB_W * SAVESTATE_THUMB_H];
     GpuDisplayInfo di;
@@ -719,17 +755,14 @@ int savestate_capture_thumb(int slot) {
     hdr.magic[3] = 'H';
     hdr.w = SAVESTATE_THUMB_W;
     hdr.h = SAVESTATE_THUMB_H;
-    f = fopen(path, "wb");
+    f = recomp_atomic_file_begin(path, sizeof(hdr) + sizeof(thumb));
     if (!f) return 0;
-    if (fwrite(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
-        fwrite(thumb, sizeof(uint32_t),
-               SAVESTATE_THUMB_W * SAVESTATE_THUMB_H, f) !=
-            SAVESTATE_THUMB_W * SAVESTATE_THUMB_H) {
-        fclose(f);
-        remove(path);
+    if (!recomp_atomic_file_write(f, &hdr, sizeof(hdr)) ||
+        !recomp_atomic_file_write(f, thumb, sizeof(thumb))) {
+        recomp_atomic_file_abort(f);
         return 0;
     }
-    return fclose(f) == 0;
+    return recomp_atomic_file_commit(f);
 }
 
 int savestate_read_thumb(int slot, uint32_t* out_argb, int out_w, int out_h) {
@@ -797,15 +830,13 @@ static int state_file_header_ok(const char* path) {
                                    reason, sizeof(reason));
 }
 
-static int read_slot_for_disc(int slot, int disc, uint8_t** data_out, size_t* size_out) {
-    char path[600];
+static int read_state_file(const char* path, uint8_t** data_out, size_t* size_out) {
     FILE* f;
     long sz;
     uint8_t* buf;
     if (!data_out || !size_out) return 0;
     *data_out = NULL;
     *size_out = 0;
-    if (!slot_file_path(slot, disc, "pst", path, sizeof(path))) return 0;
     f = fopen(path, "rb");
     if (!f) return 0;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
@@ -826,6 +857,17 @@ static int read_slot_for_disc(int slot, int disc, uint8_t** data_out, size_t* si
     return 1;
 }
 
+static int read_slot_for_disc(int slot, int disc, uint8_t** data_out, size_t* size_out) {
+    char path[600];
+    if (!data_out || !size_out) return 0;
+    if (!slot_file_path(slot, disc, "pst", path, sizeof(path))) {
+        *data_out = NULL;
+        *size_out = 0;
+        return 0;
+    }
+    return read_state_file(path, data_out, size_out);
+}
+
 /* Replay/netplay callers read the mounted disc, independently of menu lookup. */
 int savestate_read_slot(int slot, uint8_t** data_out, size_t* size_out) {
     return read_slot_for_disc(slot,s_disc_number,data_out,size_out);
@@ -833,8 +875,6 @@ int savestate_read_slot(int slot, uint8_t** data_out, size_t* size_out) {
 
 int savestate_write_slot(int slot, const void* data, size_t size) {
     char path[600];
-    FILE* f;
-    size_t wrote;
     if (!data || size == 0) return 0;
     if (!savestate_slot_path(slot, path, sizeof(path))) {
         fprintf(stderr,
@@ -844,25 +884,9 @@ int savestate_write_slot(int slot, const void* data, size_t size) {
         return 0;
     }
     ensure_dir(s_dir);
-    f = fopen(path, "wb");
-    if (!f) {
-        fprintf(stderr, "savestate: write_slot fopen('%s') failed: %s\n",
+    if (!recomp_atomic_file_store(path, data, size)) {
+        fprintf(stderr, "savestate: write_slot publish('%s') failed: %s\n",
                 path, strerror(errno));
-        return 0;
-    }
-    wrote = fwrite(data, 1, size, f);
-    if (wrote != size) {
-        fprintf(stderr,
-                "savestate: write_slot fwrite('%s') %zu/%zu failed: %s\n",
-                path, wrote, size, strerror(errno));
-        fclose(f);
-        remove(path);
-        return 0;
-    }
-    if (fflush(f) != 0 || fclose(f) != 0) {
-        fprintf(stderr, "savestate: write_slot flush/close('%s') failed: %s\n",
-                path, strerror(errno));
-        remove(path);
         return 0;
     }
     return 1;
@@ -882,6 +906,7 @@ static int netplay_user_blocked(void) {
 }
 
 static int request_save_inner(int slot) {
+    if (s_anchor_pending || s_anchor_wait_load) return 0;
     if (title_save_request_blocked(0, slot)) return 0;
     if (!s_configured) {
         fprintf(stderr, "savestate: not configured\n");
@@ -902,6 +927,7 @@ static int request_save_inner(int slot) {
 }
 
 static int request_load_inner(int slot) {
+    if (s_anchor_pending || s_anchor_wait_load) return 0;
     if (title_save_request_blocked(1, slot)) return 0;
     if (!s_configured) {
         fprintf(stderr, "savestate: not configured\n");
@@ -952,6 +978,7 @@ int savestate_request_load_protocol(int slot) {
 
 int savestate_request_load_blob_protocol(const void* data, size_t size) {
     uint8_t* copy;
+    if (s_anchor_pending || s_anchor_wait_load) return 0;
     if (title_save_request_blocked(1, -1)) return 0;
     if (!s_configured) {
         fprintf(stderr, "savestate: load_blob — not configured\n");
@@ -979,8 +1006,59 @@ int savestate_request_load_blob_protocol(const void* data, size_t size) {
     return 1;
 }
 
+int savestate_request_load_blob_quiet(const void* data, size_t size) {
+    if (!savestate_request_load_blob_protocol(data, size)) return 0;
+    s_load_blob_quiet = 1;
+    return 1;
+}
+
+int savestate_request_load_file_quiet(const char* path) {
+    uint8_t* data;
+    size_t size;
+    char reason[160] = {0};
+    int ok;
+    if (!path || !read_state_file(path, &data, &size)) return 0;
+    ok = boot_state_check_buffer(data, size, s_bios_checksum, s_entry_pc,
+                                 reason, sizeof(reason));
+    if (ok) {
+        ok = savestate_request_load_blob_quiet(data, size);
+    } else {
+        fprintf(stderr, "savestate: cannot load '%s': %s\n", path,
+                reason[0] ? reason : "incompatible state");
+    }
+    free(data);
+    return ok;
+}
+
 int savestate_pending(void) {
     return (s_save_pending >= 0 || s_load_pending >= 0) ? 1 : 0;
+}
+
+int savestate_request_anchor(void) {
+    if (netplay_user_blocked() || !psx_hle_scheduler_enabled()) return 0;
+    if (s_anchor_pending || s_anchor_wait_load || savestate_pending()) return 0;
+    if (!request_save_inner(0)) return 0;
+    free(s_anchor_blob);
+    s_anchor_blob = NULL;
+    s_anchor_len = 0;
+    s_anchor_result = 0;
+    s_anchor_pending = 1;
+    return 1;
+}
+
+int savestate_take_anchor(uint8_t** data, size_t* size, uint8_t* cards, uint32_t* mask) {
+    const int result = s_anchor_result;
+    if (!result) return 0;
+    s_anchor_result = 0;
+    if (result > 0) {
+        *data = s_anchor_blob;
+        *size = s_anchor_len;
+        memcpy(cards, s_anchor_cards, sizeof s_anchor_cards);
+        *mask = s_anchor_cards_mask;
+        s_anchor_blob = NULL;
+        s_anchor_len = 0;
+    }
+    return result;
 }
 
 void savestate_get_status(PSXSavestateStatus* out) {
@@ -1131,7 +1209,43 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                     (unsigned)psx_netplay_rb_sticky_bb_pc(),
                     (unsigned)(cpu ? cpu->gpr[31] : 0u),
                     snapshot_safe, snapshot_site);
-            psx_frontend_on_savestate_notify(0, slot, 0);
+            if (s_anchor_pending) {
+                s_anchor_pending = 0;
+                s_anchor_result = -1;
+            } else {
+                psx_frontend_on_savestate_notify(0, slot, 0);
+            }
+        } else if (s_anchor_pending) {
+            /* The anchor goes to memory, then loads back at once, so the
+             * recording starts right after a load, as its playback does. */
+            CPUState snap = *cpu;
+            uint8_t* blob = NULL;
+            size_t length = 0;
+            snap.pc = pc;
+            s_save_pending = s_save_defer_slot = -1;
+            s_anchor_pending = 0;
+            g_psx_savestate_pending = s_load_pending >= 0;
+            /* Native cards remain ordinary while recording. Copy their bytes
+             * at this exact guest boundary so later playback can isolate them. */
+            s_anchor_cards_mask = 0;
+            memset(s_anchor_cards, 0, sizeof s_anchor_cards);
+            for (int card = 0; card < 2; ++card)
+                if (memcard_export_raw(card, s_anchor_cards + (size_t)card * MEMCARD_SIZE) == 0)
+                    s_anchor_cards_mask |= 1u << card;
+            if (!memcard_replay_supported() ||
+                !boot_state_save_buffer(&snap, s_bios_checksum, s_entry_pc, &blob, &length) ||
+                !savestate_request_load_blob_quiet(blob, length)) {
+                free(blob);
+                s_anchor_result = -1;
+                s_save_failed = 1;
+                s_status_last_ok = 0;
+            } else {
+                s_anchor_blob = blob;
+                s_anchor_len = length;
+                s_anchor_wait_load = 1;
+                s_status_last_ok = 1;
+            }
+            s_status_generation++;
         } else {
             s_save_pending = -1;
             g_psx_savestate_pending = s_load_pending >= 0;
@@ -1183,6 +1297,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
         if (!psx_irq_resume_context_snapshot_safe_at(pc)) return;
         int slot = s_load_pending;
         int loaded = 0;
+        const int quiet = s_load_blob_quiet && s_load_blob;
 #if defined(PSX_HAS_RECOMP_NET)
         uint32_t load_trace_generation = ++s_load_trace_generation;
         const char *load_trace_source =
@@ -1212,7 +1327,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             clear_load_blob();
             s_load_failed = 1;
             fprintf(stderr, "savestate: LOAD FAILED slot %d (cannot capture rollback)\n", slot);
-            psx_frontend_on_savestate_notify(1, slot, 0);
+            if (!quiet) psx_frontend_on_savestate_notify(1, slot, 0);
         } else if (s_load_blob && s_load_blob_len > 0) {
             const size_t blob_len = s_load_blob_len;
             loaded = boot_state_load_buffer_checked(s_load_blob, blob_len,
@@ -1224,7 +1339,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                         "savestate: LOAD FAILED blob (%zu bytes, entry=%08X)\n",
                         blob_len, (unsigned)s_entry_pc);
                 s_load_failed = 1;
-                psx_frontend_on_savestate_notify(1, slot, 0);
+                if (!quiet) psx_frontend_on_savestate_notify(1, slot, 0);
             }
         } else if (slot_file_path(slot, slot_view_disc(slot), "pst", path,
                                   sizeof(path))) {
@@ -1268,15 +1383,15 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                 s_load_failed = 1;
                 if (refusal[0]) {
                     fprintf(stderr, "savestate: %s\n", refusal);
-                    psx_frontend_on_savestate_refused(1, slot, refusal);
+                    if (!quiet) psx_frontend_on_savestate_refused(1, slot, refusal);
                 } else {
-                    psx_frontend_on_savestate_notify(1, slot, 0);
+                    if (!quiet) psx_frontend_on_savestate_notify(1, slot, 0);
                 }
             }
         } else {
             fprintf(stderr, "savestate: LOAD FAILED slot %d (no path)\n", slot);
             s_load_failed = 1;
-            psx_frontend_on_savestate_notify(1, slot, 0);
+            if (!quiet) psx_frontend_on_savestate_notify(1, slot, 0);
         }
         /* A post-apply resume-PC refusal has not notified observers. Restore
          * the original machine silently, without splitting its input stream. */
@@ -1290,6 +1405,13 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
 #endif
         free(rollback);
         if (!loaded) {
+            if (s_anchor_wait_load) {
+                s_anchor_wait_load = 0;
+                s_anchor_result = -1;
+                free(s_anchor_blob);
+                s_anchor_blob = NULL;
+                s_anchor_len = 0;
+            }
             g_psx_savestate_pending = 0;
             s_status_last_ok = 0;
             s_status_generation++;
@@ -1307,6 +1429,10 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             cdrom_accelerate_after_savestate();
             /* Netplay post-load barrier observes this before the longjmp. */
             s_load_completed = 1;
+            if (s_anchor_wait_load) {
+                s_anchor_wait_load = 0;
+                s_anchor_result = 1;
+            }
             g_psx_savestate_pending = 0;
             s_status_last_ok = 1;
             s_status_generation++;
@@ -1323,7 +1449,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                     t_after_frontend - t_after_boot,
                     t_after_frontend - t_load0,
                     path[0] ? "" : " [blob]");
-            psx_frontend_on_savestate_notify(1, slot, 1);
+            if (!quiet) psx_frontend_on_savestate_notify(1, slot, 1);
             /* Input record/replay: a load starts a segment (input_replay.h). */
             if (g_input_replay_on) input_replay_on_state_loaded(slot, path);
 #if defined(PSX_HAS_RECOMP_NET)

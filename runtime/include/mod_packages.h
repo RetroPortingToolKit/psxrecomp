@@ -102,6 +102,9 @@ struct ModFeature {
      * VBlank pacing above the panel rate). The launcher shows its VSync row
      * as overridden instead of offering a choice that would not apply. */
     bool vsync_off = false;
+    /* Manifest `status_file` (format 14): a path relative to the exe folder
+     * whose first line the launcher shows as this feature's status. */
+    std::string status_file;
 };
 
 enum class ModConstraintKind {
@@ -587,6 +590,7 @@ public:
      * and what save_state() persists. */
     bool feature_implicitly_enabled(const std::string& package_id,
                                     const std::string& feature_id) const;
+    std::vector<ModResolution::ImplicitFeature> implicit_features() const;
     /* An option value as a resolved plan sees it (plan.selections), for
      * plugins running under that plan. */
     std::string feature_option_value(const ModResolution& plan,
@@ -712,5 +716,10 @@ struct ModPluginAudit {
 };
 ModPluginAudit mod_audit_registered_plugins(
     const std::vector<std::filesystem::path>& manifest_roots);
+
+/* First line of <exe_dir>/<status_file>, without "\r", cut to 255 bytes on a
+ * UTF-8 boundary; empty when the file is missing. */
+std::string mod_feature_status_text(const std::filesystem::path& exe_dir,
+                                    const std::string& status_file);
 
 } // namespace PSXRecompV4
