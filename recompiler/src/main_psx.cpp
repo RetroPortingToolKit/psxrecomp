@@ -980,6 +980,11 @@ static int psxrecomp_game_main(int argc, char** argv) {
          * exempt from the overlay-mode boundary re-check below.  Lines of the
          * form `call_root 0xXXXXXXXX` carry the same mechanical trust for a
          * statically proven direct or constant-register call/tail-call target.
+         * Lines of the form `partition_boundary 0xXXXXXXXX` (overlay mode)
+         * name a function another shard of the same region already owns: it
+         * caps the walk of every root below it, as a sibling root would, and
+         * is never walked, absorbed or emitted here. Edges into it compile
+         * as external transfers to the owning shard.
      *
      * Seeds are accepted within the loaded image's own bounds — overlay mode
      * wraps arbitrary regions (kernel RAM at 0x80000000, overlays at
@@ -1006,6 +1011,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
     std::set<uint32_t>    trusted_call_root_seeds;
     std::vector<std::pair<uint32_t, uint32_t>> producer_ranges;
     std::set<uint32_t> cross_call_allow;
+    std::set<uint32_t> partition_boundaries;
     if (extra_funcs_path) {
         std::ifstream ef(extra_funcs_path);
         if (ef.is_open()) {
@@ -1069,6 +1075,18 @@ static int psxrecomp_game_main(int argc, char** argv) {
                         return 1;
                     }
                     producer_ranges.emplace_back(lo, hi);
+                    continue;
+                }
+                if (line.rfind("partition_boundary", 0) == 0) {
+                    const char* p = line.c_str() + 18;
+                    uint32_t addr = static_cast<uint32_t>(
+                        std::strtoul(p, nullptr, 16));
+                    if (foreign_directive(line, {addr})) return 1;
+                    if (addr < seed_lo || addr >= seed_hi || (addr & 3u)) {
+                        fmt::print(stderr, "ERROR: invalid partition_boundary: {}\n", line);
+                        return 1;
+                    }
+                    partition_boundaries.insert(addr);
                     continue;
                 }
                 if (line.rfind("cross_call_allow", 0) == 0) {
@@ -1243,6 +1261,20 @@ static int psxrecomp_game_main(int argc, char** argv) {
                        trusted_call_root_seeds.size(),
                        producer_ranges.size(), cross_call_allow.size(),
                        extra_funcs_path);
+            if (!partition_boundaries.empty()) {
+                for (uint32_t addr : file_seeds) {
+                    if (partition_boundaries.count(addr)) {
+                        fmt::print(stderr,
+                                   "ERROR: 0x{:08X} is both a requested entry "
+                                   "and a partition_boundary\n", addr);
+                        return 1;
+                    }
+                }
+                fmt::print("  {} partition boundar{} cap the walks (owned by "
+                           "other shards; never emitted here)\n",
+                           partition_boundaries.size(),
+                           partition_boundaries.size() == 1 ? "y" : "ies");
+            }
             if (outside_seeds) {
                 fmt::print("  {} seed(s) lie outside this image (0x{:08X}-0x{:08X}) "
                            "and were not used\n",
@@ -1388,7 +1420,8 @@ static int psxrecomp_game_main(int argc, char** argv) {
             analysis_result = analyzer.analyze_exact_entries(
                 roots_vec, producer_ranges, cross_call_allow,
                 /*no_split_guard=*/overlay_mode,
-                overlay_mode ? trusted_root_seeds : std::set<uint32_t>{});
+                overlay_mode ? trusted_root_seeds : std::set<uint32_t>{},
+                overlay_mode ? partition_boundaries : std::set<uint32_t>{});
         }
 
         std::vector<AliasEntry> alias_entries;

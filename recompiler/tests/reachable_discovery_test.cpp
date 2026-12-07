@@ -1068,6 +1068,53 @@ int main() {
               "tail call over an unrelated root keeps its target a root");
     }
 
+    {
+        // Partition boundaries (overlay fragments): a strong-root island at A
+        // whose tail jump reaches B, a function another shard of the region
+        // already owns, swallowed B (and everything B reaches) into one C
+        // function. Ape Escape's 0x80100C84 island grew to 321,795 lines this
+        // way and ran GCC out of memory. A boundary caps the walk exactly as
+        // a sibling root would and is never emitted or derived here.
+        auto island = make_exe_buffer(0x1000);
+        const uint32_t a = kLoad + 0x100, b = kLoad + 0x200, c = kLoad + 0x300;
+        put32(island, text + 0x100, 0x27BDFFE0u);                       // addiu sp,sp,-32
+        put32(island, text + 0x104, 0x0C000000u | ((c >> 2) & 0x03FFFFFFu)); // jal C
+        put32(island, text + 0x108, 0x00000000u);
+        put32(island, text + 0x10C, 0x08000000u | ((b >> 2) & 0x03FFFFFFu)); // j B
+        put32(island, text + 0x110, 0x00000000u);
+        put32(island, text + 0x200, 0x24420001u);                       // B: addiu v0,v0,1
+        put32(island, text + 0x204, 0x03E00008u);                       // jr ra
+        put32(island, text + 0x208, 0x00000000u);
+        put32(island, text + 0x300, 0x03E00008u);                       // C: jr ra
+        put32(island, text + 0x304, 0x00000000u);
+        auto island_exe = parse(island);
+        auto end_of = [](const PSXRecomp::FunctionAnalysisResult& r, uint32_t start) {
+            for (const auto& f : r.functions)
+                if (f.start_addr == start) return f.end_addr;
+            return 0u;
+        };
+
+        PSXRecomp::FunctionAnalyzer unbounded(island_exe);
+        const auto swallowed = unbounded.analyze_exact_entries(
+            {a}, {}, {}, true, {a});
+        CHECK(starts(swallowed) == std::set<uint32_t>({a, c}) &&
+                  end_of(swallowed, a) > b,
+              "without boundaries the island swallows the tail-jump target");
+
+        PSXRecomp::FunctionAnalyzer bounded(island_exe);
+        const auto capped = bounded.analyze_exact_entries(
+            {a}, {}, {}, true, {a}, {b, c});
+        CHECK(starts(capped) == std::set<uint32_t>({a}),
+              "boundary owners are neither emitted nor derived from calls");
+        CHECK(end_of(capped, a) == a + 0x14u && !capped.exact_reachable_pcs.count(b),
+              "a partition boundary caps the island at the owned function");
+
+        PSXRecomp::FunctionAnalyzer same(island_exe);
+        CHECK(starts(same.analyze_exact_entries({a}, {}, {}, true, {a})) ==
+                  starts(swallowed),
+              "an empty boundary set leaves the partition unchanged");
+    }
+
     PSXRecomp::FunctionAnalyzer seeded_analyzer(exe);
     const auto seeded = starts(
         seeded_analyzer.analyze_exact_entries({kLoad, kLoad + 0x200}));

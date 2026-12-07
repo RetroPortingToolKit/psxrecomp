@@ -1152,6 +1152,16 @@ if(BUILD_TESTING)
                     --recompiler $<TARGET_FILE:psxrecomp-game>
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
+        # A fragment island stops at functions its region already serves
+        # (partition_boundary), but only when it exceeds the compile-unit
+        # budget; smaller islands keep their exact output.
+        add_test(
+            NAME fragment_partition_boundaries
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_fragment_partition_boundaries.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
         # Cross-image call evidence (main EXE, other captured images) roots
         # an overlay function only where the overlay's own bytes prove the
         # boundary (beads-eio.3.191, category a).
