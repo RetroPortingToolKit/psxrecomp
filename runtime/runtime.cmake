@@ -1612,6 +1612,15 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRECOMP_ROOT}/runtime/src/input_replay_format.c")
         target_include_directories(input_replay_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
         add_test(NAME input_replay_test COMMAND input_replay_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # Title test (Ape Escape): Geometry Interpolation feature + frame_rate
+        # option + env -> Unlocked Frames switch set (header-only). Registered
+        # here because the title CMakeLists is part of its execution identity.
+        if(EXISTS "${CMAKE_SOURCE_DIR}/tests/test_unlocked_defaults.cpp")
+            add_executable(ape_unlocked_defaults_test
+                "${CMAKE_SOURCE_DIR}/tests/test_unlocked_defaults.cpp")
+            target_include_directories(ape_unlocked_defaults_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+            add_test(NAME ape_unlocked_defaults_test COMMAND ape_unlocked_defaults_test)
+        endif()
     endif()
     # PGXP: build this target's objects with -DPSX_PGXP=1 so the PGXP_*()
     # hook macros the emitter writes into ALL generated C become real calls
