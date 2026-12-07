@@ -22,6 +22,11 @@ def identity(value):
 def publish_bytes(path, data):
     """A killed writer leaves at most a disposable temp file, never a hit."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.read_bytes() == data:
+            return
+    except FileNotFoundError:
+        pass
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         staging = Path(stream.name)
         try:
@@ -31,7 +36,18 @@ def publish_bytes(path, data):
             staging.unlink(missing_ok=True)
             raise
     try:
-        os.replace(staging, path)
+        try:
+            os.replace(staging, path)
+        except PermissionError:
+            # Another writer may have published this immutable object while a
+            # reader holds it open without Windows delete-sharing permission.
+            # Only an exact winner is success; retain real access failures.
+            try:
+                same_object = path.read_bytes() == data
+            except OSError:
+                same_object = False
+            if not same_object:
+                raise
     finally:
         staging.unlink(missing_ok=True)
 
