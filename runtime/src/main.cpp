@@ -23853,6 +23853,7 @@ session_reboot:
                 /* Test-build [audiodiag] clocks: "t=" matches the other logs
                  * (SDL ticks); gaps use the high-resolution counter. Log only. */
                 rab_diag_clock_s  = []() -> double { return SDL_GetTicks() / 1000.0; };
+                spu_shadow_clock_s = rab_diag_clock_s;
                 rab_diag_clock_ms = []() -> double {
                     return (double)SDL_GetPerformanceCounter() * 1000.0 /
                            (double)SDL_GetPerformanceFrequency(); };

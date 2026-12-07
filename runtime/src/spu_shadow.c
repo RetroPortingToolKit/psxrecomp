@@ -20,7 +20,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "psx_sdl.h"   /* SDL_GetTicks for the test-build transition log */
+#include <time.h>
+
+/* Clock for the "t=" of the transition log; the host sets it to the SDL tick
+ * clock the other logs use (main.cpp). NULL (unit tests): clock(). */
+double (*spu_shadow_clock_s)(void) = NULL;
 
 /* Test-build diagnostics: one timestamped line whenever the OUTPUT source
  * changes (float shadow mix <-> canon mix, or CD/XA bypass on/off). These are
@@ -28,7 +32,9 @@
  * matched against audible clicks/cuts reported by the player. Log only. */
 static void shadow_log_switch(const char *what, int tap_n, int frames) {
     fprintf(stderr, "[spu_shadow] t=%.3fs %s (block %d/%d frames)\n",
-            SDL_GetTicks() / 1000.0, what, tap_n, frames);
+            spu_shadow_clock_s ? spu_shadow_clock_s()
+                               : (double)clock() / CLOCKS_PER_SEC,
+            what, tap_n, frames);
     fflush(stderr);
 }
 
