@@ -1372,6 +1372,7 @@ static int s_dp_on;                  /* current (env or live) */
 static double s_dp_fixed_ms = -1.0;  /* >= 0: fixed lag */
 static double s_dp_lag_ms;           /* current lag */
 static int s_dp_floor = 2;           /* auto lag floor, refreshes (PSX_X_VK_PRESENT_THREAD_FLOOR) */
+static double s_dp_floor_ms = 0.0;   /* > 0: floor as a time, PSX_X_VK_PRESENT_THREAD_FLOOR_MS (OFF = 0) */
 static uint64_t s_dp_target_next;    /* deadline of the next present (0 = none) */
 static int s_dp_kind_next;           /* 0 native/other, 1 generated, 2 unlocked extra */
 /* stats (emulation thread unless noted) */
@@ -1388,6 +1389,8 @@ static void dp_read_env(void) {
     s_dp_on = s_dp_env;
     const char *f = getenv("PSX_X_VK_PRESENT_THREAD_FLOOR");
     if (f && f[0]) { s_dp_floor = atoi(f); if (s_dp_floor < 0) s_dp_floor = 0; if (s_dp_floor > 3) s_dp_floor = 3; }
+    const char *fm = getenv("PSX_X_VK_PRESENT_THREAD_FLOOR_MS");
+    if (fm && fm[0]) { s_dp_floor_ms = atof(fm); if (s_dp_floor_ms < 0.0) s_dp_floor_ms = 0.0; if (s_dp_floor_ms > 50.0) s_dp_floor_ms = 50.0; }
     const char *l = getenv("PSX_X_VK_PRESENT_THREAD_LAG_MS");
     if (l && l[0]) { s_dp_fixed_ms = atof(l); if (s_dp_fixed_ms < 0.0) s_dp_fixed_ms = 0.0; if (s_dp_fixed_ms > 33.0) s_dp_fixed_ms = 33.0; }
     if (s_dp_fixed_ms >= 0.0) s_dp_lag_ms = s_dp_fixed_ms;
@@ -1608,7 +1611,8 @@ static void dp_note_late(double late, int kind) {
     if (!s_dp_on || s_dp_fixed_ms >= 0.0) return;
     const double r = s_vk_refresh_hz > 0.0 ? 1000.0 / s_vk_refresh_hz : 1.0;
     PresentLag st = { s_dp_lag_ms, s_dp_quiet_max, s_dp_quiet_n };
-    const int ch = present_lag_update(&st, late, r, s_dp_floor, 3, 1800, 0.5);   /* include/present_lag.h */
+    const int floor_n = present_lag_floor_from_ms(s_dp_floor_ms, r, s_dp_floor, 3);   /* FLOOR_MS OFF: s_dp_floor */
+    const int ch = present_lag_update(&st, late, r, floor_n, 3, 1800, 0.5);   /* include/present_lag.h */
     s_dp_lag_ms = st.lag_ms; s_dp_quiet_max = st.quiet_max; s_dp_quiet_n = st.quiet_n;
     if (ch > 0) s_dp_lag_up++;
     else if (ch < 0) s_dp_lag_down++;

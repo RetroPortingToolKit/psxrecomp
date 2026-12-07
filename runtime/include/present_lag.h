@@ -71,4 +71,18 @@ static inline int present_lag_update(PresentLag *s, double late_ms, double refre
     return 0;
 }
 
+/* PSX_X_VK_PRESENT_THREAD_FLOOR_MS: the floor as a time instead of a refresh
+ * count. 2 refreshes is 8.3 ms at 240 Hz but 33.3 ms at 60 Hz (added input
+ * latency on the most common panels). Returns the smallest whole number of
+ * refreshes >= floor_ms, clamped to 1..max_refreshes (0 refreshes = no lag).
+ * floor_ms <= 0 returns fallback_refreshes unchanged. */
+static inline int present_lag_floor_from_ms(double floor_ms, double refresh_ms,
+                                            int fallback_refreshes, int max_refreshes) {
+    if (floor_ms <= 0.0 || refresh_ms <= 0.0) return fallback_refreshes;
+    int n = (int)ceil(floor_ms / refresh_ms - 1e-6);
+    if (n < 1) n = 1;
+    if (n > max_refreshes) n = max_refreshes;
+    return n;
+}
+
 #endif /* PRESENT_LAG_H */
