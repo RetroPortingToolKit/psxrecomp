@@ -3621,7 +3621,7 @@ void CodeGenerator::prepare_precision_dataflow(const ControlFlowGraph& cfg) {
         const auto kind = b.exit_instr.type;
         f.boundary = b.is_exit || kind == ControlFlowType::JumpLink ||
             kind == ControlFlowType::JumpLinkReg || kind == ControlFlowType::JumpRegister ||
-            kind == ControlFlowType::Return;
+            kind == ControlFlowType::Return || kind == ControlFlowType::Exception;
         // The discovery graph stores only in-function edges. An omitted tail
         // target is still an observable caller boundary on that branch arm.
         if (kind == ControlFlowType::Branch)
@@ -4476,9 +4476,9 @@ std::vector<GeneratedFunction> CodeGenerator::generate_all_functions(
         for(const auto& [pc,block]:at->second.blocks) {
             PgxpFlowBlock b{pc,{},block.successors};
             const auto type=block.exit_instr.type;
-            b.boundary=type==ControlFlowType::Return;
+            b.boundary=type==ControlFlowType::Return||type==ControlFlowType::Exception;
             if(type==ControlFlowType::JumpLink)b.successors={block.exit_instr.address+8u};
-            if(type==ControlFlowType::Return)b.successors.clear();
+            if(type==ControlFlowType::Return||type==ControlFlowType::Exception)b.successors.clear();
             uint32_t end=block.end_addr;
             if(block.exit_instr.has_delay_slot)end=std::max(end,block.exit_instr.address+4u);
             if(end<pc||end-pc>0x40000u){f.opaque=true;continue;}

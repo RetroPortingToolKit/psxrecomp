@@ -4329,6 +4329,7 @@ def audit_func_id_delay_slots(func_ids: list, data: bytes,
                               load_addr: int) -> list:
     """Return unsafe emitted dependency errors for exact function identities."""
     errors = []
+    unsupported_errors = []
     base = load_addr & 0x1FFFFFFF
     seg = segment_of(load_addr)
     for entry, _crc, ranges in func_ids:
@@ -4362,20 +4363,26 @@ def audit_func_id_delay_slots(func_ids: list, data: bytes,
                 instr = int.from_bytes(data[off:off + 4], 'little')
                 kind = _mips_control_kind(instr)
                 if kind < 0:
-                    errors.append((entry, pc | seg,
-                                   'reserved/unsupported branch encoding'))
+                    unsupported_errors.append((entry, pc | seg,
+                                               'reserved/unsupported branch encoding'))
                 elif kind > 0:
                     controls.add(pc)
-                    if not contains_word(pc + 4):
-                        errors.append((entry, pc | seg,
-                                       f'delay slot 0x{(pc + 4) | seg:08X} '
-                                       'is not identity-hashed'))
         delay_pcs = {pc + 4 for pc in controls}
-        nested = sorted(controls & delay_pcs)
-        for pc in nested:
-            errors.append((entry, pc | seg,
-                           'control transfer in a delay slot'))
-    return errors
+        nested = controls & delay_pcs
+        # A nested transfer is unsupported by native lowering. Its own delay
+        # word is not an ordinary missing dependency of the outer transfer.
+        # Keep genuine missing-slot errors first and fatal.
+        for pc in sorted(controls - nested):
+            if not contains_word(pc + 4):
+                errors.append((entry, pc | seg,
+                               f'delay slot 0x{(pc + 4) | seg:08X} '
+                               'is not identity-hashed'))
+        for pc in sorted(nested):
+            unsupported_errors.append((entry, pc | seg,
+                                       'unsupported native control transfer in a delay slot'))
+    # A skippable speculative candidate must never hide a real identity error
+    # in another function of the same batch.
+    return errors + unsupported_errors
 
 
 def overlay_ranges_text(func_ids: list, pair_id: int | None = None,
@@ -4819,13 +4826,14 @@ def interior_failure_is_deterministic(reason: str) -> bool:
 
 
 def unsupported_guest_branch_rejection(reason: str) -> bool:
-    """An invalid guest branch is data/unsupported code, not a tool failure.
+    """An explicit unsupported native branch is not a tool failure.
 
     Other delay-slot identity failures remain fatal: missing guarded delay
     words or a changed instruction identity can indicate an emitter defect.
     """
     return (reason.startswith('delay-slot-identity:') and
-            reason.endswith(': reserved/unsupported branch encoding'))
+            reason.endswith((': reserved/unsupported branch encoding',
+                             ': unsupported native control transfer in a delay slot')))
 
 
 def reconcile_empty_primary_scans(pending, cache_dir, expected_abi, stats):

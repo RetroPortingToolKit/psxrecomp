@@ -123,37 +123,16 @@ ControlFlowInstr ControlFlowAnalyzer::analyze_instruction(uint32_t addr, uint32_
             cf.mnemonic = "bgtz";
             break;
 
-        // Branch likely variants
+        // MIPS-II branch-likely encodings are reserved on the R3000A.
+        // Native lowering raises RI at this word before reading a delay slot.
+        // Keep the CFG, prologue dependencies and identity ranges at that same
+        // exception boundary; the following word may be an independent entry.
         case 0x14: // beql
-            cf.type = ControlFlowType::Branch;
-            cf.target = get_branch_target(addr, instr);
-            cf.has_delay_slot = true;
-            cf.is_likely = true;
-            cf.mnemonic = "beql";
-            break;
-
         case 0x15: // bnel
-            cf.type = ControlFlowType::Branch;
-            cf.target = get_branch_target(addr, instr);
-            cf.has_delay_slot = true;
-            cf.is_likely = true;
-            cf.mnemonic = "bnel";
-            break;
-
         case 0x16: // blezl
-            cf.type = ControlFlowType::Branch;
-            cf.target = get_branch_target(addr, instr);
-            cf.has_delay_slot = true;
-            cf.is_likely = true;
-            cf.mnemonic = "blezl";
-            break;
-
         case 0x17: // bgtzl
-            cf.type = ControlFlowType::Branch;
-            cf.target = get_branch_target(addr, instr);
-            cf.has_delay_slot = true;
-            cf.is_likely = true;
-            cf.mnemonic = "bgtzl";
+            cf.type = ControlFlowType::Exception;
+            cf.mnemonic = "ri";
             break;
 
         // Jump instructions
@@ -211,6 +190,12 @@ std::set<uint32_t> ControlFlowAnalyzer::find_block_boundaries(const Function& fu
 
         if (is_control_flow(instr)) {
             ControlFlowInstr cf = analyze_instruction(addr, instr);
+
+            if (cf.type == ControlFlowType::Exception) {
+                if (addr + 4 < walk_hi) boundaries.insert(addr + 4);
+                addr += 4;
+                continue;
+            }
 
             // If branch/jump has a target, target is a boundary
             if (cf.target != 0 && cf.target >= func.start_addr && cf.target < walk_hi) {
@@ -333,8 +318,9 @@ void ControlFlowAnalyzer::link_basic_blocks(std::map<uint32_t, BasicBlock>& bloc
             }
         } else if (cf.type == ControlFlowType::JumpRegister && cf.type != ControlFlowType::Return) {
             // Register jump (not return) - unknown target, no successors
-        } else if (cf.type == ControlFlowType::Return) {
-            // Return - no successors
+        } else if (cf.type == ControlFlowType::Return ||
+                   cf.type == ControlFlowType::Exception) {
+            // Return or synchronous exception - no ordinary successors
         } else {
             // No control flow - fall through to next block
             uint32_t next_block = block.end_addr + 4;
@@ -521,10 +507,10 @@ ControlFlowGraph ControlFlowAnalyzer::analyze_function(const Function& func) {
                 add_boundary(cf.target);
             }
 
-            // After delay slot is a new block
-            uint32_t after_delay = addr + 8;
-            if (after_delay < walk_hi) {
-                add_boundary(after_delay);
+            // Exceptions terminate at the faulting word, with no delay slot.
+            uint32_t after_control = addr + (cf.has_delay_slot ? 8u : 4u);
+            if (after_control < walk_hi) {
+                add_boundary(after_control);
             }
         }
     }
@@ -556,8 +542,11 @@ ControlFlowGraph ControlFlowAnalyzer::analyze_function(const Function& func) {
         if (block.end_addr > block.start_addr) {
             auto prev_opt = exe_.read_word(block.end_addr - 4);
             if (prev_opt && is_control_flow(*prev_opt)) {
-                block.exit_instr = analyze_instruction(block.end_addr - 4, *prev_opt);
-                block.is_exit = (block.exit_instr.type == ControlFlowType::Return);
+                const auto previous = analyze_instruction(block.end_addr - 4, *prev_opt);
+                if (previous.has_delay_slot) {
+                    block.exit_instr = previous;
+                    block.is_exit = (block.exit_instr.type == ControlFlowType::Return);
+                }
             }
         }
         // Also check last instruction itself
@@ -588,7 +577,8 @@ ControlFlowGraph ControlFlowAnalyzer::analyze_function(const Function& func) {
             uint32_t ft = block.exit_instr.address + 8;
             if (in_func(ft)) block.successors.push_back(ft);
         } else if (block.exit_instr.type != ControlFlowType::Return &&
-                   block.exit_instr.type != ControlFlowType::JumpRegister) {
+                   block.exit_instr.type != ControlFlowType::JumpRegister &&
+                   block.exit_instr.type != ControlFlowType::Exception) {
             uint32_t next = block.end_addr + 4;
             if (in_func(next)) block.successors.push_back(next);
         }

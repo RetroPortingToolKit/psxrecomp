@@ -18,7 +18,8 @@ enum class ControlFlowType {
     JumpLink,       // Function call (jal)
     JumpRegister,   // Register jump (jr)
     JumpLinkReg,    // Register call (jalr)
-    Return          // Function return (jr $ra)
+    Return,         // Function return (jr $ra)
+    Exception       // Synchronous exception; no delay slot or ordinary successor
 };
 
 // Information about a control flow instruction
@@ -27,7 +28,7 @@ struct ControlFlowInstr {
     uint32_t instruction;       // Raw instruction word
     ControlFlowType type;       // Type of control flow
     uint32_t target;            // Target address (0 if unknown/register-based)
-    bool has_delay_slot;        // All MIPS branches/jumps have delay slot
+    bool has_delay_slot;        // True for valid MIPS branches/jumps, false for exceptions
     bool is_likely;             // Branch likely variant (delay slot conditional)
     std::string mnemonic;       // Instruction mnemonic (for debugging)
 };
