@@ -468,6 +468,194 @@ static uint64_t ut_slot_first(uint64_t d0) {
 }
 
 /* ---- S side: present stage ---- */
+
+/* ---- diag: PSX_X_VK_UT_DUMP=<dir> (OFF by default) + live key PSX_X_VK_UT_DUMP=<n> ----
+ * Captures the next n S presents (n <= 480) exactly as presented: the pair crop of
+ * the ring image, downscaled to 2x native (1x when the crop is wider than 368 px),
+ * blitted + copied into host memory inside each present command buffer (no CPU
+ * stall while capturing). When the n-th present is submitted S waits for its
+ * frames and writes <dir>\ut<burst>_<k>.ppm plus <dir>\ut<burst>.csv
+ * (k, tau/target/d0 ms since the first frame, pair seq, alpha, w, h). Writing stalls
+ * S for a moment (E presents natively meanwhile); diag only. */
+#define UT_DUMP_MAX 480
+#define UT_DUMP_W 736
+#define UT_DUMP_H 512
+typedef struct { uint64_t tau, target, d0, period, seq; int w, h; } UtDumpRec;
+static int s_ut_dump_env = -1;
+static char s_ut_dump_dir[512];
+static _Atomic int s_ut_dump_req;
+static int s_ut_dump_n, s_ut_dump_k, s_ut_dump_burst;
+static VkImage s_ut_dimg[UT_FR];
+static VkDeviceMemory s_ut_dimem[UT_FR];
+static VkImageLayout s_ut_dlayout[UT_FR];
+static VkBuffer s_ut_dbuf;
+static VkDeviceMemory s_ut_dmem;
+static unsigned char *s_ut_dmap;
+static UtDumpRec *s_ut_drec;
+
+static void ut_dump_read_env(void) {
+    if (s_ut_dump_env >= 0) return;
+    const char *d = getenv("PSX_X_VK_UT_DUMP");
+    s_ut_dump_env = d && d[0] && strcmp(d, "0") != 0 && strlen(d) < sizeof s_ut_dump_dir - 32;
+    if (s_ut_dump_env) strcpy(s_ut_dump_dir, d);
+    fprintf(stderr, "[ut-dump] PSX_X_VK_UT_DUMP %s%s%s (diag; live key PSX_X_VK_UT_DUMP=<frames>)\n",
+            s_ut_dump_env ? "ON dir=" : "OFF", s_ut_dump_env ? s_ut_dump_dir : "", "");
+    fflush(stderr);
+}
+
+int vk_renderer_ut_dump_request(int n, char *msg, size_t cap) {
+    ut_dump_read_env();
+    if (!s_ut_dump_env) { snprintf(msg, cap, "PSX_X_VK_UT_DUMP not set (no directory)"); return 0; }
+    if (n < 0) return -1;
+    if (n > UT_DUMP_MAX) n = UT_DUMP_MAX;
+    atomic_store(&s_ut_dump_req, n);
+    snprintf(msg, cap, "capturing the next %d sampler presents to %s", n, s_ut_dump_dir);
+    return 0;
+}
+
+static void ut_dump_free(void) {
+    for (int i = 0; i < UT_FR; i++) {
+        if (s_ut_dimg[i]) p_vkDestroyImage(s_dev, s_ut_dimg[i], NULL);
+        if (s_ut_dimem[i]) p_vkFreeMemory(s_dev, s_ut_dimem[i], NULL);
+        s_ut_dimg[i] = VK_NULL_HANDLE; s_ut_dimem[i] = VK_NULL_HANDLE;
+    }
+    if (s_ut_dmap) p_vkUnmapMemory(s_dev, s_ut_dmem);
+    if (s_ut_dbuf) p_vkDestroyBuffer(s_dev, s_ut_dbuf, NULL);
+    if (s_ut_dmem) p_vkFreeMemory(s_dev, s_ut_dmem, NULL);
+    s_ut_dbuf = VK_NULL_HANDLE; s_ut_dmem = VK_NULL_HANDLE; s_ut_dmap = NULL;
+    free(s_ut_drec); s_ut_drec = NULL;
+    s_ut_dump_n = s_ut_dump_k = 0;
+}
+
+static int ut_dump_alloc(int n) {
+    const VkDeviceSize slot = (VkDeviceSize)UT_DUMP_W * UT_DUMP_H * 4;
+    VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bci.size = slot * (VkDeviceSize)n; bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (p_vkCreateBuffer(s_dev, &bci, NULL, &s_ut_dbuf) != VK_SUCCESS) { s_ut_dbuf = VK_NULL_HANDLE; goto fail; }
+    VkMemoryRequirements req; p_vkGetBufferMemoryRequirements(s_dev, s_ut_dbuf, &req);
+    VkMemoryAllocateInfo mi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mi.allocationSize = req.size;
+    mi.memoryTypeIndex = find_mem_type(req.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mi.memoryTypeIndex == UINT32_MAX || p_vkAllocateMemory(s_dev, &mi, NULL, &s_ut_dmem) != VK_SUCCESS) {
+        s_ut_dmem = VK_NULL_HANDLE; goto fail;
+    }
+    p_vkBindBufferMemory(s_dev, s_ut_dbuf, s_ut_dmem, 0);
+    void *map = NULL;
+    if (p_vkMapMemory(s_dev, s_ut_dmem, 0, VK_WHOLE_SIZE, 0, &map) != VK_SUCCESS) goto fail;
+    s_ut_dmap = (unsigned char *)map;
+    for (int i = 0; i < UT_FR; i++) {
+        VkImageCreateInfo ci = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        ci.imageType = VK_IMAGE_TYPE_2D; ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ci.extent.width = UT_DUMP_W; ci.extent.height = UT_DUMP_H; ci.extent.depth = 1;
+        ci.mipLevels = 1; ci.arrayLayers = 1; ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (p_vkCreateImage(s_dev, &ci, NULL, &s_ut_dimg[i]) != VK_SUCCESS) { s_ut_dimg[i] = VK_NULL_HANDLE; goto fail; }
+        VkMemoryRequirements ir; p_vkGetImageMemoryRequirements(s_dev, s_ut_dimg[i], &ir);
+        VkMemoryAllocateInfo im = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        im.allocationSize = ir.size;
+        im.memoryTypeIndex = find_mem_type(ir.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (im.memoryTypeIndex == UINT32_MAX || p_vkAllocateMemory(s_dev, &im, NULL, &s_ut_dimem[i]) != VK_SUCCESS) {
+            s_ut_dimem[i] = VK_NULL_HANDLE; goto fail;
+        }
+        p_vkBindImageMemory(s_dev, s_ut_dimg[i], s_ut_dimem[i], 0);
+        s_ut_dlayout[i] = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+    s_ut_drec = (UtDumpRec *)calloc((size_t)n, sizeof *s_ut_drec);
+    if (!s_ut_drec) goto fail;
+    s_ut_dump_n = n; s_ut_dump_k = 0;
+    return 1;
+fail:
+    fprintf(stderr, "[ut-dump] allocation of %d frames failed\n", n);
+    fflush(stderr);
+    ut_dump_free();
+    return 0;
+}
+
+/* Inside ut_present_slot's command buffer, before the present pass. */
+static void ut_dump_record(VkCommandBuffer cb, UtImg *m, const UtPair *p, const UtSlot *sl, uint64_t target) {
+    if (!s_ut_dump_n) {
+        const int req = atomic_exchange(&s_ut_dump_req, 0);
+        if (req <= 0 || !ut_dump_alloc(req)) return;
+    }
+    if (s_ut_dump_k >= s_ut_dump_n) return;
+    const int *c = p->crop;
+    const int ds = (c[2] * 2 <= UT_DUMP_W && c[3] * 2 <= UT_DUMP_H) ? 2 : 1;
+    const int w = c[2] * ds > UT_DUMP_W ? UT_DUMP_W : c[2] * ds, h = c[3] * ds > UT_DUMP_H ? UT_DUMP_H : c[3] * ds;
+    const int sc = s_ut_res_scale, fr = s_ut_fr_i;
+    img_to(cb, m->color.image, &m->color.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    img_to(cb, s_ut_dimg[fr], &s_ut_dlayout[fr], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit b = {0};
+    b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1;
+    b.dstSubresource = b.srcSubresource;
+    b.srcOffsets[0] = (VkOffset3D){ c[0] * sc, c[1] * sc, 0 };
+    b.srcOffsets[1] = (VkOffset3D){ (c[0] + c[2]) * sc, (c[1] + c[3]) * sc, 1 };
+    b.dstOffsets[1] = (VkOffset3D){ w, h, 1 };
+    p_vkCmdBlitImage(cb, m->color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_ut_dimg[fr],
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    img_to(cb, m->color.image, &m->color.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    img_to(cb, s_ut_dimg[fr], &s_ut_dlayout[fr], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy copy = {0};
+    copy.bufferOffset = (VkDeviceSize)s_ut_dump_k * UT_DUMP_W * UT_DUMP_H * 4;
+    copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; copy.imageSubresource.layerCount = 1;
+    copy.imageExtent = (VkExtent3D){ (uint32_t)w, (uint32_t)h, 1 };
+    p_vkCmdCopyImageToBuffer(cb, s_ut_dimg[fr], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_ut_dbuf, 1, &copy);
+    VkBufferMemoryBarrier vis = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+    vis.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; vis.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vis.srcQueueFamilyIndex = vis.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    vis.buffer = s_ut_dbuf; vis.offset = copy.bufferOffset; vis.size = (VkDeviceSize)UT_DUMP_W * UT_DUMP_H * 4;
+    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &vis, 0, NULL);
+    UtDumpRec *r = &s_ut_drec[s_ut_dump_k++];
+    r->tau = sl->tau; r->target = target; r->d0 = p->d0; r->period = p->period; r->seq = p->seq; r->w = w; r->h = h;
+}
+
+/* After the n-th capture was submitted: wait, write, free. */
+static void ut_dump_finish(void) {
+    if (!s_ut_dump_n || s_ut_dump_k < s_ut_dump_n) return;
+    for (int i = 0; i < UT_FR; i++)
+        if (s_ut_fr[i].submitted) p_vkWaitForFences(s_dev, 1, &s_ut_fr[i].fence, VK_TRUE, 1000000000ull);
+    const uint64_t t0 = SDL_GetPerformanceCounter();
+    char path[600];
+    snprintf(path, sizeof path, "%s/ut%02d.csv", s_ut_dump_dir, s_ut_dump_burst);
+    FILE *idx = fopen(path, "w");
+    if (idx) fprintf(idx, "k,tau_ms,target_ms,d0_ms,period_ms,seq,alpha,w,h\n");
+    const uint64_t base = s_ut_drec[0].tau;
+    int written = 0;
+    unsigned char *row = (unsigned char *)malloc((size_t)UT_DUMP_W * 3);
+    for (int k = 0; k < s_ut_dump_n && row; k++) {
+        const UtDumpRec *r = &s_ut_drec[k];
+        const double alpha = r->tau > r->d0 ? (double)(r->tau - r->d0) / (double)(2 * r->period) : 0.0;
+        if (idx) fprintf(idx, "%d,%.3f,%.3f,%.3f,%.3f,%llu,%.4f,%d,%d\n", k, ut_ticks_ms(r->tau - base),
+                         ut_ticks_ms(r->target - base), r->d0 >= base ? ut_ticks_ms(r->d0 - base) : -ut_ticks_ms(base - r->d0),
+                         ut_ticks_ms(r->period), (unsigned long long)r->seq, alpha, r->w, r->h);
+        snprintf(path, sizeof path, "%s/ut%02d_%03d.ppm", s_ut_dump_dir, s_ut_dump_burst, k);
+        FILE *f = fopen(path, "wb");
+        if (!f) continue;
+        fprintf(f, "P6\n%d %d\n255\n", r->w, r->h);
+        const unsigned char *src = s_ut_dmap + (size_t)k * UT_DUMP_W * UT_DUMP_H * 4;
+        for (int y = 0; y < r->h; y++) {
+            for (int x = 0; x < r->w; x++) {
+                row[x * 3] = src[((size_t)y * r->w + x) * 4];
+                row[x * 3 + 1] = src[((size_t)y * r->w + x) * 4 + 1];
+                row[x * 3 + 2] = src[((size_t)y * r->w + x) * 4 + 2];
+            }
+            fwrite(row, 1, (size_t)r->w * 3, f);
+        }
+        fclose(f);
+        written++;
+    }
+    free(row);
+    if (idx) fclose(idx);
+    fprintf(stderr, "[ut-dump] burst %d: %d/%d frames written to %s in %.0f ms\n", s_ut_dump_burst, written,
+            s_ut_dump_n, s_ut_dump_dir, ut_ticks_ms(SDL_GetPerformanceCounter() - t0));
+    fflush(stderr);
+    s_ut_dump_burst++;
+    ut_dump_free();
+}
+
 static int ut_present_slot(const UtSlot *sl, const UtPair *p, uint64_t target) {
     int ok = 0;
     SDL_LockMutex(s_ut_scmx);
@@ -488,6 +676,7 @@ static int ut_present_slot(const UtSlot *sl, const UtPair *p, uint64_t target) {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     p_vkBeginCommandBuffer(cb, &bi);
     VkImage sc = s_sc_images[idx];
+    if (fb && s_ut_dump_env > 0) ut_dump_record(cb, m, p, sl, target);   /* diag PSX_X_VK_UT_DUMP */
     if (fb) {
         VkOffset3D dst[2];
         letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
@@ -570,6 +759,7 @@ static void ut_service(void) {
         else if (ut_present_slot(sl, p, target)) { st_presented++; s_ut_last_target = target; }
         else st_present_fail++;
         ut_slot_pop(0);
+        if (s_ut_dump_n) ut_dump_finish();
     }
 }
 
@@ -658,6 +848,7 @@ static int ut_thread_main(void *user) {
     (void)user;
     t_ut_sampler = 1;
     SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+    ut_dump_read_env();
     uint64_t handled = 0;
     while (!atomic_load(&s_ut_quit)) {
         const uint64_t seq = atomic_load(&s_ut_seq);
@@ -674,6 +865,11 @@ static int ut_thread_main(void *user) {
         if (us >= 100) psx_host_sleep_micros(us);
     }
     while (s_ut_nslot) ut_slot_pop(0);
+    if (s_ut_dump_n) {
+        for (int i = 0; i < UT_FR; i++)
+            if (s_ut_fr[i].submitted) p_vkWaitForFences(s_dev, 1, &s_ut_fr[i].fence, VK_TRUE, 1000000000ull);
+        ut_dump_free();
+    }
     return 0;
 }
 

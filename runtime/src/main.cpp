@@ -4855,6 +4855,13 @@ static void live_request_quit() {
 
 static int live_set_unlocked(const char *value, char *msg, size_t cap);
 static void unlocked_read_env();
+static int live_ut_dump(const char *value, char *msg, size_t cap) {
+    if (!value || !value[0]) return -1;
+    char *end = nullptr;
+    const long n = std::strtol(value, &end, 10);
+    if (!end || *end || n < 0) return -1;
+    return vk_renderer_ut_dump_request((int)n, msg, cap);
+}
 static void live_commands_tick() {
     static bool registered = false;
     if (!registered) {
@@ -4866,6 +4873,7 @@ static void live_commands_tick() {
         psx_live_register("PSX_X_VK_TEXMIX_BATCH", live_set_texmix_batch);
         psx_live_register("PSX_X_VK_ONEPASS_BLEND", live_set_onepass_blend);
         psx_live_register("PSX_X_VK_PRESENT_THREAD", live_set_present_thread);
+        psx_live_register("PSX_X_VK_UT_DUMP", live_ut_dump);   /* diag */
         psx_live_set_quit_handler(live_request_quit);
     }
     psx_live_poll((uint64_t)SDL_GetTicks());

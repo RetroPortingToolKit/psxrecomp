@@ -87,6 +87,8 @@ int  vk_renderer_present_thread_live_set(int on, char *msg, size_t cap);
  * (PSX_X_VK_PRESENT_THREAD, PSX_X_VK_FENCE_PACE) are set. main.cpp hands over the
  * pacer deadline of the guest work that follows (and the guest period, QPC). */
 int  vk_renderer_ut_active(void);
+/* diag PSX_X_VK_UT_DUMP=<dir>: live key PSX_X_VK_UT_DUMP=<n> captures the next n sampler presents. */
+int  vk_renderer_ut_dump_request(int n, char *msg, size_t cap);
 void vk_renderer_ut_note_guest_deadline(uint64_t deadline, uint64_t period_ticks);
 
 #ifdef __cplusplus
