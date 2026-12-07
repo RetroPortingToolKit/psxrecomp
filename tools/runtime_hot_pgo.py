@@ -19,7 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / 'cmake/psx_runtime_hot_pgo.cmake'
 CONTROLLED = ('PSXRECOMP_ROOT', 'PSX_DEBUG_TOOLS', 'PSX_RUNTIME_IPO', 'PSX_PGO',
               'CMAKE_EXPORT_COMPILE_COMMANDS', 'CMAKE_PROJECT_INCLUDE',
-              'PSX_RUNTIME_HOT_PGO_MODE', 'PSX_RUNTIME_HOT_PGO_TARGET')
+              'PSX_RUNTIME_HOT_PGO_MODE', 'PSX_RUNTIME_HOT_PGO_TARGET',
+              'PSX_RUNTIME_HOT_PGO_ATTEMPT')
+
+
+def phase_directory(build, target, attempt=''):
+    if attempt and not re.fullmatch(r'a[0-9]{4}', attempt):
+        raise RuntimeError('Invalid PGO attempt namespace')
+    directory = Path(build) / 'runtime-hot-pgo' / target
+    return directory / attempt if attempt else directory
 
 
 def sha(path):
@@ -83,7 +91,7 @@ def compiler_commands(build, framework, target, phase):
     return selected
 
 
-def dependency_identity(build, commands, cache):
+def dependency_identity(build, commands, cache, *, all_target_inputs=False):
     """Read Ninja's actual dependency sets for the three selected objects."""
     if cache.get('CMAKE_GENERATOR') != 'Ninja':
         raise RuntimeError('This reproducible workflow currently requires the Ninja generator')
@@ -101,6 +109,37 @@ def dependency_identity(build, commands, cache):
             if not path.is_file():
                 raise RuntimeError('Recorded source/header dependency is missing: ' + str(path))
             files[str(path)] = sha(path)
+    if all_target_inputs:
+        # A release reuses training only while every linked target input remains
+        # unchanged, including generated sources/headers outside the hot trio.
+        outputs = {Path(row['output']).relative_to(build).as_posix() for row in commands.values()}
+        owner = next(iter(outputs)).split('.dir/')[0] + '.dir/'
+        target = owner.removeprefix('CMakeFiles/').removesuffix('.dir/')
+        metadata_root = build / 'psx_build_manifest' / target
+        entries = read_json(build / 'compile_commands.json')
+        for entry in entries:
+            output = output_path(entry).relative_to(build).as_posix()
+            if output.startswith(owner):
+                outputs.add(output)
+                path = Path(entry['file']).resolve()
+                files[str(path)] = sha(path)
+        text = subprocess.check_output([str(ninja), '-C', str(build), '-t', 'deps'],
+                                       text=True, encoding='utf-8', errors='strict')
+        owned = False
+        for line in text.splitlines():
+            if line and not line.startswith(' '):
+                owned = line.split(': #deps', 1)[0].replace('\\', '/') in outputs
+            elif owned and line.startswith('    '):
+                path = Path(line.strip())
+                path = (path if path.is_absolute() else build / path).resolve()
+                if not path.is_file():
+                    raise RuntimeError('Recorded release dependency is missing: ' + str(path))
+                if path.name == 'manifest.h' and path.is_relative_to(metadata_root):
+                    # This generated identity contains the phase's profile flags.
+                    # Preserve/verify it per phase, outside compatibility inputs.
+                    continue
+                if str(path) not in files:
+                    files[str(path)] = sha(path)
     compilers = {}
     for key in ('CMAKE_C_COMPILER', 'CMAKE_CXX_COMPILER'):
         path = Path(cache[key]).resolve()
@@ -115,6 +154,38 @@ def verify_inputs(record):
     for compiler in record['dependencies']['compilers'].values():
         if sha(compiler['path']) != compiler['sha256']:
             raise RuntimeError('Stale profile compiler: ' + compiler['path'])
+
+
+def verify_artifacts(record):
+    for artifact in record['artifacts']:
+        path = Path(artifact['path'])
+        if not path.is_file() or path.stat().st_size != artifact['bytes'] or sha(path) != artifact['sha256']:
+            raise RuntimeError('Retained PGO artifact changed: ' + str(path))
+
+
+def restore_artifacts(build, record):
+    """Restore verified phase outputs, leaving retained evidence untouched."""
+    verify_artifacts(record)
+    identity = record['identity']
+    names = [identity['binary']] + identity['companions']
+    if len(names) != len(record['artifacts']):
+        raise RuntimeError('Retained PGO artifact list is incomplete')
+    for relative, artifact in zip(names, record['artifacts']):
+        destination = (build / relative).resolve()
+        destination.relative_to(build.resolve())
+        if not destination.is_file() or sha(destination) != artifact['sha256']:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(artifact['path'], destination)
+
+
+def phase_metadata(build, target):
+    result = {}
+    for path in sorted((build / 'psx_build_manifest' / target).glob('*/manifest.h')):
+        contents = path.read_bytes().decode('utf-8')
+        if not re.fullmatch(r'#pragma once\r?\n#define PSX_BUILD_MANIFEST_SHA256 "[0-9a-f]{64}"\r?\n#define PSX_BUILD_MANIFEST_SCHEMA 1\r?\n', contents):
+            raise RuntimeError('Unexpected generated build-manifest header: ' + str(path))
+        result[path.relative_to(build).as_posix()] = dict(sha256=sha(path), contents=contents)
+    return result
 
 
 def retain_artifacts(build, directory, identity, phase):
@@ -135,8 +206,8 @@ def retain_artifacts(build, directory, identity, phase):
     return result
 
 
-def profile_paths(build, target, commands):
-    directory = build / 'runtime-hot-pgo' / target / 'data'
+def profile_paths(build, target, commands, attempt=''):
+    directory = phase_directory(build, target, attempt) / 'data'
     result = {}
     for name, row in commands.items():
         key = Path(row['output']).relative_to(build).with_suffix('.gcda').as_posix().replace('/', '#')
@@ -149,9 +220,9 @@ def profile_paths(build, target, commands):
     return result
 
 
-def profiles(build, target, commands):
-    directory = build / 'runtime-hot-pgo' / target / 'data'
-    expected = profile_paths(build, target, commands)
+def profiles(build, target, commands, attempt=''):
+    directory = phase_directory(build, target, attempt) / 'data'
+    expected = profile_paths(build, target, commands, attempt)
     found = []
     for parent, children, files in os.walk(directory, followlinks=False):
         parent = Path(parent)
@@ -182,8 +253,8 @@ def profiles(build, target, commands):
 def run(config, phase, jobs):
     source, build, framework = [Path(config[key]).resolve() for key in ('source', 'build', 'framework')]
     target = config.get('target', 'psx-runtime')
-    if jobs not in (1, 2):
-        raise RuntimeError('Use one or two build jobs')
+    if not isinstance(jobs, int) or isinstance(jobs, bool) or jobs < 1:
+        raise RuntimeError('Use a positive build job count sized for host memory')
     if any(character in str(build) for character in ';,<>\n\r'):
         raise RuntimeError('Build path contains unsupported CMake generator-expression characters')
     if not re.fullmatch(r'[A-Za-z0-9_.+-]+', target):
@@ -199,17 +270,38 @@ def run(config, phase, jobs):
     identity = dict(source=str(source), build=str(build), framework=str(framework), target=target,
                     cmake=str(Path(config['cmake']).resolve()), configure_args=args,
                     binary=config['binary'], companions=list(config.get('companions', [])))
+    attempt = config.get('attempt', '')
+    if attempt:
+        identity.update(attempt=attempt, source_binding=config['source_binding'])
     for relative in [identity['binary']] + identity['companions']:
         if not isinstance(relative, str) or Path(relative).is_absolute() or Path(relative).drive:
             raise RuntimeError('Build artifact names must be relative paths')
         if not Path(relative).parts or '..' in Path(relative).parts:
             raise RuntimeError('Build artifact names cannot contain parent components or be empty')
         (build / relative).resolve().relative_to(build)
-    directory = build / 'runtime-hot-pgo' / target
+    directory = phase_directory(build, target, attempt)
     directory.mkdir(parents=True, exist_ok=True)
     receipt_path = directory / (phase + '.json')
     if receipt_path.exists():
-        raise RuntimeError('Preserve the existing phase receipt; use another dedicated build directory')
+        retained = read_json(receipt_path)
+        if not attempt or retained['status'] != 'built' or retained['identity'] != identity:
+            raise RuntimeError('Preserve the existing incompatible phase receipt; select a new attempt')
+        verify_inputs(retained)
+        verify_artifacts(retained)
+        if phase == 'use':
+            if profiles(build, target, retained['commands'], attempt) != retained['profiles']:
+                raise RuntimeError('Retained training profiles changed')
+            subprocess.run(retained['configure'], check=True)
+            if compiler_commands(build, framework, target, phase) != retained['commands']:
+                raise RuntimeError('Retained use compilation commands changed')
+            if retained.get('phase_metadata'):
+                subprocess.run([identity['cmake'], '--build', str(build), '--target',
+                                target + '-build-manifest', '--parallel', str(jobs)], check=True)
+                if phase_metadata(build, target) != retained['phase_metadata']:
+                    raise RuntimeError('Retained use build metadata changed')
+            restore_artifacts(build, retained)
+        print('Reused verified selective runtime PGO ' + phase + ' receipt; evidence preserved.')
+        return retained
     generated = None
     baseline = None
     if phase == 'generate' and (directory / 'data').exists():
@@ -224,10 +316,14 @@ def run(config, phase, jobs):
         if generated['status'] != 'built' or generated['identity'] != identity:
             raise RuntimeError('No matching successful instrumented build')
         verify_inputs(generated)
-        training = profiles(build, target, generated['commands'])
+        training = profiles(build, target, generated['commands'], attempt)
     options = dict(PSXRECOMP_ROOT=framework.as_posix(), PSX_DEBUG_TOOLS='OFF', PSX_RUNTIME_IPO='OFF',
         PSX_PGO='', CMAKE_EXPORT_COMPILE_COMMANDS='ON', CMAKE_PROJECT_INCLUDE=HOOK.as_posix(),
         PSX_RUNTIME_HOT_PGO_MODE=phase, PSX_RUNTIME_HOT_PGO_TARGET=target)
+    if attempt:
+        options['PSX_RUNTIME_HOT_PGO_ATTEMPT'] = attempt
+    else:
+        options['PSX_RUNTIME_HOT_PGO_ATTEMPT'] = ''
     configure = [identity['cmake'], '-S', str(source), '-B', str(build)] + args + [
         '-D' + key + '=' + value for key, value in options.items()]
     record = dict(schema=1, phase=phase, status='building', identity=identity, configure=configure,
@@ -236,7 +332,7 @@ def run(config, phase, jobs):
         subprocess.run(configure, check=True)
         commands = compiler_commands(build, framework, target, phase)
         if phase != 'baseline':
-            profile_paths(build, target, commands)
+            profile_paths(build, target, commands, attempt)
         record['commands'] = commands
         previous = generated if generated is not None else baseline
         if previous is not None:
@@ -245,12 +341,14 @@ def run(config, phase, jobs):
                 raise RuntimeError('Stale profile: selected compilation command changed')
         subprocess.run([identity['cmake'], '--build', str(build), '--target', target,
                         '--parallel', str(jobs)], check=True)
-        record['dependencies'] = dependency_identity(build, commands, cache_values(build))
+        record['dependencies'] = dependency_identity(build, commands, cache_values(build),
+                                                      all_target_inputs=bool(attempt))
+        record['phase_metadata'] = phase_metadata(build, target)
         if previous is not None:
             if record['dependencies'] != previous['dependencies']:
                 raise RuntimeError('Source/header/compiler dependency set changed')
         if generated is not None:
-            if profiles(build, target, commands) != training:
+            if profiles(build, target, commands, attempt) != training:
                 raise RuntimeError('Profile files changed during use build')
             record['profiles'] = training
         record['artifacts'] = retain_artifacts(build, directory, identity, phase)
@@ -270,7 +368,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('phase', choices=('baseline', 'generate', 'use'))
     parser.add_argument('--config', type=Path, required=True, help='Exact CMake source/build/framework/argv JSON')
-    parser.add_argument('--jobs', type=int, choices=(1, 2), default=2)
+    parser.add_argument('--jobs', type=int, default=2)
     args = parser.parse_args()
     run(read_json(args.config), args.phase, args.jobs)
 

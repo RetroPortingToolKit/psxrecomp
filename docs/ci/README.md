@@ -15,10 +15,9 @@ reference. Do not copy it into a title repository or use older scaffolding,
 Their advice to commit generated game C is obsolete: generated output stays
 in the developer build tree.
 
-Note: the project scaffolding (`tools/new_project_layout/`),
-`tools/ci/check_generated.sh` and the templates in `templates/` still
-implement the retired layout in which a title commits `generated/`. They are
-due for removal; until then, do not follow them.
+Use the current add-title entry and shared source-build workflow for new
+projects. Historical CI templates and `tools/ci/check_generated.sh` describe a
+retired tracked-generated-code layout; do not copy those requirements.
 
 The historical template's OS matrix, version-bumping inputs, emitter cache
 and configure assertions describe that template, not a currently supported
@@ -33,7 +32,7 @@ Some checks retain assumptions from the historical template, as noted below.
 | Script | Role |
 |---|---|
 | `tools/package_title_release.py` | Supported local title release command; generates artifact checksums and verifies finished artifacts. |
-| `tools/ci/check_bios_stamps.sh` | Check the framework's committed BIOS emitter stamps; used by `pr-bios-stamps`. |
+| `tools/ci/check_bios_stamps.sh` | Historical stamp checker; normal source builds generate BIOS backends in the runtime build tree. |
 | `tools/ci/normalize_version.sh` | Normalize/write `VERSION` and `TAG`; `--next` derives a version from existing tags. |
 | `tools/ci/check_boot_exe.sh` | Check agreement between the configured boot-EXE names. |
 | `tools/ci/check_generated.sh` | Historical check for tracked generated C; its tracked-output requirement is not source-build guidance. |
@@ -41,20 +40,18 @@ Some checks retain assumptions from the historical template, as noted below.
 | `tools/ci/verify_pins.sh` | Optional local check against `framework_pins.txt`. |
 | `tools/ci/build_emitters.sh` | Build developer-side game/BIOS emitters. |
 | `tools/ci/sign_windows.sh` | Sign staged Windows binaries when a certificate is supplied. |
-| `tools/package_game_release.sh` | Shared staging/ZIP helper used by developer packaging procedures. |
 | `tools/release_stage.py` | Shared staging surface for the mod catalog and compiled overlay cache. |
 | `tools/bundle_mingw_dlls.sh` | Resolve imported non-system DLLs beside Windows executables. |
 | `cmake/toolchain-macos-osxcross.cmake` | Developer cross-toolchain configuration. |
 | `templates/game.gitignore` | Historical title ignores for build outputs and original retail inputs; it leaves `generated/` tracked (retired layout). |
 
-`package_setup_host.sh` / `stage_setup_sdk.sh` are retired setup-host helpers;
-they are not a player release procedure. Player packages contain compiled
-code. `[overlay_toolchain] ship` in `packaging/release.toml` defaults to
-`false`, so by default no build tools ship and nothing is compiled on the
-player's machine. A title that sets it to `true` ships `overlay_toolchain/`,
-which compiles further overlays from the player's disc and a backend for
-another known retail BIOS image from the player's dump
-([`../BIOS_SELECTION.md`](../BIOS_SELECTION.md)).
+Setup-host and bundled-SDK distribution is retired. Player packages contain
+compiled game and BIOS code and the required runtime data/notices. Generation,
+overlay compilation and BIOS compilation belong to the developer source build;
+no compiler, SDK, first-run wizard or Generate/Rebuild flow ships to players.
+OpenBIOS is the configured default with its redistributable data and MIT notice.
+A selected or required retail backend uses the player's matching BIOS data
+through normal Settings; proprietary BIOS data is never bundled.
 
 ## Title responsibilities
 
@@ -78,7 +75,7 @@ release is blocked outright, with no "run anyway".
 When a certificate is configured, the shared packager
 (`tools/package_title_release.py`) runs `tools/ci/sign_windows.sh` over the
 staged Windows tree before zipping. It signs the game executable and every
-DLL (an embedded `toolchain/` pack is left alone) with SHA-256 and an RFC 3161
+DLL with SHA-256 and an RFC 3161
 timestamp, then verifies each signed file.
 
 | Secret / variable | Meaning |

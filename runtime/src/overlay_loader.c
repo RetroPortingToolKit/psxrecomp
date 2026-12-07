@@ -1,3 +1,4 @@
+#include "execution_counts.h"
 #include "overlay_loader.h"
 #include "overlay_api.h"
 #include "overlay_path_canon.h"
@@ -2672,6 +2673,11 @@ static void init_callbacks(void) {
     s_callbacks.bus_callback_widths=NULL;
 #else
     s_callbacks.bus_callback_widths=psx_hr_bus_callbacks;
+#endif
+#ifdef PSX_EXECUTION_COUNTS
+    s_callbacks.native_instruction_count_add = psx_native_instruction_count_add;
+#else
+    s_callbacks.native_instruction_count_add = NULL;
 #endif
     s_callbacks.psx_syscall          = psx_syscall;
     s_callbacks.psx_native_bad_entry = psx_native_bad_entry;

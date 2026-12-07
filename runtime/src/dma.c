@@ -1246,7 +1246,9 @@ static void execute_ch6_otc(void) {
      * BCR bits 0-15 = number of entries. */
     uint32_t num_entries = channels[6].bcr & 0xFFFF;
     if (num_entries == 0) num_entries = 0x10000;
-    uint32_t addr = DMA_RAM_ADDR(channels[6].madr);
+    /* Trusted enhanced OTs share the GPU linked-list DMA aperture. Folding
+     * their addresses through retail RAM would clear unrelated guest data. */
+    uint32_t addr = psx_mod_gpu_dma_resolve_address(channels[6].madr);
 
     for (uint32_t i = 0; i < num_entries; i++) {
         uint32_t val;
@@ -1258,7 +1260,7 @@ static void execute_ch6_otc(void) {
             val = (addr - 4) & 0x00FFFFFFu;
         }
         psx_write_word(addr, val);
-        addr = DMA_RAM_ADDR((addr - 4));
+        addr = psx_mod_gpu_dma_resolve_address(addr - 4u);
     }
 
     complete_transfer(6);
@@ -1737,6 +1739,19 @@ void dma_debug_clear_cdrom_history(void) {
     memset(&cdrom_dma_active_entry, 0, sizeof(cdrom_dma_active_entry));
     cdrom_dma_history_seq = 0;
     cdrom_dma_history_active = 0;
+}
+
+int dma_channel_retains_ram(unsigned channel) {
+    if (channel >= 7u) return 1;
+    if ((channel < 2u && mdec_async[channel].active) ||
+        (channel == 2u && gpu_linked_list.active) ||
+        (channel == 3u && cdrom_async.active)) return 1;
+    if (!(channels[channel].chcr & 0x01000000u)) return 0;
+    /* A disabled pending kick may still read RAM when enabled later. */
+    if (!channel_enabled((int)channel)) return 1;
+    /* GPU block/SPU payloads are already copied when this completion-only
+     * timer is installed. Never clear their CHCR, advance time or raise IRQ. */
+    return !delayed_complete[channel].active;
 }
 
 void dma_debug_get_state(DMADebugState* out) {

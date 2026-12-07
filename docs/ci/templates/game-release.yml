@@ -461,8 +461,8 @@ jobs:
           fi
           # Historical full-game build: generated C in the checkout was required;
           # a checkout without it fails configure instead of silently producing
-          # a setup host. runtime.cmake links every BIOS backend whose C is
-          # present in the submodule (OpenBIOS; SCPH-1001 was local-only), and
+          # a setup host. Current source builds generate BIOS backends in the
+          # runtime build tree; this retired workflow is not a release procedure.
           # BIOS_STALE_FATAL refuses a stamp that predates the emitter.
           # The historical setup wizard below is not a current player UI contract.
           # Netplay titles: set PSX_NETPLAY ON in CMakeLists *before*

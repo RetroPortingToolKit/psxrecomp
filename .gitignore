@@ -34,18 +34,9 @@ runtime/build-*/
 runtime/build-*.exe
 test_msvc/
 
-# Recompiler output. The two BIOS backends every release links are COMMITTED
-# (decision 2026-09-30: the recompiled BIOS carries the same risk as the
-# recompiled game, which titles already commit); CI builds them and the
-# runtime.cmake fingerprint check fails a release whose stamp predates the
-# emitter. Everything else under generated/ (scratch stems, skipped-function
-# reports, per-dump work) stays local. Regenerate with:
-#   tools/regen_bios.sh --config bios/OpenBIOS.toml
-#   tools/regen_bios.sh --config bios/SCPH1001.toml   (needs your own dump)
+# Recompiler output is local build data, including all BIOS C and stamps.
 generated/*
-!generated/OpenBIOS_full.c
-!generated/OpenBIOS_dispatch.c
-!generated/OpenBIOS.emitter.sha
+build/
 
 # Release packaging artifacts
 release-stage/

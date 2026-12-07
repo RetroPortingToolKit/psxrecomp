@@ -11,6 +11,7 @@
  */
 
 #include "gpu.h"
+#include "native_wide_split.h"
 #include "gpu_gl_renderer.h"
 #include "mod_texture_banks.h"
 #include "display_scanout.h"
@@ -126,6 +127,7 @@ static int ws_local_viewport_cfg = 0;
  * title's own scene classification. */
 static int ws_local_viewport_native = 0;
 static int ws_vertical_split_active(void);
+static int ws_local_split_layout_active(void);
 static int ws_local_native_split(void) {
     return ws_local_viewport_cfg && ws_local_viewport_native && ws_vertical_split_active();
 }
@@ -597,8 +599,11 @@ static int ws_native_wide_configured(void) {
 
 
 static int ws_local_viewport_slot = 0;
+static int ws_local_split_native;
+static uint32_t ws_local_split_state_addr, ws_local_split_state_value;
 static int ws_local_viewport_draw_target(int *base_x);
 static int ws_vertical_split_active(void);
+static int ws_local_split_draw_layout(NativeWideSplit *out);
 #define WS_LOCAL_WIDTH_SITES_MAX 16
 static uint32_t ws_local_width_sites[WS_LOCAL_WIDTH_SITES_MAX];
 static int ws_local_width_count;
@@ -619,6 +624,12 @@ int32_t psx_ws_local_viewport_width(int32_t vanilla) {
 }
 void gpu_ws_set_local_viewport_native_wide(int enabled) {
     ws_local_viewport_native = enabled ? 1 : 0;
+}
+void gpu_ws_set_local_split_native_wide(int enabled, uint32_t layout_addr,
+                                       uint32_t layout_value) {
+    ws_local_split_native = enabled != 0;
+    ws_local_split_state_addr = enabled ? layout_addr : 0;
+    ws_local_split_state_value = layout_value;
 }
 void gpu_ws_set_netplay_local_viewport(int enabled, int slot) {
     ws_local_viewport_cfg = enabled ? 1 : 0;
@@ -659,6 +670,15 @@ static int ws_local_viewport_layout(int *base_x, int *source_w,
     return final_w > src_w && off > 0;
 }
 
+int gpu_ws_local_split_source_width(void) {
+    GpuDisplayInfo di;
+    if (!ws_local_split_native || ws_local_viewport_cfg ||
+        !ws_native_wide_configured() || !ws_local_split_layout_active()) return 0;
+    gpu_get_display_info(&di);
+    return !di.disabled && !di.depth24 && di.width >= 4 &&
+           !(di.width & 1u) && di.width <= 1024u ? (int)di.width / 2 : 0;
+}
+
 static int ws_nw_configured_offset(void) {
     if (!ws_native_wide_configured()) return 0;
     int local_offset = 0;
@@ -666,8 +686,11 @@ static int ws_nw_configured_offset(void) {
         return local_offset;
     int64_t numr = (int64_t)3 * ws_cfg_num - (int64_t)4 * ws_cfg_den;
     int w = (int)ws_disp_w();
-    return (int)((w * numr + (int64_t)4 * ws_cfg_den) /
-                 ((int64_t)8 * ws_cfg_den));
+    int offset = (int)((w * numr + (int64_t)4 * ws_cfg_den) /
+                       ((int64_t)8 * ws_cfg_den));
+    /* Keep each camera's two margins integral and symmetric. One-pixel
+     * quantization per camera follows the ordinary native-wide policy. */
+    return gpu_ws_local_split_source_width() ? offset & ~1 : offset;
 }
 static int ws_nw_offset(void) {
     if (!ws_native_wide_active()) return 0;
@@ -1065,6 +1088,7 @@ int psx_ws_masked_reject_site(uint32_t pc, uint32_t instr,
 
 static WsMaskedRejectSite ws_nclip_sites[WS_EXPLICIT_CULL_SITES_MAX];
 static uint8_t ws_nclip_previous[WS_EXPLICIT_CULL_SITES_MAX];
+static uint8_t ws_nclip_negated[WS_EXPLICIT_CULL_SITES_MAX];
 static int ws_nclip_site_count;
 static WsMaskedRejectSite ws_nclip_zero_sites[WS_EXPLICIT_CULL_SITES_MAX];
 static int ws_nclip_zero_site_count;
@@ -1094,6 +1118,7 @@ void psx_mod_set_native_wide_nclip_sites(const uint32_t* addresses,
         ws_nclip_sites[i].address = addresses[i] & 0x1FFFFFFFu;
         ws_nclip_sites[i].expected = expected[i];
         ws_nclip_previous[i] = 0;
+        ws_nclip_negated[i] = 0;
     }
     ws_nclip_site_count = count;
     ws_nclip_rescues = 0;
@@ -1103,6 +1128,17 @@ void psx_mod_set_native_wide_nclip_previous_site(uint32_t address, uint32_t expe
         if (ws_nclip_sites[i].address == (address & 0x1FFFFFFFu) &&
             ws_nclip_sites[i].expected == expected) {
             ws_nclip_previous[i] = 1;
+            return;
+        }
+    }
+    abort();
+}
+void psx_mod_set_native_wide_nclip_negated_site(uint32_t address, uint32_t expected,
+                                               int negated) {
+    for (int i = 0; i < ws_nclip_site_count; ++i) {
+        if (ws_nclip_sites[i].address == (address & 0x1FFFFFFFu) &&
+            ws_nclip_sites[i].expected == expected) {
+            ws_nclip_negated[i] = negated != 0;
             return;
         }
     }
@@ -1125,10 +1161,15 @@ int psx_ws_nclip_branch(uint32_t pc, uint32_t instr, int32_t mac0, int vanilla) 
         if (ws_nclip_sites[i].address != (pc & 0x1FFFFFFFu) ||
             ws_nclip_sites[i].expected != instr) continue;
         int sign;
+        /* Undo only a title-proven negation to check the architectural MAC0.
+         * Unsigned arithmetic retains MIPS wraparound for INT32_MIN. */
+        const int32_t raw = ws_nclip_negated[i] ?
+            (int32_t)(0u - (uint32_t)mac0) : mac0;
         const int valid = ws_nclip_previous[i] ?
-            gte_nclip_native_wide_previous_sign(mac0, &sign) :
-            gte_nclip_native_wide_sign(mac0, &sign);
+            gte_nclip_native_wide_previous_sign(raw, &sign) :
+            gte_nclip_native_wide_sign(raw, &sign);
         if (!valid) return vanilla;
+        if (ws_nclip_negated[i]) sign = -sign;
         const uint32_t op = instr >> 26;
         const int result = op == 6 ? sign <= 0 : op == 7 ? sign > 0 :
             ((instr >> 16) & 1) ? sign >= 0 : sign < 0;
@@ -3686,6 +3727,9 @@ static int ws_nw_left_hud_packet(void) {
 }
 static int32_t ws_nw_hud_shift(int32_t x, int32_t w) {
     if (!ws_native_wide_active()) return 0;
+    /* Local split HUD translation belongs only to the wide mirror. Keep the
+     * same packet's canonical VRAM coordinates intact. */
+    if (ws_local_split_draw_layout(NULL)) return 0;
     if (g_bg2d_host_size && ws_tagged_world_primitive()) return 0;
     int32_t off = ws_nw_offset();
     if (off <= 0) return 0;
@@ -4012,6 +4056,19 @@ static int ws_is_fb_base(uint32_t bx) {
     return 0;
 }
 
+static int ws_local_split_draw_layout(NativeWideSplit *out) {
+    int half = gpu_ws_local_split_source_width();
+    if (!half) return 0;
+    for (int i = 0; i < ws_fb_n; ++i)
+        if (native_wide_split(half, ws_nw_present_width(), (int)ws_fb_base[i],
+                              (int)draw_area_left, (int)draw_area_right, out))
+            return 1;
+    GpuDisplayInfo di;
+    gpu_get_display_info(&di);
+    return native_wide_split(half, ws_nw_present_width(), (int)di.display_x,
+                             (int)draw_area_left, (int)draw_area_right, out);
+}
+
 static void split_trace_reset(GpuVerticalSplitTrace *trace) {
     memset(trace, 0, sizeof(*trace));
 }
@@ -4082,6 +4139,13 @@ static int ws_vertical_split_active(void) {
     return split_recent_left_age <= 8 && split_recent_right_age <= 8 &&
            ws_local_viewport_state_ok();
 }
+static int ws_local_split_layout_active(void) {
+    /* A declared layout state is available before the first camera packets;
+     * it avoids presenting one incorrectly mapped transition frame. */
+    return ws_local_split_state_addr
+         ? psx_read_word(ws_local_split_state_addr) == ws_local_split_state_value
+         : ws_vertical_split_active();
+}
 
 int gpu_last_frame_vertical_split_screen(void) {
     return ws_vertical_split_active();
@@ -4108,6 +4172,13 @@ static void ws_nw_sync_target(void) {
         return;
     }
     if (ws_local_viewport_cfg) { gr_wide_disable_target(); return; }
+    NativeWideSplit split;
+    if (ws_local_split_draw_layout(&split)) {
+        /* Both camera clips draw into the same framebuffer's wide surface,
+         * including the next Y band while the previous one is displayed. */
+        gr_wide_set_target(split.framebuffer_x);
+        return;
+    }
     int display_base = 0;
     if (ws_display_viewport_draw_target(&display_base)) {
         gr_wide_set_target(display_base);
@@ -5066,6 +5137,7 @@ static int gpu_ws_projective_enabled(void) {
         ws_nw_extra() > 0 && gr_backend() == GR_BACKEND_OPENGL &&
         gl_renderer_projective_supported();
 }
+int gpu_ws_projective_clipping_supported(void) { return gpu_ws_projective_enabled(); }
 void psx_mod_set_native_wide_near_clip(int enabled) {
     /* Compatibility entry point: clipping follows projection correction.
      * A separate toggle must not disable this mode's correctness fix. */
@@ -5375,9 +5447,19 @@ static inline int32_t draw_area_wide_x_margin(void) {
 }
 
 static inline void draw_area_host_x_bounds(int32_t *left, int32_t *right) {
-    int32_t margin = draw_area_wide_x_margin();
     *left  = (int32_t)draw_area_left;
     *right = (int32_t)draw_area_right;
+    NativeWideSplit split;
+    if (ws_local_split_draw_layout(&split)) {
+        /* Invert the renderer's per-camera mapping, even while drawing the
+         * next Y band. Retain canonical writes as well as revealed pixels. */
+        int32_t wide_left = split.clip_left - split.shift;
+        int32_t wide_right = split.clip_right - split.shift;
+        if (wide_left < *left) *left = wide_left;
+        if (wide_right > *right) *right = wide_right;
+        return;
+    }
+    int32_t margin = draw_area_wide_x_margin();
     if (margin > 0) {
         /* Use the union of the guest draw area and the widescreen mirror.
          * Wider staging areas may share the framebuffer X origin; clamping them
@@ -5803,7 +5885,11 @@ static int native_wide_projective_draw(void) {
             return 0;
         }
         int32_t x,y; parse_vertex(word,&x,&y);
-        needs_clip |= p.z<p.near_z || x==-1024 || x==1023 || y==-1024 || y==1023;
+        /* CPU near clippers can use -1023 for their left rail. Its explicit
+         * full projection proves whether that rail actually truncated it. */
+        needs_clip |= p.z<p.near_z || x==-1024 || x==1023 || y==-1024 || y==1023 ||
+            (x==-1023 && p.x < -1023.0f*p.z) ||
+            (y==-1023 && p.y < -1023.0f*p.z);
         const uint32_t color=gp0_cmd_buf[(op&16u)?index-1:0];
         const uint32_t uv=gp0_cmd_buf[index+1];
         vertices[i]=(PSXProjectedVertex){p.x+(double)draw_offset_x*p.z,

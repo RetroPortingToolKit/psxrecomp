@@ -6,6 +6,7 @@ if(CMAKE_VERSION VERSION_LESS 3.19)
 endif()
 set(PSX_RUNTIME_HOT_PGO_MODE baseline CACHE STRING "baseline, generate, or use")
 set(PSX_RUNTIME_HOT_PGO_TARGET psx-runtime CACHE STRING "One selected runtime target")
+set(PSX_RUNTIME_HOT_PGO_ATTEMPT "" CACHE STRING "Retained release-training attempt")
 
 function(_psxrecomp_runtime_hot_pgo)
     set(_target "${PSX_RUNTIME_HOT_PGO_TARGET}")
@@ -30,6 +31,12 @@ function(_psxrecomp_runtime_hot_pgo)
         message(FATAL_ERROR "Unknown selective PGO mode: ${PSX_RUNTIME_HOT_PGO_MODE}")
     endif()
     set(_profile "${CMAKE_BINARY_DIR}/runtime-hot-pgo/${_target}/data")
+    if(PSX_RUNTIME_HOT_PGO_ATTEMPT)
+        if(NOT PSX_RUNTIME_HOT_PGO_ATTEMPT MATCHES "^a[0-9][0-9][0-9][0-9]$")
+            message(FATAL_ERROR "Invalid selective PGO attempt namespace")
+        endif()
+        set(_profile "${CMAKE_BINARY_DIR}/runtime-hot-pgo/${_target}/${PSX_RUNTIME_HOT_PGO_ATTEMPT}/data")
+    endif()
     # MinGW records an absolute object filename with native Windows separators.
     # GCC compares this prefix literally; forward slashes leave the whole drive
     # path in the profile filename and libgcov cannot create its directories.

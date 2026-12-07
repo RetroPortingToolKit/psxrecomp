@@ -1,3 +1,4 @@
+#include "execution_counts.h"
 /* psx_interpreter.c — Minimal R3000A interpreter for oracle builds.
  *
  * Implements the full MIPS I instruction set used by the PSX BIOS:
@@ -639,6 +640,9 @@ uint32_t interp_step(CPUState* cpu, uint32_t count) {
                 return executed;
             }
         }
+#ifdef PSX_EXECUTION_COUNTS
+        psx_interpreted_instruction_check(cpu->pc);
+#endif
         exec_one(cpu);
         executed++;
         if (s_halted) break;

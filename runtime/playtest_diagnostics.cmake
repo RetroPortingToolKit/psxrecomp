@@ -4,9 +4,12 @@ include_guard(GLOBAL)
 # display remains elective, and mods/state.toml always owns explicit choices.
 # Source/title packages provide regular visible Mods-page features.
 function(psxrecomp_playtest_diagnostics_defaults target)
-    cmake_parse_arguments(DIAG "" "MOD_ID" "" ${ARGN})
+    cmake_parse_arguments(DIAG "" "MOD_ID;RECORDING_FEATURE" "" ${ARGN})
     if(DIAG_UNPARSED_ARGUMENTS OR NOT DIAG_MOD_ID MATCHES "^[a-z0-9._-]+$")
         message(FATAL_ERROR "psxrecomp_playtest_diagnostics_defaults requires MOD_ID")
+    endif()
+    if(DIAG_RECORDING_FEATURE AND NOT DIAG_RECORDING_FEATURE MATCHES "^[a-z0-9._-]+$")
+        message(FATAL_ERROR "Invalid recording feature id")
     endif()
     if(NOT DEFINED PSX_PUBLIC_RELEASE)
         message(FATAL_ERROR "PSX_PUBLIC_RELEASE is undefined; include runtime/runtime.cmake first")
@@ -40,6 +43,7 @@ function(psxrecomp_playtest_diagnostics_defaults target)
             COMMAND "${CMAKE_COMMAND}"
                 "-DPSX_MODS_DIR=$<TARGET_FILE_DIR:${_target}>/mods"
                 "-DPSX_DIAGNOSTICS_ID=${DIAG_MOD_ID}"
+                "-DPSX_DIAGNOSTICS_RECORDING_FEATURE=${DIAG_RECORDING_FEATURE}"
                 "-DPSX_PUBLIC_RELEASE=${_public}"
                 "-DPSX_LABEL=${_target}"
                 -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/psx_playtest_diagnostics_defaults.cmake"

@@ -24,11 +24,13 @@
  */
 
 #include "dirty_ram_interp.h"
+#include "execution_counts.h"
 #include "psx_static_calls.h"
 #include "cpu_state.h"
 #include "debug_server.h"
 #include "interrupts.h"
 #include "psx_cycles.h"
+#include "crash_trace.h"
 #include "psx_cycle_freeze.h"
 #include "psx_icache.h"
 #include "psx_instr_cost.h"  /* psx_instr_base_cycles — single-source cycle cost */
@@ -1700,6 +1702,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
 
 static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                             uint32_t *next_pc_out) {
+    psx_interpreted_instruction_check(pc);
     const uint32_t ld_step = ++s_ld_step;
     const int ld_in_slot = s_ld_in_delay_slot;
     s_ld_in_delay_slot = 0;

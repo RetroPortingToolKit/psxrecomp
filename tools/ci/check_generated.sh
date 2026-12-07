@@ -14,10 +14,9 @@
 #   2. Those files are tracked by git. An untracked generated/ builds fine on
 #      the developer's machine and is absent from every CI checkout, which is
 #      the exact gap between "works for me" and a red release.
-#   3. The framework's tracked BIOS backend is present and tracked in the
-#      submodule (psxrecomp/generated/OpenBIOS_{full,dispatch}.c with its
-#      .emitter.sha stamp). runtime.cmake's fingerprint check
-#      (PSXRECOMP_BIOS_STALE_FATAL in CI) refuses a stale stamp.
+#   3. The framework's OpenBIOS source image, profile and notice are present.
+#      Runtime configure generates C and checks its emitter stamp in the build
+#      tree. Generated BIOS C is never tracked in the submodule.
 #      SCPH1001 is local-only since #575 (generated from the developer's own
 #      dump, untracked): if present it must be complete; if absent it is
 #      skipped with a note.
@@ -104,12 +103,12 @@ if git -C "${ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   fi
 fi
 
-# 3. The framework's committed BIOS backends.
+# 3. Inputs for the build-tree OpenBIOS backend.
 fw="${ROOT}/psxrecomp"
 if [[ -d "${fw}" ]]; then
-  for f in generated/OpenBIOS_full.c generated/OpenBIOS_dispatch.c generated/OpenBIOS.emitter.sha; do
+  for f in bios/openbios.bin bios/OpenBIOS.toml bios/OpenBIOS.LICENSE; do
     if [[ ! -f "${fw}/${f}" ]]; then
-      echo "error: psxrecomp/${f} is missing -- the framework commits its OpenBIOS backend;" >&2
+      echo "error: psxrecomp/${f} is missing -- the framework needs its OpenBIOS generation inputs;" >&2
       echo "  this submodule pin predates that, or the checkout is not --recurse-submodules." >&2
       exit 1
     fi
