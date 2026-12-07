@@ -84,6 +84,7 @@ static double s_ut_dwm_period_ms;
 /* stats: S thread (plain) and E (atomic) */
 static uint32_t st_bursts, st_samples, st_sample_fail, st_ring_full, st_aborted, st_late_render,
                 st_presented, st_late, st_vetoed, st_nocrop, st_present_fail, st_acq_fail, st_fr_busy, st_order;
+static uint32_t st_fail_skip, st_fail_prep;   /* diag: sample not attempted (blocked/superseded/vetoed) vs title returned 0 */
 static double st_burst_max_ms, st_burst_sum_ms, st_sample_max_ms, st_phase_err_max_ms;
 static uint32_t st_grid_snap, st_phase_n, st_dwm_bogus;
 static double st_phase_err_sum_ms;
@@ -480,7 +481,7 @@ static uint64_t ut_slot_first(uint64_t d0) {
 #define UT_DUMP_MAX 480
 #define UT_DUMP_W 736
 #define UT_DUMP_H 512
-typedef struct { uint64_t tau, target, d0, period, seq; int w, h; } UtDumpRec;
+typedef struct { uint64_t tau, target, d0, period, seq; int w, h, cx, cy; } UtDumpRec;
 static int s_ut_dump_env = -1;
 static char s_ut_dump_dir[512];
 static _Atomic int s_ut_dump_req;
@@ -609,7 +610,7 @@ static void ut_dump_record(VkCommandBuffer cb, UtImg *m, const UtPair *p, const 
     vis.buffer = s_ut_dbuf; vis.offset = copy.bufferOffset; vis.size = (VkDeviceSize)UT_DUMP_W * UT_DUMP_H * 4;
     p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &vis, 0, NULL);
     UtDumpRec *r = &s_ut_drec[s_ut_dump_k++];
-    r->tau = sl->tau; r->target = target; r->d0 = p->d0; r->period = p->period; r->seq = p->seq; r->w = w; r->h = h;
+    r->tau = sl->tau; r->target = target; r->d0 = p->d0; r->period = p->period; r->seq = p->seq; r->w = w; r->h = h; r->cx = c[0]; r->cy = c[1];
 }
 
 /* After the n-th capture was submitted: wait, write, free. */
@@ -621,16 +622,16 @@ static void ut_dump_finish(void) {
     char path[600];
     snprintf(path, sizeof path, "%s/ut%02d.csv", s_ut_dump_dir, s_ut_dump_burst);
     FILE *idx = fopen(path, "w");
-    if (idx) fprintf(idx, "k,tau_ms,target_ms,d0_ms,period_ms,seq,alpha,w,h\n");
+    if (idx) fprintf(idx, "k,tau_ms,target_ms,d0_ms,period_ms,seq,alpha,w,h,crop_x,crop_y\n");
     const uint64_t base = s_ut_drec[0].tau;
     int written = 0;
     unsigned char *row = (unsigned char *)malloc((size_t)UT_DUMP_W * 3);
     for (int k = 0; k < s_ut_dump_n && row; k++) {
         const UtDumpRec *r = &s_ut_drec[k];
         const double alpha = r->tau > r->d0 ? (double)(r->tau - r->d0) / (double)(2 * r->period) : 0.0;
-        if (idx) fprintf(idx, "%d,%.3f,%.3f,%.3f,%.3f,%llu,%.4f,%d,%d\n", k, ut_ticks_ms(r->tau - base),
+        if (idx) fprintf(idx, "%d,%.3f,%.3f,%.3f,%.3f,%llu,%.4f,%d,%d,%d,%d\n", k, ut_ticks_ms(r->tau - base),
                          ut_ticks_ms(r->target - base), r->d0 >= base ? ut_ticks_ms(r->d0 - base) : -ut_ticks_ms(base - r->d0),
-                         ut_ticks_ms(r->period), (unsigned long long)r->seq, alpha, r->w, r->h);
+                         ut_ticks_ms(r->period), (unsigned long long)r->seq, alpha, r->w, r->h, r->cx, r->cy);
         snprintf(path, sizeof path, "%s/ut%02d_%03d.ppm", s_ut_dump_dir, s_ut_dump_burst, k);
         FILE *f = fopen(path, "wb");
         if (!f) continue;
@@ -776,7 +777,7 @@ static void ut_report(void) {
     fprintf(stderr, "[ut] t=%.1fs grid=%.3fms dwm=%d(%.4fms) phase_err avg/max=%.3f/%.3fms dwm_bogus=%u snaps=%u lag=%.2fms pairs=%u stale=%u bursts=%u samples=%u fail=%u "
             "ring_full=%u aborted=%u late_render=%u burst avg/max=%.2f/%.2fms sample_max=%.2fms | presented=%u (%.1f/s) "
             "late=%u vetoed=%u nocrop=%u present_fail=%u acq_fail=%u fr_busy=%u order=%u | E skipped=%u veto osd=%u fail=%u "
-            "crop=%u other=%u wait_max=%.2fms | S cpu=%.0fMcyc/s\n",
+            "crop=%u other=%u wait_max=%.2fms | S cpu=%.0fMcyc/s | fail_skip=%u fail_prep=%u prep_avail=%d\n",
             now / 1000.0, ut_ticks_ms(s_ut_grid_ticks), s_ut_dwm_ok, s_ut_dwm_period_ms, st_phase_n ? st_phase_err_sum_ms / st_phase_n : 0.0, st_phase_err_max_ms, st_dwm_bogus, st_grid_snap, s_dp_lag_ms,
             (unsigned)atomic_exchange(&st_pairs, 0), (unsigned)atomic_exchange(&st_pair_stale, 0), st_bursts, st_samples,
             st_sample_fail, st_ring_full, st_aborted, st_late_render, st_bursts ? st_burst_sum_ms / st_bursts : 0.0,
@@ -785,8 +786,9 @@ static void ut_report(void) {
             (unsigned)atomic_exchange(&st_e_skipped, 0), (unsigned)atomic_exchange(&st_e_veto_osd, 0),
             (unsigned)atomic_exchange(&st_e_veto_fail, 0), (unsigned)atomic_exchange(&st_e_veto_crop, 0),
             (unsigned)atomic_exchange(&st_e_veto_other, 0), atomic_exchange(&st_e_wait_max_us, 0) / 1000.0,
-            (double)(cyc - st_cyc0) / 1e6 / secs);
+            (double)(cyc - st_cyc0) / 1e6 / secs, st_fail_skip, st_fail_prep, psx_presentation_vk_available());
     fflush(stderr);
+    st_fail_skip = st_fail_prep = 0;
     st_bursts = st_samples = st_sample_fail = st_ring_full = st_aborted = st_late_render = 0;
     st_presented = st_late = st_vetoed = st_nocrop = st_present_fail = st_acq_fail = st_fr_busy = st_order = 0;
     st_burst_max_ms = st_burst_sum_ms = st_sample_max_ms = st_phase_err_max_ms = 0.0;
@@ -822,7 +824,8 @@ static void ut_burst(uint64_t seq) {
             s_ut_cur_img = ii;
             v = psx_presentation_vk_prepare(alpha);
             s_ut_cur_img = -1;
-        }
+            if (!v) st_fail_prep++;
+        } else st_fail_skip++;
         SDL_UnlockMutex(s_ut_pmx);
         const double sms = ut_ticks_ms(SDL_GetPerformanceCounter() - s0);
         if (sms > st_sample_max_ms) st_sample_max_ms = sms;

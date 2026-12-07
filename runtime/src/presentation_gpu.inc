@@ -191,6 +191,12 @@ void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare) {
         vk_ut_title_lock(0);
         return;
     }
+    /* Cold boot: the title activates (mod plan) before the renderer backend is
+     * selected, so gr_backend() is still SOFTWARE here even when Vulkan follows.
+     * Keep the callback for Vulkan too (psx_presentation_vk_prepare uses it only
+     * once the backend is Vulkan); before this, PSX_X_VK_UNLOCKED(_THREAD) never
+     * sampled after a cold boot (prep_avail=0) until a save state was loaded. */
+    s_vk_display_prepare = prepare;
 #endif
     GL_RT_SYNC("presentation_display_rate");
     presentation_display_cancel();
