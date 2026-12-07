@@ -86,6 +86,13 @@ uint32_t psx_presentation_scene_vertices(const PsxPresentationScene *scene);
 int psx_presentation_scene_sample(const PsxPresentationScene *old_scene,
     const PsxPresentationScene *new_scene, double alpha,
     PsxPresentationCamera *camera, PsxPresentationSample *out, uint32_t capacity);
+/* PSX_X_INTERP_ZOOM (OFF by default; the title reads the env/live key and calls
+ * this): a SMALL projection change between the two scenes (focal within 10 %,
+ * centre within 4 px, near plane within 10 %) is a zoom animation: focal, centre
+ * and near plane are blended with alpha (exactly the older/newer values at 0/1)
+ * instead of refusing the whole pair. Larger changes stay discontinuities. */
+void psx_presentation_scene_set_zoom(int on);
+int psx_presentation_scene_zoom(void);
 
 /* Select a phase on the ORIGINAL native display timeline. Both scenes must
  * already be complete; ready_ns includes GPU resource readiness. Never wait
