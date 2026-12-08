@@ -2515,7 +2515,9 @@ static void software_present_capture(SDL_Renderer *renderer) {
      * capture misses. Reading back costs a GPU sync, so it only runs when a
      * shot was explicitly requested. */
     char shot_path[512];
-    if (present_shot_take(shot_path, (int)sizeof(shot_path))) {
+    const bool shot_requested = present_shot_take(shot_path, (int)sizeof(shot_path)) != 0;
+    const bool capture_requested = psx_capture_wants_readback() != 0;
+    if (shot_requested || capture_requested) {
         int ow = 0, oh = 0;
         uint8_t *packed = NULL;
 #if defined(PSX_SDL3)
@@ -2559,7 +2561,8 @@ static void software_present_capture(SDL_Renderer *renderer) {
         }
 #endif
         int wrote = 0;
-        if (packed && ow > 0 && oh > 0) {
+        if (capture_requested) psx_capture_store_frame(packed, ow, oh);
+        if (shot_requested && packed && ow > 0 && oh > 0) {
             FILE *pf = std::fopen(shot_path, "wb");
             if (pf) {
                 wrote = png_write_rgb(pf, packed, (uint32_t)ow, (uint32_t)oh);
@@ -2567,7 +2570,7 @@ static void software_present_capture(SDL_Renderer *renderer) {
             }
         }
         std::free(packed);
-        present_shot_done(wrote);
+        if (shot_requested) present_shot_done(wrote);
     }
 }
 #endif
@@ -19668,6 +19671,10 @@ int main(int argc, char** argv) {
         g_hidden_window = 1;
         force_no_launcher = true;
         if (cli_renderer < 0) cli_renderer = 1;
+        if (cli_renderer == 2) {
+            std::fprintf(stderr, "psxrecomp: unattended Vulkan capture is unavailable; select software or OpenGL\n");
+            return 2;
+        }
     }
     /* The settings file is not read yet; its skip_launcher is added below. */
     s_start_interactive =
@@ -20534,7 +20541,6 @@ int main(int argc, char** argv) {
     std::string settings_bios_storage;  /* must outlive resolve_bios_for_runtime */
     std::string netplay_player_name;     /* [netplay] player_name from settings.toml */
     bool has_netplay_player_name = false;
-    bool user_settings_has_renderer = false;
     {
         std::filesystem::path settings_path =
             exe_dir_from_argv(argv[0]) / "settings.toml";
@@ -20556,7 +20562,6 @@ int main(int argc, char** argv) {
         PSXRecompV4::UserSettings us =
             PSXRecompV4::load_user_settings(settings_path);
         if (us.has_volume) host_volume_set(us.volume);
-        user_settings_has_renderer = us.has_renderer;
         g_player_title_select_allowed=g_title_select_shortcuts;
         apply_extra_player_settings(us,bios_hle_keep_intro,resolved_audio_buffer_ms);
         if (us.parse_error) {
@@ -21297,12 +21302,9 @@ int main(int argc, char** argv) {
              * below). Sourced 1:1 from PSXRecompV4::UserSettings (config_loader.h). */
             ls.window_width      = seed.window_width;
             ls.renderer           = seed.renderer;
-            /* Fresh / invalid seed → OpenGL (DEFAULT_VIDEO_RENDERER), never
-             * Software — unless the user explicitly saved software. */
+            /* Preserve valid selections from the title, CLI or player file.
+             * Fresh profiles already start with DEFAULT_VIDEO_RENDERER. */
             if (ls.renderer < 0 || ls.renderer > (vulkan_offered ? 2 : 1))
-                ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
-            if (ls.renderer == 0 && !user_settings_has_renderer &&
-                PSXRecompV4::DEFAULT_VIDEO_RENDERER != 0)
                 ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
 #if defined(RECOMP_LAUNCHER_HAS_RENDER_PIPELINE)
             ls.render_thread    = seed.render_thread ? 1 : 0;
@@ -22220,7 +22222,7 @@ int main(int argc, char** argv) {
     if (cli_renderer   >= 0) g_video_renderer = cli_renderer;
     if (psx_capture_requested()) {
         /* Deterministic single-thread presentation, driver vsync off. */
-        g_video_renderer = 1;
+        /* The capture default is GL; an explicit software selection wins. */
         g_render_thread = 0;
         g_present_thread = 0;
         g_present_thread_pref = 0;
