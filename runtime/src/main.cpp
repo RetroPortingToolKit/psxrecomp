@@ -8742,11 +8742,13 @@ static void apply_title_direct_shortcut(const std::string& shortcut,
         PSX_HOTKEY_PAD_BUTTON_COMBO((uint32_t)1u << code);
 }
 
-static int savestate_menu_open = 0;
-static int savestate_menu_slot = 0;
-static int savestate_menu_ignore_toggle_release = 0;
+/* The F7 save-state browser is recomp-ui's shared component, through the PSX
+ * adapter (psx_savestate_menu.c). This side keeps what is the runtime's: the
+ * submit rules, the OSD, the pause loop, and turning SDL keys, the pad and the
+ * host input layer into the browser's actions. */
 static SDL_Keycode savestate_menu_open_key = 0;
-static int savestate_menu_key_direction = 0;
+
+static int savestate_menu_is_open(void) { return psx_savestate_menu_is_open(); }
 
 static void savestate_menu_sync_overlay(void) {
     const char* unavailable = nullptr;
@@ -8755,37 +8757,6 @@ static void savestate_menu_sync_overlay(void) {
     else if (psx_netplay_active() && !psx_netplay_is_host())
         unavailable = "ONLY THE NETPLAY HOST CAN SAVE OR LOAD";
     psx_savestate_menu_set_unavailable(unavailable);
-    psx_savestate_menu_set_state(savestate_menu_open, savestate_menu_slot);
-}
-
-static void savestate_menu_close(void) {
-    savestate_menu_open = 0;
-    savestate_menu_key_direction = 0;
-    savestate_menu_sync_overlay();
-    host_osd_push("Save states closed", 800);
-}
-
-static void savestate_menu_toggle(SDL_Keycode opened_by_key) {
-    psx_local_mouse_reset();
-    if (psx_rewind_is_open())
-        return;
-    if (savestate_menu_open) {
-        savestate_menu_close();
-        return;
-    }
-    savestate_menu_open = 1;
-    savestate_menu_ignore_toggle_release = 1;
-    savestate_menu_open_key = opened_by_key;
-    savestate_menu_sync_overlay();
-}
-
-static void savestate_menu_move(int delta) {
-    savestate_menu_slot += delta;
-    while (savestate_menu_slot < 0)
-        savestate_menu_slot += 12;
-    while (savestate_menu_slot >= 12)
-        savestate_menu_slot -= 12;
-    savestate_menu_sync_overlay();
 }
 
 static int savestate_submit_slot(int slot, int save) {
@@ -8824,11 +8795,28 @@ static int savestate_submit_slot(int slot, int save) {
     }
 }
 
-static void savestate_menu_submit(int save) {
-    if (savestate_submit_slot(savestate_menu_slot, save) && savestate_menu_open) {
-        savestate_menu_open = 0;
-        savestate_menu_sync_overlay();
+/* The browser closed: Back (or the toggle again) and a host close say so;
+ * an accepted Save/Load closes it silently and its result reports itself. */
+static void savestate_menu_closed(int reason) {
+    if (reason != PSX_SAVESTATE_MENU_CLOSED_REQUESTED)
+        host_osd_push("Save states closed", 800);
+}
+
+static void savestate_menu_toggle(SDL_Keycode opened_by_key) {
+    psx_local_mouse_reset();
+    if (psx_rewind_is_open())
+        return;
+    if (savestate_menu_is_open()) {
+        psx_savestate_menu_close();
+        return;
     }
+    psx_savestate_menu_set_handlers(savestate_submit_slot, savestate_menu_closed);
+    savestate_menu_sync_overlay();
+    if (!psx_savestate_menu_open()) {
+        host_osd_push("The save-state browser needs recomp-ui in this build", 1800);
+        return;
+    }
+    savestate_menu_open_key = opened_by_key;
 }
 
 static int savestate_menu_slot_from_key(SDL_Keycode key) {
@@ -8852,32 +8840,31 @@ static void savestate_menu_handle_key(SDL_Keycode key, SDL_Scancode scancode,
         return;
     slot = savestate_menu_slot_from_key(key);
     if (slot >= 0) {
-        savestate_menu_slot = slot;
-        savestate_menu_sync_overlay();
+        psx_savestate_menu_select_slot(slot);
         return;
     }
     if (host_keymap_match_event(HOST_KEYMAP_SAVE_STATE_MENU, (int)key,
                                 (int)scancode, mod) ||
         key == SDLK_ESCAPE || key == SDLK_BACKSPACE) {
-        savestate_menu_close();
+        psx_savestate_menu_press(PSX_SAVESTATE_MENU_BACK);
     } else if (key == SDLK_LEFT || key == SDLK_UP) {
-        savestate_menu_key_direction = -1;
+        psx_savestate_menu_press(PSX_SAVESTATE_MENU_PREV);  /* stepped by the next poll */
     } else if (key == SDLK_RIGHT || key == SDLK_DOWN) {
-        savestate_menu_key_direction = +1;
+        psx_savestate_menu_press(PSX_SAVESTATE_MENU_NEXT);
     } else if (key == SDLK_s) {
-        savestate_menu_submit(1);
+        psx_savestate_menu_press(PSX_SAVESTATE_MENU_SAVE);
     } else if (key == SDLK_l) {
-        savestate_menu_submit(0);
+        psx_savestate_menu_press(PSX_SAVESTATE_MENU_LOAD);
     } else if (key == SDLK_RETURN || key == SDLK_SPACE) {
-        savestate_menu_submit((mod & KMOD_SHIFT) != 0);
+        psx_savestate_menu_press((mod & KMOD_SHIFT) ? PSX_SAVESTATE_MENU_SAVE
+                                                    : PSX_SAVESTATE_MENU_LOAD);
     }
 }
 
+/* What is held this iteration, as the browser's actions; the browser does
+ * the edges, the toggle-release guard and the held-direction repeat. */
 static void savestate_menu_poll_nav(uint32_t now_ms) {
-    static int prev_load, prev_save, prev_cancel, prev_toggle;
-    static int held_dir, last_step_ms;
-    int prev = 0, next = 0, load = 0, save = 0, cancel = 0;
-    int dir = 0;
+    unsigned held = 0;
 
     /* Match the displayed PSX labels and the player's actual bindings. This
      * also includes keyboard-as-pad and the explicit TCP host input layer. */
@@ -8889,49 +8876,22 @@ static void savestate_menu_poll_nav(uint32_t now_ms) {
     const Uint8 *keys = SDL_GetKeyboardState(nullptr);
     /* Without input focus the held arrows read as released. */
     const int kb = host_hotkey_input_focused() ? 1 : 0;
-    /* Merge event taps and held keyboard-as-pad arrows before stepping.
-     * Moving in both the event handler and this poll skipped two slots. */
-    prev = savestate_menu_key_direction < 0 || (kb && keys[SDL_SCANCODE_LEFT]) ||
-        (kb && keys[SDL_SCANCODE_UP]) || !(buttons & PAD_LEFT) || !(buttons & PAD_UP) || lx < -16000;
-    next = savestate_menu_key_direction > 0 || (kb && keys[SDL_SCANCODE_RIGHT]) ||
-        (kb && keys[SDL_SCANCODE_DOWN]) || !(buttons & PAD_RIGHT) || !(buttons & PAD_DOWN) || lx > 16000;
-    savestate_menu_key_direction = 0;
-    load = !(buttons & PAD_CROSS);
-    save = !(buttons & PAD_SQUARE);
-    cancel = !(buttons & PAD_CIRCLE);
-
-    const int toggle = hotkey_shortcut_down(PSX_ASSIST_BIND_SAVE_STATE_MENU, g_hotkey_pad_save_state_menu);
-    if (savestate_menu_ignore_toggle_release) {
-        if (!toggle)
-            savestate_menu_ignore_toggle_release = 0;
-    } else if (toggle && !prev_toggle) {
-        cancel = 1;
-    }
-    prev_toggle = toggle;
-
-    if (load && !prev_load)
-        savestate_menu_submit(0);
-    if (save && !prev_save)
-        savestate_menu_submit(1);
-    if (cancel && !prev_cancel)
-        savestate_menu_close();
-    prev_load = load;
-    prev_save = save;
-    prev_cancel = cancel;
-
-    if (!savestate_menu_open)
-        return;
-
-    dir = next ? +1 : prev ? -1 : 0;
-    if (!dir) {
-        held_dir = 0;
-        return;
-    }
-    if (dir != held_dir || (int32_t)(now_ms - (uint32_t)last_step_ms) >= 160) {
-        savestate_menu_move(dir);
-        held_dir = dir;
-        last_step_ms = (int)now_ms;
-    }
+    /* Arrow-key taps already went to the browser from the key events; it
+     * merges them with the held arrows below, so one press does not step
+     * twice. */
+    if ((kb && keys[SDL_SCANCODE_LEFT]) ||
+        (kb && keys[SDL_SCANCODE_UP]) || !(buttons & PAD_LEFT) || !(buttons & PAD_UP) || lx < -16000)
+        held |= PSX_SAVESTATE_MENU_HELD(PSX_SAVESTATE_MENU_PREV);
+    if ((kb && keys[SDL_SCANCODE_RIGHT]) ||
+        (kb && keys[SDL_SCANCODE_DOWN]) || !(buttons & PAD_RIGHT) || !(buttons & PAD_DOWN) || lx > 16000)
+        held |= PSX_SAVESTATE_MENU_HELD(PSX_SAVESTATE_MENU_NEXT);
+    if (!(buttons & PAD_CROSS)) held |= PSX_SAVESTATE_MENU_HELD(PSX_SAVESTATE_MENU_LOAD);
+    if (!(buttons & PAD_SQUARE)) held |= PSX_SAVESTATE_MENU_HELD(PSX_SAVESTATE_MENU_SAVE);
+    if (!(buttons & PAD_CIRCLE)) held |= PSX_SAVESTATE_MENU_HELD(PSX_SAVESTATE_MENU_BACK);
+    if (hotkey_shortcut_down(PSX_ASSIST_BIND_SAVE_STATE_MENU, g_hotkey_pad_save_state_menu))
+        held |= PSX_SAVESTATE_MENU_HELD_TOGGLE;
+    savestate_menu_sync_overlay();
+    psx_savestate_menu_poll(held, now_ms);
 }
 
 static int rewind_toggle_buttons_down(void) {
@@ -9086,7 +9046,7 @@ static void mouse_set_relative(bool on) {
 static bool mouse_capture_requested(void) {
     return !g_headless && !psx_netplay_active() && mouse_seat_configured() &&
            g_mouse_capture_wanted && host_hotkey_input_focused() &&
-           !savestate_menu_open && !psx_host_ui_capture_active() &&
+           !savestate_menu_is_open() && !psx_host_ui_capture_active() &&
            !psx_runtime_menu_is_open() && !psx_rewind_is_open();
 }
 
@@ -9190,7 +9150,7 @@ static void guncon_cursor_sync(bool on) {
  * released. Left button = trigger, right = A, middle = B. */
 static void sample_guncon_ports(void) {
     if (g_headless || !guncon_seat_configured() || !sdl_window) return;
-    const bool menu = savestate_menu_open || psx_host_ui_capture_active() ||
+    const bool menu = savestate_menu_is_open() || psx_host_ui_capture_active() ||
                       psx_rewind_is_open();
     const bool live = host_hotkey_input_focused() && !psx_netplay_active() && !menu && !g_mouse_captured;
     guncon_cursor_sync(live);
@@ -9232,7 +9192,7 @@ static void sample_guncon_ports(void) {
 
 static void runtime_menu_poll_toggle(void) {
     const int down = runtime_menu_chord_down();
-    if (down && !runtime_menu_chord_was && host_hotkey_input_focused() && !savestate_menu_open &&
+    if (down && !runtime_menu_chord_was && host_hotkey_input_focused() && !savestate_menu_is_open() &&
         !psx_rewind_is_open()) psx_runtime_menu_open();
     runtime_menu_chord_was = down;
 }
@@ -9505,7 +9465,7 @@ static void savestate_menu_host_pause_loop(void) {
     psx_local_mouse_begin(sdl_window, false);
     psx_local_mouse_reset();
     freeze_heartbeat_set_paused(1);
-    while (savestate_menu_open) {
+    while (savestate_menu_is_open()) {
 #ifndef PSX_NO_DEBUG_TOOLS
         /* The guest is paused here; keep loopback host controls and overlay
          * inspection alive just as the rewind pause loop does. */
@@ -9681,7 +9641,7 @@ static void recover_disconnected_controllers() {
 
 static void toggle_live_pad_mode(int s) {
     if (s < 0 || s >= PSX_MAX_PLAYERS || !live_pad_mode(s) ||
-        !sio_get_pad_connected(s) || savestate_menu_open || psx_rewind_is_open() ||
+        !sio_get_pad_connected(s) || savestate_menu_is_open() || psx_rewind_is_open() ||
         psx_runtime_menu_is_open() || savestate_input_guard_active()) return;
     if (!sio_toggle_pad_mode(s))
         host_osd_push("Controller mode is locked by the game", 1500);
@@ -9752,7 +9712,7 @@ static bool drain_host_events() {
                 continue;
             }
             if (!key_repeat && host_keymap_match_event(HOST_KEYMAP_OPEN_LAUNCHER, key, scancode, mod) &&
-                !savestate_menu_open && !psx_rewind_is_open() && psx_runtime_menu_open()) continue;
+                !savestate_menu_is_open() && !psx_rewind_is_open() && psx_runtime_menu_open()) continue;
             if (!key_repeat && mouse_seat_configured() && !psx_netplay_active() &&
                 host_keymap_match_event(HOST_KEYMAP_MOUSE_CAPTURE, key, scancode, mod)) {
                 mouse_capture_toggle();
@@ -9888,7 +9848,7 @@ static bool local_mouse_live(int override_word) {
     g.selfcheck_locked = psx_selfcheck_input_locked();
     g.selfcheck_resim = psx_selfcheck_resim_active();
     g.render_pass = g_psx_render_pass_active;
-    g.savestate_menu_open = savestate_menu_open;
+    g.savestate_menu_open = savestate_menu_is_open();
     g.rewind_open = psx_rewind_is_open();
     g.input_guard = savestate_input_guard_active();
     g.ui_capture = psx_host_ui_capture_active();
@@ -10595,7 +10555,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         psx_rewind_present_tick((uint32_t)SDL_GetTicks());
         mouse_capture_sync();
         if (psx_runtime_menu_is_open()) runtime_menu_host_loop();
-        if (savestate_menu_open)
+        if (savestate_menu_is_open())
             savestate_menu_host_pause_loop();
         if (psx_rewind_is_open())
             rewind_host_pause_loop();
@@ -11014,7 +10974,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                  * sample below, or the chord reaches the guest for a frame. */
                 host_pause_service();
                 // A hotkey acquired during pacing may open a host menu.
-                if (savestate_menu_open) savestate_menu_host_pause_loop();
+                if (savestate_menu_is_open()) savestate_menu_host_pause_loop();
                 if (psx_rewind_is_open()) rewind_host_pause_loop();
                 if (psx_host_pause_depth() > 0) host_pause_loop();
                 psx_local_mouse_begin(sdl_window, !mouse_seat_configured() && local_mouse_live(override));

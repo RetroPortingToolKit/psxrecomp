@@ -40,7 +40,7 @@ static bool input_guard=false;
 static SDL_Window* sdl_window=&window;
 struct PlayerInput { int kind=0; };
 static PlayerInput g_players[PSX_MAX_PLAYERS];
-static int savestate_menu_open;
+static int savestate_menu_is_open(void) { return 0; }
 static bool psx_host_ui_capture_active() { return host_ui; }
 static bool psx_runtime_menu_is_open() { return menu; }
 static bool psx_rewind_is_open() { return rewind_open; }

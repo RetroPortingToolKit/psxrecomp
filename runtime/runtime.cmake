@@ -2515,6 +2515,31 @@ function(psxrecomp_add_runtime_target target)
             RECOMP_UI_PSX_HAS_REWIND=$<BOOL:${PSXRECOMP_HAS_RBENGINE_SNAP}>)
     endif()
 
+    # The F7 save-state browser is recomp-ui's shared component
+    # (recomp_state_browser.h; runtime/src/psx_savestate_menu.c adapts it). The
+    # launcher call above already compiled it in; a build without the launcher
+    # (oracle, PSX_RECOMP_UI=OFF) compiles it from RECOMP_UI_ROOT when one is
+    # given. Without any recomp-ui the build has no browser and F7 says so.
+    # A launcher build on a recomp-ui pin from before the browser stops here,
+    # so a player build cannot lose the browser quietly.
+    set(_psx_state_browser OFF)
+    if(RECOMP_UI_ROOT AND EXISTS "${RECOMP_UI_ROOT}/cmake/recomp_state_browser.cmake")
+        include("${RECOMP_UI_ROOT}/cmake/recomp_state_browser.cmake")
+        recomp_target_state_browser(${target})
+        set(_psx_state_browser ON)
+    elseif(PSX_RECOMP_UI AND NOT PSXRT_ORACLE)
+        message(FATAL_ERROR
+            "The recomp-ui at ${RECOMP_UI_ROOT} predates the shared save-state "
+            "browser (cmake/recomp_state_browser.cmake) that this psxrecomp's "
+            "F7 menu uses. Move the game's recomp-ui submodule to a commit "
+            "that has it.")
+    endif()
+    if(_psx_state_browser)
+        target_compile_definitions(${target} PRIVATE PSX_HAS_STATE_BROWSER=1)
+    else()
+        message(STATUS "psxrecomp: ${target} has no recomp-ui, so no F7 save-state browser")
+    endif()
+
     if(PSX_OPENXR)
         target_compile_definitions(${target} PRIVATE PSX_OPENXR=1)
         target_link_libraries(${target} PRIVATE openxr_loader)

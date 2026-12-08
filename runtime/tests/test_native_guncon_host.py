@@ -41,7 +41,8 @@ static bool g_headless=false, g_mouse_captured=false;
 static SDL_Window* sdl_window=&window;
 struct PlayerInput { int kind=0; };
 static PlayerInput g_players[PSX_MAX_PLAYERS];
-static int savestate_menu_open=0, g_video_aspect_num=4, g_video_aspect_den=3;
+static int g_video_aspect_num=4, g_video_aspect_den=3;
+static int savestate_menu_is_open(void) { return 0; }
 static bool host_hotkey_input_focused() { return focused; }
 static bool psx_host_ui_capture_active() { return menu; }
 static bool psx_rewind_is_open() { return rewind_open; }
