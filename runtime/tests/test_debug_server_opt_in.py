@@ -1,7 +1,9 @@
-"""Exercise production listener opt-in and Archipelago writes in an isolated player.
+"""Engineering-only check for a build with the TCP listener compiled in.
 
 No disc, user settings or native saves are used. Each case boots bundled
-OpenBIOS headlessly with dummy audio, then terminates its own test process.
+OpenBIOS headlessly with dummy audio and a finite frame exit. This is not the
+normal-Play player package check; use it only for development or an explicit
+per-title release exception.
 """
 import argparse
 import json
@@ -18,6 +20,8 @@ parser.add_argument('--runtime', type=Path, required=True)
 parser.add_argument('--bios', type=Path, required=True)
 parser.add_argument('--manifest', type=Path, required=True)
 parser.add_argument('--scratch', type=Path, required=True)
+parser.add_argument('--listener-compiled-in', action='store_true', required=True,
+                    help='Confirm this is a development build or explicit title exception')
 args = parser.parse_args()
 EXE, BIOS, MANIFEST = args.runtime.resolve(), args.bios.resolve(), args.manifest.resolve()
 
@@ -58,14 +62,11 @@ def run(name, env_choice, mod_choice, expected):
         port = reserve.getsockname()[1]
     with (folder / 'stdout.log').open('wb') as out, (folder / 'stderr.log').open('wb') as err:
         proc = subprocess.Popen([str(exe), '--headless', '--bios', str(BIOS), '--debug-port', str(port),
-                                 '--memcard-dir', str(folder / 'saves')], cwd=folder, env=env,
+                                 '--exit-at-frame', '600', '--memcard-dir', str(folder / 'saves')], cwd=folder, env=env,
                                 stdout=out, stderr=err, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
-            deadline = time.monotonic() + (12 if expected else 3)
             connected = False
-            while time.monotonic() < deadline:
-                if proc.poll() is not None:
-                    raise AssertionError(f'{name} exited {proc.returncode}: {(folder / "stderr.log").read_text(errors="replace")[-4000:]}')
+            while proc.poll() is None:
                 if listening(port):
                     connected = True
                     break
@@ -90,12 +91,11 @@ def run(name, env_choice, mod_choice, expected):
                 assert 'executing from PC=' in (folder / 'stdout.log').read_text(errors='replace'), name
                 print(f'PASS {name}: running with no listener (explicit debug port supplied)', flush=True)
         finally:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
+            if proc.poll() is None and listening(port):
+                request(port, {'cmd': 'quit'})
+            # A finite frame workload owns normal exit; elapsed time never kills it.
+            code = proc.wait()
+            assert code == 0, (name, code, folder)
 
 with tempfile.TemporaryDirectory(prefix='debug-server-opt-in-', dir=args.scratch) as scratch:
     ROOT = Path(scratch)

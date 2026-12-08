@@ -1569,7 +1569,7 @@ function(psxrecomp_add_runtime_target target)
     # PGXP_CLONE is internal: set only by the PSX_PGXP_VARIANT auto-clone at the
     # end of this function, to mark the sibling that needs a distinguishing exe
     # name. Callers pass PGXP alone.
-    set(options ORACLE COSIM PGXP PGXP_CLONE)
+    set(options ORACLE COSIM PGXP PGXP_CLONE TCP_DEBUG_RELEASE)
     set(oneValueArgs
         GAME_GENERATED_DISPATCH_C
         GAME_OVERLAY_STATIC_C
@@ -1759,6 +1759,14 @@ function(psxrecomp_add_runtime_target target)
         set(mode_source ${PSXRECOMP_ROOT}/runtime/src/stub_interpreter.c)
     endif()
 
+    # A Release compiler configuration may also be used for development QA.
+    # Player build mode owns this policy; a title can retain TCP explicitly.
+    set(_psxrt_tcp_debug 1)
+    if(PSX_BUILD_MODE STREQUAL "release" AND NOT PSXRT_TCP_DEBUG_RELEASE)
+        set(_psxrt_tcp_debug 0)
+        list(APPEND PSXRT_EXCLUDE_BUILTIN_MODS psx.integration.debug-server)
+        list(REMOVE_DUPLICATES PSXRT_EXCLUDE_BUILTIN_MODS)
+    endif()
     add_executable(${target}
         ${PSXRECOMP_RUNTIME_SOURCES}
         ${mode_source}
@@ -2211,6 +2219,7 @@ function(psxrecomp_add_runtime_target target)
     psxrt_resolve_memcard_slots(PSXRT_MEMCARD_SLOTS "${PSXRT_MEMCARD_SLOTS}")
 
     target_compile_definitions(${target} PRIVATE
+        PSX_HAS_TCP_DEBUG=${_psxrt_tcp_debug}
         DEFAULT_DEBUG_PORT=${PSXRT_DEBUG_PORT}
         PSX_DEFAULT_BIOS_PATH="${PSXRT_DEFAULT_BIOS_PATH}"
         # The retail stem this build pins. A setup host has no linked
@@ -2876,7 +2885,7 @@ function(psxrecomp_add_game_runtime target)
     # the compile define does. Parsed here rather than left to the unparsed
     # tail so it cannot be swallowed by a multi-value argument written before
     # it (CODEGEN_SETUP_SOURCES would take it as a source file).
-    set(options ENABLE_NETPLAY_IF_PRESENT ENABLE_SETUP_WIZARD PGXP)
+    set(options ENABLE_NETPLAY_IF_PRESENT ENABLE_SETUP_WIZARD PGXP TCP_DEBUG_RELEASE)
     set(oneValueArgs
         GEN_MARKER
         GEN_FULL_FALLBACK
@@ -3064,6 +3073,9 @@ function(psxrecomp_add_game_runtime target)
     endif()
     if(PSXG_PGXP)
         list(APPEND _psxg_forwarded_args PGXP)
+    endif()
+    if(PSXG_TCP_DEBUG_RELEASE)
+        list(APPEND _psxg_forwarded_args TCP_DEBUG_RELEASE)
     endif()
     if(NOT "${PSXG_PRELOADED_MODS_DIR}" STREQUAL "")
         list(APPEND _psxg_forwarded_args

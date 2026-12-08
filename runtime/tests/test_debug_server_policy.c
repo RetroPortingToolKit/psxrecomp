@@ -20,6 +20,14 @@ static void env_choice(const char *value) {
 }
 int main(void) {
     env_choice(NULL);
+#if !PSX_HAS_TCP_DEBUG
+    debug_server_request(1);debug_server_apply_request(4370);
+    CHECK(!debug_server_requested() && !listening && starts==0);
+    env_choice("1");debug_server_apply_request(4488);
+    CHECK(!debug_server_requested() && !listening && starts==0);
+    env_choice(NULL);
+    if(!failures)puts("PASS compiled-out TCP ignores mod, port and environment requests");
+#else
     debug_server_request(0);debug_server_apply_request(4370);
     CHECK(!listening && starts==0 && stops==0);
     /* First session was vanilla netplay; the next offline session selects it. */
@@ -37,5 +45,6 @@ int main(void) {
     env_choice(NULL);debug_server_apply_request(4488);
     CHECK(!listening && stops==2);
     if(!failures)puts("PASS debug server session policy: late enable, reuse, disable, overrides");
+#endif
     return failures?1:0;
 }

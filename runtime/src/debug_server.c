@@ -180,7 +180,9 @@ static int io_is_running(void *ctx) { (void)ctx; return SDL_AtomicGet(&s_io_runn
 static void io_set_running(int on) { SDL_AtomicSet(&s_io_running, on); }
 #endif
 static int    s_in_command = 0;            /* 1 while emu runs process_command  */
+#if PSX_HAS_TCP_DEBUG
 static int    io_thread_main(void *arg);   /* defined near debug_server_poll    */
+#endif
 static volatile int s_fmv_quiet = 0;
 
 void debug_server_set_fmv_quiet(int quiet)
@@ -4823,6 +4825,7 @@ static struct { uint32_t lo, hi; } s_mmio_rtrace_ranges[MMIO_RTRACE_MAX_RANGES];
 static int s_mmio_rtrace_range_count = 0;
 
 /* ---- Platform helpers ---- */
+#if PSX_HAS_TCP_DEBUG
 static void set_nonblocking(sock_t s)
 {
 #ifdef _WIN32
@@ -4833,6 +4836,7 @@ static void set_nonblocking(sock_t s)
     fcntl(s, F_SETFL, flags | O_NONBLOCK);
 #endif
 }
+#endif
 
 /* ---- JSON helpers ---- */
 
@@ -4942,6 +4946,7 @@ static uint64_t monotonic_ms(void)
  * the budget must use the *_dump_file commands instead. */
 #define SEND_TOTAL_BUDGET_MS 15000u
 
+#if PSX_HAS_TCP_DEBUG
 static int send_all_blocking(sock_t sock, const char *data, size_t len)
 {
     int ok = 0;
@@ -4985,13 +4990,18 @@ static int send_all_blocking(sock_t sock, const char *data, size_t len)
     s_tcp_send_stall_ms += monotonic_ms() - t_start;
     return ok;
 }
+#endif
 
 /* Async pushes have no persistent one-shot client. The common mailbox owns
  * complete response lines, the 64MiB profile and atomic overflow drops. */
 void debug_server_send_line(const char *json)
 {
+#if PSX_HAS_TCP_DEBUG
     if (s_in_command && s_command_reply)
         (void)rd_mailbox_reply_line(s_command_reply, json);
+#else
+    (void)json;
+#endif
 }
 
 void debug_server_send_fmt(const char *fmt, ...)
@@ -16889,6 +16899,7 @@ static void handle_warm_cd_route(int id, const char *json)
     send_fmt("{\"id\":%d,\"ok\":true,%s}\n", id, body);
 }
 
+#if PSX_HAS_TCP_DEBUG
 static const CmdEntry s_commands[] = {
     { "phase_profile",     handle_phase_profile },
     { "starv_ring",        handle_starv_ring },
@@ -17339,6 +17350,8 @@ static void process_command(const char *line)
     send_err(id, "unknown command");
 }
 
+#endif
+
 /* ---- Public API ---- */
 
 /* Extended init that accepts a CPU state pointer for register queries. */
@@ -17739,6 +17752,7 @@ void debug_server_history_frame(void)
     if (!s_fmv_quiet) fp_snapshot((uint32_t)s_frame_count);
 }
 
+#if PSX_HAS_TCP_DEBUG
 void debug_server_init(int port)
 {
     debug_server_history_init();
@@ -18046,6 +18060,21 @@ void debug_server_poll(void)
     (void)rd_owner_mailbox_poll(s_owner_mailbox, execute_owner_request, NULL);
 }
 
+#else
+void debug_server_init(int port) { (void)port; debug_server_history_init(); }
+void debug_server_get_status(int *listening, int *port, int *error)
+{
+    if (listening) *listening = 0;
+    if (port) *port = 0;
+    if (error) *error = 0;
+}
+void debug_server_poll(void)
+{
+    extern void starvation_watchdog_heartbeat(void);
+    starvation_watchdog_heartbeat();
+}
+#endif
+
 void debug_server_record_frame(void)
 {
     if (s_fmv_quiet) {
@@ -18139,6 +18168,7 @@ void debug_server_wait_if_paused(void)
 
 void debug_server_check_watchpoints(void)
 {
+#if PSX_HAS_TCP_DEBUG
     if (s_fmv_quiet) return;
     if (s_client == SOCK_INVALID) return;
 
@@ -18155,10 +18185,12 @@ void debug_server_check_watchpoints(void)
             s_watchpoints[i].prev_val = cur;
         }
     }
+#endif
 }
 
 void debug_server_shutdown(void)
 {
+#if PSX_HAS_TCP_DEBUG
     /* Join before closing: the worker keeps sole ownership of its sockets
      * while its cancellable waits are active. */
     io_set_running(0);
@@ -18181,11 +18213,16 @@ void debug_server_shutdown(void)
 #ifdef _WIN32
     if (s_wsa_started) { WSACleanup(); s_wsa_started = 0; }
 #endif
+#endif
 }
 
 int debug_server_is_connected(void)
 {
+#if PSX_HAS_TCP_DEBUG
     return s_client != SOCK_INVALID;
+#else
+    return 0;
+#endif
 }
 
 static void input_route_loaded(void)

@@ -19578,7 +19578,12 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
             disc_override_path = consume_path_arg(i);
         } else if (std::strcmp(argv[i], "--debug-port") == 0 && i + 1 < argc) {
+#if PSX_HAS_TCP_DEBUG
             cli_debug_port = std::atoi(argv[++i]);
+#else
+            std::fprintf(stderr, "TCP debugging is unavailable in this player build. Use a development build.\n");
+            return 2;
+#endif
         } else if (std::strcmp(argv[i], "--memcard-dir") == 0 && i + 1 < argc) {
             cli_memcard_dir = consume_path_arg(i);
         } else if (std::strcmp(argv[i], "--renderer") == 0 && i + 1 < argc) {
