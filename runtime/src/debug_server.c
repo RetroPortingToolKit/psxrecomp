@@ -216,7 +216,11 @@ uint64_t s_frame_count = 0;
 static PsxFrameFingerprint s_fp = PSX_FRAME_FINGERPRINT_INIT;
 #define FP_RING_CAP 32768
 typedef struct { uint32_t frame; PsxFrameFingerprint fp; uint64_t cyc; } FpEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS FpEntry  s_fp_ring[FP_RING_CAP];
+#else
+static FpEntry *s_fp_ring;
+#endif
 static uint32_t s_fp_head  = 0;
 static uint64_t s_fp_total = 0;
 
@@ -225,6 +229,7 @@ static uint64_t s_fp_total = 0;
  * sp column so device-poll churn there cannot pollute the main-RAM signal. */
 static inline void fp_record_write(uint32_t phys, uint32_t val, uint32_t pc)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     psx_fp_record_write(&s_fp, phys, val, pc, psx_ram_live_bytes());
 }
 
@@ -234,11 +239,13 @@ static inline void fp_record_write(uint32_t phys, uint32_t val, uint32_t pc)
  * only sees the RAM AFTERMATH of a CD/IRQ-register divergence. */
 static inline void fp_record_mmio(uint32_t addr, uint32_t val, uint32_t pc)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     psx_fp_record_mmio(&s_fp, addr, val, pc);
 }
 
 static void fp_snapshot(uint32_t frame)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     FpEntry *e = &s_fp_ring[s_fp_head];
     e->frame = frame;
     e->fp    = s_fp;
@@ -267,7 +274,11 @@ static void fp_snapshot(uint32_t frame)
 #define REC_KIND_MMIO_R  3   /* device-register read  */
 #define REC_KIND_RAM_R   4   /* main-RAM read (targeted watch range only) */
 typedef struct { uint8_t kind; uint32_t addr; uint32_t val; uint32_t pc; uint32_t ra; uint64_t cyc; } RecEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS RecEntry  s_rec_buf[REC_CAP];
+#else
+static RecEntry *s_rec_buf;
+#endif
 static uint32_t  s_rec_count = 0;
 static int64_t   s_rec_frame = -1;       /* target guest frame, -1 = off */
 static uint32_t  s_rec_overflow = 0;
@@ -285,6 +296,7 @@ static uint32_t s_rwatch_lo = 0, s_rwatch_hi = 0;
 static inline void rec_event(uint8_t kind, uint32_t addr, uint32_t val,
                              uint32_t pc, uint32_t ra)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     if (s_rec_frame < 0 || (int64_t)s_frame_count != s_rec_frame) return;
     if (s_rec_count >= REC_CAP) { s_rec_overflow++; return; }
     RecEntry *e = &s_rec_buf[s_rec_count++];
@@ -539,7 +551,11 @@ typedef struct {
     uint8_t  width;         /* 1=byte, 2=half, 4=word */
     uint8_t  pad[3];
 } SioPcTraceEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS SioPcTraceEntry s_sio_pc_trace[SIO_PC_TRACE_CAP];
+#else
+static SioPcTraceEntry *s_sio_pc_trace;
+#endif
 static uint64_t s_sio_pc_trace_seq = 0;
 
 /* Compact register sidecar for SIO_CTRL writes.  The broad SIO PC ring keeps
@@ -570,7 +586,11 @@ typedef struct {
     uint8_t  counter_7514;
     uint8_t  pad;
 } SioCtrlRegTraceEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS SioCtrlRegTraceEntry s_sio_ctrl_reg_trace[SIO_CTRL_REG_TRACE_CAP];
+#else
+static SioCtrlRegTraceEntry *s_sio_ctrl_reg_trace;
+#endif
 static uint64_t s_sio_ctrl_reg_trace_seq = 0;
 
 /* RestoreState / exception longjmp trace.  This is intentionally compact:
@@ -605,7 +625,11 @@ typedef struct {
     uint8_t  in_exception;
     uint8_t  pad[3];
 } RestoreTraceEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS RestoreTraceEntry s_restore_trace[RESTORE_TRACE_CAP];
+#else
+static RestoreTraceEntry *s_restore_trace;
+#endif
 static uint64_t s_restore_trace_seq = 0;
 
 #define THREAD_TRACE_CAP (1 << 16)
@@ -654,7 +678,11 @@ typedef struct {
     uint8_t  in_exception;
     uint8_t  pad[3];
 } ThreadTraceEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS ThreadTraceEntry s_thread_trace[THREAD_TRACE_CAP];
+#else
+static ThreadTraceEntry *s_thread_trace;
+#endif
 static uint64_t s_thread_trace_seq = 0;
 
 #define SREG_TRACE_CAP (1 << 18)
@@ -684,7 +712,11 @@ typedef struct {
     int valid;
 } SregLastEntry;
 
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS SregTraceEntry s_sreg_trace[SREG_TRACE_CAP];
+#else
+static SregTraceEntry *s_sreg_trace;
+#endif
 static uint64_t s_sreg_trace_seq = 0;
 static SregLastEntry s_sreg_last[32];
 
@@ -711,11 +743,16 @@ typedef struct {
     uint8_t  in_exception;
     uint8_t  pad[3];
 } ProbeTraceEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS ProbeTraceEntry s_probe_trace[PROBE_TRACE_CAP];
+#else
+static ProbeTraceEntry *s_probe_trace;
+#endif
 static uint64_t s_probe_trace_seq = 0;
 
 void debug_server_log_probe(uint32_t pc, CPUState *cpu)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
 #ifdef PSX_NO_DEBUG_TOOLS
     (void)pc; (void)cpu;
     return;
@@ -746,6 +783,7 @@ void debug_server_log_probe(uint32_t pc, CPUState *cpu)
 
 void debug_server_log_restore_event(uint32_t kind, uint32_t target_pc, uint32_t jmp_val)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
 #ifdef PSX_NO_DEBUG_TOOLS
     (void)kind; (void)target_pc; (void)jmp_val;
     return;
@@ -868,6 +906,7 @@ static int sreg_trace_quiet_bus(CPUState *cpu)
 
 static void sreg_trace_record(uint32_t func_addr)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     CPUState *cpu = debug_cpu_ptr;
     if (!cpu) return;
     int focus_func = sreg_trace_focus_func(func_addr);
@@ -947,6 +986,7 @@ void debug_server_log_thread_event(uint32_t kind, CPUState *cpu,
                                    uint32_t target_tcb,
                                    uint32_t target_pc)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
 #ifdef PSX_NO_DEBUG_TOOLS
     (void)kind; (void)cpu; (void)current_tcb; (void)target_tcb; (void)target_pc;
     return;
@@ -1002,6 +1042,7 @@ void debug_server_log_thread_event(uint32_t kind, CPUState *cpu,
 
 static void debug_server_log_sio_ctrl_regs(uint32_t value, uint8_t width,
                                            uint32_t byte_seq) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     SioCtrlRegTraceEntry *e =
         &s_sio_ctrl_reg_trace[s_sio_ctrl_reg_trace_seq % SIO_CTRL_REG_TRACE_CAP];
     CPUState *cpu = s_cpu;
@@ -1029,6 +1070,7 @@ static void debug_server_log_sio_ctrl_regs(uint32_t value, uint8_t width,
 }
 
 void debug_server_log_sio_write(uint32_t addr, uint32_t value, uint8_t width) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
 #ifdef PSX_NO_DEBUG_TOOLS
     (void)addr; (void)value; (void)width;
     return;
@@ -1050,7 +1092,11 @@ void debug_server_log_sio_write(uint32_t addr, uint32_t value, uint8_t width) {
  * Records every dispatched function address for post-mortem analysis.
  * 64K entries, stack-allocated (256 KB). */
 #define DISPATCH_TRACE_CAP (1 << 16)
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS uint32_t s_dispatch_ring[DISPATCH_TRACE_CAP];
+#else
+static uint32_t *s_dispatch_ring;
+#endif
 static uint64_t s_dispatch_seq = 0;
 
 /* ---- Unknown-dispatch ring buffer ----
@@ -1069,24 +1115,34 @@ typedef struct {
     uint32_t frame;
     uint32_t pad;
 } UnknownDispatchEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS UnknownDispatchEntry s_unknown_ring[UNKNOWN_DISPATCH_CAP];
+#else
+static UnknownDispatchEntry *s_unknown_ring;
+#endif
 static uint64_t s_unknown_seq = 0;
 
 /* Crash-trace accessor: returns entry at the given seq number (modulo cap).
  * Layout matches crash_trace.c's UnknownDispatchEntry typedef. */
 UnknownDispatchEntry crash_trace_unknown_get(uint64_t seq) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { UnknownDispatchEntry empty = {0}; return empty; }
     return s_unknown_ring[seq & (UNKNOWN_DISPATCH_CAP - 1u)];
 }
 uint64_t crash_trace_unknown_seq_get(void) { return s_unknown_seq; }
 /* Per-target hit count — bounded set, ~N unique targets typically. */
 #define UNKNOWN_UNIQUE_CAP 1024
 typedef struct { uint32_t phys; uint64_t count; } UnknownUniqueEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS UnknownUniqueEntry s_unknown_unique[UNKNOWN_UNIQUE_CAP];
+#else
+static UnknownUniqueEntry *s_unknown_unique;
+#endif
 static int s_unknown_unique_count = 0;
 
 void psx_unknown_dispatch_record(uint32_t addr, uint32_t phys,
                                   uint32_t ra, uint32_t a0, uint32_t a1)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     uint64_t seq = s_unknown_seq++;
     UnknownDispatchEntry *e = &s_unknown_ring[seq & (UNKNOWN_DISPATCH_CAP - 1u)];
     e->seq   = seq;
@@ -1116,6 +1172,7 @@ void psx_unknown_dispatch_record(uint32_t addr, uint32_t phys,
 /* Crash-trace accessors (used by crash_trace.c). The unknown-ring
  * accessor is defined later in this file, after UnknownDispatchEntry. */
 uint32_t crash_trace_dispatch_ring_get(int idx) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return 0;
     return s_dispatch_ring[idx & (DISPATCH_TRACE_CAP - 1)];
 }
 uint64_t crash_trace_dispatch_seq_get(void) { return s_dispatch_seq; }
@@ -1123,10 +1180,15 @@ uint64_t crash_trace_dispatch_seq_get(void) { return s_dispatch_seq; }
 /* Unique dispatch set — tracks every unique function address ever dispatched.
  * Simple hash set with linear probing. */
 #define DISPATCH_UNIQUE_CAP 4096
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS uint32_t s_dispatch_unique[DISPATCH_UNIQUE_CAP];
+#else
+static uint32_t *s_dispatch_unique;
+#endif
 static int s_dispatch_unique_count = 0;
 
 static void dispatch_unique_add(uint32_t addr) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     uint32_t idx = (addr >> 2) % DISPATCH_UNIQUE_CAP;
     for (int i = 0; i < DISPATCH_UNIQUE_CAP; i++) {
         uint32_t slot = (idx + i) % DISPATCH_UNIQUE_CAP;
@@ -1140,6 +1202,7 @@ static void dispatch_unique_add(uint32_t addr) {
 }
 
 static int dispatch_trace_contains(uint32_t target) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return 0;
     uint32_t idx = (target >> 2) % DISPATCH_UNIQUE_CAP;
     for (int i = 0; i < DISPATCH_UNIQUE_CAP; i++) {
         uint32_t slot = (idx + i) % DISPATCH_UNIQUE_CAP;
@@ -1165,7 +1228,11 @@ typedef struct {
     uint32_t flag_7520;       /* mem[0x7520] success flag */
     uint32_t mc_byte_seq;     /* sio_get_seq() for cross-ref */
 } ChainTraceEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS ChainTraceEntry s_chain_trace[CHAIN_TRACE_CAP];
+#else
+static ChainTraceEntry *s_chain_trace;
+#endif
 static uint64_t s_chain_trace_seq = 0;
 static uint32_t s_prev_dispatch_target = 0;
 
@@ -1322,7 +1389,11 @@ typedef struct {
     uint8_t  source; /* 0 = direct entry hook, 1 = dispatch hook */
     uint8_t  pad[3];
 } CardMgrTraceEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS CardMgrTraceEntry s_card_mgr_trace[CARD_MGR_TRACE_CAP];
+#else
+static CardMgrTraceEntry *s_card_mgr_trace;
+#endif
 static uint64_t s_card_mgr_trace_seq = 0;
 
 /* Shadow call stack: tracks open call frames. */
@@ -1518,6 +1589,7 @@ static int card_mgr_trace_target(uint32_t phys) {
 }
 
 static void card_mgr_trace_record(uint32_t func_addr, uint8_t source) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     if (!debug_cpu_ptr) return;
     uint32_t phys = func_addr & 0x1FFFFFFFu;
     if (!card_mgr_trace_target(phys)) return;
@@ -1812,6 +1884,7 @@ static void fn_record_exit(FnStackFrame *f) {
  * Distinguishing TAIL CALL from NEW CALL via $ra-change is what keeps the
  * shadow stack bounded under heavy code that uses fall-through dispatch. */
 static void function_trace_record(uint32_t target) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     /* EvCB walk ring: ALWAYS-ON (ring-buffer model — never arm-gated).
      * Capture on DeliverEvent entry; record the matching EXIT snapshot when
      * execution next dispatches to the stored return RA. Runs before the
@@ -2185,7 +2258,11 @@ typedef struct {
     uint32_t a0, a1, a2, a3; uint32_t ra; uint32_t current_func; uint32_t frame;
     uint8_t in_exception;
 } BiosCallEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS BiosCallEntry s_bioscall_ring[BIOSCALL_RING_CAP];
+#else
+static BiosCallEntry *s_bioscall_ring;
+#endif
 static uint64_t s_bioscall_seq = 0;
 /* Arm flag for the B0 event/thread-op capture in debug_server_trace_dispatch.
  * OFF by default: recording every IRQ-context DeliverEvent per dispatch floods the
@@ -2194,11 +2271,16 @@ static uint64_t s_bioscall_seq = 0;
 int g_event_hook_armed = 0;
 #define BIOSCALL_UNIQUE_CAP 2048
 typedef struct { uint32_t table_base; uint32_t index; uint64_t count; } BiosCallUnique;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS BiosCallUnique s_bioscall_unique[BIOSCALL_UNIQUE_CAP];
+#else
+static BiosCallUnique *s_bioscall_unique;
+#endif
 static int s_bioscall_unique_count = 0;
 void psx_bioscall_record(uint32_t table_base, uint32_t index, uint32_t func_ptr,
                          uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t ra)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     uint64_t seq = s_bioscall_seq++;
     BiosCallEntry *e = &s_bioscall_ring[seq & (BIOSCALL_RING_CAP - 1u)];
     e->seq = seq; e->table_base = table_base; e->index = index; e->func_ptr = func_ptr;
@@ -2254,7 +2336,11 @@ typedef struct {
     uint32_t pc;              /* matched physical block-leader PC */
     uint64_t psx_cycle_count; /* absolute guest cycles at block entry */
 } CycWatchEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS CycWatchEntry s_cyc_watch_ring[CYC_WATCH_RING_CAP];
+#else
+static CycWatchEntry *s_cyc_watch_ring;
+#endif
 static volatile int s_cyc_watch_armed = 0; /* 1 = recording active */
 static volatile int s_pc_probe_armed = 0;
 
@@ -2291,6 +2377,7 @@ static uint64_t s_cyc_watch_last_cycle = 0xFFFFFFFFFFFFFFFFull;
 
 static inline void cyc_watch_observe(uint32_t block_leader_phys)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     if (!s_cyc_watch_armed) return;                 /* disarmed: no cost */
 
     /* DEDUPE the double-fire: a block reached via the dispatcher is observed
@@ -2379,18 +2466,23 @@ typedef struct {
 } PcProbeSample;
 static int          s_pc_probe_n = 0;
 static PcProbeSlot  s_pc_probe[PC_PROBE_MAX_PCS];
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PcProbeSample s_pc_probe_samples[PC_PROBE_SAMPLE_CAP];
+#else
+static PcProbeSample *s_pc_probe_samples;
+#endif
 static uint32_t     s_pc_probe_sample_n = 0;
 static uint32_t     s_pc_probe_sample_max = 32;
 
 static void pc_probe_clear_state(void)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     s_pc_probe_armed = 0;
     debug_server_watch_interest_refresh();
     s_pc_probe_n = 0;
     s_pc_probe_sample_n = 0;
     memset(s_pc_probe, 0, sizeof(s_pc_probe));
-    memset(s_pc_probe_samples, 0, sizeof(s_pc_probe_samples));
+    memset(s_pc_probe_samples, 0, sizeof(*s_pc_probe_samples) * PC_PROBE_SAMPLE_CAP);
 }
 
 static int pc_probe_add_pc(uint32_t raw)
@@ -2538,6 +2630,7 @@ static void pc_probe_ot_context(CPUState *cpu, uint32_t v0_ot,
 
 static inline void pc_probe_observe(uint32_t block_leader_phys)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     if (!s_pc_probe_armed || s_pc_probe_n <= 0) return;
     extern CPUState *debug_cpu_ptr;
     CPUState *cpu = debug_cpu_ptr;
@@ -2851,6 +2944,7 @@ void debug_server_cyc_observe(uint32_t block_leader_phys) {
 }
 
 void debug_server_trace_dispatch(uint32_t func_addr) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
 #ifdef PSX_NO_DEBUG_TOOLS
     (void)func_addr;
     return;
@@ -2955,6 +3049,7 @@ void debug_server_send_fmt(const char *fmt, ...);
 
 static void handle_chain_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 200);
     int total = (int)(s_chain_trace_seq < CHAIN_TRACE_CAP
                       ? s_chain_trace_seq : CHAIN_TRACE_CAP);
@@ -3644,6 +3739,7 @@ static void handle_fntrace_dump(int id, const char *json)
  *   - tail=N: most recent N entries from the ring */
 static void handle_bioscall_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int tail = json_get_int(json, "tail", 0);
     long want_index = json_get_int(json, "index", -1);
     char tbuf[32] = {0}; uint32_t want_table = 0; int have_table = 0;
@@ -3819,6 +3915,7 @@ static void handle_hle_dump(int id, const char *json)
 
 static void handle_unknown_dispatch_log(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int tail = json_get_int(json, "tail", 0);
 
     if (tail > 0) {
@@ -3922,6 +4019,7 @@ static void handle_unknown_dispatch_log(int id, const char *json)
  * or SIO_CTRL (0x1F80104A) writes only. */
 static void handle_sio_pc_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 200);
     char addr_lo_buf[32], addr_hi_buf[32];
     uint32_t addr_lo = 0, addr_hi = 0;
@@ -3959,6 +4057,7 @@ static void handle_sio_pc_trace(int id, const char *json)
 
 static void handle_sio_pc_window(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int seq = json_get_int(json, "byte_seq", -1);
     int before = json_get_int(json, "before", 8);
     int after = json_get_int(json, "after", 16);
@@ -4019,6 +4118,7 @@ static void emit_sio_ctrl_reg_entry(const SioCtrlRegTraceEntry *e, int first)
 
 static void handle_sio_ctrl_reg_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 200);
     if (count < 0) count = 0;
     if (count > (int)SIO_CTRL_REG_TRACE_CAP) count = SIO_CTRL_REG_TRACE_CAP;
@@ -4043,6 +4143,7 @@ static void handle_sio_ctrl_reg_trace(int id, const char *json)
 
 static void handle_sio_ctrl_reg_window(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int seq = json_get_int(json, "byte_seq", -1);
     int before = json_get_int(json, "before", 8);
     int after = json_get_int(json, "after", 16);
@@ -4074,8 +4175,9 @@ static void handle_sio_ctrl_reg_window(int id, const char *json)
 
 static void handle_sio_ctrl_reg_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
-    memset(s_sio_ctrl_reg_trace, 0, sizeof(s_sio_ctrl_reg_trace));
+    memset(s_sio_ctrl_reg_trace, 0, sizeof(*s_sio_ctrl_reg_trace) * SIO_CTRL_REG_TRACE_CAP);
     s_sio_ctrl_reg_trace_seq = 0;
     send_ok(id);
 }
@@ -4135,6 +4237,7 @@ static size_t append_restore_entry(char *buf, size_t pos, size_t cap,
 
 static void handle_restore_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 200);
     if (count < 0) count = 0;
     if (count > (int)RESTORE_TRACE_CAP) count = RESTORE_TRACE_CAP;
@@ -4165,6 +4268,7 @@ static void handle_restore_trace(int id, const char *json)
 
 static void handle_restore_trace_window(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int seq = json_get_int(json, "byte_seq", -1);
     int before = json_get_int(json, "before", 8);
     int after = json_get_int(json, "after", 16);
@@ -4202,8 +4306,9 @@ static void handle_restore_trace_window(int id, const char *json)
 
 static void handle_restore_trace_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
-    memset(s_restore_trace, 0, sizeof(s_restore_trace));
+    memset(s_restore_trace, 0, sizeof(*s_restore_trace) * RESTORE_TRACE_CAP);
     s_restore_trace_seq = 0;
     send_ok(id);
 }
@@ -4333,6 +4438,7 @@ static void handle_thread_ctx_ring(int id, const char *json)
 
 static void handle_thread_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 200);
     if (count < 0) count = 0;
     if (count > 2048) count = 2048;
@@ -4442,8 +4548,9 @@ static void handle_thread_trace(int id, const char *json)
 
 static void handle_thread_trace_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
-    memset(s_thread_trace, 0, sizeof(s_thread_trace));
+    memset(s_thread_trace, 0, sizeof(*s_thread_trace) * THREAD_TRACE_CAP);
     s_thread_trace_seq = 0;
     send_ok(id);
 }
@@ -4461,8 +4568,9 @@ static void handle_sreg_trace_stats(int id, const char *json)
 
 static void handle_sreg_trace_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
-    memset(s_sreg_trace, 0, sizeof(s_sreg_trace));
+    memset(s_sreg_trace, 0, sizeof(*s_sreg_trace) * SREG_TRACE_CAP);
     memset(s_sreg_last, 0, sizeof(s_sreg_last));
     s_sreg_trace_seq = 0;
     send_ok(id);
@@ -4496,6 +4604,7 @@ static size_t append_sreg_compact(char *buf, size_t pos, size_t cap,
 
 static void handle_sreg_trace_find(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     uint64_t total = s_sreg_trace_seq;
     uint64_t avail = (total < SREG_TRACE_CAP) ? total : SREG_TRACE_CAP;
     uint64_t oldest = total - avail;
@@ -4588,6 +4697,7 @@ static void handle_sreg_trace_find(int id, const char *json)
 
 static void handle_sreg_trace_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
     if (count > 4096) count = 4096;
@@ -4736,6 +4846,7 @@ static void emit_probe_entry(const ProbeTraceEntry *e, int first)
 
 static void handle_probe_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 200);
     if (count < 0) count = 0;
     if (count > (int)PROBE_TRACE_CAP) count = PROBE_TRACE_CAP;
@@ -4758,8 +4869,9 @@ static void handle_probe_trace(int id, const char *json)
 
 static void handle_probe_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
-    memset(s_probe_trace, 0, sizeof(s_probe_trace));
+    memset(s_probe_trace, 0, sizeof(*s_probe_trace) * PROBE_TRACE_CAP);
     s_probe_trace_seq = 0;
     send_ok(id);
 }
@@ -5125,6 +5237,7 @@ void debug_server_note_savestate_loaded(void)
 
 static void handle_frame_fingerprint(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (json_get_int(json, "reset_on_load", 0)) {
         s_fp_reset_on_load = 1;
         send_fmt("{\"id\":%d,\"ok\":true,\"armed\":1}", id);
@@ -5203,6 +5316,7 @@ static const char *rec_kind_str(uint8_t k)
  * (kind,addr,val,pc) tuple is the literal first divergent access. */
 static void handle_record_frame_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int offset = json_get_int(json, "offset", 0);
     int count  = json_get_int(json, "count", 1500);
     int kfilt  = json_get_int(json, "kind", -1);
@@ -5236,6 +5350,7 @@ static void handle_record_frame_dump(int id, const char *json)
  * buffer filtered to MMIO reads — retained for the existing read-diff tools.) */
 static void handle_record_reads_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int offset = json_get_int(json, "offset", 0);
     int count  = json_get_int(json, "count", 1500);
     if (offset < 0) offset = 0;
@@ -8141,6 +8256,7 @@ static void handle_evcb_snapshot(int id, const char *json)
 
 static void handle_evcb_walk_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 8);
     if (count < 1) count = 1;
     if (count > EVCB_RING_CAP) count = EVCB_RING_CAP;
@@ -10463,6 +10579,7 @@ static void handle_history(int id, const char *json)
 
 static void handle_get_frame(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int f = json_get_int(json, "frame", -1);
     if (f < 0) { send_err(id, "missing frame"); return; }
 
@@ -10516,6 +10633,7 @@ static void handle_get_frame(int id, const char *json)
 
 static void handle_frame_range(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int start = json_get_int(json, "start", -1);
     int end   = json_get_int(json, "end", -1);
     if (start < 0 || end < 0) { send_err(id, "missing start/end"); return; }
@@ -10561,6 +10679,7 @@ static void handle_frame_range(int id, const char *json)
 
 static void handle_frame_timeseries(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int start = json_get_int(json, "start", -1);
     int end   = json_get_int(json, "end", -1);
     if (start < 0 || end < 0) { send_err(id, "missing start/end"); return; }
@@ -10606,6 +10725,7 @@ static void handle_frame_timeseries(int id, const char *json)
 
 static void handle_first_failure(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     uint64_t oldest = (s_history_count > FRAME_HISTORY_CAP)
                     ? s_history_count - FRAME_HISTORY_CAP : 0;
@@ -10624,6 +10744,7 @@ static void handle_first_failure(int id, const char *json)
 
 static void handle_read_frame_ram(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int f = json_get_int(json, "frame", -1);
     if (f < 0) { send_err(id, "missing frame"); return; }
     if (!s_frame_history) { send_err(id, "ring buffer not allocated"); return; }
@@ -10769,6 +10890,7 @@ static void handle_overlay_image(int id, const char *json)
  * (1024x512 row-major). */
 static void handle_display_ring_aux(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     gl_renderer_render_thread_sync("display_ring");
     int f = json_get_int(json, "frame", -1);
     if (f < 0) { send_err(id, "missing frame"); return; }
@@ -10792,6 +10914,7 @@ static void handle_display_ring_aux(int id, const char *json)
 
 static void handle_display_ring_stats(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     gl_renderer_render_thread_sync("display_ring");
     (void)json;
     uint32_t oldest = 0, newest = 0;
@@ -10810,6 +10933,7 @@ static void handle_display_ring_stats(int id, const char *json)
 
 static void handle_display_ring_get(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     gl_renderer_render_thread_sync("display_ring");
     int f = json_get_int(json, "frame", -1);
     if (f < 0) { send_err(id, "missing frame"); return; }
@@ -12231,7 +12355,11 @@ typedef struct {
     uint32_t pc; uint32_t cpu_pc; uint32_t ra; uint32_t func; uint32_t frame;
     uint8_t width; uint8_t in_exception;
 } CardTraceEntry;
+#if PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS CardTraceEntry s_card_trace[CARD_TRACE_CAP];
+#else
+static CardTraceEntry *s_card_trace;
+#endif
 static uint64_t s_card_trace_seq = 0;
 static inline int is_card_critical_addr(uint32_t phys) {
     return (phys >= 0x00009F20u && phys < 0x00009F40u) ||
@@ -12245,6 +12373,7 @@ static inline int is_card_critical_addr(uint32_t phys) {
            (phys >= 0x0000E028u && phys < 0x0000E0ECu);
 }
 static PSX_DEBUG_COLD void card_trace_record(uint32_t phys, uint32_t old_val, uint32_t new_val, uint8_t width) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     uint64_t seq = s_card_trace_seq++;
     CardTraceEntry *e = &s_card_trace[seq & (CARD_TRACE_CAP - 1u)];
     e->seq = seq; e->phys = phys; e->old_val = old_val; e->new_val = new_val;
@@ -12259,6 +12388,7 @@ static PSX_DEBUG_COLD void card_trace_record(uint32_t phys, uint32_t old_val, ui
 
 static void handle_card_trace_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 200);
     if (count > (int)CARD_TRACE_CAP) count = CARD_TRACE_CAP;
     char alo[32] = {0}, ahi[32] = {0};
@@ -12574,6 +12704,7 @@ static void handle_wtrace_ranges(int id, const char *json)
  * recording. end_raw != 0 selects REGION mode (each entry = Δcycles A->B). */
 static void cyc_watch_arm(uint32_t raw, uint32_t end_raw, int n)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     if (n < 1) n = 1;
     if (n > CYC_WATCH_RING_CAP) n = CYC_WATCH_RING_CAP;
     /* Disarm first so the hot path can't sample mid-reset. */
@@ -12589,7 +12720,7 @@ static void cyc_watch_arm(uint32_t raw, uint32_t end_raw, int n)
     s_cyc_watch_hits        = 0;
     s_cyc_watch_last_phys   = 0xFFFFFFFFu;   /* reset dedupe state per arm */
     s_cyc_watch_last_cycle  = 0xFFFFFFFFFFFFFFFFull;
-    memset(s_cyc_watch_ring, 0, sizeof(s_cyc_watch_ring));
+    memset(s_cyc_watch_ring, 0, sizeof(*s_cyc_watch_ring) * CYC_WATCH_RING_CAP);
     s_cyc_watch_armed = 1;
     debug_server_watch_interest_refresh();
 }
@@ -12620,6 +12751,7 @@ static void handle_cyc_watch(int id, const char *json)
 /* cyc_watch_dump — return the recorded ring as JSON. */
 static void handle_cyc_watch_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     char buf[256];
     snprintf(buf, sizeof(buf),
@@ -12648,6 +12780,7 @@ static void handle_cyc_watch_dump(int id, const char *json)
 /* cyc_watch_clear — disarm and zero the ring. */
 static void handle_cyc_watch_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_cyc_watch_armed = 0;
     debug_server_watch_interest_refresh();
@@ -12658,7 +12791,7 @@ static void handle_cyc_watch_clear(int id, const char *json)
     s_cyc_watch_end_raw  = 0;
     s_cyc_watch_in_region = 0;
     s_cyc_watch_region_start = 0;
-    memset(s_cyc_watch_ring, 0, sizeof(s_cyc_watch_ring));
+    memset(s_cyc_watch_ring, 0, sizeof(*s_cyc_watch_ring) * CYC_WATCH_RING_CAP);
     send_ok(id);
 }
 
@@ -12693,6 +12826,7 @@ static void handle_pc_probe_arm(int id, const char *json)
 
 static void handle_pc_probe_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     char buf[512];
     snprintf(buf, sizeof(buf),
@@ -13040,6 +13174,7 @@ static void handle_disp_ring(int id, const char *json)
 
 static void handle_freeze_check(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int window = json_get_int(json, "window", 256);
     if (window < 1) window = 1;
     if (window > 65536) window = 65536;
@@ -13295,6 +13430,7 @@ static void handle_wtrace_stats(int id, const char *json)
 
 static void handle_wtrace_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_wtrace_seq = 0;
     s_wtrace_head = 0;
@@ -13318,6 +13454,7 @@ static void handle_wtrace_boot_stats(int id, const char *json)
 
 static void handle_wtrace_boot_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_wtrace_boot_total = 0;
     s_wtrace_boot_count = 0;
@@ -13329,6 +13466,7 @@ static void handle_wtrace_boot_clear(int id, const char *json)
 
 static void handle_wtrace_boot_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_wtrace_boot) { send_err(id, "boot trace not initialized"); return; }
 
     char lo_str[32], hi_str[32];
@@ -13419,6 +13557,7 @@ typedef struct {
 
 static void handle_wtrace_boot_summary(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_wtrace_boot) { send_err(id, "boot trace not initialized"); return; }
 
     char lo_str[32], hi_str[32];
@@ -13580,6 +13719,7 @@ static void handle_wtrace_all_stats(int id, const char *json)
 
 static void handle_wtrace_all_reset(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_wtrace_all_seq = 0;
     s_wtrace_all_head = 0;
@@ -13591,6 +13731,7 @@ static void handle_wtrace_all_reset(int id, const char *json)
 
 static void handle_wtrace_all_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_wtrace_all) { send_err(id, "wtrace_all not initialized"); return; }
 
     /* Optional post-hoc address filter (matches wtrace_dump shape). */
@@ -13665,6 +13806,7 @@ static void handle_wtrace_trans_stats(int id, const char *json)
 
 static void handle_wtrace_trans_reset(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_wtrace_trans_seq = 0;
     s_wtrace_trans_head = 0;
@@ -13676,6 +13818,7 @@ static void handle_wtrace_trans_reset(int id, const char *json)
 
 static void handle_wtrace_trans_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_wtrace_trans) { send_err(id, "wtrace_trans not initialized"); return; }
 
     char lo_str[32], hi_str[32], seq_str[32];
@@ -13774,6 +13917,7 @@ static void handle_call_focus_stats(int id, const char *json)
 
 static void handle_call_focus_reset(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_call_focus_seq = 0;
     if (s_call_focus)
@@ -13784,6 +13928,7 @@ static void handle_call_focus_reset(int id, const char *json)
 
 static void handle_call_focus_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_call_focus) { send_err(id, "call_focus not initialized"); return; }
 
     char val[32];
@@ -13902,6 +14047,7 @@ static void handle_call_focus_dump(int id, const char *json)
 
 static void handle_wtrace_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_wtrace) { send_err(id, "trace not initialized"); return; }
 
     /* Optional post-hoc address filter. */
@@ -14000,6 +14146,7 @@ static void handle_wtrace_dump(int id, const char *json)
 
 static void handle_mmio_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_mmio_trace) { send_err(id, "mmio trace not initialized"); return; }
 
     /* Optional address filter. */
@@ -14065,6 +14212,7 @@ static void handle_mmio_dump(int id, const char *json)
 
 static void handle_mmio_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_mmio_trace_seq = 0;
     s_mmio_trace_head = 0;
@@ -14090,6 +14238,7 @@ static void handle_capture_freeze(int id, const char *json)
  * cross-port tool reads both ports with one parser (Rule 16). */
 static void handle_rtrace_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_mmio_rtrace) { send_err(id, "rtrace not initialized"); return; }
 
     char addr_str[32];
@@ -14154,6 +14303,7 @@ static void handle_rtrace_dump(int id, const char *json)
 
 static void handle_rtrace_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_mmio_rtrace_seq = 0;
     s_mmio_rtrace_head = 0;
@@ -14208,6 +14358,7 @@ static void handle_rtrace_stats(int id, const char *json)
  * optional `newest` (1 = newest-first). */
 static void handle_gp1_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_gp1_trace) { send_err(id, "gp1 trace not initialized"); return; }
 
     int frame_lo = json_get_int(json, "frame_lo", 0);
@@ -14498,6 +14649,7 @@ static void handle_dispatch_check(int id, const char *json) {
 
 /* dispatch_tail: dump the last N dispatched function addresses */
 static void handle_dispatch_tail(int id, const char *json) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = 64;
     { /* try to parse count */
         char buf[32];
@@ -14519,6 +14671,7 @@ static void handle_dispatch_tail(int id, const char *json) {
 }
 
 static void handle_card_mgr_trace(int id, const char *json) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
     if (count > CARD_MGR_TRACE_CAP) count = CARD_MGR_TRACE_CAP;
@@ -14586,9 +14739,10 @@ static void handle_card_mgr_trace(int id, const char *json) {
 }
 
 static void handle_card_mgr_clear(int id, const char *json) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_card_mgr_trace_seq = 0;
-    memset(s_card_mgr_trace, 0, sizeof(s_card_mgr_trace));
+    memset(s_card_mgr_trace, 0, sizeof(*s_card_mgr_trace) * CARD_MGR_TRACE_CAP);
     send_ok(id);
 }
 
@@ -14612,6 +14766,7 @@ static void handle_fn_disable(int id, const char *json) {
 }
 
 static void handle_fn_clear(int id, const char *json) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     (void)json;
     s_fn_entry_seq = 0;
     s_fn_exit_seq  = 0;
@@ -14683,6 +14838,7 @@ static void fn_dump_parse(const char *json, uint64_t total,
 }
 
 static void handle_fn_entry_dump(int id, const char *json) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_fn_entry) { send_err(id, "not initialized"); return; }
     uint64_t seq_lo, seq_hi;
     uint32_t addr_lo, addr_hi;
@@ -14729,6 +14885,7 @@ static void handle_fn_entry_dump(int id, const char *json) {
 }
 
 static void handle_fn_entry_tail(int id, const char *json) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_fn_entry) { send_err(id, "not initialized"); return; }
     int count = json_get_int(json, "count", 64);
     if (count < 1) count = 1;
@@ -14769,6 +14926,7 @@ static void handle_fn_entry_tail(int id, const char *json) {
 }
 
 static void handle_fn_exit_dump(int id, const char *json) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
     if (!s_fn_exit) { send_err(id, "not initialized"); return; }
     uint64_t seq_lo, seq_hi;
     uint32_t addr_lo, addr_hi;
@@ -16177,6 +16335,7 @@ void debug_server_freeze_dump_frame_history_json(FILE *f, uint32_t max_count)
 
 void debug_server_freeze_dump_sio_pc_json(FILE *f, uint32_t max_count)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { if (f) fputs("[]", f); return; }
     if (!f) return;
     uint64_t total = s_sio_pc_trace_seq;
     uint32_t avail = (total < SIO_PC_TRACE_CAP) ? (uint32_t)total : SIO_PC_TRACE_CAP;
@@ -16202,6 +16361,7 @@ void debug_server_freeze_dump_sio_pc_json(FILE *f, uint32_t max_count)
 
 void debug_server_freeze_dump_thread_trace_json(FILE *f, uint32_t max_count)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { if (f) fputs("[]", f); return; }
     if (!f) return;
     uint64_t total = s_thread_trace_seq;
     uint64_t avail = (total < THREAD_TRACE_CAP) ? total : THREAD_TRACE_CAP;
@@ -16239,6 +16399,7 @@ void debug_server_freeze_dump_thread_trace_json(FILE *f, uint32_t max_count)
 
 void debug_server_freeze_dump_restore_trace_json(FILE *f, uint32_t max_count)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { if (f) fputs("[]", f); return; }
     if (!f) return;
     uint64_t total = s_restore_trace_seq;
     uint64_t avail = (total < RESTORE_TRACE_CAP) ? total : RESTORE_TRACE_CAP;
@@ -17405,8 +17566,8 @@ void debug_server_set_cpu(CPUState *cpu)
     s_cpu = cpu;
     debug_cpu_ptr = cpu;
     debug_server_history_init();
-    /* Always-on guest-cycle profile ring (gcp_ring), Release included. */
-    guest_cycle_profile_install();
+    /* Passive profiling belongs to development builds, independently of TCP. */
+    if (PSX_HAS_DIAGNOSTIC_RINGS) guest_cycle_profile_install();
 }
 
 /* Parse PSX_WTRACE_BOOT_RANGES (see debug_server_init). Returns the number of
@@ -17475,13 +17636,13 @@ malformed:
     return n;
 }
 
-/* Mandatory late-probe histories belong to the execution session, not TCP.
+/* Development late-probe histories belong to the execution session, not TCP.
  * Called once before guest execution; listener retries never reset retained data.
  * Optional full CPU/block/armed recording remains under its existing controls. */
 static int s_write_history_initialized;
 void debug_server_history_init(void)
 {
-    if (s_write_history_initialized) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || s_write_history_initialized) return;
     /* Tier 1: heap-allocate write trace ring buffer (32 MB). */
     if (!s_wtrace) {
         s_wtrace = (WriteTraceEntry *)calloc(WRITE_TRACE_CAP, sizeof(WriteTraceEntry));
@@ -17786,7 +17947,7 @@ void debug_server_history_init(void)
 
 void debug_server_history_frame(void)
 {
-    if (!s_fmv_quiet) fp_snapshot((uint32_t)s_frame_count);
+    if (PSX_HAS_DIAGNOSTIC_RINGS && !s_fmv_quiet) fp_snapshot((uint32_t)s_frame_count);
 }
 
 #if PSX_HAS_TCP_DEBUG
@@ -17962,7 +18123,7 @@ void debug_server_init(int port)
 
     /* Always-on wall-time phase sampler (phase_profile). Own thread: the
      * server pumps on the main thread, so sampling must not live there. */
-    phase_sampler_start();
+    if (PSX_HAS_DIAGNOSTIC_RINGS) phase_sampler_start();
     /* The I/O worker waits for readiness with bounded cancellation. */
 
     /* The existing socket worker uses the shared owner-thread mailbox. */
@@ -17977,6 +18138,7 @@ void debug_server_init(int port)
         return;
     }
 
+#if PSX_HAS_DIAGNOSTIC_RINGS
     if (!s_frame_history) {
         s_frame_history = (PSXFrameRecord *)calloc(FRAME_HISTORY_CAP, sizeof(PSXFrameRecord));
     }
@@ -18015,6 +18177,8 @@ void debug_server_init(int port)
     s_evcb_ring_exit_count  = 0;
     s_evcb_pending_active   = 0;
     s_evcb_unwound_count    = 0;
+
+#endif
 
     memset(s_watchpoints, 0, sizeof(s_watchpoints));
     memset(s_snapshot_addrs, 0, sizeof(s_snapshot_addrs));

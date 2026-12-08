@@ -1867,6 +1867,10 @@ function(psxrecomp_add_runtime_target target)
 
     # A Release compiler configuration may also be used for development QA.
     # Player build mode owns this policy; a title can retain TCP explicitly.
+    set(_psxrt_diagnostic_rings 1)
+    if(PSX_BUILD_MODE STREQUAL "release")
+        set(_psxrt_diagnostic_rings 0)
+    endif()
     set(_psxrt_tcp_debug 1)
     if(PSX_BUILD_MODE STREQUAL "release" AND NOT PSXRT_TCP_DEBUG_RELEASE)
         set(_psxrt_tcp_debug 0)
@@ -2327,6 +2331,7 @@ function(psxrecomp_add_runtime_target target)
 
     target_compile_definitions(${target} PRIVATE
         PSX_HAS_TCP_DEBUG=${_psxrt_tcp_debug}
+        PSX_HAS_DIAGNOSTIC_RINGS=${_psxrt_diagnostic_rings}
         DEFAULT_DEBUG_PORT=${PSXRT_DEBUG_PORT}
         PSX_DEFAULT_BIOS_PATH="${PSXRT_DEFAULT_BIOS_PATH}"
         # The retail stem this build pins. A setup host has no linked
@@ -2531,8 +2536,8 @@ function(psxrecomp_add_runtime_target target)
     if(NOT PSX_DEBUG_TOOLS)
         target_compile_definitions(${target} PRIVATE PSX_NO_DEBUG_TOOLS=1)
     endif()
-    # Retaining diagnostic rings in an approved player build does not turn on
-    # its TCP listener. Packaged players still require an explicit request.
+    # Packaged players require an explicit request for their opted-in TCP control.
+    # Passive diagnostic histories remain disabled in player build mode.
     if(NOT "${PSX_RELEASE_CHANNEL}" STREQUAL "")
         target_compile_definitions(${target} PRIVATE PSX_PACKAGED_PLAYER=1)
     endif()

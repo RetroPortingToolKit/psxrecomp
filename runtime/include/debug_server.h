@@ -19,12 +19,21 @@
 
 /* The runtime target always sets this explicitly. Standalone development
  * consumers retain the server; player builds require a title-data opt-in.
- * Retained diagnostic histories do not depend on TCP availability. */
+ * Development histories are independent of TCP availability. */
 #ifndef PSX_HAS_TCP_DEBUG
 #if defined(PSX_NO_DEBUG_TOOLS) || defined(PSX_PACKAGED_PLAYER)
 #define PSX_HAS_TCP_DEBUG 0
 #else
 #define PSX_HAS_TCP_DEBUG 1
+#endif
+#endif
+
+/* Player targets set this to zero even when TCP control is opted in. */
+#ifndef PSX_HAS_DIAGNOSTIC_RINGS
+#if defined(PSX_NO_DEBUG_TOOLS) || defined(PSX_PACKAGED_PLAYER)
+#define PSX_HAS_DIAGNOSTIC_RINGS 0
+#else
+#define PSX_HAS_DIAGNOSTIC_RINGS 1
 #endif
 #endif
 
@@ -93,7 +102,7 @@ typedef struct {
 
 /* Initialize the server. Call once at startup.
  * port=0 uses the default (4370). */
-/* Passive retained histories initialize before guest execution, independently
+/* Development retained histories initialize before guest execution, independently
  * of TCP/listener lifetime. history_frame follows the common frame increment. */
 void debug_server_history_init(void);
 void debug_server_history_frame(void);
