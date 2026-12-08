@@ -21038,7 +21038,7 @@ int main(int argc, char** argv) {
     if (!board_manifest_path.empty()) {
         s_board_inputs=psx_board_get()->frontend;
         const auto input_directory=memcard_dir/".inputs";
-        if (!s_board_inputs || !s_board_inputs->configure(board_manifest_path.c_str(),input_directory.u8string().c_str())) {
+        if (!s_board_inputs || !s_board_inputs->configure(board_manifest_path.c_str(),psx_path::utf8(input_directory).c_str())) {
             std::fprintf(stderr,"board input configuration failed: %s\n",s_board_inputs?s_board_inputs->error():"missing provider");return 1;
         }
         for (const auto& input:board_cli_inputs)
@@ -22518,7 +22518,7 @@ session_reboot:
     {
         std::error_code board_save_ec;
         std::filesystem::create_directories(memcard_dir, board_save_ec);
-        if (board_save_ec || !psx_board_bind_save_directory(memcard_dir.u8string().c_str()))
+        if (board_save_ec || !psx_board_bind_save_directory(psx_path::utf8(memcard_dir).c_str()))
             return refuse_start("board_native_save", "Game saves unavailable",
                 "The game's native save file could not be loaded. Check the saves folder. "
                 "Existing files have been preserved.", s_player_message_seq);
