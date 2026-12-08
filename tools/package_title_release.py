@@ -1671,7 +1671,17 @@ def package_linux(ctx):
         run([convert, icon_source, '-resize', '240x240', '-background', 'transparent',
              '-gravity', 'center', '-extent', '256x256', icon], 'icon conversion')
     else:
-        fail('ImageMagick is required to convert %s to the AppImage PNG icon' % icon_source)
+        try:
+            from PIL import Image, ImageOps
+        except ImportError:
+            fail('ImageMagick or Pillow is required to convert %s to the AppImage PNG icon' % icon_source)
+        with Image.open(icon_source) as original:
+            fitted = ImageOps.contain(original.convert('RGBA'), (240, 240),
+                                      Image.Resampling.LANCZOS)
+            canvas = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+            canvas.alpha_composite(fitted, ((256 - fitted.width) // 2,
+                                          (256 - fitted.height) // 2))
+            canvas.save(icon, format='PNG')
     artifact = ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux')
     for stale in (artifact, Path(str(artifact) + '.sha256')):
         if stale.exists() or stale.is_symlink():
