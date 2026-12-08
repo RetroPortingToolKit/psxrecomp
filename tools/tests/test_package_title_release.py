@@ -1018,5 +1018,64 @@ class RetainedStartHereTests(unittest.TestCase):
                 ptr.stamp_start_here(header, '0.1.2', 'fixture')
 
 
+class RetainedPackagingMetadataTests(unittest.TestCase):
+    def check_case(self, old_text, new_text, *, changed='packaging/release.toml',
+                   mutate=None, unmerged=False):
+        root = Path.cwd() / 'metadata-fixture'
+        before, after = 'a' * 40, 'b' * 40
+        old_raw, new_raw = old_text.encode(), new_text.encode()
+        saved = dict(source=before, framework='c' * 40, ui='d' * 40,
+                     config=hashlib.sha256(old_raw).hexdigest(), channel='public', platform='windows')
+        wanted = dict(saved, source=after, config=hashlib.sha256(new_raw).hexdigest())
+        if mutate:
+            wanted.update(mutate)
+        def git(repo, *args):
+            if args[0] == 'symbolic-ref':
+                return 'origin/main'
+            if args[0] == 'diff':
+                return changed
+            if unmerged and args[-1] == 'origin/main':
+                raise ptr.PackagingError('not on default history')
+            return ''
+        with mock.patch.object(ptr, 'git', side_effect=git), \
+                mock.patch.object(ptr, 'git_executable', return_value='git'), \
+                mock.patch.object(ptr.subprocess, 'check_output', side_effect=[old_raw, new_raw]):
+            return ptr.retained_packaging_metadata(root, root/'packaging/release.toml', saved, wanted)
+
+    base = '[product]\nname = "Fixture"\n[diagnostics]\ngame_id = "SLUS-00000"\n'
+    declared = base + 'allow_hd_textures = true\n'
+
+    def test_missing_declaration_preserves_both_source_identities(self):
+        result = self.check_case(self.base, self.declared)
+        self.assertEqual(result['source_commit'], 'b' * 40)
+        self.assertEqual(result['compiled_source_commit'], 'a' * 40)
+
+    def test_artwork_notices_need_no_compiled_input_change(self):
+        self.assertIsNotNone(self.check_case(self.base, self.base,
+            changed='packaging/release/asset-notices.json\npackaging/release/ARTWORK-NOTICES.txt'))
+
+    def test_code_and_version_changes_require_a_build(self):
+        for path in ('src/game.c', 'VERSION', 'game.toml', 'title.toml', 'psxrecomp'):
+            with self.subTest(path=path):
+                self.assertIsNone(self.check_case(self.base, self.declared, changed=path))
+
+    def test_build_settings_cannot_be_changed(self):
+        self.assertIsNone(self.check_case(self.base, self.declared+'[build]\nselective_pgo = false\n'))
+
+    def test_dependency_and_channel_changes_are_rejected(self):
+        for change in ({'framework': 'e'*40}, {'ui': 'e'*40}, {'channel': 'qa'}, {'platform': 'linux'}):
+            with self.subTest(change=change):
+                self.assertIsNone(self.check_case(self.base, self.declared, mutate=change))
+
+    def test_configuration_hash_remains_exact(self):
+        self.assertIsNone(self.check_case(self.base, self.declared, mutate={'config': '0'*64}))
+
+    def test_unmerged_metadata_is_rejected(self):
+        self.assertIsNone(self.check_case(self.base, self.declared, unmerged=True))
+
+    def test_explicitly_disabled_surface_is_not_a_missing_declaration(self):
+        self.assertIsNone(self.check_case(self.base+'allow_hd_textures = false\n', self.declared))
+
+
 if __name__ == '__main__':
     unittest.main()
