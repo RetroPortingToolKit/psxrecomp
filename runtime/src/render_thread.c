@@ -113,6 +113,7 @@ static struct {
     RtCtxFn  ctx;
     void    *user;
     RtTickFn tick;
+    void   (*idle)(void *user);
     uint64_t tick_at;          /* consumer: next tick deadline (0 = none) */
 
     /* shared positions / counters, grouped by the side that writes them */
@@ -232,6 +233,7 @@ static void *render_main(void *arg)
     uint64_t r = atomic_load(&R.rpos);
     int have_ctx = 1;
     uint64_t burst_t0 = 0, burst_n = 0;   /* busy time of the current burst */
+    int idle_done = 1;                    /* idle() ran since the last record */
     for (;;) {
         run_tick();
         uint64_t w = atomic_load_explicit(&R.wpos, memory_order_acquire);
@@ -247,6 +249,12 @@ static void *render_main(void *arg)
                 spun++;
             }
             if (atomic_load_explicit(&R.wpos, memory_order_acquire) != r) continue;
+            if (R.idle && !idle_done) {
+                /* Drained: do deferred work now, while nothing waits on it. */
+                R.idle(R.user);
+                idle_done = 1;
+                if (atomic_load_explicit(&R.wpos, memory_order_acquire) != r) continue;
+            }
             uint64_t t0 = now_ns();
             mtx_lock(&R.mtx);
             atomic_store(&R.render_sleeping, 1);
@@ -271,6 +279,7 @@ static void *render_main(void *arg)
             continue;
         }
         if (!burst_n) burst_t0 = now_ns();
+        idle_done = 0;
         const RtCmd *c = (const RtCmd *)(R.ring + (r & R.mask));
         if (c->op == OP_PAD) {
             if (c->flags & F_FRAME)
@@ -490,6 +499,7 @@ int rt_start(const RtConfig *cfg) {
     R.ctx = cfg->ctx;
     R.user = cfg->user;
     R.tick = cfg->tick;
+    R.idle = cfg->idle;
     R.tick_at = 0;
     R.publish_records = PUBLISH_RECORDS;
     {

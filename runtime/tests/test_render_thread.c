@@ -292,6 +292,30 @@ static void test_kick(void) {
         "kick does not add frames or acquire the context");
     rt_stop();
 }
+/* idle(): once per drained stretch, on the render thread with the context,
+ * after every record so far ran and before the thread sleeps. */
+static _Atomic int idle_count, idle_bad;
+static void fake_idle(void *user) {
+    (void)user;
+    if (!rt_on_render_thread() || atomic_load(&ctx_owner) != 2) atomic_store(&idle_bad, 1);
+    if (atomic_load(&exec_count) < 3) atomic_store(&idle_bad, 1);
+    atomic_fetch_add(&idle_count, 1);
+}
+static void test_idle(void) {
+    reset_state();
+    atomic_store(&idle_count, 0);
+    atomic_store(&idle_bad, 0);
+    RtConfig cfg = { 1u << 20, 2, fake_exec, fake_ctx, NULL, NULL, fake_idle };
+    CHECK(rt_start(&cfg), "start with idle");
+    for (int i = 0; i < 3; i++) CHECK(emit(16), "record %d", i);
+    rt_kick();
+    const uint64_t deadline = rt_now_ns() + 500000000ull;
+    while (!atomic_load(&idle_count) && rt_now_ns() < deadline) sleep_us(500);
+    sleep_us(20000);
+    CHECK(atomic_load(&idle_count) == 1, "idle runs once after the ring drains (%d)", atomic_load(&idle_count));
+    CHECK(!atomic_load(&idle_bad), "idle after the records, on the render thread with the context");
+    rt_stop();
+}
 int main(void) {
     test_order_and_wrap();
     test_oversize();
@@ -300,6 +324,7 @@ int main(void) {
     test_stop_while_held();
     test_tick();
     test_kick();
+    test_idle();
     printf("checks=%d failures=%d\n", checks, failures);
     return failures ? 1 : 0;
 }

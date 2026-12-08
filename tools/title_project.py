@@ -56,7 +56,8 @@ def load_title(root: Path, manifest: str = "title.toml") -> dict:
         sources.update(p.relative_to(root).as_posix() for p in root.glob(pattern) if p.is_file())
     sources.difference_update(build.get("exclude_hook_sources", []))
     build["hook_sources"] = sorted(sources)
-    for value in build["hook_sources"] + build.get("include_directories", []):
+    for value in (build["hook_sources"] + build.get("include_directories", []) +
+                  build.get("c11_atomic_sources", [])):
         if not (root / value).resolve().is_relative_to(root):
             raise ValueError("Title hook paths must remain in the title repository")
     return data

@@ -8530,6 +8530,13 @@ static void gp1_display_mode(uint32_t val) {
      * bit 6: horizontal resolution 2 (0=normal, 1=368)
      * bit 7: "reverseflag" */
     uint32_t new_depth = (val >> 4) & 1;
+    /* Decoded mode before this write, compared against the live state (not a
+     * cached GP1 word) so savestate loads and GPU resets stay correct. */
+    const uint32_t old_mode = (uint32_t)(hres1 & 3) |
+        ((uint32_t)(vres & 1) << 2) | ((uint32_t)(video_mode & 1) << 3) |
+        ((uint32_t)(display_depth & 1) << 4) |
+        ((uint32_t)(vertical_interlace & 1) << 5) |
+        ((uint32_t)(hres2 & 1) << 6) | ((uint32_t)(reverse_flag & 1) << 7);
     hres1 = val & 3;
     vres = (val >> 2) & 1;
     video_mode = (uint32_t)psx_gp1_display_mode_is_pal(val);
@@ -8551,8 +8558,20 @@ static void gp1_display_mode(uint32_t val) {
     reverse_flag = (val >> 7) & 1;
     /* Hand VRAM ownership over now, in command order. Waiting for the next
      * CPU->VRAM write let a GP0 copy or draw issued after a 24-bit to 15-bit
-     * switch be wiped by the late movie-band clear. */
-    gr_display_mode_changed();
+     * switch be wiped by the late movie-band clear.
+     *
+     * Only on an actual change: many titles (Tomba every frame) rewrite the
+     * same mode, and the render-thread backend treats each call as a sync
+     * point that holds the GL context for the rest of the frame. A rewrite
+     * of identical bits moves no VRAM ownership, so there is nothing to hand
+     * over. */
+    const uint32_t new_mode = (uint32_t)(hres1 & 3) |
+        ((uint32_t)(vres & 1) << 2) | ((uint32_t)(video_mode & 1) << 3) |
+        ((uint32_t)(display_depth & 1) << 4) |
+        ((uint32_t)(vertical_interlace & 1) << 5) |
+        ((uint32_t)(hres2 & 1) << 6) | ((uint32_t)(reverse_flag & 1) << 7);
+    if (new_mode != old_mode)
+        gr_display_mode_changed();
 }
 
 static void gp1_get_info(uint32_t val) {
