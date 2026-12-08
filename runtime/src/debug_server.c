@@ -8854,6 +8854,20 @@ static void handle_mod_cmd(int id, const char *json)
     send_fmt("{\"id\":%d,\"ok\":true,\"result\":%d,\"reply\":\"%s\"}\n", id, r, esc);
 }
 
+#if defined(PSX_RETROACHIEVEMENTS) && !defined(PSX_NO_DEBUG_TOOLS)
+static void handle_ra_status(int id, const char *json)
+{
+    extern int psx_ra_diagnostics_json(char *out, uint32_t capacity);
+    (void)json;
+    char status[2048];
+    if (!psx_ra_diagnostics_json(status, sizeof status)) {
+        send_err(id, "achievement status unavailable");
+        return;
+    }
+    send_fmt("{\"id\":%d,\"ok\":true,\"status\":%s}\n", id, status);
+}
+#endif
+
 static void handle_mod_counters(int id, const char *json)
 {
     extern int psx_mod_counters_snapshot(const char **names, uint64_t *counts,
@@ -16944,6 +16958,9 @@ static const CmdEntry s_commands[] = {
     { "ws_tag_stats",      handle_ws_tag_stats },
     { "mod_counters",      handle_mod_counters },
     { "mod_cmd",           handle_mod_cmd },
+#if defined(PSX_RETROACHIEVEMENTS) && !defined(PSX_NO_DEBUG_TOOLS)
+    { "ra_status",         handle_ra_status },
+#endif
     { "host_launch_timings", handle_host_launch_timings },
     { "resident_status",   handle_resident_status },
     { "netplay_status",    handle_netplay_status },

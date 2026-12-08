@@ -147,7 +147,7 @@ extern "C" int psx_ra_diagnostics_json(char* out,uint32_t capacity) {
     if(!out || !capacity)return 0;
     auto d=state.client?state.client->diagnostics():psxra::Diagnostics{};
     auto s=state.client?state.client->status():psxra::Status{};
-    const int n=std::snprintf(out,capacity,"{\"ready\":%s,\"game_id\":%u,\"frames\":%llu,\"reads\":%llu,\"short_reads\":%llu,\"active\":%u,\"unsupported\":%u,\"triggered\":%u,\"award_requests\":%u,\"award_accepted\":%u,\"last_award_http\":%d,\"last_award_id\":%u,\"unlocked\":%u,\"total\":%u,\"popups\":%llu}",s.ready?"true":"false",d.game_id,(unsigned long long)(state.client?state.client->evaluated_frames():0),(unsigned long long)memory_reads,(unsigned long long)short_reads,d.active,d.unsupported,d.triggered,d.award_requests,d.award_accepted,d.last_award_http,d.last_award_id,s.unlocked,s.total,(unsigned long long)shown_popups);
+    const int n=std::snprintf(out,capacity,"{\"enabled\":%s,\"logged_in\":%s,\"busy\":%s,\"ready\":%s,\"game_id\":%u,\"frames\":%llu,\"reads\":%llu,\"short_reads\":%llu,\"active\":%u,\"unsupported\":%u,\"triggered\":%u,\"award_requests\":%u,\"award_accepted\":%u,\"last_award_http\":%d,\"last_award_id\":%u,\"unlocked\":%u,\"total\":%u,\"popups\":%llu}",state.enabled?"true":"false",s.logged_in?"true":"false",s.busy?"true":"false",s.ready?"true":"false",d.game_id,(unsigned long long)(state.client?state.client->evaluated_frames():0),(unsigned long long)memory_reads,(unsigned long long)short_reads,d.active,d.unsupported,d.triggered,d.award_requests,d.award_accepted,d.last_award_http,d.last_award_id,s.unlocked,s.total,(unsigned long long)shown_popups);
     return n>=0 && (unsigned)n<capacity;
 }
 #endif
