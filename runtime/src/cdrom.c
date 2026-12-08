@@ -21,6 +21,7 @@
 #include "psx_cycles.h"
 #include "psx_netplay.h"
 #include "savestate.h"
+#include "cdrom_xa_resample.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -1245,6 +1246,8 @@ static int16_t clamp16_cd(int32_t v) {
     return (int16_t)v;
 }
 
+static XaResampler s_xa_rs;
+
 static void xa_reset_decode(void) {
     xa_hist_l[0] = xa_hist_l[1] = 0;
     xa_hist_r[0] = xa_hist_r[1] = 0;
@@ -1252,6 +1255,7 @@ static void xa_reset_decode(void) {
     xa_stream_channel = 0xFF;
     xa_stream_coding = 0xFF;
     xa_stream_active = 0;
+    xa_resampler_reset(&s_xa_rs);
 }
 
 /* CD-audio volume matrix ([data_source][output_port], 0x80 = unity) applied
@@ -1363,31 +1367,12 @@ static int xa_decode_sector_4bit_mono(const uint8_t* data, int16_t* out) {
     return pair;
 }
 
+/* Output resampler state, continuous across sectors (cdrom_xa_resample.h).
+ * Host-side audio state only: it is not on the snapshot wire, and a restore
+ * clears it (cdrom_snapshot_read), which costs at most one output frame. */
 static int xa_resample_to_44100(const int16_t* in, int in_frames,
                                 int sample_rate, int16_t* out, int max_frames) {
-    if (!in || !out || in_frames <= 0 || sample_rate <= 0 || max_frames <= 0) return 0;
-    int out_frames = 0;
-    int in_pos = 0;
-    int phase = 0;
-
-    while (in_pos < in_frames && out_frames < max_frames) {
-        int next_pos = (in_pos + 1 < in_frames) ? in_pos + 1 : in_pos;
-        int32_t cur_l = in[in_pos * 2 + 0];
-        int32_t cur_r = in[in_pos * 2 + 1];
-        int32_t next_l = in[next_pos * 2 + 0];
-        int32_t next_r = in[next_pos * 2 + 1];
-        out[out_frames * 2 + 0] = (int16_t)(cur_l + ((next_l - cur_l) * phase) / 44100);
-        out[out_frames * 2 + 1] = (int16_t)(cur_r + ((next_r - cur_r) * phase) / 44100);
-        out_frames++;
-
-        phase += sample_rate;
-        while (phase >= 44100) {
-            phase -= 44100;
-            in_pos++;
-        }
-    }
-
-    return out_frames;
+    return xa_resampler_run(&s_xa_rs, in, in_frames, sample_rate, out, max_frames);
 }
 
 /* Always-on XA zero-run scanner (audio_trace event ring). Decoded XA music
@@ -3913,6 +3898,10 @@ int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     pst_r_init(&r, p, len);
     if (!cdrom_snap_parse(&r))
         return 0;
+    /* The XA output resampler's carried frame/phase are host audio state and
+     * not on the wire; restart it cleanly rather than interpolate from a
+     * pre-restore sample. */
+    xa_resampler_reset(&s_xa_rs);
     /* Absolute host deadlines are not on the wire — rebuild from restored
      * relative read_delay (psx_cycle_count is resynced by the load caller). */
     cdrom_resync_deadlines_after_restore();
