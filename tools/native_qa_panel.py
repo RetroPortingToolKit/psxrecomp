@@ -308,7 +308,14 @@ class ReviewSession:
     def stop(self):
         if self.client:
             # Never turn a failed transport request into a forced termination.
-            self.client.command({"cmd": "quit"})
+            self.resume()
+            try:
+                self.client.command({"cmd": "quit"})
+            except RuntimeError:
+                # The normal shutdown can close TCP before its reply arrives.
+                # Accept that only when this exact owned player has exited.
+                if not self.process or self.process.poll() is None:
+                    raise
             self.disconnect()
         elif self.process and self.process.poll() is None:
             # Only an explicit Start/Restart/Close reaches this branch: the
