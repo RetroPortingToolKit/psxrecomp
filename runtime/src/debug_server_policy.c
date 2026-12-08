@@ -11,7 +11,7 @@ int debug_server_requested(void)
     const char *env = getenv("PSX_DEBUG_SERVER");
     if (env && strcmp(env, "0") == 0) return 0;
     if (env && strcmp(env, "1") == 0) return 1;
-#ifdef PSX_NO_DEBUG_TOOLS
+#if defined(PSX_NO_DEBUG_TOOLS) || defined(PSX_PACKAGED_PLAYER)
     return requested;
 #else
     return 1;

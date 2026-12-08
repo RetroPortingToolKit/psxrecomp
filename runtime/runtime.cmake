@@ -2415,6 +2415,11 @@ function(psxrecomp_add_runtime_target target)
     if(NOT PSX_DEBUG_TOOLS)
         target_compile_definitions(${target} PRIVATE PSX_NO_DEBUG_TOOLS=1)
     endif()
+    # Retaining diagnostic rings in an approved player build does not turn on
+    # its TCP listener. Packaged players still require an explicit request.
+    if(NOT PSX_RELEASE_CHANNEL STREQUAL "")
+        target_compile_definitions(${target} PRIVATE PSX_PACKAGED_PLAYER=1)
+    endif()
 
     if(PSXRECOMP_HAS_RECOMP_NET)
         target_compile_definitions(${target} PRIVATE PSX_HAS_RECOMP_NET=1)
