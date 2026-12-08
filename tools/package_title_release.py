@@ -1114,6 +1114,65 @@ def check_release_cache(ctx, hashes):
     return output
 
 
+def retained_packaging_metadata(root, recipe_path, saved, wanted):
+    """Keep compiled identity exact when only reviewed packaging data advanced.
+
+    This does not rewrite a build receipt or label an old executable as newly
+    compiled. Both source/config identities are recorded in the release.
+    """
+    try:
+        if set(saved) != set(wanted) or any(saved[k] != wanted[k]
+                for k in wanted if k not in ('source', 'config')):
+            return None
+        before, after = saved['source'], wanted['source']
+        if not all(re.fullmatch(r'[0-9a-f]{40}', v) for v in (before, after)):
+            return None
+        relative = Path(recipe_path).resolve().relative_to(Path(root).resolve()).as_posix()
+        if not relative.startswith('packaging/'):
+            return None
+        default = git(root, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD')
+        if not default.startswith('origin/'):
+            return None
+        git(root, 'merge-base', '--is-ancestor', before, after)
+        git(root, 'merge-base', '--is-ancestor', after, default)
+        changed = git(root, 'diff', '--name-only', '--no-renames', before, after).splitlines()
+        allowed = {relative, 'packaging/release/asset-notices.json',
+                   'packaging/release/ARTWORK-NOTICES.txt'}
+        if not changed or not set(changed) <= allowed:
+            return None
+        def recipe(commit):
+            return subprocess.check_output([git_executable(), '-C', str(root),
+                'show', commit + ':' + relative], stderr=subprocess.DEVNULL)
+        old_raw, new_raw = recipe(before), recipe(after)
+        if (hashlib.sha256(old_raw).hexdigest() != saved['config'] or
+                hashlib.sha256(new_raw).hexdigest() != wanted['config']):
+            return None
+        old, new = tomllib.loads(old_raw.decode('utf-8')), tomllib.loads(new_raw.decode('utf-8'))
+        if old != new:
+            old_flag = old.get('diagnostics', {}).pop('allow_hd_textures', None)
+            new_flag = new.get('diagnostics', {}).pop('allow_hd_textures', None)
+            if old_flag is not None or new_flag is not True or old != new:
+                return None
+        return dict(source_commit=after, config_sha256=wanted['config'],
+                    compiled_source_commit=before, compiled_config_sha256=saved['config'],
+                    changed_paths=changed)
+    except (KeyError, ValueError, TypeError, PackagingError, subprocess.CalledProcessError):
+        return None
+
+
+def stamp_start_here(text, version, source):
+    if '@VERSION@' in text:
+        return text.replace('@VERSION@', version)
+    # Retained releases may already have an exact, current version in their
+    # first-line title. Accept that header, without requiring a source edit and
+    # a new build receipt just to exchange it for a placeholder.
+    header = text.splitlines()[0] if text.splitlines() else ''
+    if re.search(r'(?<![\w.-])' + re.escape(version) + r'(?![\w.-])', header):
+        return text
+    fail('%s must contain @VERSION@ or an exact current version (%s) in its header'
+         % (source, version))
+
+
 def stage_payload(ctx):
     config, stage, exe_dir = ctx.config, ctx.stage, ctx.exe_dir
     if stage.exists():
@@ -1224,11 +1283,7 @@ def stage_payload(ctx):
 
     for source, rel in config.files:
         copy(source, stage / rel)
-    start_here = read_text(config.start_here)
-    if '@VERSION@' not in start_here:
-        fail('%s has no @VERSION@ token; the shipped header must be stamped, not hand-edited'
-             % config.start_here)
-    start_here = start_here.replace('@VERSION@', ctx.version)
+    start_here = stamp_start_here(read_text(config.start_here), ctx.version, config.start_here)
     (stage / 'START_HERE.txt').write_text(start_here, encoding='utf-8', newline='\n')
     run_hooks(ctx, 'post_stage', stage=str(stage))
 
@@ -1580,6 +1635,8 @@ def write_manifest(ctx, extra):
         packager='psxrecomp/tools/package_title_release.py')
     if hasattr(ctx, 'runtime_pgo'):
         manifest['runtime_pgo'] = ctx.runtime_pgo
+    if getattr(ctx, 'packaging_metadata', None):
+        manifest['packaging_metadata'] = ctx.packaging_metadata
     if getattr(ctx, 'static_audit', None):
         manifest['static_aot'] = ctx.static_audit
     manifest.update(extra)
@@ -2027,7 +2084,13 @@ def stage_compiled_payload(ctx, args, *, shared_emitters=None):
                     ui=ctx.prov['recomp_ui_commit'], config=sha256(ctx.config.path),
                     channel=ctx.channel, platform=plat)
         if saved['inputs'] != want:
-            fail('retained release source/configuration differs; build again before packaging')
+            metadata = retained_packaging_metadata(ctx.root, ctx.config.path, saved['inputs'], want)
+            if metadata is None:
+                fail('retained release source/configuration differs; build again before packaging')
+            ctx.packaging_metadata = metadata
+            ctx.prov['source_commit'] = saved['inputs']['source']
+            log('Reusing unchanged compiled source %s; packaging metadata %s'
+                % (ctx.prov['source_commit'], metadata['source_commit']))
         ctx.cache = cmake_cache(ctx.runtime_build)
         for key, value in (('PSX_BUILD_MODE', 'release'), ('CMAKE_BUILD_TYPE', 'Release'),
                            ('PSX_EXECUTION_PROFILE', 'ENHANCED'),
