@@ -6,12 +6,26 @@ Protocol: **JSON over newline**, one object per line, responses on same connecti
 - Success: `{"id": N, "ok": true, ...data}`
 - Failure: `{"id": N, "ok": false, "error": "<msg>"}`
 
-Production builds include the native server but leave its listener **off by
-default**. Enable **TCP Debug Server** under **Mods / Advanced** in a title
-that ships the builtin package, or set `PSX_DEBUG_SERVER=1` for a scripted
-launch. `PSX_DEBUG_SERVER=0` forces the listener off. The listener binds only
-to `127.0.0.1`; `[runtime] debug_port` or `--debug-port` selects its port without
-enabling it. `PSX_DEBUG_TOOLS=OFF` still strips development tracing and disassembly.
+Player builds (`PSX_BUILD_MODE=release`) compile out the native TCP listener,
+command registry and debug-server mod. Neither an environment setting nor a
+port option can enable them. A title may explicitly retain the listener with
+`build.release_tcp_debug = true` in `title.toml`; Tomba is the named exception.
+The low-level runtime option is `TCP_DEBUG_RELEASE`.
+
+Development modes retain TCP, even when compiled with optimized Release flags.
+For development or an opted-in player, enable **TCP Debug Server** under
+**Mods / Advanced**, or use `PSX_DEBUG_SERVER=1`. `PSX_DEBUG_SERVER=0` disables
+the listener. It binds only to `127.0.0.1`; `[runtime] debug_port` or
+`--debug-port` selects the port. `PSX_DEBUG_TOOLS=OFF` separately strips
+development tracing and disassembly. Passive frame/history APIs remain available.
+
+For technical player-package startup checks without TCP, use the normal launcher
+with `LNG_SCRIPT=wait-ready;play`, `LNG_TEST_HIDDEN=1`, muted audio, an isolated
+profile and the original disc path. Supply `--capture-out`, a known finite
+`--capture-from`/`--capture-to` scene range and `--exit-at-frame`. Inspect the
+captured picture, normal Play log and process exit. Use a development build for
+interactive RAM/controller debugging. Do not rebuild an accepted player solely
+to obtain TCP, or treat a startup picture as new gameplay acceptance.
 
 There are **two live** servers, both implementing this protocol with overlapping command sets:
 

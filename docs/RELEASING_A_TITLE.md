@@ -277,3 +277,19 @@ Rules for every migrated title:
 Prove the migration with both channels on both platforms, then verify the
 artifacts. Titles migrated so far: Jersey Devil and MediEvil II. The backlog
 is tracked in bead `beads-eio.3.369`.
+
+### Packaging retained builds with current tools
+
+Run the current engine's `tools/package_title_release.py` against the retained
+title checkout and its original work directory with `--reuse-build`. The
+packager reads the compiled engine path from the retained CMake cache and
+requires its commit to equal the title's committed `psxrecomp` gitlink. The
+release receipt still requires the exact title, compiled engine, UI, recipe,
+executable and cache identities. Tracked changes in either the compiled source
+or the packaging tools are refused.
+
+`framework_commit` in the manifest identifies the compiled engine; the separate
+`packager_commit` identifies the tools used to assemble the archive. A notices
+or packaging-only fix therefore does not require recompiling unchanged code.
+Regional compiled-cache DLLs retain their exact path/hash attribution in the
+parent package. An unlisted DLL or changed declared module still fails.

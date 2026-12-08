@@ -45,6 +45,7 @@ ALWAYS_LINKED_GCC = ('libgcc.a', 'libgcc_eh.a')
 # RTTI names.
 STATIC_LIBRARIES = (
     ('SDL2', 'static SDL', ('lib/libSDL2.a',), (b'SDL_HINT_',), r'^SDL_(Init|CreateWindow|OpenAudioDevice)$'),
+    ('SDL3', 'static SDL', ('lib/libSDL3.a',), (b'SDL_HINT_',), r'^SDL_(Init|CreateWindow|OpenAudioDevice)$'),
     ('zlib', 'static zlib', ('lib/libz.a',), (b'incorrect header check',), r'^(inflate|deflate|uncompress|compress2)$'),
     ('winpthreads', 'static MinGW-w64', ('lib/libwinpthread.a',),
      (b'mingw-w64-libraries/winpthreads/src/',),
@@ -57,8 +58,8 @@ STATIC_LIBRARIES = (
     ('libatomic', 'static GCC', ('lib/libatomic.a',), (),
      r'^__atomic_(load|store|exchange|compare_exchange|fetch_add)_(1|2|4|8|16)$'),
 )
-STATIC_LEAVES = {*STATIC_CRT, *ALWAYS_LINKED_GCC} | {
-    leaf.rsplit('/', 1)[-1] for _, _, leaves, _, _ in STATIC_LIBRARIES for leaf in leaves}
+STATIC_LEAVES = {leaf.lower() for leaf in (*STATIC_CRT, *ALWAYS_LINKED_GCC)} | {
+    leaf.rsplit('/', 1)[-1].lower() for _, _, leaves, _, _ in STATIC_LIBRARIES for leaf in leaves}
 
 
 def _installed_packages(paths):
@@ -170,7 +171,7 @@ def _package_notices(package, packages):
     return package, []
 
 
-def static_library_evidence(stage, attributed):
+def static_library_evidence(stage, attributed, sdl_backends=None):
     """Map each toolchain library found inside a shipped, unattributed PE to its evidence."""
     found = {}
     for binary in sorted(stage.rglob('*')):
@@ -187,6 +188,15 @@ def static_library_evidence(stage, attributed):
             evidence = [marker.decode('latin-1') for marker in markers if marker in data]
             evidence += sorted(s for s in symbols if re.search(pattern, s))[:3]
             if evidence:
+                if library in ('SDL2', 'SDL3'):
+                    backend = (sdl_backends or {}).get(relative)
+                    if backend not in ('SDL2', 'SDL3'):
+                        raise ValueError(f'No compiled SDL backend declaration for {relative}')
+                    # Both majors contain these markers and export SDL_Init.
+                    # The retained build, not that shared spelling, identifies
+                    # the linked archive and its package-owned licence texts.
+                    if backend != library:
+                        continue
                 found.setdefault(library, []).append((relative, evidence[:3]))
     return found
 
@@ -366,7 +376,7 @@ def _collect_clang_sdk_notices(stage, compiler, vendor_hashes, built_libraries):
 
 
 def collect_windows_notices(stage: Path, search_dirs, compiler: Path, vendor_hashes=(), *,
-                            built_libraries=None) -> None:
+                            built_libraries=None, sdl_backends=None) -> None:
     """Fail on an unattributed DLL or static CRT; copy all owning-package notices.
 
     A staged DLL must match the installed package's complete file hash. The
@@ -394,7 +404,7 @@ def collect_windows_notices(stage: Path, search_dirs, compiler: Path, vendor_has
     attributed = {name for name, _, _ in attributed_libraries}
     attributed.update(p.relative_to(stage).as_posix() for p in stage.rglob('*')
                       if p.is_file() and p.suffix.lower() in ('.exe', '.dll', '.pyd') and digest(p) in vendor_hashes)
-    detected = static_library_evidence(stage, attributed)
+    detected = static_library_evidence(stage, attributed, sdl_backends)
     evidence_rows = []
     for library, label, leaves, _, _ in STATIC_LIBRARIES:
         binaries = detected.get(library)

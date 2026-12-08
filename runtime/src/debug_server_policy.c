@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if PSX_HAS_TCP_DEBUG
 static int requested;
 
 void debug_server_request(int enabled) { requested = enabled != 0; }
@@ -28,3 +29,8 @@ void debug_server_apply_request(int port)
         debug_server_shutdown();
     }
 }
+#else
+void debug_server_request(int enabled) { (void)enabled; }
+int debug_server_requested(void) { return 0; }
+void debug_server_apply_request(int port) { (void)port; }
+#endif
