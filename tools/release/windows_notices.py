@@ -58,8 +58,8 @@ STATIC_LIBRARIES = (
     ('libatomic', 'static GCC', ('lib/libatomic.a',), (),
      r'^__atomic_(load|store|exchange|compare_exchange|fetch_add)_(1|2|4|8|16)$'),
 )
-STATIC_LEAVES = {*STATIC_CRT, *ALWAYS_LINKED_GCC} | {
-    leaf.rsplit('/', 1)[-1] for _, _, leaves, _, _ in STATIC_LIBRARIES for leaf in leaves}
+STATIC_LEAVES = {leaf.lower() for leaf in (*STATIC_CRT, *ALWAYS_LINKED_GCC)} | {
+    leaf.rsplit('/', 1)[-1].lower() for _, _, leaves, _, _ in STATIC_LIBRARIES for leaf in leaves}
 
 
 def _installed_packages(paths):

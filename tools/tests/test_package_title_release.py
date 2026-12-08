@@ -954,6 +954,19 @@ class CompiledCacheNoticeTests(unittest.TestCase):
         self.assertIn('SDL2', found)
         self.assertNotIn('SDL3', found)
 
+    def test_mixed_case_static_sdl_archive_is_indexed_to_its_package(self):
+        from release.windows_notices import _installed_packages
+        root = self.stage / 'toolchain'
+        archive = root / 'mingw64/lib/libSDL3.a'
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b'archive fixture')
+        package = root / 'var/lib/pacman/local/sdl3-3.4.10'
+        package.mkdir(parents=True)
+        (package / 'desc').write_text('%NAME%\nmingw-w64-x86_64-sdl3\n\n%VERSION%\n3.4.10-1\n')
+        (package / 'files').write_text('%FILES%\nmingw64/lib/libSDL3.a\n')
+        _, by_path, _ = _installed_packages([archive])
+        self.assertEqual(by_path[archive.resolve()][1]['NAME'], ['mingw-w64-x86_64-sdl3'])
+
     def test_shared_sdl_marker_without_build_identity_refuses(self):
         from release.windows_notices import static_library_evidence
         self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
