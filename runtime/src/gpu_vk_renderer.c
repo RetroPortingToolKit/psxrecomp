@@ -65,6 +65,9 @@ const GpuRenderBackend *vk_backend_get(void) { return 0; }
 int  gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 int  gpu_vk_texmix_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
 int  gpu_vk_onepass_live_set(int on, char *msg, size_t cap){(void)on; snprintf(msg,cap,"no Vulkan backend in this build"); return 0;}
+/* Diagnostics totals main.cpp reads: no Vulkan backend, so nothing waited or flushed. */
+uint64_t g_diag_vk_wait_us_total;
+uint64_t g_diag_vk_tex_flushes_total;
 
 #else  /* PSX_HAVE_VULKAN */
 
