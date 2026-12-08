@@ -127,7 +127,7 @@ struct Client::Impl {
     }
     void unload() {
         ++load_generation; // invalidate callbacks before asking rc_client to abort old loads
-        view.ready=false;view.total=0;view.unlocked=0;view.game.clear();
+        view.ready=false;view.total=0;view.unlocked=0;view.game_id=0;view.game.clear();
         loading_hash.clear();popups.clear();
         rc_client_unload_game(client);
     }
@@ -151,10 +151,10 @@ struct Client::Impl {
         if(result!=RC_OK || !game || game->console_id!=RC_CONSOLE_PLAYSTATION) {
             rc_client_unload_game(c);s.loading_hash.clear();s.view.ready=false;
             if(result==RC_INVALID_CREDENTIALS || result==RC_ACCESS_DENIED){s.view.logged_in=false;s.view.username.clear();}
-            s.view.total=s.view.unlocked=0;
+            s.view.total=s.view.unlocked=s.view.game_id=0;
             s.view.message="Official achievement status could not be refreshed. Check your connection/account; achievements are inactive until the next game start.";return;
         }
-        s.view.ready=true;s.view.game=game->title;
+        s.view.ready=true;s.view.game=game->title;s.view.game_id=game->id;
         s.view.message=s.session_saved?"Ready (Casual)":"Ready (Casual); secure session storage unavailable. Sign in again next time.";
         s.summary();
         if(s.notifications) s.popups.push_back({s.view.game,"Casual: "+std::to_string(s.view.unlocked)+" / "+std::to_string(s.view.total)+" achievements unlocked",{},0});

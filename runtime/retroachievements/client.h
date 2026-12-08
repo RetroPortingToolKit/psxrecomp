@@ -23,7 +23,7 @@ std::unique_ptr<Services> windows_services(
 struct Status {
     bool logged_in=false, busy=false, ready=false;
     std::string username, message="Not signed in", game, hash;
-    unsigned unlocked=0, total=0;
+    unsigned unlocked=0, total=0, game_id=0;
 };
 struct Achievement { unsigned id=0; bool unlocked=false; std::string title,description,badge_url; };
 struct Popup { std::string title, description, badge_url; unsigned points=0; };

@@ -169,7 +169,7 @@ PSX_MOD_CONSTRUCTOR(psx_register_retroachievements) {
 #if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_MOD_ACCOUNTS)
 int psx_ra_account_status(const char* path,int enabled,RecompLauncherCModAccountState* out) {
     if(!out)return 0;*out={};
-    std::snprintf(out->notice,sizeof(out->notice),"Casual mode only. Passwords are not saved. Enable the mod to earn achievements during gameplay.");
+    std::snprintf(out->notice,sizeof(out->notice),"Casual mode only. Sign-in is remembered using a token in Windows Credential Manager; your password is never saved. Enable the mod to earn achievements during gameplay.");
     state.enabled=enabled!=0;
     if(!enabled){state.overview=false;state.overview_fetch_pending=false;++state.overview_generation;host_osd_achievement_overview(nullptr,nullptr,nullptr,nullptr);}
     // Account status may load the official summary while disabled; frame()
@@ -181,7 +181,14 @@ int psx_ra_account_status(const char* path,int enabled,RecompLauncherCModAccount
     std::snprintf(out->username,sizeof(out->username),"%s",s.username.c_str());
     std::snprintf(out->status,sizeof(out->status),"%s",s.message.c_str());
     if(!enabled && s.logged_in)std::snprintf(out->status,sizeof(out->status),"Disabled. Secure sign-in retained; achievements are inactive.");
-    std::snprintf(out->game,sizeof(out->game),"%s",s.game.c_str());return 1;
+    std::snprintf(out->game,sizeof(out->game),"%s",s.game.c_str());
+#if defined(RECOMP_LAUNCHER_HAS_MOD_ACCOUNT_LINKS)
+    if(s.ready && s.game_id) {
+        std::snprintf(out->page_url,sizeof(out->page_url),"https://retroachievements.org/game/%u",s.game_id);
+        std::snprintf(out->page_label,sizeof(out->page_label),"View achievements");
+    }
+#endif
+    return 1;
 }
 void psx_ra_login(const char* user,const char* password){ensure();if(state.client)state.client->login(user,password);}
 void psx_ra_logout(){state.enabled=false;state.overview=false;state.overview_fetch_pending=false;++state.overview_generation;host_osd_achievement_overview(nullptr,nullptr,nullptr,nullptr);if(state.client){state.client->logout();state.client.reset();}host_osd_clear_achievement();state.until=0;++state.generation;}
