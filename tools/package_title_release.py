@@ -1619,8 +1619,13 @@ def package_windows(ctx):
     from release.psx_notices import collect_assets, collect_vendor_toolchain
     from release_stage import TOOLCHAIN_PINS
     vendor = collect_vendor_toolchain(ctx.stage, ctx.dl_cache, TOOLCHAIN_PINS['win'])
+    sdl_backends = {ctx.exe_name: ctx.cache.get('PSX_SDL_BACKEND')}
+    for child in getattr(ctx, 'backend_contexts', []):
+        relative = (child.stage / child.exe_name).relative_to(ctx.stage).as_posix()
+        sdl_backends[relative] = child.cache.get('PSX_SDL_BACKEND')
     collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor,
-                            built_libraries=getattr(ctx, 'built_libraries', {}))
+                            built_libraries=getattr(ctx, 'built_libraries', {}),
+                            sdl_backends=sdl_backends)
     collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json',
                    launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name)
     # __FILE__/debug paths are mapped by the shared CMake entry. Reject any

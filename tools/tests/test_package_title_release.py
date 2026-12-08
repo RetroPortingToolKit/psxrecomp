@@ -944,6 +944,22 @@ class CompiledCacheNoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Compiled game module changed'):
             self.attributed()
 
+    def test_shared_sdl_marker_uses_the_compiled_backend_major(self):
+        from release.windows_notices import static_library_evidence
+        self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
+        found = static_library_evidence(self.stage, set(), {self.relative: 'SDL3'})
+        self.assertIn('SDL3', found)
+        self.assertNotIn('SDL2', found)
+        found = static_library_evidence(self.stage, set(), {self.relative: 'SDL2'})
+        self.assertIn('SDL2', found)
+        self.assertNotIn('SDL3', found)
+
+    def test_shared_sdl_marker_without_build_identity_refuses(self):
+        from release.windows_notices import static_library_evidence
+        self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
+        with self.assertRaisesRegex(ValueError, 'No compiled SDL backend declaration'):
+            static_library_evidence(self.stage, set())
+
 
 if __name__ == '__main__':
     unittest.main()
