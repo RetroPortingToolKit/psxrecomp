@@ -46,14 +46,67 @@ uint32_t frame_pacing_sleep_ms(uint64_t now, uint64_t deadline,
  * sub-realtime workload into an unbounded catch-up burst. */
 #define FRAME_PACER_CATCHUP_MAX_PERIODS 12u
 
+/* Diagnostics (debug server "pacer_stats"): how late the pacer's own sleep
+ * woke past the deadline, and how far behind a frame arrived (work + every
+ * other wait since the previous deadline). Written by the pacing thread only. */
+#ifndef PSX_NO_DEBUG_TOOLS
+static FramePacerStats s_pstats;
+static void pstat_event(uint64_t now, uint64_t freq, uint32_t us, uint32_t kind) {
+    FramePacerEvent *e = &s_pstats.events[s_pstats.nevents++ % FRAME_PACER_EVENTS];
+    e->t_us = freq ? (uint64_t)((double)now * 1e6 / (double)freq) : 0;
+    e->us = us; e->kind = kind;
+}
+static uint32_t ticks_us(uint64_t t, uint64_t freq) {
+    double us = freq ? (double)t * 1e6 / (double)freq : 0;
+    return us > 4e9 ? 4000000000u : (uint32_t)us;
+}
+void frame_pacer_stats(FramePacerStats *out, int reset) {
+    if (out) *out = s_pstats;
+    if (reset) s_pstats = (FramePacerStats){0};
+}
+#else
+void frame_pacer_stats(FramePacerStats *out, int reset) {
+    (void)reset;
+    if (out) *out = (FramePacerStats){0};
+}
+#endif
+
+void frame_pacer_nudge(FramePacer *p, int64_t ns) {
+    if (!p->next_deadline || !ns) return;
+    const double ticks = (double)ns * (double)SDL_GetPerformanceFrequency() / 1e9;
+    p->next_deadline = (uint64_t)((int64_t)p->next_deadline + (int64_t)ticks);
+}
+
 void frame_pacer_wait(FramePacer *p, double period_ms) {
     uint64_t freq = SDL_GetPerformanceFrequency();
     uint64_t period = (uint64_t)((double)freq * (period_ms / 1000.0));
     uint64_t now = SDL_GetPerformanceCounter();
 
+#ifndef PSX_NO_DEBUG_TOOLS
+    const uint64_t prior = p->next_deadline;
+#endif
     const uint64_t deadline = retro_catchup_frame_deadline(p, now, period,
         FRAME_PACER_CATCHUP_MAX_PERIODS);
-    if (!deadline) return;
+    if (!deadline) {
+#ifndef PSX_NO_DEBUG_TOOLS
+        if (prior && now >= prior) {
+            const uint32_t behind = ticks_us(now - prior, freq);
+            if (now - prior >= period * FRAME_PACER_CATCHUP_MAX_PERIODS) {
+                ++s_pstats.reanchors;
+                pstat_event(now, freq, behind, 2);
+            } else {
+                ++s_pstats.frames;
+                ++s_pstats.behind;
+                if (behind > s_pstats.behind_max_us) s_pstats.behind_max_us = behind;
+                if (behind > 2000) pstat_event(now, freq, behind, 1);
+            }
+        }
+#endif
+        return;
+    }
+#ifndef PSX_NO_DEBUG_TOOLS
+    ++s_pstats.frames;
+#endif
 
 #if PSX_NATIVE_HOST_PACING
     (void)psx_host_wait_until(deadline, freq, period);
@@ -67,6 +120,15 @@ void frame_pacer_wait(FramePacer *p, double period_ms) {
     }
     while (SDL_GetPerformanceCounter() < deadline) {
         /* final sub-ms spin */
+    }
+#endif
+#ifndef PSX_NO_DEBUG_TOOLS
+    now = SDL_GetPerformanceCounter();
+    if (now > deadline) {
+        const uint32_t late = ticks_us(now - deadline, freq);
+        if (late > s_pstats.late_max_us) s_pstats.late_max_us = late;
+        ++s_pstats.late_hist[late > 10000 ? 3 : late > 5000 ? 2 : late > 2000 ? 1 : 0];
+        if (late > 2000) pstat_event(now, freq, late, 0);
     }
 #endif
 }

@@ -43,6 +43,42 @@ expires. At 120 and 144 Hz the current Ape producer has one eligible extra
 slot per scene pair. The debug render-thread report counts eligible spans
 and submitted extra frames separately.
 
+Full-rate titles draw a new image every VBlank, so no native buffer repeats
+and no midpoint present ever arms the extras. Such a title calls
+`psx_presentation_gpu_set_native_display_rate(1)` with its prepare callback:
+the ordinary native VRAM present then arms the same display-rate slots, the
+native image itself stays exactly as drawn, and only the in-between slots are
+prepared (crop = the native display rectangle; the title maps the slot alpha,
+0.5..1, onto its own pair). A registered prepare callback also publishes the
+display-rate timing without `PSX_GEOMETRY_DISPLAY_RATE`. Native-wide presents
+and post effects are not armed. TombaRecomp's geometry interpolation mod is
+the first user: it pairs the displayed frame with the next frame the game has
+already completed (Tomba shows each ordering table one flip after drawing it),
+so no source-frame latency is added.
+
+Scheduling (`presentation_display_tick`): queued native records do not hold
+back an in-between. It is built as soon as its slot is armed, so its GPU work
+is queued ahead of the next native frame's, and a built image is presented at
+its target time even with records pending (it is a quad and a present-thread
+hand-off). The build estimate is a moving average, not the last spike, and a
+build is attempted whenever it fits before the slot's expiry (target + a
+quarter interval); a late image is presented before expiry. The tick does not
+poll the image's GPU fence before handing it over: it is drawn and composed in
+the render thread's context, and the present thread GPU-waits the composed
+frame's fence before swapping. Without these, a
+title whose emulation keeps the ring busy all frame (Tomba's top-down maps
+upload their background every frame) lost a third of its in-betweens, one
+slow build cancelled the next several slots, and in-betweens queued behind
+native work were still on the GPU when their slot expired. A built image is
+composed and handed over at once with its target time (`pt_submit_at`): the
+present thread holds it until then and drops it if a newer frame queues behind
+it or its slot has expired. Waiting on the render thread for the target missed
+the slot's quarter-interval window whenever the next native frame's records
+kept that thread busy through it (Tomba at 120 Hz: about 1 in 40 in-betweens,
+each a visible 17 ms step). `{"cmd":"render_thread"}` reports the remaining
+drops by cause under `display_rate_drop`, and present-thread drops as
+`timed_skipped`.
+
 Focused scene/draw, source-transport and title-producer checks cover identity,
 discontinuities, clipping and state preservation. Actual-game 60 FPS checks have
 qualified opening-level movement, camera turns, actual jumps and current-build

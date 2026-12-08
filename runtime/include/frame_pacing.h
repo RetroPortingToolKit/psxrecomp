@@ -28,6 +28,21 @@ extern "C" {
 
 typedef RetroCatchupPacer FramePacer;
 
+/* Bounded, in-memory pacer diagnostics (debug server "pacer_stats"). */
+#define FRAME_PACER_EVENTS 64
+typedef struct FramePacerEvent {
+    uint64_t t_us;
+    uint32_t us, kind; /* 0 late wake, 1 behind, 2 re-anchor */
+} FramePacerEvent;
+typedef struct FramePacerStats {
+    uint64_t frames, behind, reanchors;
+    uint32_t behind_max_us, late_max_us;
+    uint64_t late_hist[4]; /* <=2, 2-5, 5-10, >10 ms */
+    uint64_t nevents;
+    FramePacerEvent events[FRAME_PACER_EVENTS];
+} FramePacerStats;
+void frame_pacer_stats(FramePacerStats *out, int reset);
+
 /* Pure decision function (unit-testable, no SDL).
  * Given a single counter sample `now`, the current deadline, the counter
  * frequency and the frame period (both in ticks), returns the number of
@@ -43,6 +58,10 @@ uint32_t frame_pacing_sleep_ms(uint64_t now, uint64_t deadline,
  * window, re-anchor to now + period without sleeping. period_ms is the frame
  * period in milliseconds (e.g. 1000.0 / 59.94). */
 void frame_pacer_wait(FramePacer *p, double period_ms);
+
+/* Move the next deadline by ns (phase alignment to the display's vblank,
+ * main.cpp vblank lock). A started pacer only. */
+void frame_pacer_nudge(FramePacer *p, int64_t ns);
 
 /* 1 when the panel matches guest cadence and synchronized swaps can supply
  * the guest's VBlank clock (present_vsync_owns_cadence() in main.cpp). The

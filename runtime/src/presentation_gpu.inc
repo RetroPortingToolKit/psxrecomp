@@ -153,6 +153,8 @@ int psx_presentation_gpu_output_ready(uint64_t version) {
 }
 
 static PsxPresentationPrepareFn s_display_prepare;
+static _Atomic int s_display_rate_requested;
+static _Atomic int s_pgpu_native_display_rate;
 static struct {
     GeometryTiming timing;
     PsxPresentationSlot slot;
@@ -178,11 +180,40 @@ void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare) {
     presentation_display_cancel();
     s_display_prepare = prepare;
     s_display_prepare_ns = 0;
+    atomic_store(&s_display_rate_requested, prepare != NULL);
+}
+
+void psx_presentation_gpu_set_native_display_rate(int enabled) {
+    atomic_store(&s_pgpu_native_display_rate, enabled != 0);
+}
+
+int psx_presentation_gpu_display_rate_requested(void) {
+    return atomic_load(&s_display_rate_requested);
+}
+
+static int presentation_native_display_rate(void) {
+    return s_display_prepare && atomic_load(&s_pgpu_native_display_rate);
 }
 
 static void presentation_display_arm(int w, int h, int linear, int force_4_3,
                                      const int crop[4]) {
-    const GeometryTiming timing = s_geometry_replay_timing;
+    GeometryTiming timing = s_geometry_replay_timing;
+    /* The guest paced this frame at midpoint_ns, but its native image is
+     * shown later (after the render thread replayed it, and at its held
+     * time: gl_present_swap).
+     * Place the extra slots after the native image actually shown: timed
+     * from the guest deadline they landed a render latency (about 4 ms in
+     * Tomba) too close behind the native image and as far ahead of the next,
+     * an uneven 4/12.6 ms cadence at 120 Hz. */
+    {
+        const uint64_t shown = s_native_shown_ns ? s_native_shown_ns : rt_now_ns();
+        if (timing.native_ns > timing.midpoint_ns && shown > timing.midpoint_ns) {
+            const uint64_t shift = shown - timing.midpoint_ns;
+            if (shift >= timing.native_ns - timing.midpoint_ns) return;
+            timing.midpoint_ns += shift;
+            timing.native_ns += shift;
+        }
+    }
     if (!s_display_prepare || !s_pt_on || !rt_on_render_thread() ||
         !psx_presentation_extra_slot(timing.midpoint_ns, timing.native_ns,
                                     timing.interval_ns, 1, &s_display_sample.slot)) return;
@@ -200,6 +231,32 @@ static void presentation_display_arm(int w, int h, int linear, int force_4_3,
     rt_tick_at(rt_now_ns());
 }
 
+/* Diagnostics: why built in-between images did not reach the screen
+ * (render_thread report, "display_rate_drop"). */
+static _Atomic uint64_t s_dr_expired_built, s_dr_expired_unbuilt, s_dr_budget, s_dr_late_pending,
+    s_dr_late_expired, s_dr_wait_pending, s_dr_wait_room, s_dr_wait_gpu, s_dr_cancel_epoch,
+    s_dr_cancel_size, s_dr_cancel_prepare;
+extern void pt_room_diag(uint64_t out[3]);
+static int presentation_drop_json(char *out, size_t cap) {
+    uint64_t room[3] = { 0, 0, 0 };
+    pt_room_diag(room);
+    return snprintf(out, cap,
+        ",\"display_rate_drop\":{\"expired_built\":%llu,\"expired_unbuilt\":%llu,\"budget\":%llu,"
+        "\"late_pending\":%llu,\"late_expired\":%llu,\"wait_pending\":%llu,\"wait_room\":%llu,"
+        "\"wait_gpu\":%llu,\"cancel_epoch\":%llu,\"cancel_size\":%llu,\"cancel_prepare\":%llu,\"room_no_free\":%llu,\"room_presenting\":%llu,\"room_queued\":%llu}",
+        (unsigned long long)atomic_load(&s_dr_expired_built),
+        (unsigned long long)atomic_load(&s_dr_expired_unbuilt),
+        (unsigned long long)atomic_load(&s_dr_budget),
+        (unsigned long long)atomic_load(&s_dr_late_pending),
+        (unsigned long long)atomic_load(&s_dr_late_expired),
+        (unsigned long long)atomic_load(&s_dr_wait_pending),
+        (unsigned long long)atomic_load(&s_dr_wait_room),
+        (unsigned long long)atomic_load(&s_dr_wait_gpu),
+        (unsigned long long)atomic_load(&s_dr_cancel_epoch),
+        (unsigned long long)atomic_load(&s_dr_cancel_size),
+        (unsigned long long)atomic_load(&s_dr_cancel_prepare),
+        (unsigned long long)room[0], (unsigned long long)room[1], (unsigned long long)room[2]);
+}
 static uint64_t presentation_display_tick(void *user, uint64_t now) {
     (void)user;
     const GeometryTiming timing = s_display_sample.timing;
@@ -207,15 +264,30 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     const PsxPresentationSlot slot = s_display_sample.slot;
     if (!s_pt_on || psx_host_ui_capture_active() || now >= slot.expires_ns ||
         timing.epoch != atomic_load(&s_display_rate_epoch)) {
+        if (now >= slot.expires_ns)
+            atomic_fetch_add(s_display_sample.version ? &s_dr_expired_built : &s_dr_expired_unbuilt, 1);
+        else
+            atomic_fetch_add(&s_dr_cancel_epoch, 1);
         presentation_display_cancel();
         return 0;
     }
-    if (rt_has_pending_records()) return now + 250000;
+    /* Queued native records never hold back an in-between. Its build goes
+     * first, as soon as the slot is armed: the GPU runs commands in order, and
+     * an in-between submitted behind the next native frame's work (Tomba's
+     * top-down maps upload their whole background every frame) was still on
+     * the GPU when its slot expired. A built image is presented at its target
+     * time regardless of queued records: a quad and a present-thread hand-off. */
 
     if (!s_display_sample.version) {
         const uint64_t estimate = s_display_prepare_ns;
-        const uint64_t budget = estimate > 2000000 ? estimate : 2000000;
-        if (now >= slot.target_ns || slot.target_ns - now < budget) {
+        /* Measure the build against the slot's expiry, not its target: a
+         * late image is still presented before expires_ns (the present path
+         * below), and the render thread often reaches the slot late behind
+         * long native records. Giving up at the target dropped slots that
+         * had time to spare, in bursts, as visible 60 fps steps. */
+        const uint64_t budget = estimate > 1000000 ? estimate : 1000000;
+        if (now >= slot.expires_ns || slot.expires_ns - now < budget) {
+            atomic_fetch_add(&s_dr_budget, 1);
             s_display_prepare_ns = estimate * 7 / 8;
             presentation_display_cancel();
             return 0;
@@ -223,24 +295,45 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
         s_display_sample.version = s_display_prepare(s_pgpu_provider_user, slot.alpha);
         if (s_display_sample.version) glFlush();
         const uint64_t elapsed = rt_now_ns() - now;
-        /* Follow spikes immediately, age back toward the observed cost slowly. */
-        const uint64_t smoothed = (budget * 7 + elapsed) / 8;
-        s_display_prepare_ns = elapsed > smoothed ? elapsed : smoothed;
+        /* Track the typical cost. Jumping to every spike made one slow build
+         * (a driver stall, a texture-version upload) cancel the next several
+         * slots as "no time", which shows as a hitch; the deadline checks
+         * below still drop a slot that really runs late. */
+        s_display_prepare_ns = (estimate * 7 + elapsed) / 8;
         if (!s_display_sample.version) {
+            atomic_fetch_add(&s_dr_cancel_prepare, 1);
             presentation_display_cancel();
             return 0;
         }
-        return slot.target_ns;
+        now = rt_now_ns();
     }
 
-    if (now < slot.target_ns) return slot.target_ns;
-    if (!pt_optional_room() || !psx_presentation_gpu_output_ready(s_display_sample.version))
+    /* Composed and queued as soon as it is built: the present thread holds
+     * it until its target time (pt_submit_at). Waiting on the render thread
+     * for the target missed the slot whenever the next native frame's records
+     * kept it busy through the slot's short window (about 1 in 40 at 120 Hz,
+     * each a visible 17 ms step). */
+    if (!pt_optional_room()) {
+        atomic_fetch_add(&s_dr_wait_room, 1);
         return now + 250000;
+    }
+    /* The image must still be this slot's output; whether the GPU has
+     * finished it is not a CPU question here. It was drawn and is composed in
+     * this context, so GL orders them, and the present thread GPU-waits the
+     * composed frame's fence before its blit and swap. Polling the fence from
+     * the CPU only held the hand-off until expiry whenever the GPU queue was
+     * waiting on the previous swap's vblank. */
+    if (!s_pgpu_output || s_display_sample.version != s_pgpu_output_version) {
+        atomic_fetch_add(&s_dr_wait_gpu, 1);
+        presentation_display_cancel();
+        return 0;
+    }
 
     int ww = 0, wh = 0;
     SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     if (ww <= 0 || wh <= 0 || ww != s_display_sample.drawable_w ||
         wh != s_display_sample.drawable_h || s_pgpu_scale != s_out_scale) {
+        atomic_fetch_add(&s_dr_cancel_size, 1);
         presentation_display_cancel();
         return 0;
     }
@@ -263,13 +356,14 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
                         s_pgpu_scale);
     psx_host_hud_draw(ww, wh);
     psx_host_overlay_draw(ww, wh);
-    if (rt_now_ns() >= slot.expires_ns || rt_has_pending_records() ||
-        psx_host_ui_capture_active() ||
+    if (rt_now_ns() >= slot.expires_ns || psx_host_ui_capture_active() ||
         timing.epoch != atomic_load(&s_display_rate_epoch)) {
+        if (rt_now_ns() >= slot.expires_ns) atomic_fetch_add(&s_dr_late_expired, 1);
         presentation_display_cancel();
         return 0;
     }
-    gl_present_swap();
+    seq_grab(s_pgpu_fbo, crop[0], crop[1], crop[2], crop[3], s_pgpu_scale, 1);
+    gl_present_swap_at(slot.target_ns, slot.expires_ns);
     atomic_fetch_add(&s_display_rate_submitted, 1);
 
     s_display_sample.version = 0;
@@ -565,6 +659,44 @@ int psx_presentation_gpu_render(const PsxPresentationTriangle *tri,uint32_t coun
     PGPU_VULKAN_RETURN(vk_geometry_render(tri,count,mat,materials));
     return pgpu_render(tri,count,mat,materials,0);
 }
+/* Display-sequence capture (debug server "present_seq"): the next N images
+ * the player sees, in display order -- each native image's source crop and
+ * each in-between -- read back on the render thread when composed, at the
+ * internal resolution. Rows bottom-up (glReadPixels). */
+enum { SEQ_MAX = 32 };
+static struct { uint8_t *px; int w, h, kind; uint64_t t; } s_seq[SEQ_MAX];
+static _Atomic int s_seq_want, s_seq_n;
+static void seq_grab(GLuint fbo, int x, int y, int w, int h, int scale, int kind) {
+    if (atomic_load(&s_seq_want) <= 0 || fbo == 0 || scale < 1 || w <= 0 || h <= 0) return;
+    const int n = atomic_load(&s_seq_n);
+    if (n >= SEQ_MAX) { atomic_store(&s_seq_want, 0); return; }
+    const int W = w * scale, H = h * scale;
+    uint8_t *px = (uint8_t *)realloc(s_seq[n].px, (size_t)W * H * 4);
+    if (!px) return;
+    GLint rf = 0, pb = 0, row = 0, al = 4;
+    glGetIntegerv(0x8CAA, &rf); glGetIntegerv(0x88ED, &pb);
+    glGetIntegerv(PSXGL_PACK_ROW_LENGTH, &row); glGetIntegerv(GL_PACK_ALIGNMENT, &al);
+    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, fbo); p_glBindBuffer(0x88EB, 0);
+    glPixelStorei(PSXGL_PACK_ROW_LENGTH, 0); glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(x * scale, y * scale, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    p_glBindFramebuffer_raw(PSXGL_READ_FRAMEBUFFER, (GLuint)rf); p_glBindBuffer(0x88EB, (GLuint)pb);
+    glPixelStorei(PSXGL_PACK_ROW_LENGTH, row); glPixelStorei(GL_PACK_ALIGNMENT, al);
+    s_seq[n].px = px; s_seq[n].w = W; s_seq[n].h = H; s_seq[n].kind = kind; s_seq[n].t = rt_now_ns();
+    atomic_store(&s_seq_n, n + 1);
+    atomic_fetch_sub(&s_seq_want, 1);
+}
+void psx_present_seq_start(int n) {
+    atomic_store(&s_seq_n, 0);
+    atomic_store(&s_seq_want, n < 0 ? 0 : n > SEQ_MAX ? SEQ_MAX : n);
+}
+/* Returns the image (NULL past the captured count). */
+const uint8_t *psx_present_seq_get(int i, int *w, int *h, int *kind, uint64_t *t) {
+    if (i < 0 || i >= atomic_load(&s_seq_n)) return NULL;
+    *w = s_seq[i].w; *h = s_seq[i].h; *kind = s_seq[i].kind; *t = s_seq[i].t;
+    return s_seq[i].px;
+}
+int psx_present_seq_count(void) { return atomic_load(&s_seq_n); }
+
 int psx_presentation_gpu_read_rgba(uint8_t *out,size_t capacity,int x,int y,int w,int h) {
     PGPU_VULKAN_RETURN(vk_geometry_read_rgba(out,capacity,x,y,w,h));
     GL_RT_SYNC("presentation_read");

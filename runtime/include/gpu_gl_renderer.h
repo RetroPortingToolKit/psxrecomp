@@ -651,6 +651,12 @@ int  gl_renderer_present_thread_active(void);
 int  gl_renderer_present_thread_json(char *out, size_t cap);
 /* On the emulation thread just before recording a canonical 15-bit present.
  * Timestamps are in the render-thread monotonic clock. Zero disarms extras. */
+/* Render thread + present thread: the pacer deadline of the frame whose
+ * present is recorded next; the native image is shown on that schedule. */
+void gl_renderer_set_present_deadline(uint64_t deadline_ns);
+/* The last native image's swap phase within the display refresh and the
+ * refresh period (ns), with a sequence number; 0 when unknown. */
+int gl_renderer_native_present_phase(uint64_t *phase_ns, uint64_t *period_ns, uint64_t *seq);
 void gl_renderer_set_display_rate_timing(uint64_t midpoint_ns, uint64_t native_ns,
                                          uint64_t display_interval_ns);
 void gl_renderer_invalidate_display_rate(void);

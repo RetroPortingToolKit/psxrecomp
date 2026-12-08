@@ -446,6 +446,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/render_pass_frame.c
     ${PSXRECOMP_ROOT}/runtime/src/dynamic_resolution.c
     ${PSXRECOMP_ROOT}/runtime/src/host_time.c
+    ${PSXRECOMP_ROOT}/runtime/src/host_vblank.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_profile.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_gate.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_cpu_sdl3.c

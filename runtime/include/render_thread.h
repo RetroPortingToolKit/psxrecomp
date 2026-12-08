@@ -66,6 +66,10 @@ typedef struct RtConfig {
     RtCtxFn  ctx;
     void    *user;
     RtTickFn tick;         /* optional (NULL) */
+    /* Optional (NULL): render thread, once per idle stretch, after the ring
+     * drained and before it sleeps -- finish deferred work (batched draws)
+     * off the next record's critical path. */
+    void   (*idle)(void *user);
 } RtConfig;
 
 /* Start: the context must be current on the calling thread; on success it is
