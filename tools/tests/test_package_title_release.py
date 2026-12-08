@@ -916,5 +916,34 @@ class PublicModPolicyTests(unittest.TestCase):
             self.verify('playtest')
 
 
+class CompiledCacheNoticeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.stage = Path(self.tmp.name)
+        self.relative = 'regions/eu1/cache/SCES-00000/native.dll'
+        self.module = self.stage / self.relative
+        self.module.parent.mkdir(parents=True)
+        self.module.write_bytes(b'MZ declared compiled game module')
+        self.declared = {self.relative: ptr.sha256(self.module)}
+
+    def attributed(self):
+        from release.windows_notices import _attributed_libraries
+        return list(_attributed_libraries(self.stage, {}, built_libraries=self.declared))
+
+    def test_exact_regional_compiled_module_is_not_a_third_party_runtime(self):
+        self.assertEqual(self.attributed(), [])
+
+    def test_identical_bytes_at_an_undeclared_path_still_refuse(self):
+        shutil.copyfile(self.module, self.stage / 'unlisted.dll')
+        with self.assertRaisesRegex(ValueError, 'Cannot attribute bundled Windows runtime'):
+            self.attributed()
+
+    def test_changed_declared_module_still_refuses(self):
+        self.module.write_bytes(b'MZ altered compiled module')
+        with self.assertRaisesRegex(ValueError, 'Compiled game module changed'):
+            self.attributed()
+
+
 if __name__ == '__main__':
     unittest.main()
