@@ -118,7 +118,7 @@ function(_psxrecomp_add_title_target manifest)
         endif()
     endif()
     set(_excluded_mods ${PSXT_EXCLUDED_BUILTIN_MODS})
-    if(PSX_PUBLIC_RELEASE)
+    if(PSX_PUBLIC_RELEASE OR PSX_BUILD_MODE STREQUAL "release")
         list(APPEND _excluded_mods psx.enhancement.cd-speed psx.enhancement.fast-loading)
     endif()
     psxrecomp_add_game_runtime(${_target} ${_options}
