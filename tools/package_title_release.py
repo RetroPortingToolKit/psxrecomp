@@ -1160,8 +1160,11 @@ def stage_payload(ctx):
 
     if config.aot_mode == 'cache':
         compiled = check_release_cache(ctx, ctx.compiled_cache_hashes)
+        ctx.built_libraries = {}
         for relative in ctx.compiled_cache_hashes:
             copy(compiled / relative, stage / relative)
+            if Path(relative).suffix.lower() in ('.dll', '.so'):
+                ctx.built_libraries[Path(relative).as_posix()] = ctx.compiled_cache_hashes[relative]
     elif config.aot_mode == 'audited-cache':
         stage_audited_cache(ctx)
         strip_staged_cache(ctx)
@@ -1222,6 +1225,9 @@ def stage_audited_cache(ctx):
         fail('native cache configuration differs from the packaged config')
     cache = ctx.aot_cache or ctx.aot_attempt / 'cache'
     pipeline.stage(cache, ctx.stage, receipt)
+    namespace = (ctx.stage / 'cache' / ctx.game_id / 'gcc' /
+                 pipeline.compiler.cache_arch_abi() / receipt['cache_tag'])
+    ctx.native_modules = [namespace / pair['dll'] for pair in receipt['pairs']]
 def strip_staged_cache(ctx):
     if ctx.platform == 'windows':
         stripper = next((Path(ctx.tc.bin) / name for name in ('llvm-strip.exe', 'strip.exe')
@@ -1231,9 +1237,11 @@ def strip_staged_cache(ctx):
     if not stripper or not Path(stripper).is_file():
         fail('native strip tool missing for audited cache staging')
     staged_hashes = {}
-    for module in sorted((ctx.stage / 'cache').rglob('*.dll' if ctx.platform == 'windows' else '*.so')):
+    ctx.built_libraries = {}
+    for module in sorted(ctx.native_modules):
         run([stripper, '--strip-debug', module], 'strip staged native cache')
         staged_hashes[module.name] = sha256(module)
+        ctx.built_libraries[module.relative_to(ctx.stage).as_posix()] = staged_hashes[module.name]
     receipt = json.loads(read_text(ctx.stage / 'AOT_CACHE_AUDIT.json'))
     receipt['staged_dll_sha256_after_debug_strip'] = staged_hashes
     (ctx.stage / 'AOT_CACHE_AUDIT.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
@@ -1585,7 +1593,8 @@ def package_windows(ctx):
     from release.psx_notices import collect_assets, collect_vendor_toolchain
     from release_stage import TOOLCHAIN_PINS
     vendor = collect_vendor_toolchain(ctx.stage, ctx.dl_cache, TOOLCHAIN_PINS['win'])
-    collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor)
+    collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor,
+                            built_libraries=getattr(ctx, 'built_libraries', {}))
     collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json',
                    launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name)
     # __FILE__/debug paths are mapped by the shared CMake entry. Reject any
