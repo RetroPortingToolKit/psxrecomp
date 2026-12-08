@@ -1369,7 +1369,7 @@ static int xa_decode_sector_4bit_mono(const uint8_t* data, int16_t* out) {
 
 /* Output resampler state, continuous across sectors (cdrom_xa_resample.h).
  * Host-side audio state only: it is not on the snapshot wire, and a restore
- * clears it (cdrom_snapshot_read), which costs at most one output frame. */
+ * clears it (cdrom_snapshot_read), which drops at most two output frames. */
 static int xa_resample_to_44100(const int16_t* in, int in_frames,
                                 int sample_rate, int16_t* out, int max_frames) {
     return xa_resampler_run(&s_xa_rs, in, in_frames, sample_rate, out, max_frames);
