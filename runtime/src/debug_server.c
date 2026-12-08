@@ -2126,7 +2126,7 @@ void debug_server_log_call_entry_fn(uint32_t func_addr) {
 /* Release: inlined in cpu_state.h for every generated TU. */
 #else
 /* call_hist (defined with its TCP handlers, below). */
-static volatile int s_ch_armed;
+volatile int g_psx_call_hist_armed;
 void debug_server_call_hist_note(uint32_t target, uint32_t site_pc, int interp);
 
 void debug_server_log_call_entry(uint32_t func_addr) {
@@ -2154,7 +2154,7 @@ void debug_server_log_call_entry(uint32_t func_addr) {
         ls_suppress_end();
         return;
     }
-    if (s_ch_armed)   /* call site = the jal: $ra - 8 */
+    if (g_psx_call_hist_armed)   /* call site = the jal: $ra - 8 */
         debug_server_call_hist_note(func_addr, debug_cpu_ptr->gpr[31] - 8u, 0);
     card_mgr_trace_record(func_addr, 0);
     sreg_trace_record(func_addr);
@@ -14660,22 +14660,26 @@ static void handle_fn_stats(int id, const char *json) {
              (unsigned long long)s_fn_direct_filtered);
 }
 
-/* ── call_hist: per-function call histogram (native AND interpreted) ─────────
+/* ── call_hist: per-function call histogram (compiled AND interpreted) ──────
  *
  * Answers "which functions run, how often, from where" over a whole play
  * session, which the fn_entry / fntrace rings cannot: they keep the last
  * 256K / 4M calls and a dump returns at most 2048 entries, while a game
- * frame makes ~1500 calls into the EXE alone. They also miss calls made
- * by code the dirty-RAM interpreter runs (overlays that are not compiled):
- * fn_entry is a compiled-entry hook, and an interpreted jal to an
- * interpreted callee never reaches psx_dispatch.
+ * frame makes ~1500 calls into the EXE alone. They also miss code that the
+ * dirty-RAM interpreter runs (overlays that are not compiled): fn_entry is
+ * a compiled-entry hook, and an interpreted callee is entered by a pc
+ * change, never by a function entry.
  *
- * Two independent observers feed one table, counted separately:
- *   native — debug_server_log_call_entry (every compiled function entry);
- *   interp — the interpreter's jal / jalr-$ra call sites (any outcome).
- * An interpreted call into a compiled function is therefore seen by both
- * (n_interp and n_native both count it); the dump reports the two numbers,
- * never a merged guess.
+ * Two counters per target, from independent observers:
+ *   entered — every compiled function entry (debug_server_log_call_entry),
+ *             kind 0. Complete for compiled functions.
+ *   called  — every executed call instruction that links $ra: the
+ *             interpreter's jal / jalr (kind 1) and the generated code's
+ *             jal / jalr (kind 2, PSX_DEBUG_CALL_OBSERVE). Complete for
+ *             interpreted functions; the recompiled BIOS's own call sites
+ *             are not instrumented.
+ * A call into a compiled function counts in both. The dump reports the two
+ * numbers, never a merged guess.
  *
  * Keyed by physical address. The game thread is the only writer; a clear
  * requested by the TCP thread is applied by the writer on its next call. */
@@ -14683,31 +14687,30 @@ static void handle_fn_stats(int id, const char *json) {
 #define CALL_HIST_SITES   4
 typedef struct {
     uint32_t phys;                         /* 0 = empty slot */
-    uint32_t n_native, n_interp;
+    uint32_t n_entered, n_called;
     uint32_t first_frame, last_frame;
     uint32_t site[CALL_HIST_SITES];        /* call-site PCs (jal address) */
     uint32_t site_n[CALL_HIST_SITES];
     uint32_t site_other;                   /* calls from sites beyond the first 4 */
 } CallHistEntry;
 static CallHistEntry  *s_ch;
-static volatile int    s_ch_armed;
 static volatile int    s_ch_clear_req;
 static uint32_t        s_ch_lo, s_ch_hi = 0x1FFFFFFFu; /* physical, [lo, hi) */
 static uint32_t        s_ch_used;
 static uint64_t        s_ch_total, s_ch_dropped;
-static uint64_t        s_ch_armed_frame;
+static uint64_t        g_psx_call_hist_armed_frame;
 
-void debug_server_call_hist_note(uint32_t target, uint32_t site_pc, int interp)
+void debug_server_call_hist_note(uint32_t target, uint32_t site_pc, int kind)
 {
-    if (!s_ch_armed) return;
+    if (!g_psx_call_hist_armed) return;
     if (!s_ch) {
         s_ch = (CallHistEntry *)calloc(CALL_HIST_CAP, sizeof(CallHistEntry));
-        if (!s_ch) { s_ch_armed = 0; return; }
+        if (!s_ch) { g_psx_call_hist_armed = 0; return; }
     }
     if (s_ch_clear_req) {
         memset(s_ch, 0, (size_t)CALL_HIST_CAP * sizeof(CallHistEntry));
         s_ch_used = 0; s_ch_total = 0; s_ch_dropped = 0;
-        s_ch_armed_frame = s_frame_count;
+        g_psx_call_hist_armed_frame = s_frame_count;
         s_ch_clear_req = 0;
     }
     uint32_t phys = target & 0x1FFFFFFFu;
@@ -14728,7 +14731,7 @@ void debug_server_call_hist_note(uint32_t target, uint32_t site_pc, int interp)
         i = (i + 1u) & (CALL_HIST_CAP - 1u);
     }
     CallHistEntry *e = &s_ch[i];
-    if (interp) e->n_interp++; else e->n_native++;
+    if (kind == 0) e->n_entered++; else e->n_called++;
     e->last_frame = (uint32_t)s_frame_count;
     for (int k = 0; k < CALL_HIST_SITES; k++) {
         if (e->site_n[k] == 0) { e->site[k] = site_pc; e->site_n[k] = 1; return; }
@@ -14749,7 +14752,7 @@ static void handle_call_hist_arm(int id, const char *json)
     if (hi <= lo) { send_err(id, "hi must be > lo (physical, half-open)"); return; }
     s_ch_lo = lo; s_ch_hi = hi;
     s_ch_clear_req = 1;
-    s_ch_armed = 1;
+    g_psx_call_hist_armed = 1;
     send_fmt("{\"id\":%d,\"ok\":true,\"armed\":1,\"lo\":\"0x%08X\",\"hi\":\"0x%08X\","
              "\"capacity\":%u}\n", id, lo, hi, CALL_HIST_CAP);
 }
@@ -14757,7 +14760,7 @@ static void handle_call_hist_arm(int id, const char *json)
 static void handle_call_hist_disarm(int id, const char *json)
 {
     (void)json;
-    s_ch_armed = 0;
+    g_psx_call_hist_armed = 0;
     send_ok(id);
 }
 
@@ -14772,8 +14775,8 @@ static int call_hist_cmp_desc(const void *a, const void *b)
 {
     const CallHistEntry *x = *(const CallHistEntry *const *)a;
     const CallHistEntry *y = *(const CallHistEntry *const *)b;
-    uint64_t nx = (uint64_t)x->n_native + x->n_interp;
-    uint64_t ny = (uint64_t)y->n_native + y->n_interp;
+    uint64_t nx = (uint64_t)x->n_entered + x->n_called;
+    uint64_t ny = (uint64_t)y->n_entered + y->n_called;
     if (nx != ny) return nx < ny ? 1 : -1;
     return x->phys < y->phys ? -1 : (x->phys > y->phys);
 }
@@ -14803,7 +14806,7 @@ static void handle_call_hist_dump(int id, const char *json)
         for (uint32_t i = 0; i < CALL_HIST_CAP; i++) {
             CallHistEntry *e = &s_ch[i];
             if (!e->phys || e->phys < lo || e->phys >= hi) continue;
-            if ((uint64_t)e->n_native + e->n_interp < (uint64_t)(min_total < 0 ? 0 : min_total)) continue;
+            if ((uint64_t)e->n_entered + e->n_called < (uint64_t)(min_total < 0 ? 0 : min_total)) continue;
             v[n++] = e;
         }
         qsort(v, n, sizeof(*v), call_hist_cmp_desc);
@@ -14816,17 +14819,17 @@ static void handle_call_hist_dump(int id, const char *json)
         "{\"id\":%d,\"ok\":true,\"armed\":%d,\"clear_pending\":%d,"
         "\"lo\":\"0x%08X\",\"hi\":\"0x%08X\",\"since_frame\":%llu,\"frame\":%llu,"
         "\"total\":%llu,\"dropped\":%llu,\"functions\":%u,\"matched\":%u,\"entries\":[",
-        id, s_ch_armed, clear_pending, s_ch_lo, s_ch_hi,
-        (unsigned long long)s_ch_armed_frame, (unsigned long long)s_frame_count,
+        id, g_psx_call_hist_armed, clear_pending, s_ch_lo, s_ch_hi,
+        (unsigned long long)g_psx_call_hist_armed_frame, (unsigned long long)s_frame_count,
         (unsigned long long)s_ch_total, (unsigned long long)s_ch_dropped,
         s_ch_used, n);
     for (uint32_t k = 0; k < emit && pos < cap - 360u; k++) {
         CallHistEntry *e = v[k];
         uint32_t a = e->phys < 0x00200000u ? (e->phys | 0x80000000u) : e->phys;
         pos += (size_t)snprintf(out + pos, cap - pos,
-            "%s{\"func\":\"0x%08X\",\"native\":%u,\"interp\":%u,"
+            "%s{\"func\":\"0x%08X\",\"entered\":%u,\"called\":%u,"
             "\"first_frame\":%u,\"last_frame\":%u,\"other_sites\":%u,\"sites\":[",
-            k ? "," : "", a, e->n_native, e->n_interp,
+            k ? "," : "", a, e->n_entered, e->n_called,
             e->first_frame, e->last_frame, e->site_other);
         for (int s = 0; s < CALL_HIST_SITES && e->site_n[s]; s++) {
             pos += (size_t)snprintf(out + pos, cap - pos, "%s[\"0x%08X\",%u]",

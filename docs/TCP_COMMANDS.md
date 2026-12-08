@@ -517,18 +517,20 @@ entries, and an interpreted `jal` into interpreted code never reaches
   and keeps the counts.
 - `call_hist_dump` takes optional `lo`/`hi`, `min` (minimum total calls)
   and `count` (default 512, max 4096). It lists entries sorted by total
-  calls, highest first. Each entry has `func`, `native`, `interp`,
+  calls, highest first. Each entry has `func`, `entered`, `called`,
   `first_frame`/`last_frame` (host vblank count), `sites` (up to 4
   `[call-site PC, n]` pairs: the address of the `jal`) and `other_sites`.
   The reply header has `total`, `functions`, `dropped` (calls not counted
   because the 16K-entry table was full) and `since_frame`.
 
-Two independent observers fill `native` and `interp`. `native` counts every
-compiled function entry; there the call site is `$ra - 8`. `interp` counts
-every interpreter `jal` and every `jalr` that links through `$ra`, whatever
-the callee turns out to be. An interpreted call into a compiled function is
-counted by both observers. The two numbers are reported side by side and
-never merged.
+Two counters per function come from independent observers. `entered`
+counts every compiled function entry, with the call site taken as `$ra - 8`;
+it is complete for compiled functions. `called` counts every executed call
+instruction that links `$ra`: the interpreter's `jal`/`jalr` and the
+generated code's `jal`/`jalr` (`PSX_DEBUG_CALL_OBSERVE`). It is complete for
+interpreted functions. The recompiled BIOS's own call sites are not
+instrumented. A call into a compiled function counts in both; the dump
+reports the two numbers and never merges them.
 
 ## Rule when the server can't answer your question
 
