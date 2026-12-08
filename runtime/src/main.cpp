@@ -18955,7 +18955,7 @@ namespace {
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
             gi->has_native_mouse=0;
 #endif
-            gi->setup_wizard_supported=1;gi->host_persists_paths=1;
+            gi->setup_wizard_supported=0;gi->host_persists_paths=1;
             gi->system_files=&board_aux_files;
 #if defined(RECOMP_LAUNCHER_HAS_SBI_STATUS)
             gi->import_sbi=nullptr;
