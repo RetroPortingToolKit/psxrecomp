@@ -472,8 +472,9 @@ def git(repo, *args):
                capture=True).strip()
 
 
-def provenance(root, ui_root):
+def provenance(root, ui_root, *, framework_root=None):
     """Commits and cleanliness, from git or (inside WSL) from the Windows parent."""
+    framework_root = Path(framework_root or FRAMEWORK)
     env = os.environ
     if env.get('PSX_RELEASE_SOURCE_COMMIT'):
         return dict(source_commit=env['PSX_RELEASE_SOURCE_COMMIT'],
@@ -481,19 +482,43 @@ def provenance(root, ui_root):
                     source_dirty=env.get('PSX_RELEASE_SOURCE_DIRTY') == '1',
                     dirty_paths=json.loads(env.get('PSX_RELEASE_DIRTY_PATHS', '[]')),
                     framework_commit=env['PSX_RELEASE_FRAMEWORK_COMMIT'],
-                    recomp_ui_commit=env.get('PSX_RELEASE_UI_COMMIT') or None)
+                    recomp_ui_commit=env.get('PSX_RELEASE_UI_COMMIT') or None,
+                    packager_commit=env.get('PSX_RELEASE_PACKAGER_COMMIT') or
+                    git(FRAMEWORK, 'rev-parse', 'HEAD'))
     status = git(root, 'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=none')
     dirty = [line[3:] for line in status.splitlines() if line.strip()]
-    fw_status = git(FRAMEWORK, 'status', '--porcelain', '--untracked-files=no')
+    fw_status = git(framework_root, 'status', '--porcelain', '--untracked-files=no')
     dirty += ['psxrecomp/' + line[3:] for line in fw_status.splitlines() if line.strip()]
+    if framework_root.resolve() != FRAMEWORK.resolve():
+        tool_status = git(FRAMEWORK, 'status', '--porcelain', '--untracked-files=no')
+        dirty += ['packager/' + line[3:] for line in tool_status.splitlines() if line.strip()]
     ui_commit = None
     if ui_root and (Path(ui_root) / '.git').exists():
         ui_commit = git(ui_root, 'rev-parse', 'HEAD')
     return dict(source_commit=git(root, 'rev-parse', 'HEAD'),
                 source_date_epoch=int(git(root, 'log', '-1', '--format=%ct')),
                 source_dirty=bool(dirty),
-                dirty_paths=dirty, framework_commit=git(FRAMEWORK, 'rev-parse', 'HEAD'),
-                recomp_ui_commit=ui_commit)
+                dirty_paths=dirty, framework_commit=git(framework_root, 'rev-parse', 'HEAD'),
+                recomp_ui_commit=ui_commit, packager_commit=git(FRAMEWORK, 'rev-parse', 'HEAD'))
+
+
+def retained_framework_root(ctx):
+    """Current packaging tools may consume a different, unchanged compiled engine.
+
+    Bind that engine to both the retained CMake source path and the title's
+    committed gitlink; the build receipt still checks its exact commit below.
+    """
+    cache = cmake_cache(ctx.runtime_build)
+    source = cache.get('CMAKE_HOME_DIRECTORY')
+    framework = cache.get('PSXRECOMP_ROOT')
+    if not source or Path(source).resolve() != ctx.root.resolve() or not framework:
+        fail('retained release has no matching title/framework source paths')
+    framework = Path(framework).resolve()
+    entry = git(ctx.root, 'ls-tree', 'HEAD', '--', 'psxrecomp')
+    match = re.fullmatch(r'160000 commit ([0-9a-f]{40})\s+psxrecomp', entry)
+    if not match or git(framework, 'rev-parse', 'HEAD') != match.group(1):
+        fail('retained compiled framework differs from the title engine gitlink')
+    return framework
 
 
 # --------------------------------------------------------------------------
@@ -1546,6 +1571,7 @@ def write_manifest(ctx, extra):
         source_commit=ctx.prov['source_commit'], source_dirty=ctx.prov['source_dirty'],
         dirty_paths=ctx.prov['dirty_paths'], framework_commit=ctx.prov['framework_commit'],
         recomp_ui_commit=ctx.prov['recomp_ui_commit'],
+        packager_commit=ctx.prov.get('packager_commit', ctx.prov['framework_commit']),
         debug_tools=cmake_bool(ctx.cache.get('PSX_DEBUG_TOOLS', 'OFF')),
         bios_backends=ctx.bios_backends, setup_wizard=cmake_bool(ctx.cache.get('PSX_SETUP_WIZARD', 'OFF')),
         playtest_diagnostics_default_enabled=True if ctx.config.diagnostics else None,
@@ -1593,10 +1619,17 @@ def package_windows(ctx):
     from release.psx_notices import collect_assets, collect_vendor_toolchain
     from release_stage import TOOLCHAIN_PINS
     vendor = collect_vendor_toolchain(ctx.stage, ctx.dl_cache, TOOLCHAIN_PINS['win'])
+    sdl_backends = {ctx.exe_name: ctx.cache.get('PSX_SDL_BACKEND')}
+    for child in getattr(ctx, 'backend_contexts', []):
+        relative = (child.stage / child.exe_name).relative_to(ctx.stage).as_posix()
+        sdl_backends[relative] = child.cache.get('PSX_SDL_BACKEND')
     collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor,
-                            built_libraries=getattr(ctx, 'built_libraries', {}))
+                            built_libraries=getattr(ctx, 'built_libraries', {}),
+                            sdl_backends=sdl_backends)
     collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json',
-                   launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name)
+                   launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name,
+                   launcher_covers=[(child.config.launcher_boxart, child.config.display_name)
+                                    for child in getattr(ctx, 'backend_contexts', [])])
     # __FILE__/debug paths are mapped by the shared CMake entry. Reject any
     # remaining literal build/config roots before making a player archive.
     roots = {str(p.resolve()) for p in (ctx.root, FRAMEWORK, ctx.runtime_build, ctx.work)}
@@ -1870,6 +1903,7 @@ def run_in_wsl(args, ctx):
            'PSX_RELEASE_SOURCE_DIRTY': '1' if ctx.prov['source_dirty'] else '0',
            'PSX_RELEASE_DIRTY_PATHS': json.dumps(ctx.prov['dirty_paths']),
            'PSX_RELEASE_FRAMEWORK_COMMIT': ctx.prov['framework_commit'],
+            'PSX_RELEASE_PACKAGER_COMMIT': ctx.prov['packager_commit'],
            'PSX_RELEASE_UI_COMMIT': ctx.prov['recomp_ui_commit'] or '',
            'PSX_RELEASE_SOURCE_DATE_EPOCH': str(ctx.prov['source_date_epoch'])}
     script = 'set -e; ' + ' '.join('export %s=%s;' % (k, shlex.quote(v)) for k, v in env.items())
@@ -1915,7 +1949,8 @@ def package(args):
         if ctx.config.aot_mode == 'audited-cache':
             fail('audited-cache uses package-existing with an exact build and audit attempt')
         ui_root = ctx.root / 'recomp-ui'
-        ctx.prov = provenance(ctx.root, ui_root)
+        compiled_framework = retained_framework_root(ctx) if args.reuse_build else FRAMEWORK
+        ctx.prov = provenance(ctx.root, ui_root, framework_root=compiled_framework)
         if ctx.prov['source_dirty'] and not args.allow_dirty:
             fail('tracked changes in the release source (%s); commit them, or pass --allow-dirty '
                  'for a non-publishable test package' % ', '.join(ctx.prov['dirty_paths'][:8]))
@@ -2056,6 +2091,11 @@ def stage_backend_payloads(ctx, args):
         if destination.exists():
             fail('backend would overwrite staged content: ' + backend['destination'])
         shutil.copytree(child.stage, destination)
+        if not hasattr(ctx, 'built_libraries'):
+            ctx.built_libraries = {}
+        for relative, digest in getattr(child, 'built_libraries', {}).items():
+            staged = (PurePosixPath(backend['destination']) / relative).as_posix()
+            ctx.built_libraries[staged] = digest
         child.stage = destination
         ctx.backend_contexts.append(child)
     if ctx.backend_contexts and not args.build_only:

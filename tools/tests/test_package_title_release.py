@@ -916,5 +916,88 @@ class PublicModPolicyTests(unittest.TestCase):
             self.verify('playtest')
 
 
+class CompiledCacheNoticeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.stage = Path(self.tmp.name)
+        self.relative = 'regions/eu1/cache/SCES-00000/native.dll'
+        self.module = self.stage / self.relative
+        self.module.parent.mkdir(parents=True)
+        self.module.write_bytes(b'MZ declared compiled game module')
+        self.declared = {self.relative: ptr.sha256(self.module)}
+
+    def attributed(self):
+        from release.windows_notices import _attributed_libraries
+        return list(_attributed_libraries(self.stage, {}, built_libraries=self.declared))
+
+    def test_exact_regional_compiled_module_is_not_a_third_party_runtime(self):
+        self.assertEqual(self.attributed(), [])
+
+    def test_identical_bytes_at_an_undeclared_path_still_refuse(self):
+        shutil.copyfile(self.module, self.stage / 'unlisted.dll')
+        with self.assertRaisesRegex(ValueError, 'Cannot attribute bundled Windows runtime'):
+            self.attributed()
+
+    def test_changed_declared_module_still_refuses(self):
+        self.module.write_bytes(b'MZ altered compiled module')
+        with self.assertRaisesRegex(ValueError, 'Compiled game module changed'):
+            self.attributed()
+
+    def test_shared_sdl_marker_uses_the_compiled_backend_major(self):
+        from release.windows_notices import static_library_evidence
+        self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
+        found = static_library_evidence(self.stage, set(), {self.relative: 'SDL3'})
+        self.assertIn('SDL3', found)
+        self.assertNotIn('SDL2', found)
+        found = static_library_evidence(self.stage, set(), {self.relative: 'SDL2'})
+        self.assertIn('SDL2', found)
+        self.assertNotIn('SDL3', found)
+
+    def test_mixed_case_static_sdl_archive_is_indexed_to_its_package(self):
+        from release.windows_notices import _installed_packages
+        root = self.stage / 'toolchain'
+        archive = root / 'mingw64/lib/libSDL3.a'
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b'archive fixture')
+        package = root / 'var/lib/pacman/local/sdl3-3.4.10'
+        package.mkdir(parents=True)
+        (package / 'desc').write_text('%NAME%\nmingw-w64-x86_64-sdl3\n\n%VERSION%\n3.4.10-1\n')
+        (package / 'files').write_text('%FILES%\nmingw64/lib/libSDL3.a\n')
+        _, by_path, _ = _installed_packages([archive])
+        self.assertEqual(by_path[archive.resolve()][1]['NAME'], ['mingw-w64-x86_64-sdl3'])
+
+    def test_shared_sdl_marker_without_build_identity_refuses(self):
+        from release.windows_notices import static_library_evidence
+        self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
+        with self.assertRaisesRegex(ValueError, 'No compiled SDL backend declaration'):
+            static_library_evidence(self.stage, set())
+
+    def test_declared_regional_covers_pass_without_exempting_unknown_fonts(self):
+        from release.psx_notices import collect_assets
+        parent = self.stage / 'parent.tga'
+        region = self.stage / 'region.tga'
+        parent.write_bytes(b'parent cover fixture')
+        region.write_bytes(b'region cover fixture')
+        payload = self.stage / 'payload'
+        (payload / 'assets').mkdir(parents=True)
+        (payload / 'backends/eu/assets').mkdir(parents=True)
+        shutil.copyfile(parent, payload / 'assets/boxart.tga')
+        shutil.copyfile(region, payload / 'backends/eu/assets/boxart.tga')
+        kwargs = dict(launcher_cover=parent, title_name='Parent',
+                      launcher_covers=[(region, 'Region')])
+        collect_assets(payload, **kwargs)
+        records = json.loads((payload / 'licenses/assets/FILES.json').read_text())
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(row['licence'] is None for row in records))
+        notices = [(payload / 'licenses/assets' / row['notices'][0]).read_text()
+                   for row in records]
+        self.assertTrue(any('release of Parent,' in text for text in notices))
+        self.assertTrue(any('release of Region,' in text for text in notices))
+        (payload / 'assets/unknown.ttf').write_bytes(b'unlisted font fixture')
+        with self.assertRaisesRegex(ValueError, 'No reviewed asset notice'):
+            collect_assets(payload, **kwargs)
+
+
 if __name__ == '__main__':
     unittest.main()
