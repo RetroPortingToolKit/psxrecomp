@@ -89,6 +89,8 @@ and testing limits; source projects do not all provide finished downloads.
 | *Xenogears — community* | [xenogears-recomp](https://github.com/OpokXeno/xenogears-recomp) | Independent development project; also contributed widescreen cull-site work upstream. |
 | *Gran Turismo 2 (Arcade Mode) — community* | [GranTurismo2Recomp](https://github.com/VuloB1/GranTurismo2Recomp) | Early: menus through a race. Experimental 16:9, analog pad, optional PGXP; no release builds yet. |
 | *Gran Turismo 2 (Simulation Mode) — community* | [GranTurismo2SimRecomp](https://github.com/VuloB1/GranTurismo2SimRecomp) | Separate Simulation-disc program. Builds; not yet tested in play. |
+| *Bugs Bunny & Taz: Time Busters — community* | [Bugs-Bunny-Taz-Time-Busters-Recomp](https://github.com/ozanorfa/Bugs-Bunny-Taz-Time-Busters-Recomp) | Under development: Daffy Duck as a third playable character (3-player co-op) and LAN / Radmin VPN play with each player on their own PC. Played on Windows and macOS; no release builds yet. |
+| *Fighting Force — community* | [Fighting-Force-Recomp](https://github.com/ozanorfa/Fighting-Force-Recomp) | Under development: a third simultaneous player (3-player co-op with three of the four fighters), a drop-in fighter select and LAN / Radmin VPN co-op with each player on their own PC. Tested on macOS so far, Windows testing pending; no release builds yet. |
 
 <p align="center">
   <img src="docs/assets/games/final-bout-ultrawide.png" alt="Dragon Ball GT Final Bout combat with additional stage scenery and edge-positioned HUD" width="800">
