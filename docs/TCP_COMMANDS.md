@@ -45,8 +45,8 @@ while the guest is paused.
 ```bash
 python tools/debug_client.py <cmd> [args]           # native (port 4370)
 python tools/debug_client.py --port 4380 <cmd>      # psx-beetle
-python tools/debug_client.py --ds <cmd> [args]      # duckstation (port 4371)
-python tools/debug_client.py compare <cmd>          # run on both, diff results
+python tools/debug_client.py --beetle <cmd> [args]  # same as --port 4380 (--ds: old alias)
+python tools/debug_client.py compare <cmd>          # run on 4370 and 4380, diff results
 ```
 
 Commands without a bespoke CLI mapping pass through generically: extra
@@ -67,13 +67,14 @@ Columns: **N** = native, **D** = DuckStation oracle.
 
 | Command | N | D | Params | Description |
 |---|---|---|---|---|
-| `ping` / `frame` | ✓ | ✓ | — | Heartbeat + current frame number |
+| `ping` | ✓ | ✓ | — | Liveness only. Native: answered by the TCP I/O thread (works while the emu thread is frozen) as `{"id":0,"ok":true,"pong":true,"io_thread":true}` — the request `id` is not echoed and there is **no frame number**; Beetle's `ping` does include `frame` |
+| `frame` | ✓ | ✓ | — | Current frame number — use this, not `ping`, to read the frame |
 | `get_registers` (`regs`) | ✓ | ✓ | — | All 32 GPRs + PC + HI + LO (native also: COP0 SR/Cause/EPC, I_STAT, I_MASK) |
 | `read_ram` | ✓ | ✓ | `addr`, `len` | Read bytes from PS1 address space as hex string — up to the full 2 MB in ONE response line. `dump_ram` is an alias (the old chunked multi-line variant is gone: it broke the one-request/one-response protocol and wedged the server) |
 | `write_ram` | ✓ | ✓ | `addr`, `val` | Write **one byte** to PS1 address space. Note the parameter is `val` (not `hex`), and the write is a single byte per call — this row previously documented both incorrectly |
 | `write_bulk` | ✓ | | `addr`, `hex` | Write 1–1024 bytes to contiguous main RAM in one request (Archipelago compatible). Quoted hex address and hex byte pairs; validates the whole run before any host store. Rejects invalid hex, oversized runs, MMIO/BIOS/scratchpad and spans across the live RAM boundary. |
 | `read_scratch` |   | ✓ | `addr`, `len` | Read PS1 scratchpad (0x1F800000 region) |
-| `read_vram` / `vram_peek` | ✓¹ | ✓ | `x`, `y`, `w`, `h` | Read 16-bit VRAM pixels (max 128×128) |
+| `read_vram` / `vram_peek` | ✓¹ | ✓ | `x`, `y`, `w`, `h` | Read 16-bit VRAM pixels (max 128×128; `w` defaults to 8, `h` to 1). `hex` is row-major, **4 hex digits per pixel, each the 16-bit value printed most-significant nibble first** (`%04x`) — *not* the little-endian byte order of VRAM / `read_ram`. Pixel *i* = `int(hex[4*i:4*i+4], 16)`; e.g. `"8084"` is 0x8084 (bit 15 = mask, bits 0-4 = red) |
 | `gpu_state` | ✓ | ✓ | — | Display area, display depth, `screen_offset_y`, draw offset, GPUSTAT, clip rect, xfer state. A positive screen offset moves 24-bit scanout down from the PAL or NTSC broadcast centre |
 | `screenshot_hires` | ✓ | ✓ | `path` | PNG of the **supersampled** surface (the present path the window uses), at `display × gr_scale()`. ⚠ `screenshot`/`screenshot_file` capture native 15-bit VRAM and are **blind to anything that only exists in the hi-res mirror** — geometry correction, SSAA edges, perspective UVs — so they show a clean frame while the player sees a broken one. Use this one to verify those. Under OpenGL it reads the hr FBO directly (the CPU-side mirror is native there), or the high-resolution window when that mode is on, so it is the capture that proves an internal-resolution preset: 4K is 2880×2160 and 8K 5760×4320 for a 320×240 display. Falls back to the native resolve (and reports `scale: 1`) when no hi-res surface exists |
 | `video_info` | ✓ |   | — | Internal resolution end to end: `preset` (0 unset, 1 native, -1 match display, else target lines), `reference_lines`, `requested_scale` (what the preset asked for), `effective_scale` (what the backend allocated), `internal_lines`, the GL limit (`gl_max_dim`, `gl_max_scale`, `gl_clamp_reason`: 1 texture, 2 budget, 4 ceiling; `gl_alloc_retries`, `gl_budget_mib`), the hr surface (`fbo_w`/`fbo_h`, `hr_scale`), the window in points (`window_w`/`window_h`) and pixels (`drawable_w`/`drawable_h`, `hidpi_window`), the display area (`display_x`/`display_y` VRAM start, `display_w`/`display_h`), and the windowed high-resolution surface when a scale is past the full-VRAM limit (`windowed`; `hires_window_x`/`hires_window_w` in native columns and `hires_fbo_w`/`hires_fbo_h` for the tile holding the last presented display; `hires_window_tiles`, more than one when side-by-side buffers are too wide for one surface; `hires_window_mib` for all tiles; `hires_window_grows`, tile allocations so far) |
@@ -106,7 +107,7 @@ Columns: **N** = native, **D** = DuckStation oracle.
 | `cdrom_sector_history_clear` | ✓ |   | — | Reset the CD-ROM sector history ring |
 | `watch` | ✓ | ✓ | `addr` | Set byte-level memory watchpoint (fires per-frame on change) |
 | `unwatch` | ✓ | ✓ | `addr` | Remove memory watchpoint |
-| `set_input` | ✓ | ✓ | `buttons`, optional `frames`, optional `lx`, `ly`, `rx`, `ry`, `pad_type`, optional `port` | Override pad1 buttons and optional analog axes (PS1 inverted bitmask, 0 = pressed; axes 0-255). Debug builds also accept `pad_type` (0 digital, 1 DualShock, 2 JogCon) to test an emulated device identity. Holds until `clear_input` on both backends; pass `frames=N` (beetle) to auto-release after N frames. Runtime: `layer="host"` instead arms a virtual P1 gamepad (`buttons`, `lx`..`ry`, `lt`/`rt` 0-255) that feeds the normal offline input path (controller source, title pad transform, trigger values) and host shortcut polling, also headless; a plain override still wins while armed; `clear_input` disarms it. `port=2` (psx-runtime) drives pad 2 instead (digital buttons; plugs a digital pad into port 2 while driven) for headless two-player modes; `press` takes `port` too |
+| `set_input` | ✓ | ✓ | `buttons`, optional `frames`, optional `lx`, `ly`, `rx`, `ry`, `pad_type`, optional `port` | Override pad1 buttons and optional analog axes (PS1 inverted bitmask, 0 = pressed; axes 0-255). Debug builds also accept `pad_type` (0 digital, 1 DualShock, 2 JogCon) to test an emulated device identity. Holds until `clear_input`. `frames` is honoured by Beetle only (auto-release after N frames); **psx-runtime ignores it** (the override always holds) — use `press` (`buttons`, `frames`, default 2) for a timed press on the native runtime. Runtime: `layer="host"` instead arms a virtual P1 gamepad (`buttons`, `lx`..`ry`, `lt`/`rt` 0-255) that feeds the normal offline input path (controller source, title pad transform, trigger values) and host shortcut polling, also headless; a plain override still wins while armed; `clear_input` disarms it. `port=2` (psx-runtime) drives pad 2 instead (digital buttons; plugs a digital pad into port 2 while driven) for headless two-player modes; `press` takes `port` too |
 | `clear_input` | ✓ | ✓ | optional `port` | Remove input and analog axis overrides (`port` 1 or 2 clears one port; default both) |
 | `rewind_status` | ✓ |   | — | Local Rewind: `enabled`, `open`, `title_blocked` (`psx_mod_set_rewind_blocked`) and `snaps` held in the ring |
 | `overlay_status` | ✓ |   | — | Actual host menu state: `save_menu_open`, zero-based `save_slot`, `save_unavailable`, `rewind_open`, and `rewind_blocked`. Available while the F7 menu pauses the guest |
@@ -484,6 +485,34 @@ A passing recording is a regression capture for software renderer changes: a
 later mismatch names the first op whose output changed.
 `tests/gen_gr_random.py` generates seeded recordings that cover every op
 (`gr_replay_random_test`).
+
+## Function-call traces: `fn_entry_*` vs `fntrace_*` (native only)
+
+Two independent rings, both **empty until armed**:
+
+- **`fn_entry_*` / `fn_exit_*`** (shadow-stack rings, `fn_stats`, `fn_clear`)
+  record nothing until a filter is active. Arm with
+  `fn_filter lo="0x.." hi="0x.."` (hex strings, half-open `[lo, hi)`; an
+  omitted bound keeps its previous value, default `0`..`0xFFFFFFFF`) or at
+  launch with `PSX_FN_FILTER=lo:hi` (`:`, `-`, `,` or `;` separator; ignored
+  unless `hi > lo`). `fn_disable` stops recording (keeps the ring). Entries
+  come from two hooks: every compiled function's entry (direct `jal` included),
+  which reports the address as the generated code names it — KSEG0
+  `0x8xxxxxxx` for game functions, physical for kernel/BIOS — and
+  `psx_dispatch`, which reports the physical address (`& 0x1FFFFFFF`) and is
+  the only source of `fn_exit_*`. Pick the range in the form you want matched.
+- **`fntrace_*`** records only calls that go **through `psx_dispatch`** for an
+  armed target (args, `ra`, `sp`, frame). Direct `jal` between compiled
+  functions never appear. `fntrace_arm target="0x8004xxxx"` — pass a `0x`
+  hex string, matched verbatim against the dispatched address (normally
+  KSEG0); `"0xFFFFFFFF"` records every dispatch, `"0"` clears.
+  `fntrace_arm_clear` clears **all** armed targets (also `PSX_FNTRACE_ARM`,
+  `PSX_FNTRACE_ALL=1` at launch). `fntrace_dump` takes `count`,
+  `target_lo`/`target_hi`, `seq_lo`/`seq_hi`.
+
+Address fields are read as hex: a quoted value without `0x` is still hex, and
+a bare JSON number is decimal. Through `debug_client.py`, `target=80049128`
+becomes a decimal JSON number — always write the `0x` prefix.
 
 ## Rule when the server can't answer your question
 
