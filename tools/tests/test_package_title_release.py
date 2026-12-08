@@ -973,6 +973,31 @@ class CompiledCacheNoticeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'No compiled SDL backend declaration'):
             static_library_evidence(self.stage, set())
 
+    def test_declared_regional_covers_pass_without_exempting_unknown_fonts(self):
+        from release.psx_notices import collect_assets
+        parent = self.stage / 'parent.tga'
+        region = self.stage / 'region.tga'
+        parent.write_bytes(b'parent cover fixture')
+        region.write_bytes(b'region cover fixture')
+        payload = self.stage / 'payload'
+        (payload / 'assets').mkdir(parents=True)
+        (payload / 'backends/eu/assets').mkdir(parents=True)
+        shutil.copyfile(parent, payload / 'assets/boxart.tga')
+        shutil.copyfile(region, payload / 'backends/eu/assets/boxart.tga')
+        kwargs = dict(launcher_cover=parent, title_name='Parent',
+                      launcher_covers=[(region, 'Region')])
+        collect_assets(payload, **kwargs)
+        records = json.loads((payload / 'licenses/assets/FILES.json').read_text())
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(row['licence'] is None for row in records))
+        notices = [(payload / 'licenses/assets' / row['notices'][0]).read_text()
+                   for row in records]
+        self.assertTrue(any('release of Parent,' in text for text in notices))
+        self.assertTrue(any('release of Region,' in text for text in notices))
+        (payload / 'assets/unknown.ttf').write_bytes(b'unlisted font fixture')
+        with self.assertRaisesRegex(ValueError, 'No reviewed asset notice'):
+            collect_assets(payload, **kwargs)
+
 
 if __name__ == '__main__':
     unittest.main()

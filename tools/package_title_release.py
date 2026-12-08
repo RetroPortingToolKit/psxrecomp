@@ -1627,7 +1627,9 @@ def package_windows(ctx):
                             built_libraries=getattr(ctx, 'built_libraries', {}),
                             sdl_backends=sdl_backends)
     collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json',
-                   launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name)
+                   launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name,
+                   launcher_covers=[(child.config.launcher_boxart, child.config.display_name)
+                                    for child in getattr(ctx, 'backend_contexts', [])])
     # __FILE__/debug paths are mapped by the shared CMake entry. Reject any
     # remaining literal build/config roots before making a player archive.
     roots = {str(p.resolve()) for p in (ctx.root, FRAMEWORK, ctx.runtime_build, ctx.work)}
