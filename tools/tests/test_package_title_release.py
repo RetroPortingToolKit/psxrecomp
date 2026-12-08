@@ -999,5 +999,24 @@ class CompiledCacheNoticeTests(unittest.TestCase):
             collect_assets(payload, **kwargs)
 
 
+class RetainedStartHereTests(unittest.TestCase):
+    def test_placeholder_is_stamped(self):
+        self.assertEqual(ptr.stamp_start_here('Title @VERSION@\nPlay normally.\n', '0.1.2', 'fixture'),
+                         'Title 0.1.2\nPlay normally.\n')
+
+    def test_current_literal_header_is_preserved(self):
+        text = 'Tsumu Light 0.1.2\nPlay normally.\n'
+        self.assertEqual(ptr.stamp_start_here(text, '0.1.2', 'fixture'), text)
+
+    def test_stale_header_is_rejected_even_if_body_mentions_version(self):
+        with self.assertRaises(ptr.PackagingError):
+            ptr.stamp_start_here('Title 0.1.1\nChanges since 0.1.2\n', '0.1.2', 'fixture')
+
+    def test_version_prefix_is_rejected(self):
+        for header in ['Title 0.1.20', 'Title 0.1.2-alpha', 'Title 10.1.2']:
+            with self.subTest(header=header), self.assertRaises(ptr.PackagingError):
+                ptr.stamp_start_here(header, '0.1.2', 'fixture')
+
+
 if __name__ == '__main__':
     unittest.main()
