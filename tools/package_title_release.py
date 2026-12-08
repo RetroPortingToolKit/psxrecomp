@@ -1114,6 +1114,19 @@ def check_release_cache(ctx, hashes):
     return output
 
 
+def stamp_start_here(text, version, source):
+    if '@VERSION@' in text:
+        return text.replace('@VERSION@', version)
+    # Retained releases may already have an exact, current version in their
+    # first-line title. Accept that header, without requiring a source edit and
+    # a new build receipt just to exchange it for a placeholder.
+    header = text.splitlines()[0] if text.splitlines() else ''
+    if re.search(r'(?<![\w.-])' + re.escape(version) + r'(?![\w.-])', header):
+        return text
+    fail('%s must contain @VERSION@ or an exact current version (%s) in its header'
+         % (source, version))
+
+
 def stage_payload(ctx):
     config, stage, exe_dir = ctx.config, ctx.stage, ctx.exe_dir
     if stage.exists():
@@ -1224,11 +1237,7 @@ def stage_payload(ctx):
 
     for source, rel in config.files:
         copy(source, stage / rel)
-    start_here = read_text(config.start_here)
-    if '@VERSION@' not in start_here:
-        fail('%s has no @VERSION@ token; the shipped header must be stamped, not hand-edited'
-             % config.start_here)
-    start_here = start_here.replace('@VERSION@', ctx.version)
+    start_here = stamp_start_here(read_text(config.start_here), ctx.version, config.start_here)
     (stage / 'START_HERE.txt').write_text(start_here, encoding='utf-8', newline='\n')
     run_hooks(ctx, 'post_stage', stage=str(stage))
 
