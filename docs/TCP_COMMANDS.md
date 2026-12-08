@@ -501,7 +501,7 @@ later mismatch names the first op whose output changed.
 
 ## `call_hist_*`: per-function call counts over a session (native only)
 
-The rings above keep the most recent calls. A dump returns at most 2048
+The `fn_entry` and `fntrace` rings keep the most recent calls. A dump returns at most 2048
 entries. A game frame can make about 1500 calls into the EXE alone. That is
 too few to answer "which functions ran during this whole level, how often,
 and from where". The rings also miss code that the dirty-RAM interpreter runs
