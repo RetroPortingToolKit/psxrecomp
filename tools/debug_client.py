@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """
-debug_client.py — Unified TCP debug client for PSX recomp + DuckStation
+debug_client.py — Unified TCP debug client for PSX recomp + Beetle oracle
 
 Usage:
     python debug_client.py [options] <command> [args...]
     python debug_client.py                          # interactive REPL (native)
-    python debug_client.py --ds                     # interactive REPL (DuckStation)
+    python debug_client.py --beetle                 # interactive REPL (psx-beetle)
 
 Options:
     --port PORT     Target port (default: 4370 for native)
-    --ds            Shorthand for --port 4371 (DuckStation)
+    --beetle        Shorthand for --port 4380 (psx-beetle oracle)
+    --ds            Deprecated alias of --beetle (DuckStation/4371 is retired)
     --host HOST     Target host (default: 127.0.0.1)
 
 Commands (shared — identical on both servers):
-    ping                        Heartbeat + current frame
+    ping                        Liveness (native: no frame number, use `frame`)
     frame                       Current frame number
     regs / get_registers        Dump all MIPS registers
     read <addr> [len]           Read RAM bytes (hex addr, default 16 bytes)
@@ -21,6 +22,8 @@ Commands (shared — identical on both servers):
     write <addr> <hex>          Write RAM bytes
     scratch <addr> [len]        Read scratchpad bytes
     gpu                         GPU display state
+    screenshot [path|path=X]    PNG capture (also screenshot_hires/_file,
+                                present_shot); relative path -> client cwd
     overlay                     Overlay state
     watch <addr>                Set byte watchpoint
     unwatch <addr>              Remove watchpoint
@@ -56,11 +59,12 @@ Comparison commands (query both servers):
 
 REPL commands:
     target native               Switch to port 4370
-    target ds                   Switch to port 4371
+    target beetle               Switch to port 4380 (`ds` is an alias)
     help                        Show this help
 """
 
 import json
+import os
 import re
 import socket
 import sys
@@ -70,7 +74,9 @@ from debug_transport import DebugClient, DebugError
 
 DEFAULT_HOST = "127.0.0.1"
 NATIVE_PORT = 4370
-DS_PORT = 4371
+# Reference oracle: psx-beetle. DuckStation (4371) was retired 2026-05-05;
+# the DS_* names and `--ds` / `target ds` stay as aliases.
+DS_PORT = 4380
 
 REG_NAMES = [
     "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3",
@@ -196,6 +202,22 @@ def pretty_json(resp):
 # ---------------------------------------------------------------------------
 # Command builder — translates CLI args to JSON wire format
 # ---------------------------------------------------------------------------
+
+def _capture_cmd(wire_cmd, args):
+    """Screenshot-family command: `<cmd> [path]` or `<cmd> path=X [k=v ...]`.
+
+    The server fopen()s the path relative to the GAME's cwd, so a relative
+    path is made absolute against this client's cwd before sending."""
+    d = {"cmd": wire_cmd}
+    for a in args[1:]:
+        key, sep, val = a.partition("=")
+        if not sep:
+            key, val = "path", a
+        d[key] = int(val) if re.fullmatch(r"-?\d+", val) else val
+    if "path" in d:
+        d["path"] = os.path.abspath(str(d["path"]))
+    return d, pretty_json
+
 
 def build_cmd(args):
     """Convert CLI args to (wire_cmd_dict, formatter) tuple."""
@@ -331,34 +353,22 @@ def build_cmd(args):
         count = int(args[1]) if len(args) > 1 else 64
         return {"cmd": "dispatch_tail", "count": str(count)}, pretty_json
     elif cmd == "screenshot":
-        d = {"cmd": "screenshot"}
-        if len(args) > 1:
-            d["path"] = args[1]
-        return d, pretty_json
+        return _capture_cmd("screenshot", args)
     elif cmd in ("screenshot_hires", "shot_hires"):
         # Captures the SUPERSAMPLED surface the player actually sees. Use this
         # (not `screenshot`) to verify anything that only exists in the hi-res
         # mirror -- geometry correction, SSAA edges, perspective UVs -- because
         # the native capture resolves those away and looks clean regardless.
-        d = {"cmd": "screenshot_hires"}
-        if len(args) > 1:
-            d["path"] = args[1]
-        return d, pretty_json
+        return _capture_cmd("screenshot_hires", args)
     elif cmd in ("screenshot_file", "shot_file"):
         # Canonical native 15-bit VRAM frame (pre-compositor, pre-stretch).
         # Takes a positional path like its two sibling capture commands.
-        d = {"cmd": "screenshot_file"}
-        if len(args) > 1:
-            d["path"] = args[1]
-        return d, pretty_json
+        return _capture_cmd("screenshot_file", args)
     elif cmd in ("present_shot", "shot_present"):
         # The composed renderer output -- what the window actually shows,
         # including the logical-size aspect fit the buffer captures miss.
         # Use this to verify anything aspect-shaped (widescreen, letterbox).
-        d = {"cmd": "present_shot"}
-        if len(args) > 1:
-            d["path"] = args[1]
-        return d, pretty_json
+        return _capture_cmd("present_shot", args)
     elif cmd == "present_shot_seq":
         return {"cmd": "present_shot_seq"}, pretty_json
     elif cmd == "turbo":
@@ -578,7 +588,7 @@ def diff_json(label_a, resp_a, label_b, resp_b):
 
 
 def run_compare(host, args):
-    """Run the same command on both native and DS, diff results."""
+    """Run the same command on both native and the Beetle oracle, diff results."""
     cmd_dict, fmt = build_cmd(args)
     if cmd_dict is None:
         return fmt(None) if fmt else "No command"
@@ -591,10 +601,10 @@ def run_compare(host, args):
     try:
         resp_ds = query(host, DS_PORT, cmd_dict)
     except (ConnectionRefusedError, TimeoutError, OSError) as e:
-        resp_ds = {"error": f"Cannot connect to DuckStation (port {DS_PORT}): {e}"}
+        resp_ds = {"error": f"Cannot connect to Beetle (port {DS_PORT}): {e}"}
 
     return diff_json(f"native:{NATIVE_PORT}", resp_native,
-                     f"ds:{DS_PORT}", resp_ds)
+                     f"beetle:{DS_PORT}", resp_ds)
 
 
 def run_ts_compare(host, start, end):
@@ -607,13 +617,13 @@ def run_ts_compare(host, start, end):
     try:
         ds = query(host, DS_PORT, cmd)
     except (ConnectionRefusedError, TimeoutError, OSError):
-        return f"Cannot connect to DuckStation (port {DS_PORT})"
+        return f"Cannot connect to Beetle (port {DS_PORT})"
 
     ts_n = native.get("ts", [])
     ts_d = ds.get("ts", [])
 
     lines = [f"=== Timeseries Compare: frames {start}-{end} ==="]
-    lines.append(f"{'Frame':>8} {'Field':>8} {'Native':>12} {'DS':>12}")
+    lines.append(f"{'Frame':>8} {'Field':>8} {'Native':>12} {'Beetle':>12}")
     lines.append("-" * 48)
 
     max_len = max(len(ts_n), len(ts_d))
@@ -685,7 +695,7 @@ def repl(host, port):
         print(f"Cannot connect to {host}:{port} -- is the target running?")
         sys.exit(1)
 
-    target = "native" if port == NATIVE_PORT else "ds" if port == DS_PORT else f":{port}"
+    target = "native" if port == NATIVE_PORT else "beetle" if port == DS_PORT else f":{port}"
     print(f"Connected to {host}:{port} ({target})")
     print("Type 'help' for commands, Ctrl-C to exit\n")
 
@@ -709,7 +719,7 @@ def repl(host, port):
                     print(f"Current target: {target} ({host}:{port})")
                     continue
                 new_target = args[1].lower()
-                new_port = NATIVE_PORT if new_target == "native" else DS_PORT if new_target == "ds" else int(new_target)
+                new_port = NATIVE_PORT if new_target == "native" else DS_PORT if new_target in ("beetle", "ds") else int(new_target)
                 try:
                     sock.close()
                 except Exception:
@@ -747,12 +757,13 @@ def repl(host, port):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Unified TCP debug client for PSX recomp + DuckStation",
+        description="Unified TCP debug client for PSX recomp + Beetle oracle",
         add_help=False,
     )
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=None)
-    parser.add_argument("--ds", action="store_true", help="Target DuckStation (port 4371)")
+    parser.add_argument("--beetle", "--ds", dest="ds", action="store_true",
+                        help="Target the psx-beetle oracle (port 4380); --ds is a deprecated alias")
     parser.add_argument("args", nargs="*")
 
     opts = parser.parse_args()
@@ -764,6 +775,14 @@ def main():
     if not opts.args:
         # REPL mode
         repl(opts.host, port)
+        return
+
+    # Meta-commands open their own one-shot connections; holding a socket to
+    # the native server here would block them (it serves one client at a time).
+    if opts.args[0].lower() in ("compare", "ts_compare"):
+        result = run_command(None, opts.args, opts.host)
+        if result:
+            print(result)
         return
 
     # Single command mode
