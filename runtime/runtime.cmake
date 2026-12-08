@@ -2284,7 +2284,7 @@ function(psxrecomp_add_runtime_target target)
         # invalidate every generated game translation unit.
         set(_ra_identity_dir "${CMAKE_CURRENT_BINARY_DIR}/psx-ra/${target}")
         file(GENERATE OUTPUT "${_ra_identity_dir}/psx_ra_identity.h"
-            CONTENT "#define PSX_RA_APPLICATION \"${target}/${PSXRT_GAME_VERSION}\"\n")
+            CONTENT "#define PSX_RA_APPLICATION \"${_psxrt_exe_name}/${PSXRT_GAME_VERSION}\"\n")
         target_include_directories(${target} PRIVATE "${_ra_identity_dir}")
     endif()
 
