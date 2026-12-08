@@ -2804,17 +2804,15 @@ def classify_overlay_seeds(cap: dict, data: bytes, load_addr: int, size: int,
 
     # Every walk in this classification is a pure function of (entry, cap):
     # memoize so the no-split guard's owner walks cost nothing extra.
-    walk_cache = {}
-
+    # Each result retains the complete walked-PC sets. A large module can
+    # try many (entry, hard_cap) pairs while its partition settles, so retaining
+    # every old partition grows without bound. Eviction only recomputes this
+    # pure walk; it does not change classification or drop any entry evidence.
+    @functools.lru_cache(maxsize=8)
     def walk(entry: int, hard_cap: int) -> dict:
-        key = (entry, hard_cap)
-        result = walk_cache.get(key)
-        if result is None:
-            result = _walk_overlay_function(
-                data, load_addr, size, entry, hard_cap, producer_ranges,
-                allow_cross_producer_calls)
-            walk_cache[key] = result
-        return result
+        return _walk_overlay_function(
+            data, load_addr, size, entry, hard_cap, producer_ranges,
+            allow_cross_producer_calls)
 
     # Enrichment (default on): generic, image-local root evidence. It only
     # ADDS addresses that no capture evidence classifies; it never upgrades a
