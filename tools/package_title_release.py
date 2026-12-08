@@ -2172,6 +2172,11 @@ def parse_args(argv):
 
 
 def main(argv=None):
+    # Compiler progress includes Unicode even when Windows redirects stdout
+    # using a legacy console code page. Keep the release stream UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
     argv = sys.argv[1:] if argv is None else argv
     try:
         args = parse_args(argv)
