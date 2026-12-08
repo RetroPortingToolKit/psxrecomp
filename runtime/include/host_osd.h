@@ -19,6 +19,12 @@ extern "C" {
 /* Top-left text toast. duration_ms <= 0 uses 2000. A message longer than a
  * line breaks into at most three lines (host_osd_wrap.h). */
 void host_osd_push(const char *msg, int duration_ms);
+/* Host-only achievement cards. Text and ARGB8888 badges are copied immediately. */
+void host_osd_achievement(const char* title, const char* description, unsigned points,
+                          const uint32_t* badge, int badge_w, int badge_h, int duration_ms);
+void host_osd_clear_achievement(void);
+void host_osd_achievement_overview(const char* heading, const char* title,
+                                  const char* description, const uint32_t* badge);
 
 /* Persistent top-left status text. Passing NULL/empty clears it. */
 void host_osd_set_status(const char *msg);

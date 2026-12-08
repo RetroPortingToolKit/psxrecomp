@@ -15,6 +15,9 @@
 #include "mod_texture_banks.h"
 #include "execution_profile.h"
 #include "regional_launch.h"
+#if defined(PSX_RETROACHIEVEMENTS)
+#include "retroachievements_host.h"
+#endif
 #include "projection_scale.hpp"
 #include "projection_scale_config.hpp"
 #include "player_settings.h"
@@ -9824,6 +9827,11 @@ static bool drain_host_events() {
             const SDL_Keycode key = ev.key.keysym.sym;
             const SDL_Scancode scancode = ev.key.keysym.scancode;
             const int key_repeat = ev.key.repeat ? 1 : 0;
+#endif
+#if defined(PSX_RETROACHIEVEMENTS)
+            if (!key_repeat && host_hotkey_input_focused() && !(mod & (KMOD_CTRL|KMOD_ALT|KMOD_GUI)) &&
+                ((key==SDLK_F6 && (mod & KMOD_SHIFT)) || key==SDLK_PAGEUP || key==SDLK_PAGEDOWN) &&
+                psx_ra_overview_key(key==SDLK_F6?0:key==SDLK_PAGEUP?-1:1)) continue;
 #endif
             if (!key_repeat && host_hotkey_input_focused() &&
                 host_keymap_match_event(HOST_KEYMAP_ANALOG_MODE, key, scancode, mod)) {
