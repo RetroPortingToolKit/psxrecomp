@@ -499,6 +499,37 @@ later mismatch names the first op whose output changed.
 `tests/gen_gr_random.py` generates seeded recordings that cover every op
 (`gr_replay_random_test`).
 
+## `call_hist_*`: per-function call counts over a session (native only)
+
+The rings above keep the most recent calls. A dump returns at most 2048
+entries. A game frame can make about 1500 calls into the EXE alone. That is
+too few to answer "which functions ran during this whole level, how often,
+and from where". The rings also miss code that the dirty-RAM interpreter runs
+(overlays that are not compiled). `fn_entry` is a hook on compiled function
+entries, and an interpreted `jal` into interpreted code never reaches
+`psx_dispatch`. `call_hist` keeps one counter per function instead.
+
+- `call_hist_arm lo="0x.." hi="0x.."`: start counting calls to targets in
+  `[lo, hi)`. The bounds are physical addresses (`0x800760C0` and
+  `0x000760C0` are the same). Both are optional; the default is everything.
+  Arming also clears the counts.
+- `call_hist_clear` resets the counts. `call_hist_disarm` stops counting
+  and keeps the counts.
+- `call_hist_dump` takes optional `lo`/`hi`, `min` (minimum total calls)
+  and `count` (default 512, max 4096). It lists entries sorted by total
+  calls, highest first. Each entry has `func`, `native`, `interp`,
+  `first_frame`/`last_frame` (host vblank count), `sites` (up to 4
+  `[call-site PC, n]` pairs: the address of the `jal`) and `other_sites`.
+  The reply header has `total`, `functions`, `dropped` (calls not counted
+  because the 16K-entry table was full) and `since_frame`.
+
+Two independent observers fill `native` and `interp`. `native` counts every
+compiled function entry; there the call site is `$ra - 8`. `interp` counts
+every interpreter `jal` and every `jalr` that links through `$ra`, whatever
+the callee turns out to be. An interpreted call into a compiled function is
+counted by both observers. The two numbers are reported side by side and
+never merged.
+
 ## Rule when the server can't answer your question
 
 If an inspection need isn't covered by the existing commands, **do not fall back to printf or log files**. Instead:
@@ -551,9 +582,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**402 commands registered** — 389 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**411 commands registered** — 398 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-89 of 402 have prose above; **313 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+89 of 411 have prose above; **322 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -574,6 +605,10 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `call_focus_dump` | ✓ |  |  |
 | `call_focus_reset` | ✓ |  |  |
 | `call_focus_stats` | ✓ |  |  |
+| `call_hist_arm` | ✓ |  |  |
+| `call_hist_clear` | ✓ |  |  |
+| `call_hist_disarm` | ✓ |  |  |
+| `call_hist_dump` | ✓ |  |  |
 | `callret_watch` | ✓ |  | ✓ |
 | `capture_freeze` | ✓ |  |  |
 | `capture_mark` | ✓ |  |  |
@@ -798,6 +833,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `overlay_static_entries` | ✓ |  | ✓ |
 | `overlay_status` | ✓ |  | ✓ |
 | `pace_state` | ✓ |  |  |
+| `pacer_stats` | ✓ |  |  |
 | `pad_status` | ✓ | ✓ |  |
 | `parity_ctl` | ✓ | ✓ |  |
 | `parity_dump` | ✓ | ✓ |  |
@@ -819,9 +855,12 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `post_shader` | ✓ |  |  |
 | `present_image_ring_get` | ✓ |  |  |
 | `present_image_ring_stats` | ✓ |  |  |
+| `present_latency` | ✓ |  |  |
 | `present_ring` | ✓ |  |  |
+| `present_seq` | ✓ |  |  |
 | `present_shot` | ✓ |  | ✓ |
 | `present_shot_seq` | ✓ |  | ✓ |
+| `presentation_peek` | ✓ |  |  |
 | `press` | ✓ | ✓ | ✓ |
 | `probe_clear` | ✓ |  |  |
 | `probe_trace` | ✓ |  |  |
@@ -908,6 +947,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `turbo_state` | ✓ |  | ✓ |
 | `unknown_dispatch_log` | ✓ |  |  |
 | `unwatch` | ✓ |  | ✓ |
+| `vblank_lock` | ✓ |  |  |
 | `vblank_rate` | ✓ |  |  |
 | `video_info` | ✓ |  | ✓ |
 | `video_set` | ✓ |  |  |
