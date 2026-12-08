@@ -1996,6 +1996,10 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
 #ifndef PSX_NO_DEBUG_TOOLS
             xprobe_event(pc, XOP_JALR, XSITE_INTERP, target,
                          fetch_word((pc + 4) & 0x1FFFFFFFu), site_sp, cpu->gpr[31], 1);
+            if (rd == 31) {   /* a call; other link registers are transfers */
+                extern void debug_server_call_hist_note(uint32_t, uint32_t, int);
+                debug_server_call_hist_note(target, pc, 1);
+            }
 #endif
             uint32_t _cr = callret_begin(cpu, pc, target);   /* call-resolution ring */
 #define CRET(code, rv) do { callret_end(_cr, cpu, (code)); return (rv); } while (0)
@@ -2281,6 +2285,8 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         int xw = g_xprobe_watch(target);  /* record RESOLUTION path for watched targets */
         xprobe_event(pc, XOP_JAL, XSITE_INTERP, target,
                      fetch_word((pc + 4) & 0x1FFFFFFFu), site_sp, cpu->gpr[31], 1);
+        { extern void debug_server_call_hist_note(uint32_t, uint32_t, int);
+          debug_server_call_hist_note(target, pc, 1); }
 #define XRES(code) do { if (xw) xprobe_event(pc, XOP_RES, (uint8_t)(code), target, \
                                              cpu->gpr[2], cpu->gpr[29], cpu->gpr[31], 1); } while (0)
 #else

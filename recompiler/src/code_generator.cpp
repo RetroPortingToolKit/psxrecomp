@@ -445,6 +445,16 @@ std::string CodeGenerator::emit_interrupt_check(uint32_t resume_pc,
     return indent + precision_operation_receipt_ + fmt::format("PSX_BLOCK_EDGE(cpu, 0x{:08X}u);\n", runtime_pc(resume_pc));
 }
 
+// call_hist (debug_server.c) counts executed call instructions by target.
+// Only the emitter knows a CPS transfer is a call: at the trampoline a jal,
+// a return and a jump all look like "cpu->pc = X; return". The macro is
+// ((void)0) in release builds (cpu_state.h).
+std::string CodeGenerator::emit_call_observe(const std::string& target_expr,
+                                             uint32_t site) const {
+    return config_.indent + fmt::format("PSX_DEBUG_CALL_OBSERVE({}, 0x{:08X}u);\n",
+                                        target_expr, runtime_pc(site));
+}
+
 std::string CodeGenerator::emit_interrupt_check_expr(const std::string& resume_pc_expr,
                                                      const std::string& indent) const {
     if(precision_region_body_) return
@@ -3457,6 +3467,8 @@ std::string CodeGenerator::translate_basic_block(
                         if (!block.successors.empty()) {
                             cps_cur_continuations_.push_back(cont_addr);
                         }
+                        ss << emit_call_observe(fmt::format("0x{:08X}u", runtime_pc(target)),
+                                                block.exit_instr.address);
                         ss << emit_interrupt_check(target, config_.indent);
                         ss << config_.indent << fmt::format("cpu->pc = 0x{:08X}u;\n", runtime_pc(target));
                         if (native_tail_signature_ && !native_tail_caller_.empty() && !config_.overlay_mode && known_functions_.count(target)) {
@@ -3476,6 +3488,8 @@ std::string CodeGenerator::translate_basic_block(
                     // Function call (jal).  The call contract (Bug D family)
                     // guards the continuation: it may only run if the guest
                     // actually returned here with the caller's $sp.
+                    ss << emit_call_observe(fmt::format("0x{:08X}u", runtime_pc(target)),
+                                            block.exit_instr.address);
                     ss << config_.indent << "{ uint32_t _csp = cpu->gpr[29];\n";
                     ss << emit_interrupt_check(target, config_.indent);
                     if (known_functions_.count(target) > 0) {
@@ -3521,12 +3535,16 @@ std::string CodeGenerator::translate_basic_block(
                         if (!block.successors.empty()) {
                             cps_cur_continuations_.push_back(cont_addr);
                         }
+                        if (get_rd(block.exit_instr.instruction) == 31u)
+                            ss << emit_call_observe(delay_saved_target, block.exit_instr.address);
                         ss << emit_interrupt_check_expr(delay_saved_target, config_.indent);
                         ss << config_.indent << "cpu->pc = " << delay_saved_target
                            << "; return;  /* CPS jalr */\n";
                     } else {
                     // Dispatch the pre-delay latched indirect target.
                     // Dispatch indirect call — target is a runtime register value
+                    if (get_rd(block.exit_instr.instruction) == 31u)
+                        ss << emit_call_observe(delay_saved_target, block.exit_instr.address);
                     ss << emit_interrupt_check_expr(delay_saved_target, config_.indent);
                     ss << config_.indent << fmt::format("call_by_address(cpu, {});  /* jalr {} */\n",
                                                         delay_saved_target, reg_name(rs));

@@ -482,6 +482,8 @@ private:
     std::string emit_interrupt_check(uint32_t resume_pc, const std::string& indent) const;
     std::string emit_interrupt_check_expr(const std::string& resume_pc_expr,
                                           const std::string& indent) const;
+    // Debug-build call observer (call_hist) at a jal / jalr-$ra site.
+    std::string emit_call_observe(const std::string& target_expr, uint32_t site) const;
 
 public:
     bool cps_enabled() const { return cps_enabled_; }
