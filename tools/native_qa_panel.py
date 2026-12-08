@@ -20,6 +20,7 @@ import socket
 import subprocess
 import threading
 import time
+from debug_transport import DebugClient
 
 
 def stamp():
@@ -72,45 +73,23 @@ class Tail:
 
 class JsonTCP:
     def __init__(self, sock, cancel, timeout):
-        self.sock, self.cancel, self.timeout = sock, cancel, timeout
-        self.buffer = b""
-        self.next_id = 0
-        sock.settimeout(0.25)
+        # The runtime accepts one request per connection. Reuse the shared
+        # transport rather than retaining this readiness-probe connection.
+        port = sock.getpeername()[1]
+        sock.close()
+        self.cancel = cancel
+        self.transport = DebugClient(port, timeout=timeout, max_response_bytes=2 * 1024 * 1024)
 
     def close(self):
-        self.sock.close()
+        pass  # Each shared-transport request owns and closes its socket.
 
     def command(self, request):
         if self.cancel.is_set():
             raise Cancelled("Waiting cancelled. The test player was left running.")
-        self.next_id += 1
-        request = {**request, "id": self.next_id}
-        self.sock.sendall((json.dumps(request) + "\n").encode("utf-8"))
-        started = time.monotonic()
-        while True:
-            if self.cancel.is_set():
-                raise Cancelled("Waiting cancelled. The test player was left running.")
-            while b"\n" in self.buffer:
-                line, self.buffer = self.buffer.split(b"\n", 1)
-                if not line.strip():
-                    continue
-                reply = json.loads(line)
-                if reply.get("id") != self.next_id:
-                    continue  # Greeting or an asynchronous/previous response.
-                if reply.get("ok") is False or "error" in reply:
-                    raise RuntimeError(f"{request['cmd']}: {reply.get('error', 'request refused')}")
-                return reply
-            if time.monotonic() - started >= self.timeout:
-                raise RuntimeError(f"{request['cmd']}: transport response timed out; player left running")
-            try:
-                chunk = self.sock.recv(65536)
-            except socket.timeout:
-                continue
-            if not chunk:
-                raise RuntimeError("The player closed its TCP connection.")
-            self.buffer += chunk
-            if len(self.buffer) > 8 * 1024 * 1024:
-                raise RuntimeError("TCP response exceeded the 8 MiB response limit.")
+        result = self.transport.request(request["cmd"], **{key: value for key, value in request.items() if key != "cmd"})
+        if self.cancel.is_set():
+            raise Cancelled("Waiting cancelled. The test player was left running.")
+        return result
 
 
 class ReviewSession:
@@ -306,17 +285,19 @@ class ReviewSession:
         return str(path)
 
     def stop(self):
-        if self.client:
+        if self.client and self.process and self.process.poll() is not None:
+            self.disconnect()
+        elif self.client:
             # Never turn a failed transport request into a forced termination.
             self.resume()
             try:
                 self.client.command({"cmd": "quit"})
-            except RuntimeError:
+            except RuntimeError as error:
                 # The normal shutdown can close TCP before its reply arrives.
                 # Accept that only when this exact owned player has exited.
-                if not self.process or self.process.poll() is None:
+                if not self.process:
                     raise
-            self.disconnect()
+                self.notify(f"Normal close requested: {error}. Waiting for this player to exit; Cancel waiting leaves it running.")
         elif self.process and self.process.poll() is None:
             # Only an explicit Start/Restart/Close reaches this branch: the
             # test-owned launcher has no live TCP connection yet.
@@ -324,6 +305,7 @@ class ReviewSession:
         while self.process and self.process.poll() is None:
             if self.cancel.wait(0.1):
                 raise Cancelled("Close wait cancelled. The test player was left running.")
+        self.disconnect()
         self.save_tails()
         if self.run_dir:
             self.owned_pause = False
