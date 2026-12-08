@@ -1,6 +1,7 @@
 #include "psx_path_utf8.h"
 #include "mod_packages.h"
 #include "host_launch_timing.h"
+#include "archive_input.h"
 
 #include "crc32.h"
 #include "mod_plugins.h"
@@ -614,6 +615,42 @@ bool inflate_deflate(const uint8_t* data, size_t size, size_t expected,
     return out.size() == expected;
 }
 
+bool zip_input_bytes(const std::vector<uint8_t>& bytes, const ZipEntry& e,
+                     std::vector<uint8_t>& output, std::string* error) {
+    if ((uint64_t)e.local_offset + 30 > bytes.size() ||
+        le32(bytes.data() + e.local_offset) != 0x04034b50u) {
+        set_error(error, "ZIP local entry is invalid");
+        return false;
+    }
+    const uint16_t name_len = le16(bytes.data() + e.local_offset + 26);
+    const uint16_t extra_len = le16(bytes.data() + e.local_offset + 28);
+    const uint64_t data_at = (uint64_t)e.local_offset + 30 + name_len + extra_len;
+    if (data_at + e.compressed_size > bytes.size()) {
+        set_error(error, "ZIP entry payload is invalid");
+        return false;
+    }
+    const uint8_t* compressed = bytes.data() + data_at;
+    const uint8_t* data = compressed;
+    if (e.method == 0) {
+        if (e.compressed_size != e.size) {
+        set_error(error, "stored ZIP entry has inconsistent size");
+        return false;
+        }
+    } else {
+        if (!inflate_deflate(compressed, e.compressed_size, e.size, output)) {
+        set_error(error, "cannot inflate ZIP entry: " + e.name);
+        return false;
+        }
+        data = output.data();
+    }
+    if (crc32_compute(data, e.size) != e.crc) {
+        set_error(error, "ZIP entry checksum failed: " + e.name);
+        return false;
+    }
+    if (e.method==0) output.assign(data,data+e.size);
+    return true;
+}
+
 bool extract_zip(const std::vector<uint8_t>& bytes,
                  const std::vector<ZipEntry>& entries,
                  const fs::path& target, std::string* error) {
@@ -633,37 +670,9 @@ bool extract_zip(const std::vector<uint8_t>& bytes,
             }
             continue;
         }
-        if ((uint64_t)e.local_offset + 30 > bytes.size() ||
-            le32(bytes.data() + e.local_offset) != 0x04034b50u) {
-            set_error(error, "ZIP local entry is invalid");
-            return false;
-        }
-        const uint16_t name_len = le16(bytes.data() + e.local_offset + 26);
-        const uint16_t extra_len = le16(bytes.data() + e.local_offset + 28);
-        const uint64_t data_at = (uint64_t)e.local_offset + 30 + name_len + extra_len;
-        if (data_at + e.compressed_size > bytes.size()) {
-            set_error(error, "ZIP entry payload is invalid");
-            return false;
-        }
-        const uint8_t* compressed = bytes.data() + data_at;
         std::vector<uint8_t> expanded;
-        const uint8_t* data = compressed;
-        if (e.method == 0) {
-            if (e.compressed_size != e.size) {
-                set_error(error, "stored ZIP entry has inconsistent size");
-                return false;
-            }
-        } else {
-            if (!inflate_deflate(compressed, e.compressed_size, e.size, expanded)) {
-                set_error(error, "cannot inflate ZIP entry: " + e.name);
-                return false;
-            }
-            data = expanded.data();
-        }
-        if (crc32_compute(data, e.size) != e.crc) {
-            set_error(error, "ZIP entry checksum failed: " + e.name);
-            return false;
-        }
+        if (!zip_input_bytes(bytes,e,expanded,error)) return false;
+        const uint8_t* data=expanded.data();
         fs::create_directories(out.parent_path(), ec);
         if (ec) {
             set_error(error, "cannot create archive parent directory: " + ec.message());
@@ -1543,6 +1552,40 @@ std::string fingerprint_text(const std::string& text) {
 }
 
 } // namespace
+
+bool read_zip_inputs(const fs::path& archive,
+                     const std::map<std::string,uint32_t>& required,
+                     std::map<std::string,std::vector<uint8_t>>& output,
+                     std::string* error) {
+    if (required.empty() || required.size()>256u) {
+        set_error(error,"invalid required archive member count"); return false;
+    }
+    std::vector<uint8_t> bytes;
+    std::vector<ZipEntry> entries;
+    if (!read_file(archive,bytes,error) || !parse_zip(bytes,entries,error)) return false;
+    std::map<std::string,std::vector<uint8_t>> candidate;
+    for (const auto& request:required) {
+        if (request.first.empty() || request.first.find_first_of("/\\")!=std::string::npos ||
+            !request.second || request.second>kMaxArchiveBytes) {
+            set_error(error,"invalid required archive member"); return false;
+        }
+        const ZipEntry* selected=nullptr;
+        for (const auto& entry:entries) {
+            const auto slash=entry.name.find_last_of('/');
+            const auto basename=entry.name.substr(slash==std::string::npos?0:slash+1);
+            if (!entry.directory && basename==request.first) {
+                if (selected) {set_error(error,"duplicate archive member: "+request.first);return false;}
+                selected=&entry;
+            }
+        }
+        if (!selected || selected->size!=request.second) {
+            set_error(error,"missing or wrong-sized archive member: "+request.first);return false;
+        }
+        if (!zip_input_bytes(bytes,*selected,candidate[request.first],error)) return false;
+    }
+    output.swap(candidate);
+    return true;
+}
 
 bool mod_register_media_preparer(const std::string& id, ModMediaPreparer callback, ModMediaPreparer cache_probe) {
     return valid_id(id) && callback && media_preparers().emplace(id, MediaPreparer{std::move(callback), std::move(cache_probe)}).second;

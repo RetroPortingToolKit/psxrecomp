@@ -104,6 +104,13 @@
 #include "openxr_color.h"
 #include "present_thread.h"
 #include "host_deadline.h"
+#include "host_vblank.h"
+
+#ifdef PSX_NO_DEBUG_TOOLS
+#define PRESENT_DIAGNOSTICS 0
+#else
+#define PRESENT_DIAGNOSTICS 1
+#endif
 
 #include "psx_sdl.h"
 #if defined(PSX_SDL3)
@@ -200,7 +207,8 @@ static inline void glcap_forget(void) { s_glcap_blend = s_glcap_stencil = -1; }
 #endif
 
 #define VRAM_W 1024
-#define VRAM_H 512
+#include "psx_board_config.h"
+#define VRAM_H PSX_GPU_VRAM_HEIGHT
 /* GL_MAX_INTERNAL_SCALE (the compile-time ceiling) lives in gpu_render.h; the
  * effective scale is clamped to the driver and memory limits at init. */
 #ifndef PSXGL_MAX_RENDERBUFFER_SIZE
@@ -536,14 +544,24 @@ static int presentation_gpu_source(int x,int y,int w,int h,int repeated,int crop
 static void presentation_gpu_capture_record(const void *payload);
 static uint64_t presentation_display_tick(void *user, uint64_t now);
 static void presentation_display_cancel(void);
+static void seq_grab(GLuint fbo, int x, int y, int w, int h, int scale, int kind);
 static void presentation_display_arm(int w, int h, int linear, int force_4_3,
                                      const int crop[4]);
+static int presentation_native_display_rate(void);
 
 typedef struct GeometryTiming {
     uint64_t midpoint_ns, native_ns, interval_ns, epoch;
 } GeometryTiming;
 static GeometryTiming s_geometry_record_timing;
 static GeometryTiming s_geometry_replay_timing;
+/* Native present schedule: the guest frame's pacer deadline (render-thread
+ * clock) recorded with the present, and when the native image was handed to
+ * the display (gl_present_swap). */
+static uint64_t s_present_deadline_record, s_present_deadline_replay, s_native_shown_ns;
+static _Atomic uint32_t s_native_hold_us;
+void gl_renderer_set_present_deadline(uint64_t deadline_ns) {
+    s_present_deadline_record = deadline_ns;
+}
 static _Atomic uint64_t s_display_rate_epoch;
 static _Atomic uint64_t s_display_rate_armed;
 static _Atomic uint64_t s_display_rate_submitted;
@@ -9330,6 +9348,190 @@ static int           s_pt_want = 0, s_pt_slots = 3;
 static GLenum        s_pt_format = GL_RGBA8;   /* the window's: no alpha -> GL_RGB8 */
 static SDL_GLContext s_pt_ctx = NULL;
 static GLuint        s_pts_tex[PT_MAX_SLOTS], s_pts_rb[PT_MAX_SLOTS], s_pts_fbo[PT_MAX_SLOTS];
+
+/* Native present latency breakdown (debug server "present_latency"), each in
+ * us from the guest frame's pacer deadline: emu = the present recorded on the
+ * emulation thread, queue = the render thread reaches it, replay = composed
+ * and handed over, shown = the present thread starts its blit and swap
+ * (after any hold), gpu = that blit finished on the GPU (timestamp query). */
+enum { PLAT_N = 600, PLAT_Q = 8 };
+typedef struct PresentLat { _Atomic int32_t emu, queue, replay, shown, gpu; } PresentLat;
+static PresentLat s_plat[PLAT_N];
+static _Atomic uint32_t s_plat_n;            /* samples started (render thread) */
+static uint64_t s_pts_deadline[PT_MAX_SLOTS];
+static uint32_t s_pts_sample[PT_MAX_SLOTS];  /* sample index + 1, 0 = none */
+static uint64_t s_present_record_replay, s_present_start_replay;
+static struct { GLuint q; uint32_t sample; uint64_t deadline, cpu_issue; int64_t gpu_issue; int busy; } s_plat_q[PLAT_Q];
+static unsigned s_plat_qi;
+typedef void (APIENTRY *PFN_glGetInteger64v_t)(GLenum, int64_t *);
+static PFN_glGetInteger64v_t p_glGetInteger64v_pt;
+static int32_t plat_us(uint64_t t, uint64_t deadline) {
+    if (!t || t < deadline) return t ? 0 : -1;
+    const uint64_t us = (t - deadline) / 1000;
+    return us > 1000000 ? 1000000 : (int32_t)us;
+}
+/* Present thread, context current: collect finished GPU timestamps. */
+static void plat_poll_gpu(void) {
+    if (!PRESENT_DIAGNOSTICS) return;
+    for (unsigned i = 0; i < PLAT_Q; i++) {
+        if (!s_plat_q[i].busy) continue;
+        GLint avail = 0;
+        p_glGetQueryObjectiv(s_plat_q[i].q, GL_QUERY_RESULT_AVAILABLE, &avail);
+        if (!avail) continue;
+        GLuint64 done = 0;
+        p_glGetQueryObjectui64v(s_plat_q[i].q, GL_QUERY_RESULT, &done);
+        const int64_t dt = (int64_t)done - s_plat_q[i].gpu_issue;
+        const uint64_t t = s_plat_q[i].cpu_issue + (uint64_t)(dt > 0 ? dt : 0);
+        s_plat[(s_plat_q[i].sample - 1) % PLAT_N].gpu = plat_us(t, s_plat_q[i].deadline);
+        s_plat_q[i].busy = 0;
+    }
+}
+/* Render-thread op timing (render thread only): the last ops' spans, and for
+ * native frames handed over more than 1.5 ms after their deadline, where the
+ * time after the deadline went (per op kind; "other" = idle, wake-up, ticks). */
+enum { OPR_N = 2048, OP_KINDS = 64 };
+static const char *const s_op_names[] = { "pad", "semi","mask","twin","mod","precise","persp","fill","copy","flat_tri","gouraud_tri","tex_tri","shaded_tex_tri","flat_rect","tex_rect","tex_rect_scaled","line","shaded_line","vram_write","xfer_in","area","offset","wide_configure","wide_view","wide_target","wide_disable","wide_clear","wide_clear_margins","proj_tri","wide_recovery","interp_suspended","present_vram","present_wide","state","peek","ring_capture","dyn_step","frame","fg_src","depth","hd_note","dither","wide_feedback","presentation_capture","vram_sync_copy" };
+static struct { uint64_t t0, t1; uint32_t op; } s_opr[OPR_N];
+static uint32_t s_opr_n;
+/* Present op stage stamps (render thread): 0 start, 1 batches flushed,
+ * 2 display quad drawn, 3 swap-with-OSD entry, 4 image ring captured,
+ * 5 OSD/HUD drawn (the hand-off follows). */
+static uint64_t s_pstage[6];
+static _Atomic uint64_t s_slow_stage_us[7];
+#define PSTAGE(i) do { if (PRESENT_DIAGNOSTICS && rth_replaying()) s_pstage[i] = rt_now_ns(); } while (0)
+static _Atomic uint64_t s_slow_frames, s_slow_total_us, s_slow_op_us[OP_KINDS], s_slow_op_n[OP_KINDS], s_slow_other_us;
+static void slow_attribute(uint64_t deadline, uint64_t now) {
+    if (!PRESENT_DIAGNOSTICS) return;
+    if (now < deadline || now - deadline < 1500000) return;
+    uint64_t busy = 0;
+    for (uint32_t i = 0; i < OPR_N && i < s_opr_n; i++) {
+        const uint32_t j = (s_opr_n - 1 - i) % OPR_N;
+        if (s_opr[j].t1 <= deadline) break;
+        const uint64_t a = s_opr[j].t0 > deadline ? s_opr[j].t0 : deadline;
+        const uint64_t e = s_opr[j].t1 < now ? s_opr[j].t1 : now;   /* the running present op */
+        const uint64_t d = e > a ? e - a : 0;
+        const uint32_t k = s_opr[j].op < OP_KINDS ? s_opr[j].op : 0;
+        s_slow_op_us[k] += d / 1000; s_slow_op_n[k]++;
+        busy += d;
+    }
+    const uint64_t total = now - deadline;
+    s_slow_frames++;
+    s_slow_total_us += total / 1000;
+    /* Stages of this present op; stage 0 before the deadline counts from it. */
+    uint64_t prev = s_pstage[0] > deadline ? s_pstage[0] : deadline;
+    if (s_pstage[0]) {
+        for (int i = 1; i <= 6; i++) {
+            const uint64_t t = i < 6 ? s_pstage[i] : now;
+            if (!t || t < prev) continue;
+            s_slow_stage_us[i] += (t - prev) / 1000;
+            prev = t;
+        }
+    }
+    memset(s_pstage, 0, sizeof s_pstage);
+    s_slow_other_us += (total > busy ? total - busy : 0) / 1000;
+}
+/* Present phase against the display's vblank grid (present thread; DWM
+ * timing, host_vblank.h): where each swap lands in the refresh interval
+ * (16 bins; native images separately) and how many refreshes after the
+ * previous swap it lands. Without vsync the compositor shows the newest
+ * swap at each refresh: two swaps in one interval (delta 0) lose one, a
+ * delta above the cadence's (1 at 120 Hz with in-betweens, 2 without)
+ * repeats an image. */
+static _Atomic uint64_t s_vb_phase_all[16], s_vb_phase_native[16], s_vb_delta[5];
+static _Atomic uint64_t s_vb_period_ns, s_vb_native_phase_ns, s_vb_native_seq;
+/* The last native image's swap phase in the refresh (main.cpp vblank lock). */
+int gl_renderer_native_present_phase(uint64_t *phase_ns, uint64_t *period_ns, uint64_t *seq) {
+    const uint64_t period = atomic_load(&s_vb_period_ns);
+    if (!period) return 0;
+    *phase_ns = atomic_load(&s_vb_native_phase_ns);
+    *period_ns = period;
+    *seq = atomic_load(&s_vb_native_seq);
+    return 1;
+}
+static uint64_t s_vb_ref, s_vb_last_idx;
+static void vblank_note_present(int native) {
+    uint64_t vb = 0, period = 0;
+    if (!psx_host_vblank(&vb, &period) || !period) return;
+    const uint64_t t = rt_now_ns();
+    /* DWM reports the upcoming vblank: step back to the last one at or
+     * before this swap. */
+    if (vb > t) vb -= ((vb - t) / period + 1) * period;
+    atomic_store(&s_vb_period_ns, period);
+    if (!s_vb_ref || vb < s_vb_ref) s_vb_ref = vb;
+    const uint64_t vb_idx = (uint64_t)(((double)(vb - s_vb_ref)) / (double)period + 0.5);
+    const uint64_t since = t >= vb ? t - vb : 0;
+    const uint64_t idx = vb_idx + since / period;
+    const unsigned bin = (unsigned)((since % period) * 16 / period);
+    if (native) {
+        atomic_store(&s_vb_native_phase_ns, since % period);
+        atomic_fetch_add(&s_vb_native_seq, 1);
+    }
+    if (PRESENT_DIAGNOSTICS) atomic_fetch_add(&s_vb_phase_all[bin], 1);
+    if (PRESENT_DIAGNOSTICS && native) atomic_fetch_add(&s_vb_phase_native[bin], 1);
+    if (PRESENT_DIAGNOSTICS && s_vb_last_idx) {
+        const uint64_t d = idx >= s_vb_last_idx ? idx - s_vb_last_idx : 0;
+        atomic_fetch_add(&s_vb_delta[d < 4 ? d : 4], 1);
+    }
+    s_vb_last_idx = idx;
+}
+void gl_renderer_present_latency_reset(void) {
+    for (int i = 0; i < 16; ++i) { atomic_store(&s_vb_phase_all[i], 0); atomic_store(&s_vb_phase_native[i], 0); }
+    for (int i = 0; i < 5; ++i) atomic_store(&s_vb_delta[i], 0);
+}
+
+int gl_renderer_present_latency_json(char *out, int cap) {
+    const uint32_t n = atomic_load(&s_plat_n);
+    const uint32_t k = n < PLAT_N ? n : PLAT_N;
+    static int32_t v[PLAT_N];
+    const char *names[5] = { "emu", "queue", "replay", "shown", "gpu" };
+    int used = snprintf(out, (size_t)cap, "\"samples\":%u,\"hold_us\":%u", k,
+                        atomic_load(&s_native_hold_us));
+    used += snprintf(out + used, (size_t)(cap - used),
+        ",\"slow\":{\"frames\":%llu,\"total_us\":%llu,\"other_us\":%llu,\"ops\":{",
+        (unsigned long long)s_slow_frames, (unsigned long long)s_slow_total_us,
+        (unsigned long long)s_slow_other_us);
+    int first = 1;
+    for (int i = 0; i < OP_KINDS && used < cap - 64; i++) {
+        if (!s_slow_op_us[i]) continue;
+        used += snprintf(out + used, (size_t)(cap - used), "%s\"%s\":[%llu,%llu]", first ? "" : ",",
+                         i < (int)(sizeof s_op_names / sizeof *s_op_names) ? s_op_names[i] : "?",
+                         (unsigned long long)s_slow_op_us[i], (unsigned long long)s_slow_op_n[i]);
+        first = 0;
+    }
+    used += snprintf(out + used, (size_t)(cap - used), "},\"vblank\":{\"period_us\":%.3f,\"phase_all\":[",
+                     (double)atomic_load(&s_vb_period_ns) / 1000.0);
+    for (int i = 0; i < 16; ++i)
+        used += snprintf(out + used, (size_t)(cap - used), "%s%llu", i ? "," : "",
+                         (unsigned long long)atomic_load(&s_vb_phase_all[i]));
+    used += snprintf(out + used, (size_t)(cap - used), "],\"phase_native\":[");
+    for (int i = 0; i < 16; ++i)
+        used += snprintf(out + used, (size_t)(cap - used), "%s%llu", i ? "," : "",
+                         (unsigned long long)atomic_load(&s_vb_phase_native[i]));
+    used += snprintf(out + used, (size_t)(cap - used), "],\"refresh_delta\":[");
+    for (int i = 0; i < 5; ++i)
+        used += snprintf(out + used, (size_t)(cap - used), "%s%llu", i ? "," : "",
+                         (unsigned long long)atomic_load(&s_vb_delta[i]));
+    used += snprintf(out + used, (size_t)(cap - used),
+        "]},\"stages_us\":{\"flush\":%llu,\"quad\":%llu,\"to_osd\":%llu,\"ring_capture\":%llu,\"osd\":%llu,\"to_handoff\":%llu}}",
+        (unsigned long long)s_slow_stage_us[1], (unsigned long long)s_slow_stage_us[2],
+        (unsigned long long)s_slow_stage_us[3], (unsigned long long)s_slow_stage_us[4],
+        (unsigned long long)s_slow_stage_us[5], (unsigned long long)s_slow_stage_us[6]);
+    for (int f = 0; f < 5; f++) {
+        unsigned m = 0;
+        for (uint32_t i = 0; i < k; i++) {
+            const PresentLat *e = &s_plat[(n - 1 - i) % PLAT_N];
+            const int32_t x = f == 0 ? e->emu : f == 1 ? e->queue : f == 2 ? e->replay : f == 3 ? e->shown : e->gpu;
+            if (x >= 0) v[m++] = x;
+        }
+        for (unsigned i = 1; i < m; i++)
+            for (unsigned j = i; j > 0 && v[j - 1] > v[j]; j--) { int32_t t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; }
+        if (!m) { used += snprintf(out + used, (size_t)(cap - used), ",\"%s\":null", names[f]); continue; }
+        used += snprintf(out + used, (size_t)(cap - used),
+            ",\"%s\":{\"n\":%u,\"p10\":%d,\"p50\":%d,\"p90\":%d,\"p99\":%d,\"max\":%d}", names[f], m,
+            v[(m - 1) / 10], v[(m - 1) / 2], v[(m - 1) * 9 / 10], v[(m - 1) * 99 / 100], v[m - 1]);
+    }
+    return used;
+}
 static int           s_pts_w[PT_MAX_SLOTS], s_pts_h[PT_MAX_SLOTS];
 static unsigned      s_pts_gen[PT_MAX_SLOTS];
 /* present thread's own objects (FBOs are per-context) */
@@ -9460,6 +9662,11 @@ static void *pt_cb_present(void *user, int slot, void *ready) {
         if (SDL_GL_SetSwapInterval(interval) != 0 && interval < 0)
             SDL_GL_SetSwapInterval(1);
     }
+    const uint32_t plat_sample = s_pts_sample[slot];
+    const uint64_t plat_deadline = s_pts_deadline[slot];
+    s_pts_sample[slot] = 0;
+    if (PRESENT_DIAGNOSTICS && plat_sample)
+        atomic_store(&s_plat[(plat_sample - 1) % PLAT_N].shown, plat_us(rt_now_ns(), plat_deadline));
     if (ready) { p_glWaitSync(ready, 0, PT_TIMEOUT_IGNORED); p_glDeleteSync(ready); }
     if (!s_ptp_fbo[slot] || s_ptp_gen[slot] != s_pts_gen[slot]) {
         if (!s_ptp_fbo[slot]) p_glGenFramebuffers(1, &s_ptp_fbo[slot]);
@@ -9486,8 +9693,26 @@ static void *pt_cb_present(void *user, int slot, void *ready) {
 #ifdef GL_PRESENT_THREAD_TEST_HOOK
     GL_PRESENT_THREAD_TEST_HOOK(slot);
 #endif
+    if (PRESENT_DIAGNOSTICS && p_glQueryCounter && p_glGetQueryObjectiv && p_glGetQueryObjectui64v) {
+        if (!p_glGetInteger64v_pt)
+            p_glGetInteger64v_pt = (PFN_glGetInteger64v_t)SDL_GL_GetProcAddress("glGetInteger64v");
+        plat_poll_gpu();
+        if (plat_sample && p_glGetInteger64v_pt && !s_plat_q[s_plat_qi].busy) {
+            if (!s_plat_q[s_plat_qi].q) p_glGenQueries(1, &s_plat_q[s_plat_qi].q);
+            int64_t gnow = 0;
+            p_glGetInteger64v_pt(GL_TIMESTAMP, &gnow);
+            s_plat_q[s_plat_qi].cpu_issue = rt_now_ns();
+            s_plat_q[s_plat_qi].gpu_issue = gnow;
+            p_glQueryCounter(s_plat_q[s_plat_qi].q, GL_TIMESTAMP);
+            s_plat_q[s_plat_qi].sample = plat_sample;
+            s_plat_q[s_plat_qi].deadline = plat_deadline;
+            s_plat_q[s_plat_qi].busy = 1;
+            s_plat_qi = (s_plat_qi + 1) % PLAT_Q;
+        }
+    }
     void *done = p_glFenceSync(PT_SYNC_GPU_COMMANDS_COMPLETE, 0);
     gl_window_swap();
+    vblank_note_present(plat_sample != 0);
     return done;
 }
 
@@ -9562,14 +9787,15 @@ static void pt_end(void) {
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
 }
 
-/* The swap: direct, or queued to the present thread. */
-static void gl_present_swap(void) {
+/* The swap: direct, or queued to the present thread (at_ns != 0: an
+ * optional image the present thread shows at that time, see pt_submit_at). */
+static void gl_present_swap_at(uint64_t at_ns, uint64_t expire_ns) {
     if (!s_pt_on) { gl_window_swap(); return; }
     (void)pt_target_fbo();   /* a frame that never bound 0 still has its slot */
     void *ready = p_glFenceSync(PT_SYNC_GPU_COMMANDS_COMPLETE, 0);
     glFlush();
     void *done = NULL;
-    (void)pt_submit(ready, &done, NULL);
+    (void)pt_submit_at(ready, &done, NULL, at_ns, expire_ns);
     if (done) { p_glWaitSync(done, 0, PT_TIMEOUT_IGNORED); p_glDeleteSync(done); }
     /* Whatever is bound as the window now means the new slot. */
     GLint d = 0, r = 0;
@@ -9581,29 +9807,89 @@ static void gl_present_swap(void) {
     }
 }
 
+/* Native images reach the display a render latency after their guest
+ * deadline, and that latency varies (records, uploads, GPU queue): handed
+ * over as soon as composed, 60 fps frames arrived 13-20 ms apart and showed
+ * for one or three refreshes on a 120 Hz panel. A native image is instead
+ * held until deadline + hold, where hold is the recent 99th-percentile
+ * latency (capped): presents follow the guest's even cadence, a late frame
+ * goes out at once, and at most that hold is added to the latency. */
+static uint64_t native_present_at(uint64_t deadline, uint64_t now) {
+    enum { N = 240 };                     /* about 4 s at 60 fps */
+    static uint32_t lat[N];
+    static unsigned n;
+    if (now < deadline || now - deadline > 50000000) return 0;   /* off schedule */
+    lat[n++ % N] = (uint32_t)((now - deadline) / 1000);
+    const unsigned k = n < N ? n : N;
+    /* 99th percentile: the third-largest of the window. */
+    uint32_t top[3] = { 0, 0, 0 };
+    for (unsigned i = 0; i < k; i++) {
+        uint32_t x = lat[i];
+        for (int j = 0; j < 3; j++) if (x > top[j]) { uint32_t t = top[j]; top[j] = x; x = t; }
+    }
+    uint32_t hold = top[k >= 3 ? 2 : k - 1] + 500;
+    if (hold > 8000) hold = 8000;
+    atomic_store(&s_native_hold_us, hold);
+    const uint64_t at = deadline + (uint64_t)hold * 1000;
+    return at > now ? at : 0;
+}
+
+static void gl_present_swap(void) {
+    uint64_t at = 0;
+    if (s_pt_on && s_present_deadline_replay) {
+        const uint64_t now = rt_now_ns();
+        at = native_present_at(s_present_deadline_replay, now);
+        s_native_shown_ns = at ? at : now;
+        const uint32_t i = atomic_load(&s_plat_n);
+        const uint64_t d = s_present_deadline_replay;
+        const int slot = pt_current();
+        /* The slot's native marker also drives display phase control when
+         * production diagnostic recording is compiled out. */
+        if (slot >= 0) { s_pts_deadline[slot] = d; s_pts_sample[slot] = PRESENT_DIAGNOSTICS ? i + 1 : 1; }
+        if (PRESENT_DIAGNOSTICS) {
+            slow_attribute(d, now);
+            PresentLat *sample = &s_plat[i % PLAT_N];
+            atomic_store(&sample->emu, plat_us(s_present_record_replay, d));
+            atomic_store(&sample->queue, plat_us(s_present_start_replay, d));
+            atomic_store(&sample->replay, plat_us(now, d));
+            atomic_store(&sample->shown, -1);
+            atomic_store(&sample->gpu, -1);
+            atomic_store(&s_plat_n, i + 1);
+        }
+        s_present_deadline_replay = 0;    /* one native image per present */
+    }
+    gl_present_swap_at(at, 0);
+}
+
+static int presentation_drop_json(char *out, size_t cap);
 int gl_renderer_present_thread_json(char *out, size_t cap) {
     PtStats st;
     pt_get_stats(&st);
-    return snprintf(out, cap,
+    int n = snprintf(out, cap,
         "\"present_thread\":{\"active\":%d,\"slots\":%d,\"submits\":%llu,\"presents\":%llu,"
         "\"waits\":%llu,\"wait_ms\":%.3f,\"swap_ms_avg\":%.3f,\"swap_ms_max\":%.3f,"
-        "\"queued_high\":%d,\"display_rate_armed\":%llu,\"display_rate_submitted\":%llu}",
+        "\"queued_high\":%d,\"timed_skipped\":%llu,\"native_hold_us\":%u,\"display_rate_armed\":%llu,\"display_rate_submitted\":%llu",
         s_pt_on, st.slots, (unsigned long long)st.submits, (unsigned long long)st.presents,
         (unsigned long long)st.waits, st.wait_ns / 1e6,
         st.presents ? (double)st.present_ns / (double)st.presents / 1e6 : 0.0,
-        st.present_max_ns / 1e6, st.queued_high,
+        st.present_max_ns / 1e6, st.queued_high, (unsigned long long)st.skipped, atomic_load(&s_native_hold_us),
         (unsigned long long)atomic_load(&s_display_rate_armed),
         (unsigned long long)atomic_load(&s_display_rate_submitted));
+    if (n > 0 && (size_t)n < cap) n += presentation_drop_json(out + n, cap - (size_t)n);
+    if (n > 0 && (size_t)n + 1 < cap) { out[n++] = '}'; out[n] = 0; }
+    return n;
 }
 static void gl_swap_now(int generated);
 
 
 static void gl_swap_with_osd(void) {
+    PSTAGE(3);
     openxr_present_native(); /* Copy guest content before host-only overlays. */
     s_native_surface_pending=0; /* Hold-last/resim cannot reuse a native source. */
 #ifndef PSX_NO_DEBUG_TOOLS
     if (s_ctx) present_image_ring_capture_gl();
 #endif
+    PSTAGE(4);
     if (s_present_prog && s_ctx) {
         int ww = 0, wh = 0;
         SDL_GL_GetDrawableSize(s_win, &ww, &wh);
@@ -9647,6 +9933,7 @@ static void gl_swap_with_osd(void) {
             if (!cap_on) psx_host_overlay_draw(ww, wh);
         }
     }
+    PSTAGE(5);
     if (!rth_replaying()) host_osd_present_done();   /* replay: done at record */
     /* present_shot (GL backend): the default framebuffer now holds the composed
      * frame — display quad fitted to the window, plus OSD — so this is the only
@@ -10025,9 +10312,11 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         gl_rth_acquire("present_oversize");
     }
     if (!s_ctx || !s_raster_ok) return;
+    PSTAGE(0);
     flush_flat_batch();
     flush_tex_batch();
     flush_cpu_upload();
+    PSTAGE(1);
     if (stereo_present(w, h)) return;
     int geometry_crop[4]={0},geometry_scale=1;GLuint geometry_fbo=0,geometry_tex=0;
     const int native_repeated=(s_last_present_path==GL_PRES_VRAM || s_last_present_path==GL_PRES_GEOMETRY) &&
@@ -10101,7 +10390,9 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         present_target_quad(src_tex, tw, th,
                             src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);
         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);
+        if (rth_replaying()) seq_grab(src_fbo, src_x, src_y, w, h, src_scale, 0);
     }
+    PSTAGE(2);
     pres_record(geometry?GL_PRES_GEOMETRY:GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);
     gpu_timeline_note(GTL_PRESENT, geometry?GTL_PATH_GEOMETRY:GTL_PATH_VRAM_FBO,
                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
@@ -10116,10 +10407,15 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     s_last_present_path = geometry?GL_PRES_GEOMETRY:GL_PRES_VRAM;
     s_last_dx = disp_x; s_last_dy = disp_y; s_last_dw = w; s_last_dh = h;
     coh_record(GL_COH_PRESENT, disp_x, disp_y, disp_x + w - 1, disp_y + h - 1);
-    if (geometry && !postfx_active() && !psx_host_ui_capture_active() &&
+    /* A full-rate title's native present arms the same extras; its crop is
+     * the native display rectangle (presentation_gpu.h). */
+    const int native_crop[4] = { disp_x, disp_y, w, h };
+    if ((geometry || presentation_native_display_rate()) && !postfx_active() &&
+        !psx_host_ui_capture_active() &&
         !ov_needs_present() && !s_rth_ov.px[0] && !s_rth_ov.px[1] &&
         !s_rth_ov.px[2] && !s_rth_ov.px[3])
-        presentation_display_arm(w, h, linear, force_4_3, geometry_crop);
+        presentation_display_arm(w, h, linear, force_4_3,
+                                 geometry ? geometry_crop : native_crop);
 }
 
 /* Native-wide fast path: authoritatively copy the canonical 4:3 framebuffer
@@ -11040,6 +11336,7 @@ static int rth_record_mode(void) {
 typedef struct RthOvHdr {
     uint64_t latency_frame,guest_cycle;
     GeometryTiming geometry_timing;
+    uint64_t present_deadline, record_ns;
     int32_t needs_present, has, w[4], h[4];
     float   slide;
     int32_t args[8], nargs;
@@ -11054,6 +11351,9 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     hd.guest_cycle=psx_get_cycle_count();
     hd.geometry_timing = s_geometry_record_timing;
     s_geometry_record_timing = (GeometryTiming){0};
+    hd.present_deadline = s_present_deadline_record;
+    hd.record_ns = s_present_deadline_record ? rt_now_ns() : 0;
+    s_present_deadline_record = 0;
     hd.needs_present = host_osd_needs_present();
     for (int i = 0; i < 4; i++) {
         if (ov_image(i, &px[i], &w[i], &h[i]) && px[i] && w[i] > 0 && h[i] > 0) {
@@ -11126,12 +11426,17 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     const uint64_t prior_cycle=s_presentation_present_cycle;
     s_presentation_present_cycle=hd.guest_cycle;
     s_geometry_replay_timing = hd.geometry_timing;
+    s_present_deadline_replay = hd.present_deadline;
+    s_present_record_replay = hd.record_ns;
+    s_present_start_replay = rt_now_ns();
+    s_native_shown_ns = 0;
     if (op == RTH_PRESENT_VRAM)
         gl_renderer_present_vram(a[0], a[1], a[2], a[3], a[4], a[5]);
     else
         (void)gl_renderer_present_wide_fbo(a[0], a[1], a[2], a[3]);
     s_presentation_present_cycle=prior_cycle;
     s_geometry_replay_timing = (GeometryTiming){0};
+    s_present_deadline_replay = 0;
     latency_ring_replay_frame(UINT64_MAX);
     s_rth_ov.valid = 0;
 }
@@ -11618,7 +11923,31 @@ static const GpuRenderBackend GL_RT_BACKEND = {
 };
 
 /* ---- replay (render thread) ---------------------------------------------- */
+/* Ring drained: submit the batched draws now. Left for the next present, a
+ * frame's last batches were drawn only at its display deadline, in front of
+ * the present (about 0.75 ms of a slow present's 3 ms). */
+static void gl_rth_idle(void *user) {
+    (void)user;
+    if (!s_ctx || !s_raster_ok) return;
+    flush_flat_batch();
+    flush_tex_batch();
+    flush_cpu_upload();
+    glFlush();
+}
+static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload);
 static void gl_rth_exec(void *user, const RtCmd *c, const void *payload) {
+    if (!PRESENT_DIAGNOSTICS) {
+        gl_rth_exec_inner(user, c, payload);
+        return;
+    }
+    const uint64_t t0 = rt_now_ns();
+    /* The present op's span is closed before its own hand-off measures it. */
+    const uint32_t j = s_opr_n++ % OPR_N;
+    s_opr[j].t0 = t0; s_opr[j].t1 = UINT64_MAX; s_opr[j].op = c->op;
+    gl_rth_exec_inner(user, c, payload);
+    s_opr[j].t1 = rt_now_ns();
+}
+static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
     (void)user;
     const int32_t *v = (const int32_t *)payload;
     s_rthx_prim = (c->flags & RTHF_PRIM) != 0;
@@ -11774,6 +12103,7 @@ int gl_renderer_render_thread_start(int max_frames) {
     cfg.ctx = gl_rth_ctx;
     cfg.user = NULL;
     cfg.tick = presentation_display_tick;
+    cfg.idle = gl_rth_idle;
 
     (void)pt_begin();   /* [video] present_thread; falls back to direct swaps */
     if (!rt_start(&cfg)) {

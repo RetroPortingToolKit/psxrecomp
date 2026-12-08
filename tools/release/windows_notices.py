@@ -1,6 +1,6 @@
 # Ported from mstan/snesrecomp tools/release/windows_notices.py at 1dd90425.
 # Keep the attribution/marker design aligned with that implementation.
-"""Attribute bundled Windows libraries to the build toolchain's MSYS2 packages."""
+"""Attribute Windows libraries to their MSYS2 packages or declared LLVM SDK."""
 from __future__ import annotations
 
 import hashlib
@@ -45,6 +45,7 @@ ALWAYS_LINKED_GCC = ('libgcc.a', 'libgcc_eh.a')
 # RTTI names.
 STATIC_LIBRARIES = (
     ('SDL2', 'static SDL', ('lib/libSDL2.a',), (b'SDL_HINT_',), r'^SDL_(Init|CreateWindow|OpenAudioDevice)$'),
+    ('SDL3', 'static SDL', ('lib/libSDL3.a',), (b'SDL_HINT_',), r'^SDL_(Init|CreateWindow|OpenAudioDevice)$'),
     ('zlib', 'static zlib', ('lib/libz.a',), (b'incorrect header check',), r'^(inflate|deflate|uncompress|compress2)$'),
     ('winpthreads', 'static MinGW-w64', ('lib/libwinpthread.a',),
      (b'mingw-w64-libraries/winpthreads/src/',),
@@ -57,8 +58,8 @@ STATIC_LIBRARIES = (
     ('libatomic', 'static GCC', ('lib/libatomic.a',), (),
      r'^__atomic_(load|store|exchange|compare_exchange|fetch_add)_(1|2|4|8|16)$'),
 )
-STATIC_LEAVES = {*STATIC_CRT, *ALWAYS_LINKED_GCC} | {
-    leaf.rsplit('/', 1)[-1] for _, _, leaves, _, _ in STATIC_LIBRARIES for leaf in leaves}
+STATIC_LEAVES = {leaf.lower() for leaf in (*STATIC_CRT, *ALWAYS_LINKED_GCC)} | {
+    leaf.rsplit('/', 1)[-1].lower() for _, _, leaves, _, _ in STATIC_LIBRARIES for leaf in leaves}
 
 
 def _installed_packages(paths):
@@ -170,7 +171,7 @@ def _package_notices(package, packages):
     return package, []
 
 
-def static_library_evidence(stage, attributed):
+def static_library_evidence(stage, attributed, sdl_backends=None):
     """Map each toolchain library found inside a shipped, unattributed PE to its evidence."""
     found = {}
     for binary in sorted(stage.rglob('*')):
@@ -187,6 +188,15 @@ def static_library_evidence(stage, attributed):
             evidence = [marker.decode('latin-1') for marker in markers if marker in data]
             evidence += sorted(s for s in symbols if re.search(pattern, s))[:3]
             if evidence:
+                if library in ('SDL2', 'SDL3'):
+                    backend = (sdl_backends or {}).get(relative)
+                    if backend not in ('SDL2', 'SDL3'):
+                        raise ValueError(f'No compiled SDL backend declaration for {relative}')
+                    # Both majors contain these markers and export SDL_Init.
+                    # The retained build, not that shared spelling, identifies
+                    # the linked archive and its package-owned licence texts.
+                    if backend != library:
+                        continue
                 found.setdefault(library, []).append((relative, evidence[:3]))
     return found
 
@@ -225,7 +235,7 @@ def static_third_party(stage, attributed):
     return found
 
 
-def _attributed_libraries(stage, by_name, vendor_hashes=()):
+def _attributed_libraries(stage, by_name, vendor_hashes=(), built_libraries=None):
     for library in sorted(stage.rglob('*')):
         if library.suffix.lower() != '.dll' or not library.is_file():
             continue
@@ -233,6 +243,11 @@ def _attributed_libraries(stage, by_name, vendor_hashes=()):
             raise ValueError(f'Runtime library is a link: {library.name}')
         package = None
         wanted = digest(library)
+        relative_path = library.relative_to(stage).as_posix()
+        if relative_path in (built_libraries or {}):
+            if built_libraries[relative_path] != wanted:
+                raise ValueError(f'Compiled game module changed: {relative_path}')
+            continue
         if wanted in vendor_hashes:
             continue
         for candidate, relative in by_name.get(library.name.lower(), []):
@@ -286,14 +301,92 @@ def verified_python_libraries():
     return result
 
 
-def collect_windows_notices(stage: Path, search_dirs, compiler: Path, vendor_hashes=()) -> None:
+def _collect_clang_sdk_notices(stage, compiler, vendor_hashes, built_libraries):
+    """Use the declared LLVM-MinGW SDK's notices instead of an MSYS2 database."""
+    prefix = compiler.resolve().parent.parent
+    metadata = prefix / 'retcomm-toolchain.json'
+    if not metadata.is_file():
+        return False
+    sdk = json.loads(metadata.read_text(encoding='utf-8'))
+    if sdk.get('kind') != 'llvm-mingw-ucrt':
+        return False
+    target = prefix / 'x86_64-w64-mingw32'
+    output = stage / 'licenses/windows'
+    output.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for library in sorted(stage.rglob('*.dll')):
+        relative = library.relative_to(stage).as_posix()
+        wanted = digest(library)
+        if library.is_symlink():
+            raise ValueError(f'Runtime library is a link: {relative}')
+        if relative in built_libraries:
+            if wanted != built_libraries[relative]:
+                raise ValueError(f'Compiled game module changed: {relative}')
+            continue
+        if wanted in vendor_hashes:
+            continue
+        candidates = [directory / library.name for directory in
+                      (prefix / 'bin', target / 'bin', prefix / 'deps/bin')]
+        source = next((p for p in candidates if p.is_file() and not p.is_symlink()
+                       and digest(p) == wanted), None)
+        if source is None:
+            raise ValueError(f'Cannot attribute bundled Windows runtime: {relative}')
+        rows.append(dict(file=relative, sdk_file=source.relative_to(prefix).as_posix(), sha256=wanted))
+    notices = [prefix / 'LICENSE.TXT',
+               prefix / 'deps/share/licenses/SDL3/LICENSE.txt']
+    notices.extend(target / 'share/mingw32' / name for name in
+                   ('COPYING', 'COPYING.MinGW-w64-runtime.txt', 'COPYING.MinGW-w64.txt',
+                    'COPYING.winpthreads.txt', 'COPYING.winstorecompat.txt'))
+    notice_rows = []
+    for source in notices:
+        if not source.is_file() or source.is_symlink():
+            raise ValueError(f'Missing LLVM-MinGW SDK notice: {source.relative_to(prefix)}')
+        relative = source.relative_to(prefix).as_posix()
+        destination = output / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+        notice_rows.append(dict(sdk_file=relative, sha256=digest(source)))
+    # The SDK installs zlib's complete notice in its public header.
+    zlib_header = prefix / 'deps/include/zlib.h'
+    header = zlib_header.read_text(encoding='utf-8')
+    if not header.startswith('/* zlib.h') or '*/' not in header:
+        raise ValueError('Missing zlib header notice in LLVM-MinGW SDK')
+    (output / 'zlib-LICENSE.txt').write_text(header.split('*/', 1)[0] + '*/\n', encoding='utf-8')
+    notice_rows.append(dict(sdk_file='deps/include/zlib.h', sha256=digest(zlib_header)))
+    static_components = []
+    static_root = Path(__file__).with_name('licenses') / 'static'
+    # These are the engine's declared source dependencies. Optimized builds
+    # may discard version strings, so use their committed provenance/notices.
+    catalog = json.loads((static_root / 'SOURCES.json').read_text(encoding='utf-8'))
+    for name, entry in catalog.items():
+        for notice in entry['notices']:
+            source = static_root / notice['file']
+            if source.is_symlink() or not source.is_file() or digest(source) != notice['sha256']:
+                raise ValueError(f'Static library notice differs from its provenance: {notice["file"]}')
+            destination = output / 'static' / notice['file']
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+        static_components.append(dict(component=name, version=entry['version'],
+                                      notices=entry['notices']))
+    (output / 'SDK.json').write_text(json.dumps(dict(sdk=sdk, libraries=rows, notices=notice_rows),
+                                               indent=2) + '\n', encoding='utf-8')
+    (output / 'static-components.json').write_text(json.dumps(static_components, indent=2) + '\n',
+                                                  encoding='utf-8')
+    return True
+
+
+def collect_windows_notices(stage: Path, search_dirs, compiler: Path, vendor_hashes=(), *,
+                            built_libraries=None, sdl_backends=None) -> None:
     """Fail on an unattributed DLL or static CRT; copy all owning-package notices.
 
     A staged DLL must match the installed package's complete file hash. The
     package database, rather than a fixed DLL allow-list, defines the closure.
     """
+    built_libraries = built_libraries or {}
+    if _collect_clang_sdk_notices(stage, compiler, vendor_hashes, built_libraries):
+        return
     by_name, by_path, packages = _installed_packages([compiler, *search_dirs])
-    attributed_libraries = list(_attributed_libraries(stage, by_name, vendor_hashes))
+    attributed_libraries = list(_attributed_libraries(stage, by_name, vendor_hashes, built_libraries))
     components = [(name, package) for name, package, _ in attributed_libraries]
     # These startup/runtime objects are statically linked into MinGW programs.
     prefix = compiler.resolve().parent.parent
@@ -311,7 +404,7 @@ def collect_windows_notices(stage: Path, search_dirs, compiler: Path, vendor_has
     attributed = {name for name, _, _ in attributed_libraries}
     attributed.update(p.relative_to(stage).as_posix() for p in stage.rglob('*')
                       if p.is_file() and p.suffix.lower() in ('.exe', '.dll', '.pyd') and digest(p) in vendor_hashes)
-    detected = static_library_evidence(stage, attributed)
+    detected = static_library_evidence(stage, attributed, sdl_backends)
     evidence_rows = []
     for library, label, leaves, _, _ in STATIC_LIBRARIES:
         binaries = detected.get(library)

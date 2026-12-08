@@ -26,6 +26,21 @@ static uint64_t now_ns(void) {
     return (uint64_t)((double)t.QuadPart * 1e9 / (double)f.QuadPart);
 }
 typedef HANDLE pt_thread;
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+/* Present thread only: a high-resolution relative sleep. */
+static void sleep_us(uint64_t us) {
+    static HANDLE timer;
+    if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                               TIMER_ALL_ACCESS);
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)(us * 10);
+    if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+        WaitForSingleObject(timer, (DWORD)(us / 1000) + 2);
+    else
+        Sleep((DWORD)(us / 1000));
+}
 #else
 #  include <pthread.h>
 #  if defined(__APPLE__)
@@ -46,6 +61,10 @@ static uint64_t now_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 typedef pthread_t pt_thread;
+static void sleep_us(uint64_t us) {
+    struct timespec ts = { (time_t)(us / 1000000u), (long)(us % 1000000u) * 1000L };
+    nanosleep(&ts, NULL);
+}
 #endif
 
 enum { S_FREE = 0, S_COMPOSING, S_QUEUED, S_PRESENTING };
@@ -59,6 +78,7 @@ static struct {
     int      state[PT_MAX_SLOTS];
     void    *ready[PT_MAX_SLOTS];
     void    *done[PT_MAX_SLOTS];
+    uint64_t at[PT_MAX_SLOTS], expire[PT_MAX_SLOTS];
     int      queue[PT_MAX_SLOTS];
     int      q_head, q_len;
     int      current;
@@ -82,6 +102,40 @@ static void *present_loop(void) {
         P.state[slot] = S_PRESENTING;
         void *ready = P.ready[slot];
         P.ready[slot] = NULL;
+        const uint64_t at = P.at[slot], expire = P.expire[slot];
+        P.at[slot] = P.expire[slot] = 0;
+        /* A timed image waits for its display time here, not on the
+         * producer: rendering stays free and the hand-off cannot miss its
+         * window behind unrelated GPU work. An optional one (with an expiry)
+         * is superseded by a newer submission and dropped once expired; one
+         * without an expiry is always presented. */
+        int skip = 0;
+        while (at && !P.stop) {
+            if (P.q_len && expire) { skip = 1; break; }
+            const uint64_t t = now_ns();
+            if (t >= at) break;
+            const uint64_t left = at - t;
+            mtx_unlock(&P.mtx);
+            if (left > 1500000) {
+                /* 1 ms steps: a newer submission is noticed promptly. */
+                sleep_us(left - 1000000 > 1000000 ? 1000 : (left - 1000000) / 1000);
+                mtx_lock(&P.mtx);
+                continue;
+            }
+            while (now_ns() < at) {}      /* final stretch: spin */
+            mtx_lock(&P.mtx);
+            if (P.q_len && expire) skip = 1;
+            break;
+        }
+        if (!skip && expire && now_ns() >= expire) skip = 1;
+        if (skip) {
+            P.st.skipped++;
+            if (ready && P.cfg.dispose) P.cfg.dispose(P.cfg.user, ready);
+            P.done[slot] = NULL;
+            P.state[slot] = S_FREE;
+            cnd_bcast(&P.cv);
+            continue;
+        }
         mtx_unlock(&P.mtx);
         const uint64_t t0 = now_ns();
         void *done = P.cfg.present(P.cfg.user, slot, ready);
@@ -121,6 +175,7 @@ int pt_start(const PtConfig *cfg) {
     for (int i = 0; i < PT_MAX_SLOTS; i++) {
         P.state[i] = S_FREE;
         P.ready[i] = P.done[i] = NULL;
+        P.at[i] = P.expire[i] = 0;
     }
     P.current = 0;
     P.state[0] = S_COMPOSING;
@@ -177,6 +232,12 @@ void pt_stop(void) {
 int pt_running(void) { return P.running; }
 int pt_current(void) { return P.running ? P.current : -1; }
 
+/* Diagnostics: which condition refused optional room (render_thread report). */
+static uint64_t s_room_no_free, s_room_presenting, s_room_queued;
+void pt_room_diag(uint64_t out[3]) {
+    out[0] = s_room_no_free; out[1] = s_room_presenting; out[2] = s_room_queued;
+}
+
 int pt_optional_room(void) {
     if (!P.running) return 0;
     mtx_lock(&P.mtx);
@@ -186,17 +247,29 @@ int pt_optional_room(void) {
         presenting |= P.state[i] == S_PRESENTING;
     }
     const int room = free_count >= 2 && !presenting && P.q_len == 0;
+    if (!room) {
+        if (free_count < 2) ++s_room_no_free;
+        if (presenting) ++s_room_presenting;
+        if (P.q_len) ++s_room_queued;
+    }
     mtx_unlock(&P.mtx);
     return room;
 }
 
 int pt_submit(void *ready, void **next_done, uint64_t *wait_ns) {
+    return pt_submit_at(ready, next_done, wait_ns, 0, 0);
+}
+
+int pt_submit_at(void *ready, void **next_done, uint64_t *wait_ns,
+                 uint64_t at_ns, uint64_t expire_ns) {
     if (next_done) *next_done = NULL;
     if (wait_ns) *wait_ns = 0;
     if (!P.running) return -1;
     mtx_lock(&P.mtx);
     const int cur = P.current;
     P.ready[cur] = ready;
+    P.at[cur] = at_ns;
+    P.expire[cur] = expire_ns;
     P.state[cur] = S_QUEUED;
     P.queue[(P.q_head + P.q_len) % PT_MAX_SLOTS] = cur;
     P.q_len++;

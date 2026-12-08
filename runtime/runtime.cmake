@@ -10,6 +10,7 @@ endif()
 file(TO_CMAKE_PATH "${PSXRECOMP_ROOT}" PSXRECOMP_ROOT)
 
 include("${PSXRECOMP_ROOT}/cmake/SharedCoreIntegration.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_board.cmake")
 
 # The rebuild CLI configures this as `generate` for its instrumented pass and
 # `use` after it has merged the collected profile.  Keep the switch here,
@@ -446,6 +447,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/render_pass_frame.c
     ${PSXRECOMP_ROOT}/runtime/src/dynamic_resolution.c
     ${PSXRECOMP_ROOT}/runtime/src/host_time.c
+    ${PSXRECOMP_ROOT}/runtime/src/host_vblank.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_profile.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_gate.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_cpu_sdl3.c
@@ -849,6 +851,11 @@ endforeach()
 # link with "undefined reference to SCPH1001_psx_bios_backend", long after
 # configure had succeeded. Filtering here keeps SCPH1001 fully supported for
 # anyone who has regenerated it, without making it mandatory for everyone else.
+# A board/game consumer may own its generated firmware outside the framework
+# submodule. An omitted override retains the existing, relocated-root behavior.
+if(NOT DEFINED PSXRECOMP_BIOS_GENERATED_DIR)
+    set(PSXRECOMP_BIOS_GENERATED_DIR "${PSXRECOMP_ROOT}/generated")
+endif()
 set(PSXRECOMP_BIOS_GENERATED "")
 set(_psxrt_registry_externs "")
 set(_psxrt_registry_entries "")
@@ -910,7 +917,7 @@ function(_psxrt_validate_bios)
         message(FATAL_ERROR
             "No recompiled BIOS backend available. Wanted: ${PSXRECOMP_BIOS_STEMS}, "
             "but no matching generated/<stem>_full.c + <stem>_dispatch.c were found "
-            "under ${PSXRECOMP_ROOT}/generated.\n"
+            "under ${PSXRECOMP_BIOS_GENERATED_DIR}.\n"
             "Generate at least one before building the runtime:\n"
             "    bash tools/regen_bios.sh --config bios/OpenBIOS.toml\n"
             "(OpenBIOS is bundled and MIT-licensed, so this needs no BIOS dump.)\n"
@@ -1663,8 +1670,9 @@ function(psxrecomp_add_runtime_target target)
     # PGXP_CLONE is internal: set only by the PSX_PGXP_VARIANT auto-clone at the
     # end of this function, to mark the sibling that needs a distinguishing exe
     # name. Callers pass PGXP alone.
-    set(options ORACLE COSIM PGXP PGXP_CLONE)
+    set(options ORACLE COSIM PGXP PGXP_CLONE TCP_DEBUG_RELEASE)
     set(oneValueArgs
+        BOARD
         GAME_GENERATED_DISPATCH_C
         GAME_OVERLAY_STATIC_C
         BIOS_GENERATED_FULL_C
@@ -1717,6 +1725,10 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRT_UNPARSED_ARGUMENTS}")
     endif()
 
+    if(NOT PSXRT_BOARD)
+        set(PSXRT_BOARD "PS1_RETAIL")
+    endif()
+    psxrecomp_validate_board("${PSXRT_BOARD}")
     _psxrt_validate_bios()
 
     # DEBUG_PORT and WINDOW_TITLE were previously required cmake-time defaults.
@@ -1853,12 +1865,31 @@ function(psxrecomp_add_runtime_target target)
         set(mode_source ${PSXRECOMP_ROOT}/runtime/src/stub_interpreter.c)
     endif()
 
+    # A Release compiler configuration may also be used for development QA.
+    # Player build mode owns this policy; a title can retain TCP explicitly.
+    set(_psxrt_tcp_debug 1)
+    if(PSX_BUILD_MODE STREQUAL "release" AND NOT PSXRT_TCP_DEBUG_RELEASE)
+        set(_psxrt_tcp_debug 0)
+        list(APPEND PSXRT_EXCLUDE_BUILTIN_MODS psx.integration.debug-server)
+        list(REMOVE_DUPLICATES PSXRT_EXCLUDE_BUILTIN_MODS)
+    endif()
     add_executable(${target}
         ${PSXRECOMP_RUNTIME_SOURCES}
         ${mode_source}
         ${generated_sources}
         ${PSXRT_EXTRAS_SOURCES}
     )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # These runtime adapters use the legacy header-only fmt copy. Its
+        # compile-time parser forms an end-iterator reference, rejected by
+        # current Clang constant evaluation. Use fmt's runtime-checking
+        # configuration for these adapters without changing the dependency
+        # or the compile options of the runtime and generated game code.
+        set_property(SOURCE
+            "${PSXRECOMP_ROOT}/recompiler/src/config_loader.cpp"
+            "${PSXRECOMP_ROOT}/recompiler/src/ps1_exe_parser.cpp"
+            APPEND PROPERTY COMPILE_DEFINITIONS FMT_CONSTEVAL=)
+    endif()
     target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(PSX_MEMORY_CARD_MANAGER)
         target_compile_definitions(${target} PRIVATE PSX_MEMORY_CARD_MANAGER=1)
@@ -1883,6 +1914,7 @@ function(psxrecomp_add_runtime_target target)
     else()
         psxrecomp_execution_profile(${target} CONTRACT_FILES ${_execution_contract})
     endif()
+    psxrecomp_configure_board(${target} "${PSXRT_BOARD}")
     target_compile_definitions(${target} PRIVATE PSX_EXECUTION_COUNTS=1)
     psxrecomp_native_idle_wait(${target} ${PSXRT_NATIVE_IDLE_WAIT_SITES})
     psxrecomp_present_images(${target})
@@ -2294,6 +2326,7 @@ function(psxrecomp_add_runtime_target target)
     psxrt_resolve_memcard_slots(PSXRT_MEMCARD_SLOTS "${PSXRT_MEMCARD_SLOTS}")
 
     target_compile_definitions(${target} PRIVATE
+        PSX_HAS_TCP_DEBUG=${_psxrt_tcp_debug}
         DEFAULT_DEBUG_PORT=${PSXRT_DEBUG_PORT}
         PSX_DEFAULT_BIOS_PATH="${PSXRT_DEFAULT_BIOS_PATH}"
         # The retail stem this build pins. A setup host has no linked
@@ -2497,6 +2530,11 @@ function(psxrecomp_add_runtime_target target)
     # also visible to psx-beetle / non-runtime-helper targets.
     if(NOT PSX_DEBUG_TOOLS)
         target_compile_definitions(${target} PRIVATE PSX_NO_DEBUG_TOOLS=1)
+    endif()
+    # Retaining diagnostic rings in an approved player build does not turn on
+    # its TCP listener. Packaged players still require an explicit request.
+    if(NOT "${PSX_RELEASE_CHANNEL}" STREQUAL "")
+        target_compile_definitions(${target} PRIVATE PSX_PACKAGED_PLAYER=1)
     endif()
 
     if(PSXRECOMP_HAS_RECOMP_NET)
@@ -2954,7 +2992,7 @@ function(psxrecomp_add_game_runtime target)
     # the compile define does. Parsed here rather than left to the unparsed
     # tail so it cannot be swallowed by a multi-value argument written before
     # it (CODEGEN_SETUP_SOURCES would take it as a source file).
-    set(options ENABLE_NETPLAY_IF_PRESENT ENABLE_SETUP_WIZARD PGXP)
+    set(options ENABLE_NETPLAY_IF_PRESENT ENABLE_SETUP_WIZARD PGXP TCP_DEBUG_RELEASE)
     set(oneValueArgs
         GEN_MARKER
         GEN_FULL_FALLBACK
@@ -3142,6 +3180,9 @@ function(psxrecomp_add_game_runtime target)
     endif()
     if(PSXG_PGXP)
         list(APPEND _psxg_forwarded_args PGXP)
+    endif()
+    if(PSXG_TCP_DEBUG_RELEASE)
+        list(APPEND _psxg_forwarded_args TCP_DEBUG_RELEASE)
     endif()
     if(NOT "${PSXG_PRELOADED_MODS_DIR}" STREQUAL "")
         list(APPEND _psxg_forwarded_args

@@ -21,6 +21,7 @@
 #include "debug_bulk_write.h"
 #include "host_launch_timing.h"
 #include "host_sampler.h"
+#include "frame_pacing.h"
 #include "headroom_counters.h"
 #include "psx_static_calls.h"
 #include "psx_direct_memory.h"
@@ -179,7 +180,9 @@ static int io_is_running(void *ctx) { (void)ctx; return SDL_AtomicGet(&s_io_runn
 static void io_set_running(int on) { SDL_AtomicSet(&s_io_running, on); }
 #endif
 static int    s_in_command = 0;            /* 1 while emu runs process_command  */
+#if PSX_HAS_TCP_DEBUG
 static int    io_thread_main(void *arg);   /* defined near debug_server_poll    */
+#endif
 static volatile int s_fmv_quiet = 0;
 
 void debug_server_set_fmv_quiet(int quiet)
@@ -4822,6 +4825,7 @@ static struct { uint32_t lo, hi; } s_mmio_rtrace_ranges[MMIO_RTRACE_MAX_RANGES];
 static int s_mmio_rtrace_range_count = 0;
 
 /* ---- Platform helpers ---- */
+#if PSX_HAS_TCP_DEBUG
 static void set_nonblocking(sock_t s)
 {
 #ifdef _WIN32
@@ -4832,6 +4836,7 @@ static void set_nonblocking(sock_t s)
     fcntl(s, F_SETFL, flags | O_NONBLOCK);
 #endif
 }
+#endif
 
 /* ---- JSON helpers ---- */
 
@@ -4941,6 +4946,7 @@ static uint64_t monotonic_ms(void)
  * the budget must use the *_dump_file commands instead. */
 #define SEND_TOTAL_BUDGET_MS 15000u
 
+#if PSX_HAS_TCP_DEBUG
 static int send_all_blocking(sock_t sock, const char *data, size_t len)
 {
     int ok = 0;
@@ -4984,13 +4990,18 @@ static int send_all_blocking(sock_t sock, const char *data, size_t len)
     s_tcp_send_stall_ms += monotonic_ms() - t_start;
     return ok;
 }
+#endif
 
 /* Async pushes have no persistent one-shot client. The common mailbox owns
  * complete response lines, the 64MiB profile and atomic overflow drops. */
 void debug_server_send_line(const char *json)
 {
+#if PSX_HAS_TCP_DEBUG
     if (s_in_command && s_command_reply)
         (void)rd_mailbox_reply_line(s_command_reply, json);
+#else
+    (void)json;
+#endif
 }
 
 void debug_server_send_fmt(const char *fmt, ...)
@@ -9789,6 +9800,50 @@ static void handle_ws_aspect(int id, const char *json)
 extern int psx_debug_display_aspect(int num, int den, int adaptive);
 /* perf: host API completion cadence across the active presentation backend. */
 extern int psx_video_telemetry_cadence_json(int window_ms, int reset, char *out, int cap);
+/* pacer_stats: {"cmd":"pacer_stats","reset":0|1} -- guest frame pacer
+ * wake lateness and frames that arrived behind their deadline, with the last
+ * 64 events (kind 0 late wake, 1 behind, 2 re-anchor; t_us on the QPC clock). */
+static void handle_pacer_stats(int id, const char *json) {
+    FramePacerStats st;
+    frame_pacer_stats(&st, json_get_int(json, "reset", 0));
+    char buf[4096];
+    int pos = snprintf(buf, sizeof buf,
+        "{\"id\":%d,\"ok\":true,\"frames\":%llu,\"behind\":%llu,\"reanchors\":%llu,"
+        "\"behind_max_us\":%u,\"late_max_us\":%u,\"late_hist\":[%llu,%llu,%llu,%llu],\"events\":[",
+        id, (unsigned long long)st.frames, (unsigned long long)st.behind, (unsigned long long)st.reanchors,
+        st.behind_max_us, st.late_max_us, (unsigned long long)st.late_hist[0], (unsigned long long)st.late_hist[1],
+        (unsigned long long)st.late_hist[2], (unsigned long long)st.late_hist[3]);
+    const uint64_t n = st.nevents < FRAME_PACER_EVENTS ? st.nevents : FRAME_PACER_EVENTS;
+    for (uint64_t i = 0; i < n && pos < (int)sizeof buf - 64; i++) {
+        const FramePacerEvent *e = &st.events[(st.nevents - n + i) % FRAME_PACER_EVENTS];
+        pos += snprintf(buf + pos, sizeof buf - pos, "%s[%llu,%u,%u]", i ? "," : "",
+                        (unsigned long long)e->t_us, e->us, e->kind);
+    }
+    snprintf(buf + pos, sizeof buf - pos, "]}");
+    send_fmt("%s", buf);
+}
+
+/* present_latency: native present latency breakdown from the pacer
+ * deadline (gl_renderer_present_latency_json), last 600 native frames. */
+extern int gl_renderer_present_latency_json(char *out, int cap);
+/* vblank_lock: {"cmd":"vblank_lock","mode":0|1} (main.cpp vblank lock). */
+extern void psx_vblank_lock_set(int mode);
+extern int psx_vblank_lock_json(char *out, int cap);
+static void handle_vblank_lock(int id, const char *json) {
+    psx_vblank_lock_set(json_get_int(json, "mode", -1));
+    char buf[512];
+    psx_vblank_lock_json(buf, sizeof buf);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, buf);
+}
+
+extern void gl_renderer_present_latency_reset(void);
+static void handle_present_latency(int id, const char *json) {
+    if (json_get_int(json, "reset", 0)) gl_renderer_present_latency_reset();
+    char buf[4096];
+    gl_renderer_present_latency_json(buf, sizeof buf);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, buf);
+}
+
 static void handle_perf(int id, const char *json) {
     char buf[512];
     psx_video_telemetry_cadence_json(json_get_int(json, "window_ms", 0), json_get_int(json, "reset", 0),
@@ -10201,8 +10256,8 @@ static void handle_savestate(int id, const char *json)
     }
     if (!staged) {
         /* Refused: bad slot, not configured, load on LLE, or netplay busy. */
-        send_err(id, "savestate request refused (LLE run cannot load states; "
-                     "check slot / configuration / netplay host)");
+        send_err(id, "savestate request refused (check safe restore context, "
+                     "slot, configuration and netplay host)");
         return;
     }
     send_fmt("{\"id\":%d,\"ok\":true,\"op\":\"%s\",\"slot\":%d}", id, op, slot);
@@ -10729,7 +10784,7 @@ static void handle_display_ring_aux(int id, const char *json)
     if (!disp_ring_materialize(e)) { send_err(id,"history readback failed"); return; }
     FILE *fp = fopen(path, "wb");
     if (!fp) { send_err(id, "cannot open file"); return; }
-    size_t n1 = fwrite(e->vram, sizeof(uint16_t), (size_t)1024 * 512, fp);
+    size_t n1 = fwrite(e->vram, sizeof(uint16_t), (size_t)PSX_GPU_VRAM_WORDS, fp);
     fclose(fp);
     send_fmt("{\"id\":%d,\"ok\":true,\"frame\":%d,\"path\":\"%s\","
              "\"vram_words\":%u}", id, f, path, (unsigned)n1);
@@ -11722,6 +11777,63 @@ static void handle_gl_fbo_peek(int id, const char *json)
              pend[0], pend[1], pend[2], pend[3], pend[4],
              pack[0], pack[1], pack[2], pack[3], pack[4], hex);
     free(hex);
+}
+
+/* {"cmd":"presentation_peek","x":X,"y":Y,"w":W,"h":H}: RGBA of the last
+ * completed private presentation image (display-rate in-between frames,
+ * presentation_gpu.h) in native VRAM pixels. present_shot only ever sees
+ * native presents; this is how an in-between image is inspected. */
+/* present_seq: {"cmd":"present_seq","start":N} captures the next N displayed
+ * images (native source crops, kind 0, and in-betweens, kind 1) in display
+ * order; {"cmd":"present_seq","get":i} returns image i (w, h, kind, t_ns,
+ * rgba hex, rows bottom-up); {"cmd":"present_seq"} the count. */
+extern void psx_present_seq_start(int n);
+extern const uint8_t *psx_present_seq_get(int i, int *w, int *h, int *kind, uint64_t *t);
+extern int psx_present_seq_count(void);
+static void handle_present_seq(int id, const char *json)
+{
+    const int start = json_get_int(json, "start", -1);
+    const int get = json_get_int(json, "get", -1);
+    if (start >= 0) psx_present_seq_start(start);
+    if (get < 0) { send_fmt("{\"id\":%d,\"ok\":true,\"count\":%d}", id, psx_present_seq_count()); return; }
+    int w = 0, h = 0, kind = 0; uint64_t t = 0;
+    const uint8_t *px = psx_present_seq_get(get, &w, &h, &kind, &t);
+    if (!px) { send_err(id, "no such image"); return; }
+    const size_t cap = (size_t)w * h * 4;
+    char *hex = (char *)malloc(cap * 2 + 1);
+    if (!hex) { send_err(id, "alloc failed"); return; }
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < cap; i++) { hex[i * 2] = digits[px[i] >> 4]; hex[i * 2 + 1] = digits[px[i] & 15]; }
+    hex[cap * 2] = 0;
+    send_fmt("{\"id\":%d,\"ok\":true,\"w\":%d,\"h\":%d,\"kind\":%d,\"t\":%llu,\"rgba\":\"%s\"}",
+             id, w, h, kind, (unsigned long long)t, hex);
+    free(hex);
+}
+
+static void handle_presentation_peek(int id, const char *json)
+{
+    int x = json_get_int(json, "x", 0);
+    int y = json_get_int(json, "y", 0);
+    int w = json_get_int(json, "w", 8);
+    int h = json_get_int(json, "h", 1);
+    if (w < 1 || h < 1 || w > 1024 || h > 512) { send_err(id, "bad rect"); return; }
+    const size_t cap = (size_t)w * h * 4;
+    uint8_t *px = (uint8_t *)malloc(cap);
+    char *hex = (char *)malloc(cap * 2 + 1);
+    if (!px || !hex) { free(px); free(hex); send_err(id, "alloc failed"); return; }
+    if (!psx_presentation_gpu_read_rgba(px, cap, x, y, w, h)) {
+        free(px); free(hex);
+        send_err(id, "no presentation output or rect out of range"); return;
+    }
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < cap; i++) {
+        hex[i * 2] = digits[px[i] >> 4];
+        hex[i * 2 + 1] = digits[px[i] & 15];
+    }
+    hex[cap * 2] = 0;
+    send_fmt("{\"id\":%d,\"ok\":true,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"rgba\":\"%s\"}",
+             id, x, y, w, h, hex);
+    free(px); free(hex);
 }
 
 extern int gl_renderer_vram_diff(uint32_t *count, int bbox[4],
@@ -16824,6 +16936,7 @@ static void handle_warm_cd_route(int id, const char *json)
     send_fmt("{\"id\":%d,\"ok\":true,%s}\n", id, body);
 }
 
+#if PSX_HAS_TCP_DEBUG
 static const CmdEntry s_commands[] = {
     { "phase_profile",     handle_phase_profile },
     { "starv_ring",        handle_starv_ring },
@@ -16892,6 +17005,9 @@ static const CmdEntry s_commands[] = {
     { "ws_aspect",         handle_ws_aspect },
     { "display_aspect",    handle_display_aspect },
     { "perf",              handle_perf },
+    { "pacer_stats",       handle_pacer_stats },
+    { "present_latency",   handle_present_latency },
+    { "vblank_lock",       handle_vblank_lock },
     { "hd_uploads",        handle_hd_uploads },
     { "fmv_hd",            handle_fmv_hd },
     { "window_size",       handle_window_size },
@@ -16959,6 +17075,8 @@ static const CmdEntry s_commands[] = {
     { "gl_texwin_batch",   handle_gl_texwin_batch },
     { "synth_recurse",     handle_synth_recurse },
     { "gl_fbo_peek",       handle_gl_fbo_peek },
+    { "presentation_peek", handle_presentation_peek },
+    { "present_seq",       handle_present_seq },
     { "gl_vram_diff",      handle_gl_vram_diff },
     { "irq_state",         handle_irq_state },
     { "vblank_rate",       handle_vblank_rate },
@@ -17268,6 +17386,8 @@ static void process_command(const char *line)
 
     send_err(id, "unknown command");
 }
+
+#endif
 
 /* ---- Public API ---- */
 
@@ -17669,6 +17789,7 @@ void debug_server_history_frame(void)
     if (!s_fmv_quiet) fp_snapshot((uint32_t)s_frame_count);
 }
 
+#if PSX_HAS_TCP_DEBUG
 void debug_server_init(int port)
 {
     debug_server_history_init();
@@ -17976,6 +18097,21 @@ void debug_server_poll(void)
     (void)rd_owner_mailbox_poll(s_owner_mailbox, execute_owner_request, NULL);
 }
 
+#else
+void debug_server_init(int port) { (void)port; debug_server_history_init(); }
+void debug_server_get_status(int *listening, int *port, int *error)
+{
+    if (listening) *listening = 0;
+    if (port) *port = 0;
+    if (error) *error = 0;
+}
+void debug_server_poll(void)
+{
+    extern void starvation_watchdog_heartbeat(void);
+    starvation_watchdog_heartbeat();
+}
+#endif
+
 void debug_server_record_frame(void)
 {
     if (s_fmv_quiet) {
@@ -18083,6 +18219,7 @@ void debug_server_pause_gate_vblank(void)
 
 void debug_server_check_watchpoints(void)
 {
+#if PSX_HAS_TCP_DEBUG
     if (s_fmv_quiet) return;
     if (s_client == SOCK_INVALID) return;
 
@@ -18099,10 +18236,12 @@ void debug_server_check_watchpoints(void)
             s_watchpoints[i].prev_val = cur;
         }
     }
+#endif
 }
 
 void debug_server_shutdown(void)
 {
+#if PSX_HAS_TCP_DEBUG
     /* Join before closing: the worker keeps sole ownership of its sockets
      * while its cancellable waits are active. */
     io_set_running(0);
@@ -18125,11 +18264,16 @@ void debug_server_shutdown(void)
 #ifdef _WIN32
     if (s_wsa_started) { WSACleanup(); s_wsa_started = 0; }
 #endif
+#endif
 }
 
 int debug_server_is_connected(void)
 {
+#if PSX_HAS_TCP_DEBUG
     return s_client != SOCK_INVALID;
+#else
+    return 0;
+#endif
 }
 
 static void input_route_loaded(void)

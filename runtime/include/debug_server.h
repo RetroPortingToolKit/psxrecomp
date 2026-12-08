@@ -17,6 +17,17 @@
 
 #include "cpu_state.h"
 
+/* The runtime target always sets this explicitly. Standalone development
+ * consumers retain the server; player builds require a title-data opt-in.
+ * Retained diagnostic histories do not depend on TCP availability. */
+#ifndef PSX_HAS_TCP_DEBUG
+#if defined(PSX_NO_DEBUG_TOOLS) || defined(PSX_PACKAGED_PLAYER)
+#define PSX_HAS_TCP_DEBUG 0
+#else
+#define PSX_HAS_TCP_DEBUG 1
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

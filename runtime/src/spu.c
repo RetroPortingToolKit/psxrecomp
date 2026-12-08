@@ -22,6 +22,7 @@
 #include "audio_trace.h"
 #include "crc32.h"
 #include "psx_cycles.h"
+#include "psx_board.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +69,7 @@ static uint32_t kon_latch;
 static uint32_t koff_latch;
 
 /* Guest-clocked SPU state (see spu_catch_up). */
+#include "psx_board_clock.h"
 #define SPU_CYCLES_PER_SAMPLE 768u
 #define SPU_OUT_FRAMES        16384u
 static int16_t  s_out[SPU_OUT_FRAMES * 2u];
@@ -1353,6 +1355,9 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
         last_peak = block_peak;
         if (block_peak > peak) peak = block_peak;
         spu_shadow_process(out_stereo, frames);
+#if PSX_BOARD_EXTERNAL
+        psx_board_mix_audio(out_stereo, (uint32_t)frames);
+#endif
         if (pcm_overlay) pcm_overlay(out_stereo, (uint32_t)frames);
         audio_trace_pcm(AUDIO_TAP_SPU_OUT, out_stereo, frames);
         return;
@@ -1549,6 +1554,9 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
      * while proven. No-op (byte-identical) when disabled. The canon mix above
      * stays the authoritative output AND the verify oracle. */
     spu_shadow_process(out_stereo, frames);
+#if PSX_BOARD_EXTERNAL
+    psx_board_mix_audio(out_stereo, (uint32_t)frames);
+#endif
     if (pcm_overlay) pcm_overlay(out_stereo, (uint32_t)frames);
 
     /* T1 tap: the SPU's final output block as handed to the host layer
@@ -1591,10 +1599,18 @@ void spu_catch_up(void) {
         s_clock_valid = 1;
     }
     if (now < s_clock) { s_clock = now; return; }   /* guest clock rewound */
+#if PSX_BOARD_EXTERNAL
+    uint64_t frames = psx_clock_samples_at(now) - psx_clock_samples_at(s_clock);
+#else
     uint64_t frames = (now - s_clock) / SPU_CYCLES_PER_SAMPLE;
+#endif
     if (!frames || s_catching_up) return;
     s_catching_up = 1;
+#if PSX_BOARD_EXTERNAL
+    s_clock = psx_clock_cycle_at_sample(psx_clock_samples_at(now));
+#else
     s_clock += frames * SPU_CYCLES_PER_SAMPLE;
+#endif
     const int keep = !(s_output_suppressed && s_output_suppressed());
     static int16_t block[2048 * 2];
     while (frames) {
@@ -2179,7 +2195,13 @@ int spu_snapshot_read(const uint8_t *p, uint32_t len) {
 #define PSX_SPU_RESTORE_CYCLE_COUNT() psx_get_cycle_count()
 #endif
         const uint64_t now = PSX_SPU_RESTORE_CYCLE_COUNT();
+#if PSX_BOARD_EXTERNAL
+        const uint32_t max_phase = (PSX_BOARD_CPU_HZ + 44099u) / 44100u;
+        if (phase >= max_phase) return 0;
+        const uint32_t carry = phase;
+#else
         const uint32_t carry = phase % SPU_CYCLES_PER_SAMPLE;
+#endif
         s_clock = now >= carry ? now - carry : now;
         s_clock_carry = 0;
         s_clock_valid = 1;

@@ -916,5 +916,166 @@ class PublicModPolicyTests(unittest.TestCase):
             self.verify('playtest')
 
 
+class CompiledCacheNoticeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.stage = Path(self.tmp.name)
+        self.relative = 'regions/eu1/cache/SCES-00000/native.dll'
+        self.module = self.stage / self.relative
+        self.module.parent.mkdir(parents=True)
+        self.module.write_bytes(b'MZ declared compiled game module')
+        self.declared = {self.relative: ptr.sha256(self.module)}
+
+    def attributed(self):
+        from release.windows_notices import _attributed_libraries
+        return list(_attributed_libraries(self.stage, {}, built_libraries=self.declared))
+
+    def test_exact_regional_compiled_module_is_not_a_third_party_runtime(self):
+        self.assertEqual(self.attributed(), [])
+
+    def test_identical_bytes_at_an_undeclared_path_still_refuse(self):
+        shutil.copyfile(self.module, self.stage / 'unlisted.dll')
+        with self.assertRaisesRegex(ValueError, 'Cannot attribute bundled Windows runtime'):
+            self.attributed()
+
+    def test_changed_declared_module_still_refuses(self):
+        self.module.write_bytes(b'MZ altered compiled module')
+        with self.assertRaisesRegex(ValueError, 'Compiled game module changed'):
+            self.attributed()
+
+    def test_shared_sdl_marker_uses_the_compiled_backend_major(self):
+        from release.windows_notices import static_library_evidence
+        self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
+        found = static_library_evidence(self.stage, set(), {self.relative: 'SDL3'})
+        self.assertIn('SDL3', found)
+        self.assertNotIn('SDL2', found)
+        found = static_library_evidence(self.stage, set(), {self.relative: 'SDL2'})
+        self.assertIn('SDL2', found)
+        self.assertNotIn('SDL3', found)
+
+    def test_mixed_case_static_sdl_archive_is_indexed_to_its_package(self):
+        from release.windows_notices import _installed_packages
+        root = self.stage / 'toolchain'
+        archive = root / 'mingw64/lib/libSDL3.a'
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b'archive fixture')
+        package = root / 'var/lib/pacman/local/sdl3-3.4.10'
+        package.mkdir(parents=True)
+        (package / 'desc').write_text('%NAME%\nmingw-w64-x86_64-sdl3\n\n%VERSION%\n3.4.10-1\n')
+        (package / 'files').write_text('%FILES%\nmingw64/lib/libSDL3.a\n')
+        _, by_path, _ = _installed_packages([archive])
+        self.assertEqual(by_path[archive.resolve()][1]['NAME'], ['mingw-w64-x86_64-sdl3'])
+
+    def test_shared_sdl_marker_without_build_identity_refuses(self):
+        from release.windows_notices import static_library_evidence
+        self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
+        with self.assertRaisesRegex(ValueError, 'No compiled SDL backend declaration'):
+            static_library_evidence(self.stage, set())
+
+    def test_declared_regional_covers_pass_without_exempting_unknown_fonts(self):
+        from release.psx_notices import collect_assets
+        parent = self.stage / 'parent.tga'
+        region = self.stage / 'region.tga'
+        parent.write_bytes(b'parent cover fixture')
+        region.write_bytes(b'region cover fixture')
+        payload = self.stage / 'payload'
+        (payload / 'assets').mkdir(parents=True)
+        (payload / 'backends/eu/assets').mkdir(parents=True)
+        shutil.copyfile(parent, payload / 'assets/boxart.tga')
+        shutil.copyfile(region, payload / 'backends/eu/assets/boxart.tga')
+        kwargs = dict(launcher_cover=parent, title_name='Parent',
+                      launcher_covers=[(region, 'Region')])
+        collect_assets(payload, **kwargs)
+        records = json.loads((payload / 'licenses/assets/FILES.json').read_text())
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(row['licence'] is None for row in records))
+        notices = [(payload / 'licenses/assets' / row['notices'][0]).read_text()
+                   for row in records]
+        self.assertTrue(any('release of Parent,' in text for text in notices))
+        self.assertTrue(any('release of Region,' in text for text in notices))
+        (payload / 'assets/unknown.ttf').write_bytes(b'unlisted font fixture')
+        with self.assertRaisesRegex(ValueError, 'No reviewed asset notice'):
+            collect_assets(payload, **kwargs)
+
+
+class RetainedStartHereTests(unittest.TestCase):
+    def test_placeholder_is_stamped(self):
+        self.assertEqual(ptr.stamp_start_here('Title @VERSION@\nPlay normally.\n', '0.1.2', 'fixture'),
+                         'Title 0.1.2\nPlay normally.\n')
+
+    def test_current_literal_header_is_preserved(self):
+        text = 'Tsumu Light 0.1.2\nPlay normally.\n'
+        self.assertEqual(ptr.stamp_start_here(text, '0.1.2', 'fixture'), text)
+
+    def test_stale_header_is_rejected_even_if_body_mentions_version(self):
+        with self.assertRaises(ptr.PackagingError):
+            ptr.stamp_start_here('Title 0.1.1\nChanges since 0.1.2\n', '0.1.2', 'fixture')
+
+    def test_version_prefix_is_rejected(self):
+        for header in ['Title 0.1.20', 'Title 0.1.2-alpha', 'Title 10.1.2']:
+            with self.subTest(header=header), self.assertRaises(ptr.PackagingError):
+                ptr.stamp_start_here(header, '0.1.2', 'fixture')
+
+
+class RetainedPackagingMetadataTests(unittest.TestCase):
+    def check_case(self, old_text, new_text, *, changed='packaging/release.toml',
+                   mutate=None, unmerged=False):
+        root = Path.cwd() / 'metadata-fixture'
+        before, after = 'a' * 40, 'b' * 40
+        old_raw, new_raw = old_text.encode(), new_text.encode()
+        saved = dict(source=before, framework='c' * 40, ui='d' * 40,
+                     config=hashlib.sha256(old_raw).hexdigest(), channel='public', platform='windows')
+        wanted = dict(saved, source=after, config=hashlib.sha256(new_raw).hexdigest())
+        if mutate:
+            wanted.update(mutate)
+        def git(repo, *args):
+            if args[0] == 'symbolic-ref':
+                return 'origin/main'
+            if args[0] == 'diff':
+                return changed
+            if unmerged and args[-1] == 'origin/main':
+                raise ptr.PackagingError('not on default history')
+            return ''
+        with mock.patch.object(ptr, 'git', side_effect=git), \
+                mock.patch.object(ptr, 'git_executable', return_value='git'), \
+                mock.patch.object(ptr.subprocess, 'check_output', side_effect=[old_raw, new_raw]):
+            return ptr.retained_packaging_metadata(root, root/'packaging/release.toml', saved, wanted)
+
+    base = '[product]\nname = "Fixture"\n[diagnostics]\ngame_id = "SLUS-00000"\n'
+    declared = base + 'allow_hd_textures = true\n'
+
+    def test_missing_declaration_preserves_both_source_identities(self):
+        result = self.check_case(self.base, self.declared)
+        self.assertEqual(result['source_commit'], 'b' * 40)
+        self.assertEqual(result['compiled_source_commit'], 'a' * 40)
+
+    def test_artwork_notices_need_no_compiled_input_change(self):
+        self.assertIsNotNone(self.check_case(self.base, self.base,
+            changed='packaging/release/asset-notices.json\npackaging/release/ARTWORK-NOTICES.txt'))
+
+    def test_code_and_version_changes_require_a_build(self):
+        for path in ('src/game.c', 'VERSION', 'game.toml', 'title.toml', 'psxrecomp'):
+            with self.subTest(path=path):
+                self.assertIsNone(self.check_case(self.base, self.declared, changed=path))
+
+    def test_build_settings_cannot_be_changed(self):
+        self.assertIsNone(self.check_case(self.base, self.declared+'[build]\nselective_pgo = false\n'))
+
+    def test_dependency_and_channel_changes_are_rejected(self):
+        for change in ({'framework': 'e'*40}, {'ui': 'e'*40}, {'channel': 'qa'}, {'platform': 'linux'}):
+            with self.subTest(change=change):
+                self.assertIsNone(self.check_case(self.base, self.declared, mutate=change))
+
+    def test_configuration_hash_remains_exact(self):
+        self.assertIsNone(self.check_case(self.base, self.declared, mutate={'config': '0'*64}))
+
+    def test_unmerged_metadata_is_rejected(self):
+        self.assertIsNone(self.check_case(self.base, self.declared, unmerged=True))
+
+    def test_explicitly_disabled_surface_is_not_a_missing_declaration(self):
+        self.assertIsNone(self.check_case(self.base+'allow_hd_textures = false\n', self.declared))
+
+
 if __name__ == '__main__':
     unittest.main()

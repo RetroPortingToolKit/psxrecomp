@@ -56,7 +56,8 @@ def load_title(root: Path, manifest: str = "title.toml") -> dict:
         sources.update(p.relative_to(root).as_posix() for p in root.glob(pattern) if p.is_file())
     sources.difference_update(build.get("exclude_hook_sources", []))
     build["hook_sources"] = sorted(sources)
-    for value in build["hook_sources"] + build.get("include_directories", []):
+    for value in (build["hook_sources"] + build.get("include_directories", []) +
+                  build.get("c11_atomic_sources", [])):
         if not (root / value).resolve().is_relative_to(root):
             raise ValueError("Title hook paths must remain in the title repository")
     return data
@@ -70,7 +71,7 @@ def _quote(value) -> str:
 
 
 def write_cmake(data: dict, output: Path) -> None:
-    protected = re.compile(r'\b(?:PSX_QA_STOP_ON_MISS|PSX_HAS_SETUP_WIZARD|PSX_HAS_CODEGEN_SETUP_HOST|PSX_SETUP_WIZARD|PSXRECOMP_FORCE_SETUP_HOST)\b')
+    protected = re.compile(r'\b(?:PSX_HAS_TCP_DEBUG|PSX_QA_STOP_ON_MISS|PSX_HAS_SETUP_WIZARD|PSX_HAS_CODEGEN_SETUP_HOST|PSX_SETUP_WIZARD|PSXRECOMP_FORCE_SETUP_HOST)\b')
     def check_definitions(value, definition=False):
         if isinstance(value, dict):
             for key, child in value.items():
@@ -81,6 +82,9 @@ def write_cmake(data: dict, output: Path) -> None:
         elif definition and protected.search(str(value)):
             raise ValueError('QA and setup-wizard defines are owned by the engine build mode')
     check_definitions(data['build'])
+    if 'release_tcp_debug' in data['build'] and type(data['build']['release_tcp_debug']) is not bool:
+        raise ValueError('build.release_tcp_debug must be a boolean')
+    data['build'].setdefault('release_tcp_debug', False)
     rows = []
     for section in ("title", "build"):
         for key, value in data[section].items():

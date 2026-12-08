@@ -1574,6 +1574,9 @@ struct GameConfig {
     std::map<uint32_t,std::string> geometry_control_frames;
     // Explicit consumer closure: canonical scratch EA operations are not precision observers.
     std::set<uint32_t> geometry_scratch_frames;
+    // Explicit ROM-board consumer; empty retains the retail PS1 EXE contract.
+    std::string board_id;
+    std::filesystem::path board_manifest;
 };
 
 // Effective clip_edge_width: explicit value, else screen_w_imms[0], else 320.

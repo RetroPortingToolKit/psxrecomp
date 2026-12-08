@@ -5,7 +5,7 @@
 #include <string>
 
 namespace {
-bool configured, boot, exit_at_end, fast;
+bool configured, boot, exit_at_end, fast, anchor_boot;
 int fast_saved = -1;
 int64_t at = -1, limit, recorded;
 uint64_t frame = UINT64_MAX;
@@ -27,6 +27,7 @@ extern "C" void replay_frontend_shutdown(void) {
     /* A mid-session disc change must not pretend to be a new cold boot. */
     configured = true;
     boot = false;
+    anchor_boot = false;
     play_path.clear(); record_file.clear(); record_path.clear();
     previous = REPLAY_IDLE;
     replay_session_set_verdict_path(nullptr);
@@ -49,6 +50,7 @@ extern "C" void replay_frontend_configure(const ReplayFrontendConfig *c) {
     /* A specific timed recording must remain usable when the ordinary Mods
      * recording default is On. It names its own anchored starting point. */
     boot = play_path.empty() && c->record_boot && (record_file.empty() || c->record_at < 0);
+    anchor_boot = c->record_boot_anchor != 0;
     at = c->record_at; limit = c->record_frames;
     exit_at_end = c->exit_at_end != 0; fast = c->fast_play != 0;
     replay_session_set_verdict_path(c->verdict_path);
@@ -67,7 +69,8 @@ extern "C" int replay_frontend_prepare(uint16_t live, const uint8_t sticks[4], u
         if (record_file.empty()) replay_host_boot_path(path, sizeof path);
         record_path = record_file.empty() ? path : record_file;
         if (record_path.empty()) replay_host_osd("Replay not recorded: no save folder for this game", 2600);
-        if (record_path.empty() || !replay_session_record_power_on(record_path.c_str())) {
+        if (record_path.empty() || !(anchor_boot ? replay_session_record_to(record_path.c_str())
+                                                : replay_session_record_power_on(record_path.c_str()))) {
             record_path.clear();
             if (exit_at_end) replay_host_exit(5, "replay_not_recorded");
         }

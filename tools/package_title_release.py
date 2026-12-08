@@ -25,7 +25,8 @@ What one run owns, in order (any failure ends with one line
      game C regenerated from the disc, static AOT units when the title's AOT
      mode is "static". On Windows, --platform linux/all prepares once here and
      the Linux build compiles the same audited sources.
-  4. configure + build: Release, PSX_DEBUG_TOOLS=OFF, OpenBIOS-only backend
+  4. configure + build: Release, diagnostic tools off unless the recipe declares
+     a preserved-ring exception, OpenBIOS-only backend
      (PSXRECOMP_BIOS_STEMS=OpenBIOS), PSX_RELEASE_CHANNEL=<channel>,
      PSX_GAME_VERSION from the title's version file; every owned value is
      read back from CMakeCache.txt.
@@ -196,7 +197,7 @@ class Config:
                     'backend_catalog'},
         'build': {'cmake_args', 'linux_cmake_args', 'windows_cmake_args', 'regenerate',
                   'binary_identity', 'selective_pgo', 'pgo_train_seconds', 'pgo_train_frames',
-                  'pgo_train_headless'},
+                  'pgo_train_headless', 'preserve_diagnostic_rings'},
         'aot': {'mode', 'profile', 'cps'},
         'overlay_toolchain': {'ship'},
         'diagnostics': {'game_id', 'package_id', 'replay_helper', 'allow_hd_textures'},
@@ -271,6 +272,7 @@ class Config:
         self.regenerate = self._bool(build, 'regenerate', True)
         self.binary_identity = self._str(build, 'binary_identity', '')
         self.selective_pgo = self._bool(build, 'selective_pgo', True)
+        self.preserve_diagnostic_rings = self._bool(build, 'preserve_diagnostic_rings', False)
         self.pgo_train_seconds = build.get('pgo_train_seconds', 10)
         if (type(self.pgo_train_seconds) is not int or
                 not 1 <= self.pgo_train_seconds <= 300):
@@ -470,8 +472,9 @@ def git(repo, *args):
                capture=True).strip()
 
 
-def provenance(root, ui_root):
+def provenance(root, ui_root, *, framework_root=None):
     """Commits and cleanliness, from git or (inside WSL) from the Windows parent."""
+    framework_root = Path(framework_root or FRAMEWORK)
     env = os.environ
     if env.get('PSX_RELEASE_SOURCE_COMMIT'):
         return dict(source_commit=env['PSX_RELEASE_SOURCE_COMMIT'],
@@ -479,19 +482,43 @@ def provenance(root, ui_root):
                     source_dirty=env.get('PSX_RELEASE_SOURCE_DIRTY') == '1',
                     dirty_paths=json.loads(env.get('PSX_RELEASE_DIRTY_PATHS', '[]')),
                     framework_commit=env['PSX_RELEASE_FRAMEWORK_COMMIT'],
-                    recomp_ui_commit=env.get('PSX_RELEASE_UI_COMMIT') or None)
+                    recomp_ui_commit=env.get('PSX_RELEASE_UI_COMMIT') or None,
+                    packager_commit=env.get('PSX_RELEASE_PACKAGER_COMMIT') or
+                    git(FRAMEWORK, 'rev-parse', 'HEAD'))
     status = git(root, 'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=none')
     dirty = [line[3:] for line in status.splitlines() if line.strip()]
-    fw_status = git(FRAMEWORK, 'status', '--porcelain', '--untracked-files=no')
+    fw_status = git(framework_root, 'status', '--porcelain', '--untracked-files=no')
     dirty += ['psxrecomp/' + line[3:] for line in fw_status.splitlines() if line.strip()]
+    if framework_root.resolve() != FRAMEWORK.resolve():
+        tool_status = git(FRAMEWORK, 'status', '--porcelain', '--untracked-files=no')
+        dirty += ['packager/' + line[3:] for line in tool_status.splitlines() if line.strip()]
     ui_commit = None
     if ui_root and (Path(ui_root) / '.git').exists():
         ui_commit = git(ui_root, 'rev-parse', 'HEAD')
     return dict(source_commit=git(root, 'rev-parse', 'HEAD'),
                 source_date_epoch=int(git(root, 'log', '-1', '--format=%ct')),
                 source_dirty=bool(dirty),
-                dirty_paths=dirty, framework_commit=git(FRAMEWORK, 'rev-parse', 'HEAD'),
-                recomp_ui_commit=ui_commit)
+                dirty_paths=dirty, framework_commit=git(framework_root, 'rev-parse', 'HEAD'),
+                recomp_ui_commit=ui_commit, packager_commit=git(FRAMEWORK, 'rev-parse', 'HEAD'))
+
+
+def retained_framework_root(ctx):
+    """Current packaging tools may consume a different, unchanged compiled engine.
+
+    Bind that engine to both the retained CMake source path and the title's
+    committed gitlink; the build receipt still checks its exact commit below.
+    """
+    cache = cmake_cache(ctx.runtime_build)
+    source = cache.get('CMAKE_HOME_DIRECTORY')
+    framework = cache.get('PSXRECOMP_ROOT')
+    if not source or Path(source).resolve() != ctx.root.resolve() or not framework:
+        fail('retained release has no matching title/framework source paths')
+    framework = Path(framework).resolve()
+    entry = git(ctx.root, 'ls-tree', 'HEAD', '--', 'psxrecomp')
+    match = re.fullmatch(r'160000 commit ([0-9a-f]{40})\s+psxrecomp', entry)
+    if not match or git(framework, 'rev-parse', 'HEAD') != match.group(1):
+        fail('retained compiled framework differs from the title engine gitlink')
+    return framework
 
 
 # --------------------------------------------------------------------------
@@ -877,7 +904,7 @@ def configure_and_build(ctx):
         'CMAKE_BUILD_TYPE': 'Release',
         'PSX_BUILD_MODE': 'release',
         'PSX_EXECUTION_PROFILE': 'ENHANCED',
-        'PSX_DEBUG_TOOLS': 'OFF',
+        'PSX_DEBUG_TOOLS': 'ON' if ctx.config.preserve_diagnostic_rings else 'OFF',
         'PSX_NATIVE_KERNEL': 'OFF',
         'PSX_RELEASE_CHANNEL': ctx.channel,
         'PSXRECOMP_BIOS_STEMS': 'OpenBIOS;SCPH1001',
@@ -1087,6 +1114,65 @@ def check_release_cache(ctx, hashes):
     return output
 
 
+def retained_packaging_metadata(root, recipe_path, saved, wanted):
+    """Keep compiled identity exact when only reviewed packaging data advanced.
+
+    This does not rewrite a build receipt or label an old executable as newly
+    compiled. Both source/config identities are recorded in the release.
+    """
+    try:
+        if set(saved) != set(wanted) or any(saved[k] != wanted[k]
+                for k in wanted if k not in ('source', 'config')):
+            return None
+        before, after = saved['source'], wanted['source']
+        if not all(re.fullmatch(r'[0-9a-f]{40}', v) for v in (before, after)):
+            return None
+        relative = Path(recipe_path).resolve().relative_to(Path(root).resolve()).as_posix()
+        if not relative.startswith('packaging/'):
+            return None
+        default = git(root, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD')
+        if not default.startswith('origin/'):
+            return None
+        git(root, 'merge-base', '--is-ancestor', before, after)
+        git(root, 'merge-base', '--is-ancestor', after, default)
+        changed = git(root, 'diff', '--name-only', '--no-renames', before, after).splitlines()
+        allowed = {relative, 'packaging/release/asset-notices.json',
+                   'packaging/release/ARTWORK-NOTICES.txt'}
+        if not changed or not set(changed) <= allowed:
+            return None
+        def recipe(commit):
+            return subprocess.check_output([git_executable(), '-C', str(root),
+                'show', commit + ':' + relative], stderr=subprocess.DEVNULL)
+        old_raw, new_raw = recipe(before), recipe(after)
+        if (hashlib.sha256(old_raw).hexdigest() != saved['config'] or
+                hashlib.sha256(new_raw).hexdigest() != wanted['config']):
+            return None
+        old, new = tomllib.loads(old_raw.decode('utf-8')), tomllib.loads(new_raw.decode('utf-8'))
+        if old != new:
+            old_flag = old.get('diagnostics', {}).pop('allow_hd_textures', None)
+            new_flag = new.get('diagnostics', {}).pop('allow_hd_textures', None)
+            if old_flag is not None or new_flag is not True or old != new:
+                return None
+        return dict(source_commit=after, config_sha256=wanted['config'],
+                    compiled_source_commit=before, compiled_config_sha256=saved['config'],
+                    changed_paths=changed)
+    except (KeyError, ValueError, TypeError, PackagingError, subprocess.CalledProcessError):
+        return None
+
+
+def stamp_start_here(text, version, source):
+    if '@VERSION@' in text:
+        return text.replace('@VERSION@', version)
+    # Retained releases may already have an exact, current version in their
+    # first-line title. Accept that header, without requiring a source edit and
+    # a new build receipt just to exchange it for a placeholder.
+    header = text.splitlines()[0] if text.splitlines() else ''
+    if re.search(r'(?<![\w.-])' + re.escape(version) + r'(?![\w.-])', header):
+        return text
+    fail('%s must contain @VERSION@ or an exact current version (%s) in its header'
+         % (source, version))
+
+
 def stage_payload(ctx):
     config, stage, exe_dir = ctx.config, ctx.stage, ctx.exe_dir
     if stage.exists():
@@ -1158,8 +1244,11 @@ def stage_payload(ctx):
 
     if config.aot_mode == 'cache':
         compiled = check_release_cache(ctx, ctx.compiled_cache_hashes)
+        ctx.built_libraries = {}
         for relative in ctx.compiled_cache_hashes:
             copy(compiled / relative, stage / relative)
+            if Path(relative).suffix.lower() in ('.dll', '.so'):
+                ctx.built_libraries[Path(relative).as_posix()] = ctx.compiled_cache_hashes[relative]
     elif config.aot_mode == 'audited-cache':
         stage_audited_cache(ctx)
         strip_staged_cache(ctx)
@@ -1194,11 +1283,7 @@ def stage_payload(ctx):
 
     for source, rel in config.files:
         copy(source, stage / rel)
-    start_here = read_text(config.start_here)
-    if '@VERSION@' not in start_here:
-        fail('%s has no @VERSION@ token; the shipped header must be stamped, not hand-edited'
-             % config.start_here)
-    start_here = start_here.replace('@VERSION@', ctx.version)
+    start_here = stamp_start_here(read_text(config.start_here), ctx.version, config.start_here)
     (stage / 'START_HERE.txt').write_text(start_here, encoding='utf-8', newline='\n')
     run_hooks(ctx, 'post_stage', stage=str(stage))
 
@@ -1220,6 +1305,9 @@ def stage_audited_cache(ctx):
         fail('native cache configuration differs from the packaged config')
     cache = ctx.aot_cache or ctx.aot_attempt / 'cache'
     pipeline.stage(cache, ctx.stage, receipt)
+    namespace = (ctx.stage / 'cache' / ctx.game_id / 'gcc' /
+                 pipeline.compiler.cache_arch_abi() / receipt['cache_tag'])
+    ctx.native_modules = [namespace / pair['dll'] for pair in receipt['pairs']]
 def strip_staged_cache(ctx):
     if ctx.platform == 'windows':
         stripper = next((Path(ctx.tc.bin) / name for name in ('llvm-strip.exe', 'strip.exe')
@@ -1229,9 +1317,11 @@ def strip_staged_cache(ctx):
     if not stripper or not Path(stripper).is_file():
         fail('native strip tool missing for audited cache staging')
     staged_hashes = {}
-    for module in sorted((ctx.stage / 'cache').rglob('*.dll' if ctx.platform == 'windows' else '*.so')):
+    ctx.built_libraries = {}
+    for module in sorted(ctx.native_modules):
         run([stripper, '--strip-debug', module], 'strip staged native cache')
         staged_hashes[module.name] = sha256(module)
+        ctx.built_libraries[module.relative_to(ctx.stage).as_posix()] = staged_hashes[module.name]
     receipt = json.loads(read_text(ctx.stage / 'AOT_CACHE_AUDIT.json'))
     receipt['staged_dll_sha256_after_debug_strip'] = staged_hashes
     (ctx.stage / 'AOT_CACHE_AUDIT.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
@@ -1284,8 +1374,11 @@ def package_existing(args):
     ctx = make_context(args, plat)
     ctx.runtime_build = Path(args.build_dir).resolve()
     ctx.cache = cmake_cache(ctx.runtime_build)
-    if cmake_bool(ctx.cache.get('PSX_DEBUG_TOOLS', 'ON')):
-        fail('cannot package a private debug-tools build')
+    if cmake_bool(ctx.cache.get('PSX_DEBUG_TOOLS', 'ON')) != ctx.config.preserve_diagnostic_rings:
+        fail('debug-tools build does not match the recipe preserved-ring declaration')
+    if (ctx.config.preserve_diagnostic_rings and
+            ctx.cache.get('PSX_RELEASE_CHANNEL') != ctx.channel):
+        fail('preserved diagnostic rings require a build from the matching release channel')
     if ctx.cache.get('CMAKE_BUILD_TYPE') != 'Release':
         fail('package-existing requires an audited Release build')
     if ctx.cache.get('PSX_BUILD_MODE') != 'release':
@@ -1532,7 +1625,9 @@ def write_manifest(ctx, extra):
         platform=ctx.platform, game_id=ctx.game_id, executable=ctx.exe_name,
         source_commit=ctx.prov['source_commit'], source_dirty=ctx.prov['source_dirty'],
         dirty_paths=ctx.prov['dirty_paths'], framework_commit=ctx.prov['framework_commit'],
-        recomp_ui_commit=ctx.prov['recomp_ui_commit'], debug_tools=False,
+        recomp_ui_commit=ctx.prov['recomp_ui_commit'],
+        packager_commit=ctx.prov.get('packager_commit', ctx.prov['framework_commit']),
+        debug_tools=cmake_bool(ctx.cache.get('PSX_DEBUG_TOOLS', 'OFF')),
         bios_backends=ctx.bios_backends, setup_wizard=cmake_bool(ctx.cache.get('PSX_SETUP_WIZARD', 'OFF')),
         playtest_diagnostics_default_enabled=True if ctx.config.diagnostics else None,
         mod_packages=ctx.mod_packages, aot_mode=ctx.config.aot_mode,
@@ -1540,6 +1635,8 @@ def write_manifest(ctx, extra):
         packager='psxrecomp/tools/package_title_release.py')
     if hasattr(ctx, 'runtime_pgo'):
         manifest['runtime_pgo'] = ctx.runtime_pgo
+    if getattr(ctx, 'packaging_metadata', None):
+        manifest['packaging_metadata'] = ctx.packaging_metadata
     if getattr(ctx, 'static_audit', None):
         manifest['static_aot'] = ctx.static_audit
     manifest.update(extra)
@@ -1579,9 +1676,17 @@ def package_windows(ctx):
     from release.psx_notices import collect_assets, collect_vendor_toolchain
     from release_stage import TOOLCHAIN_PINS
     vendor = collect_vendor_toolchain(ctx.stage, ctx.dl_cache, TOOLCHAIN_PINS['win'])
-    collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor)
+    sdl_backends = {ctx.exe_name: ctx.cache.get('PSX_SDL_BACKEND')}
+    for child in getattr(ctx, 'backend_contexts', []):
+        relative = (child.stage / child.exe_name).relative_to(ctx.stage).as_posix()
+        sdl_backends[relative] = child.cache.get('PSX_SDL_BACKEND')
+    collect_windows_notices(ctx.stage, [ctx.tc.bin], Path(ctx.tc.gcc), vendor,
+                            built_libraries=getattr(ctx, 'built_libraries', {}),
+                            sdl_backends=sdl_backends)
     collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json',
-                   launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name)
+                   launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name,
+                   launcher_covers=[(child.config.launcher_boxart, child.config.display_name)
+                                    for child in getattr(ctx, 'backend_contexts', [])])
     # __FILE__/debug paths are mapped by the shared CMake entry. Reject any
     # remaining literal build/config roots before making a player archive.
     roots = {str(p.resolve()) for p in (ctx.root, FRAMEWORK, ctx.runtime_build, ctx.work)}
@@ -1665,7 +1770,17 @@ def package_linux(ctx):
         run([convert, icon_source, '-resize', '240x240', '-background', 'transparent',
              '-gravity', 'center', '-extent', '256x256', icon], 'icon conversion')
     else:
-        fail('ImageMagick is required to convert %s to the AppImage PNG icon' % icon_source)
+        try:
+            from PIL import Image, ImageOps
+        except ImportError:
+            fail('ImageMagick or Pillow is required to convert %s to the AppImage PNG icon' % icon_source)
+        with Image.open(icon_source) as original:
+            fitted = ImageOps.contain(original.convert('RGBA'), (240, 240),
+                                      Image.Resampling.LANCZOS)
+            canvas = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+            canvas.alpha_composite(fitted, ((256 - fitted.width) // 2,
+                                          (256 - fitted.height) // 2))
+            canvas.save(icon, format='PNG')
     artifact = ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux')
     for stale in (artifact, Path(str(artifact) + '.sha256')):
         if stale.exists() or stale.is_symlink():
@@ -1697,6 +1812,8 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
         problems.append('manifest channel %r != %s' % (manifest.get('channel'), channel))
     if manifest.get('version') != version:
         problems.append('manifest version %r != %s' % (manifest.get('version'), version))
+    if manifest.get('debug_tools') is not config.preserve_diagnostic_rings:
+        problems.append('manifest debug_tools does not match the recipe preserved-ring declaration')
     if read_text(payload / 'psx_game_version.txt').strip() != version:
         problems.append('psx_game_version.txt does not say %s' % version)
     start = read_text(payload / 'START_HERE.txt')
@@ -1843,6 +1960,7 @@ def run_in_wsl(args, ctx):
            'PSX_RELEASE_SOURCE_DIRTY': '1' if ctx.prov['source_dirty'] else '0',
            'PSX_RELEASE_DIRTY_PATHS': json.dumps(ctx.prov['dirty_paths']),
            'PSX_RELEASE_FRAMEWORK_COMMIT': ctx.prov['framework_commit'],
+            'PSX_RELEASE_PACKAGER_COMMIT': ctx.prov['packager_commit'],
            'PSX_RELEASE_UI_COMMIT': ctx.prov['recomp_ui_commit'] or '',
            'PSX_RELEASE_SOURCE_DATE_EPOCH': str(ctx.prov['source_date_epoch'])}
     script = 'set -e; ' + ' '.join('export %s=%s;' % (k, shlex.quote(v)) for k, v in env.items())
@@ -1888,7 +2006,8 @@ def package(args):
         if ctx.config.aot_mode == 'audited-cache':
             fail('audited-cache uses package-existing with an exact build and audit attempt')
         ui_root = ctx.root / 'recomp-ui'
-        ctx.prov = provenance(ctx.root, ui_root)
+        compiled_framework = retained_framework_root(ctx) if args.reuse_build else FRAMEWORK
+        ctx.prov = provenance(ctx.root, ui_root, framework_root=compiled_framework)
         if ctx.prov['source_dirty'] and not args.allow_dirty:
             fail('tracked changes in the release source (%s); commit them, or pass --allow-dirty '
                  'for a non-publishable test package' % ', '.join(ctx.prov['dirty_paths'][:8]))
@@ -1965,10 +2084,18 @@ def stage_compiled_payload(ctx, args, *, shared_emitters=None):
                     ui=ctx.prov['recomp_ui_commit'], config=sha256(ctx.config.path),
                     channel=ctx.channel, platform=plat)
         if saved['inputs'] != want:
-            fail('retained release source/configuration differs; build again before packaging')
+            metadata = retained_packaging_metadata(ctx.root, ctx.config.path, saved['inputs'], want)
+            if metadata is None:
+                fail('retained release source/configuration differs; build again before packaging')
+            ctx.packaging_metadata = metadata
+            ctx.prov['source_commit'] = saved['inputs']['source']
+            log('Reusing unchanged compiled source %s; packaging metadata %s'
+                % (ctx.prov['source_commit'], metadata['source_commit']))
         ctx.cache = cmake_cache(ctx.runtime_build)
         for key, value in (('PSX_BUILD_MODE', 'release'), ('CMAKE_BUILD_TYPE', 'Release'),
-                           ('PSX_EXECUTION_PROFILE', 'ENHANCED'), ('PSX_DEBUG_TOOLS', 'OFF')):
+                           ('PSX_EXECUTION_PROFILE', 'ENHANCED'),
+                           ('PSX_RELEASE_CHANNEL', ctx.channel),
+                           ('PSX_DEBUG_TOOLS', 'ON' if ctx.config.preserve_diagnostic_rings else 'OFF')):
             if ctx.cache.get(key) != value:
                 fail('retained release requires %s=%s' % (key, value))
         if sha256(locate_executable(ctx)) != saved['executable_sha256']:
@@ -2027,6 +2154,11 @@ def stage_backend_payloads(ctx, args):
         if destination.exists():
             fail('backend would overwrite staged content: ' + backend['destination'])
         shutil.copytree(child.stage, destination)
+        if not hasattr(ctx, 'built_libraries'):
+            ctx.built_libraries = {}
+        for relative, digest in getattr(child, 'built_libraries', {}).items():
+            staged = (PurePosixPath(backend['destination']) / relative).as_posix()
+            ctx.built_libraries[staged] = digest
         child.stage = destination
         ctx.backend_contexts.append(child)
     if ctx.backend_contexts and not args.build_only:
@@ -2152,6 +2284,11 @@ def parse_args(argv):
 
 
 def main(argv=None):
+    # Compiler progress includes Unicode even when Windows redirects stdout
+    # using a legacy console code page. Keep the release stream UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
     argv = sys.argv[1:] if argv is None else argv
     try:
         args = parse_args(argv)

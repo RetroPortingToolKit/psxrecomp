@@ -2,6 +2,7 @@
 #define PSXRECOMP_PSX_MEMORY_H
 
 #include <stdint.h>
+#include "psx_board_config.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -79,6 +79,20 @@ void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare);
  * is registered. Emulation thread only. */
 uint64_t psx_presentation_vk_prepare(double alpha);
 int psx_presentation_vk_available(void);
+/* Full-rate titles (a new guest image every VBlank) never repeat a native
+ * buffer, so no midpoint present ever arms the extras above. With this set,
+ * the ordinary native VRAM present arms them too: the native image stays
+ * exactly as drawn and only the in-between slots are prepared. The prepare
+ * alpha keeps its psx_presentation_extra_slot() meaning (0.5 at this native
+ * present through 1.0 at the next); a title maps it onto its own pair. The
+ * output crop is the native display rectangle, so the title renders into
+ * that VRAM-space region of the private target. Native-wide presents and
+ * post effects are not armed. Default off; titles clear it on deactivation. */
+void psx_presentation_gpu_set_native_display_rate(int enabled);
+/* Emulation-thread query: a title has a display-rate producer registered.
+ * The host uses it to publish display-rate timing without the
+ * PSX_GEOMETRY_DISPLAY_RATE development switch. */
+int psx_presentation_gpu_display_rate_requested(void);
 /* Debug/export only: RGBA bytes, row zero is native VRAM row y. This explicit
  * readback is never part of snapshot capture or regular intermediate rendering. */
 int psx_presentation_gpu_read_rgba(uint8_t *out, size_t capacity,

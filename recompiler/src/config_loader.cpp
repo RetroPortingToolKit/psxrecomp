@@ -1826,16 +1826,25 @@ GameConfig load_game_config(const fs::path& config_path_in) {
                                 ? (int)toml::find<int64_t>(game, "players")
                                 : 1;
 
+    const bool rom_board=cfg.contains("board");
+    std::string board_id;
+    fs::path board_manifest;
+    if (rom_board) {
+        const auto& board=toml::find(cfg,"board");
+        board_id=toml::find<std::string>(board,"id");
+        board_manifest=PSXRecompV4::host_resolve(root,toml::find<std::string>(board,"manifest"));
+        if (board_id.empty() || board_manifest.empty()) throw std::runtime_error("Missing ROM-board identity/manifest");
+    }
     std::string exe_field;
     if (game.contains("exe")) {
         exe_field = toml::find<std::string>(game, "exe");
     } else if (game.contains("rom")) {
         exe_field = toml::find<std::string>(game, "rom");
-    } else {
+    } else if (!rom_board) {
         throw std::runtime_error(
             fmt::format("{}: [game] missing 'exe' or 'rom' field", config_path.string()));
     }
-    const fs::path exe_path = PSXRecompV4::host_resolve(root, exe_field);
+    const fs::path exe_path = exe_field.empty()?fs::path{}:PSXRecompV4::host_resolve(root, exe_field);
 
     // Auto-detect EXE header values for any field not explicitly set in TOML.
     // Parses the PS-X EXE header once and fills in load_address, entry_pc,
@@ -1854,7 +1863,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     const bool need_auto =
     !game.contains("load_address") || !game.contains("entry_pc") ||
     !game.contains("text_size") || !game.contains("stack_base");
-    if (need_auto) {
+    if (need_auto && !rom_board) {
         std::string err;
         if (auto exe = PSXRecomp::PS1ExeParser::parse_file(exe_path, err)) {
             auto_hdr.ok = true;
@@ -1875,7 +1884,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     const uint32_t load_address =
         game.contains("load_address")
             ? parse_hex(toml::find<std::string>(game, "load_address"), "game.load_address")
-            : (auto_hdr.ok ? auto_hdr.load_address : []() -> uint32_t {
+            : (rom_board ? 0u : auto_hdr.ok ? auto_hdr.load_address : []() -> uint32_t {
                 throw std::runtime_error(
                     "game.toml: missing 'load_address' in [game] and could not "
                     "auto-detect from EXE header");
@@ -1887,7 +1896,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     const uint32_t text_size =
         game.contains("text_size")
             ? parse_hex(toml::find<std::string>(game, "text_size"), "game.text_size")
-            : (auto_hdr.ok ? auto_hdr.text_size : []() -> uint32_t {
+            : (rom_board ? 0u : auto_hdr.ok ? auto_hdr.text_size : []() -> uint32_t {
                 throw std::runtime_error(
                     "game.toml: missing 'text_size' in [game] and could not "
                     "auto-detect from EXE header");
@@ -2093,18 +2102,19 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     }
 
     // [recompiler]
-    if (!cfg.contains("recompiler")) {
+    if (!cfg.contains("recompiler") && !rom_board) {
         throw std::runtime_error(
             fmt::format("{}: missing [recompiler] block", config_path.string()));
     }
-    const toml::value& recomp = toml::find(cfg, "recompiler");
+    const toml::value empty_recompiler(toml::table{});
+    const toml::value& recomp = cfg.contains("recompiler")?toml::find(cfg, "recompiler"):empty_recompiler;
 
-    if (!recomp.contains("seeds")) {
+    if (!recomp.contains("seeds") && !rom_board) {
         throw std::runtime_error(
             fmt::format("{}: [recompiler] missing 'seeds' field", config_path.string()));
     }
     const fs::path seeds_path =
-        PSXRecompV4::host_resolve(root, toml::find<std::string>(recomp, "seeds"));
+        recomp.contains("seeds")?PSXRecompV4::host_resolve(root, toml::find<std::string>(recomp, "seeds")):fs::path{};
 
     fs::path bios_thunks_path;
     if (recomp.contains("bios_thunks")) {
@@ -3187,6 +3197,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     }
     reject_quality_presets(cfg, config_path);
     loaded.mod_immediate_sites = parse_mod_immediate_sites(cfg, config_path);
+    loaded.board_id=board_id;loaded.board_manifest=board_manifest;
     return loaded;
 }
 

@@ -235,6 +235,89 @@ def check_bounded_jump_table_discovery():
         LOAD + 0x60, 2, (LOAD, LOAD + 0x180)) == set()
 
 
+def check_post_scale_base_jump_table(recompiler):
+    # A bounded switch with its LUI between SLL and ADDU, and cases that
+    # branch across the default return to a shared tail. This reproduces
+    # the discovery gap with entirely synthetic instructions.
+    data=bytearray(0x1000)
+    for offset,word in ((0x500,0x27BDFFF0),(0x508,0x2DC10003),(0x50C,0x1020001C),
+                        (0x514,0x000E7080),(0x518,0x3C018001),
+                        (0x51C,0x002E0821),(0x520,0x8C2E0A00),
+                        (0x528,0x01C00008),(0x580,0x03E00008),(0x584,0x27BD0010),
+                        (0x590,0x00601021),(0x594,0x03E00008),(0x598,0x27BD0010)):
+        put(data,offset,word)
+    cases={LOAD+off for off in (0x540,0x550,0x560)}
+    for index,target in enumerate(sorted(cases)):
+        offset=target-LOAD
+        put(data,0xA00+index*4,target)
+        put(data,offset,0x24030001+index)
+        put(data,offset+4,0x10000000|((0x590-(offset+8))//4))
+    def resolve(image):
+        return MOD._find_jump_table_targets(image,LOAD,len(image),LOAD+0x500,
+            LOAD+0x600,LOAD+0x528,14)
+    assert resolve(data)==cases
+    walk=MOD._walk_overlay_function(data,LOAD,len(data),LOAD+0x500,LOAD+0x600)
+    assert cases<=walk['visited'] and LOAD+0x590 in walk['visited']
+    for offset,word in ((0x518,0x3C0E8001), # clobber scaled index
+                        (0x518,0x3C028001), # wrong table register
+                        (0x500,0x08004145), # bypass bound into scale
+                        (0xA04,LOAD+0x518)): # table enters unguarded suffix
+        broken=bytearray(data);put(broken,offset,word)
+        assert resolve(broken)==set(),hex(offset)
+    with tempfile.TemporaryDirectory() as tmp:
+        image=pathlib.Path(tmp)/'post_scale_base.psx'
+        image.write_bytes(make_psxexe(LOAD+0x500,data))
+        output=pathlib.Path(tmp)/'out'
+        result=subprocess.run([recompiler,str(image),'--out-dir',str(output),'--overlay'],
+            capture_output=True,text=True,env=dict(os.environ,PSX_CPS='1'),
+            cwd=pathlib.Path(__file__).resolve().parents[2])
+        assert result.returncode==0,result.stdout+result.stderr
+        full='\n'.join(p.read_text(encoding='utf8') for p in output.glob('*_full*.c'))
+        assert f'block_{LOAD+0x590:08X}:' in full, (
+            'Shared switch tail was not owned\n'+result.stdout+'\n'+
+            '\n'.join(line for line in full.splitlines() if '80010590' in line)+
+            '\n'+next(output.glob('*_full.ranges')).read_text(encoding='utf8'))
+
+
+def check_post_guard_base_jump_table(recompiler):
+    # Independent branch delay work, followed by the complete table base.
+    data = bytearray(0x1000)
+    words = ((0x500, 0x27BDFFF0), (0x508, 0x2DC10003), (0x50C, 0x1020001C),
+             (0x510, 0x36B50100), (0x514, 0x3C018001), (0x518, 0x24210A00),
+             (0x51C, 0x000E7080), (0x520, 0x002E0821), (0x524, 0x8C2E0000),
+             (0x52C, 0x01C00008), (0x580, 0x03E00008), (0x584, 0x27BD0010),
+             (0x590, 0x00601021), (0x594, 0x03E00008), (0x598, 0x27BD0010))
+    for offset, word in words:
+        put(data, offset, word)
+    cases = {LOAD + off for off in (0x540, 0x550, 0x560)}
+    for index, target in enumerate(sorted(cases)):
+        offset = target - LOAD
+        put(data, 0xA00 + index * 4, target)
+        put(data, offset, 0x24030001 + index)
+        put(data, offset + 4, 0x10000000 | ((0x590 - (offset + 8)) // 4))
+    def resolve(image):
+        return MOD._find_jump_table_targets(image, LOAD, len(image), LOAD + 0x500,
+            LOAD + 0x600, LOAD + 0x52C, 14)
+    assert resolve(data) == cases
+    for offset, word in ((0x510, 0x35CE0001), # delay changes bounded index
+                         (0x510, 0x08004150), # control transfer in delay
+                         (0x514, 0x3C0E8001), # base clobbers index
+                         (0x500, 0x08004145), # entry bypasses bounds
+                         (0xA04, LOAD + 0x518)): # case skips bounds
+        broken = bytearray(data); put(broken, offset, word)
+        assert resolve(broken) == set(), hex(offset)
+    with tempfile.TemporaryDirectory() as tmp:
+        image = pathlib.Path(tmp) / 'post_guard_base.psx'
+        image.write_bytes(make_psxexe(LOAD + 0x500, data))
+        output = pathlib.Path(tmp) / 'out'
+        result = subprocess.run([recompiler, str(image), '--out-dir', str(output), '--overlay'],
+            capture_output=True, text=True, env=dict(os.environ, PSX_CPS='1'),
+            cwd=pathlib.Path(__file__).resolve().parents[2])
+        assert result.returncode == 0, result.stdout + result.stderr
+        full = '\n'.join(p.read_text(encoding='utf8') for p in output.glob('*_full*.c'))
+        assert f'block_{LOAD + 0x590:08X}:' in full, 'Post-guard switch tail was not owned'
+
+
 def check_scheduled_jump_table_discovery():
     # Independent synthetic function: a checked input in v1, the table base
     # in v0, and three cases returning distinct values. No captured game bytes.
@@ -3834,7 +3917,7 @@ def check_packaged_game_toml_resolves_bios_profile(recompiler):
             return subprocess.run(
                 [recompiler, str(exe), '--overlay',
                  '--out-dir', str(pathlib.Path(td) / 'out')] + extra,
-                cwd=str(staged), capture_output=True, text=True, timeout=60)
+                cwd=str(staged), capture_output=True, text=True)
 
         # Without a root, the probe searches the packaged dir and fails — and
         # the message must NAME that directory, or the cause is invisible.
@@ -3847,6 +3930,19 @@ def check_packaged_game_toml_resolves_bios_profile(recompiler):
         # asserts is that it got PAST the profile probe.
         rooted = run(['--project-root', str(ROOT)])
         assert 'no BIOS profile found' not in rooted.stderr, rooted.stderr
+
+        # Static board modules select their own BIOS model even when the
+        # framework root also contains the retail PS1 default. A missing
+        # explicit profile must never silently inherit that default.
+        explicit = staged / 'board-bios.toml'
+        shutil.copy(ROOT / profile_rel, explicit)
+        selected = run(['--bios-profile', str(explicit)])
+        assert 'no BIOS profile found' not in selected.stderr, selected.stderr
+        missing = run(['--project-root', str(ROOT), '--bios-profile',
+                       str(staged / 'missing-board-bios.toml')])
+        assert missing.returncode == 1, missing.stderr
+        assert 'missing-board-bios.toml' in missing.stderr, missing.stderr
+        assert 'does not exist' in missing.stderr, missing.stderr
 
         # A vendored framework one level down under an arbitrary name (Ape
         # Escape vendors it as psxrecomp-v4) must also resolve.
@@ -3881,6 +3977,9 @@ def check_packaged_game_toml_resolves_bios_profile(recompiler):
     args.runtime_include = str(pathlib.Path(tempfile.gettempdir()) /
                                'nonexistent' / 'runtime' / 'include')
     assert MOD.recompiler_project_root_args(args) == []
+    args.bios_profile = str(ROOT / 'bios' / 'board.toml')
+    assert MOD.recompiler_project_root_args(args) == [
+        '--bios-profile', os.path.abspath(args.bios_profile)]
 
 
 def check_return_adjacent_scheduled_frames():
@@ -3932,6 +4031,8 @@ def main():
     check_composite_call_boundaries()
     check_bounded_jump_table_discovery()
     check_scheduled_jump_table_discovery()
+    check_post_scale_base_jump_table(args.recompiler)
+    check_post_guard_base_jump_table(args.recompiler)
     check_static_discovery_provenance()
     check_static_dispatch_provenance()
     check_owned_direct_call_is_interior()

@@ -81,7 +81,8 @@ int  gpu_vk_onepass_live_set(int on, char *msg, size_t cap){(void)on; snprintf(m
                                *            spv_pack_comp, spv_blit_vert/frag */
 
 #define VRAM_W 1024
-#define VRAM_H 512
+#include "psx_board_config.h"
+#define VRAM_H PSX_GPU_VRAM_HEIGHT
 
 static int s_aspect_num = 4, s_aspect_den = 3;
 
