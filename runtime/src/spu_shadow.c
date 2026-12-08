@@ -1,3 +1,4 @@
+#include "psx_diagnostics_policy.h"
 /* spu_shadow.c — see spu_shadow.h.
  *
  * Float, better-than-hardware re-render of the SPU voice mix, verified against
@@ -31,11 +32,11 @@ double (*spu_shadow_clock_s)(void) = NULL;
  * hard switches at block boundaries with no crossfade, so their times can be
  * matched against audible clicks/cuts reported by the player. Log only. */
 static void shadow_log_switch(const char *what, int tap_n, int frames) {
-    fprintf(stderr, "[spu_shadow] t=%.3fs %s (block %d/%d frames)\n",
+    PSX_DIAGNOSTIC_LOG("[spu_shadow] t=%.3fs %s (block %d/%d frames)\n",
             spu_shadow_clock_s ? spu_shadow_clock_s()
                                : (double)clock() / CLOCKS_PER_SEC,
             what, tap_n, frames);
-    fflush(stderr);
+    PSX_DIAGNOSTIC_FLUSH();
 }
 
 /* Same normalization the SNES/GBA shadows use: map int16 full-scale to ~1.0. */
@@ -113,7 +114,7 @@ void spu_shadow_process(int16_t* canon, int frames) {
             s_info.gain = 1.0f;
             snprintf(s_info.last_revert, sizeof(s_info.last_revert),
                      "CD/XA input uses the complete canonical mix");
-            fprintf(stderr, "[spu_shadow] CD/XA input: canonical mix immediately\n");
+            PSX_DIAGNOSTIC_LOG("[spu_shadow] CD/XA input: canonical mix immediately\n");
             shadow_log_switch("cd bypass ON (output=canon, verifier reset)", 0, frames);
         }
         s_cd_bypass = 1;
@@ -185,7 +186,7 @@ void spu_shadow_process(int16_t* canon, int frames) {
     if (was_proven && !s_info.proven && s_verifier.reverted[0]) {
         snprintf(s_info.last_revert, sizeof(s_info.last_revert), "%s",
                  s_verifier.reverted);
-        fprintf(stderr, "[spu_shadow] DEGRADED: reverting to canon SPU mix — %s\n",
+        PSX_DIAGNOSTIC_LOG("[spu_shadow] DEGRADED: reverting to canon SPU mix — %s\n",
                 s_verifier.reverted);
         s_verifier.reverted[0] = '\0';
     }

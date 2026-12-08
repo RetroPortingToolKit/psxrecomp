@@ -28,14 +28,7 @@
 #endif
 #endif
 
-/* Player targets set this to zero even when TCP control is opted in. */
-#ifndef PSX_HAS_DIAGNOSTIC_RINGS
-#if defined(PSX_NO_DEBUG_TOOLS) || defined(PSX_PACKAGED_PLAYER)
-#define PSX_HAS_DIAGNOSTIC_RINGS 0
-#else
-#define PSX_HAS_DIAGNOSTIC_RINGS 1
-#endif
-#endif
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {

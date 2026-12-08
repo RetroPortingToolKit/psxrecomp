@@ -1606,6 +1606,7 @@ function(psxrecomp_add_runtime_target target)
         add_executable(audio_fast_resume_test
             "${PSXRECOMP_ROOT}/runtime/tests/test_audio_fast_resume.c")
         target_include_directories(audio_fast_resume_test PRIVATE "${PSXRECOMP_ROOT}/runtime/src")
+        target_link_libraries(audio_fast_resume_test PRIVATE recomp-audio::core)
         if(NOT WIN32)
             target_link_libraries(audio_fast_resume_test PRIVATE m)
         endif()
