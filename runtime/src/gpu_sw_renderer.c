@@ -41,7 +41,8 @@ extern int gpu_ws_local_split_source_width(void);
 /* ------------------------------------------------------------------ */
 
 #define VRAM_WIDTH  1024
-#define VRAM_HEIGHT 512
+#include "psx_board_config.h"
+#define VRAM_HEIGHT PSX_GPU_VRAM_HEIGHT
 
 /* ------------------------------------------------------------------ */
 /* State                                                              */
@@ -370,7 +371,7 @@ static uint16_t texel_fetch(int u, int v, uint16_t texpage,
     }
 
     int tpx = (texpage & 0xF) * 64;
-    int tpy = ((texpage >> 4) & 1) * 256;
+    int tpy = (int)PSX_GPU_TPAGE_Y_BITS(texpage) * 256;
     int depth = (texpage >> 7) & 3;
 
     switch (depth) {

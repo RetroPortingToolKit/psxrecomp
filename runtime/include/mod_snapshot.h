@@ -44,6 +44,11 @@ typedef struct PSXModSnapshotProvider {
  * or '_', without a leading/trailing '.'. Registration cannot be replaced. */
 int psx_mod_register_snapshot_provider(const char *package_id,
                                       const PSXModSnapshotProvider *provider);
+/* Required executable-owned system/device state. Uses the same checked wire
+ * and restore lifecycle, participates regardless of enabled mod packages, and
+ * cannot be disabled by presentation or enhancement settings. */
+int psx_register_system_snapshot_provider(const char *system_id,
+                                         const PSXModSnapshotProvider *provider);
 /* A native-RAM-only mod can guard a live host stack without inventing host
  * state. New snapshots omit these guards, so enabling/disabling them does not
  * change the layout. An optional legacy schema/validator accepts and discards
@@ -61,7 +66,7 @@ int psx_mod_snapshot_ready(void);
  * NULL/0 and cookie 0, preserving existing no-provider snapshot files.
  * capture owns measurement, allocation and encoding as one checked operation;
  * its malloc'd output belongs to the caller. On failure outputs are NULL/0.
- * The wire is bounded to 16 MiB and 64 providers, ordered by package ID.
+ * The wire is bounded to 64 MiB and 64 providers, ordered by package ID.
  * read requires the same buffer/set to have passed validate at this boundary.
  */
 int psx_mod_snapshot_capture(uint8_t **out_data, uint32_t *out_len);

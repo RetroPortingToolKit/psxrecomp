@@ -611,7 +611,7 @@ static int do_load(CPUState *cpu, uint32_t tick)
 
     if (!cpu || !s_ring)
         return 0;
-    if (!psx_hle_scheduler_enabled()) {
+    if (!psx_scheduler_state_restore_allowed()) {
         fprintf(stderr, "psxrecomp: rewind load needs HLE scheduler\n");
         return 0;
     }

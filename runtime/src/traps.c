@@ -6,6 +6,7 @@
 
 #include "cpu_state.h"
 #include "psx_memory.h"
+#include "psx_board.h"
 #include "interrupts.h"
 #include "mod_runtime.h"
 #include "psx_bss.h"
@@ -425,10 +426,56 @@ typedef struct HostThreadFiber {
     int used;
     int owned;
     int closed;
+    int context_saved;
 } HostThreadFiber;
 
 static HostThreadFiber s_host_threads[32];
 static psx_fiber_t s_main_fiber;
+static int s_lle_restore_pending;
+extern void *g_exception_owner_fiber;
+extern int g_pending_exception_longjmp;
+int psx_scheduler_lle_restore_safe(void) {
+    if (psx_get_in_exception() || g_pending_exception_longjmp) return 0;
+    if (!s_main_fiber) return 1;
+    const psx_fiber_t current=psx_fiber_current();
+    int current_known=current==s_main_fiber, owner_waiting=0;
+    for (size_t i=0;i<sizeof(s_host_threads)/sizeof(s_host_threads[0]);++i)
+        if (s_host_threads[i].used) {
+            const HostThreadFiber *slot=&s_host_threads[i];
+            if (slot->fiber==current) current_known=1;
+            else if (!slot->closed && !slot->context_saved) return 0;
+            if (slot->fiber==s_main_fiber && slot->context_saved) owner_waiting=1;
+        }
+    return current_known && (current==s_main_fiber || owner_waiting);
+}
+
+/* Guest thread selection still runs through the original LLE BIOS. Only
+ * disposable native continuations are rebuilt after a state load. Suspended
+ * threads already have their architectural registers in guest TCB memory. */
+static void psx_lle_finish_restore(void) {
+    for (size_t i=0;i<sizeof(s_host_threads)/sizeof(s_host_threads[0]);++i)
+        if (s_host_threads[i].used && s_host_threads[i].owned && s_host_threads[i].fiber) {
+            const psx_fiber_t retired=s_host_threads[i].fiber;
+            psx_fiber_destroy(retired);
+            /* A reused guest TCB may alias the same native continuation. */
+            for (size_t j=i;j<sizeof(s_host_threads)/sizeof(s_host_threads[0]);++j)
+                if (s_host_threads[j].fiber==retired) s_host_threads[j].fiber=NULL;
+        }
+    memset(s_host_threads,0,sizeof s_host_threads);
+    s_lle_restore_pending=0;
+    g_exception_owner_fiber=NULL;
+    g_pending_exception_longjmp=0;
+    longjmp(g_scheduler_jmpbuf,1);
+}
+static void psx_lle_unwind_for_restore(void) {
+    if (s_main_fiber && psx_fiber_current()!=s_main_fiber) {
+        s_lle_restore_pending=1;
+        psx_fiber_switch(s_main_fiber);
+        /* The owning fiber must unwind, never return to this discarded stack. */
+        abort();
+    }
+    psx_lle_finish_restore();
+}
 
 static uint32_t psx_tcb_state(CPUState* cpu, uint32_t tcb)
 {
@@ -483,6 +530,7 @@ static HostThreadFiber* psx_bind_current_host_thread(CPUState* cpu, uint32_t tcb
     slot->used = 1;
     slot->owned = (fiber != s_main_fiber);
     slot->closed = 0;
+    slot->context_saved = 0;
     return slot;
 }
 
@@ -523,6 +571,7 @@ static void psx_thread_fiber_entry(void* param)
             (void)psx_restore_context_from_tcb(cpu, slot->return_tcb);
         }
         debug_server_log_thread_event(12, cpu, slot->tcb, slot->return_tcb, 0);
+        slot->context_saved=1;
         psx_fiber_switch(slot->return_fiber);
     }
 
@@ -632,7 +681,13 @@ static int psx_change_thread_fiber(CPUState* cpu, uint32_t target_tcb)
     psx_set_current_tcb(cpu, target_tcb);
     (void)psx_restore_context_from_tcb(cpu, target_tcb);
     debug_server_log_thread_event(8, cpu, current_tcb, target_tcb, 0);
+    current->context_saved=outgoing_state==0x4000u || outgoing_state==0x1000u;
     psx_fiber_switch(target->fiber);
+
+    /* A restore from the other stack has already replaced CPUState/RAM.
+     * Honor it before any old TCB restore or native epilogue can overwrite it. */
+    if (s_lle_restore_pending) psx_lle_finish_restore();
+    current->context_saved=0;
 
     /* The switch returns on the original native stack, but CPUState is
      * shared globally and still contains the fiber that just yielded back.
@@ -789,6 +844,9 @@ void psx_scheduler_resume_at(uint32_t resume_pc)
         extern void psx_irq_arm_compiled_resume_pc(uint32_t pc);
         psx_irq_arm_compiled_resume_pc(resume_pc);
     }
+#if PSX_BOARD_EXTERNAL && PSX_BOARD_LLE_STATE_RESTORE
+    if (!psx_hle_scheduler_enabled()) psx_lle_unwind_for_restore();
+#endif
     longjmp(g_scheduler_jmpbuf, 1); /* unwind to psx_scheduler_run; never returns */
 }
 
@@ -834,6 +892,14 @@ void psx_hle_scheduler_set_default(int on)
 
 int psx_hle_scheduler_enabled(void)
 {
+#if PSX_BOARD_EXTERNAL
+    /* The PS1 TCB layout is not a hardware contract for an external board's
+     * original firmware. A host scheduler needs its own qualified provider. */
+    const char *requested = getenv("PSX_HLE_SCHEDULER");
+    if (requested && requested[0] && requested[0] != '0')
+        psx_fatal_halt("PS1 thread-scheduler HLE is unsupported for this board");
+    return 0;
+#else
     static int s_mode = -1;
     if (s_mode < 0) {
         const char* e = getenv("PSX_HLE_SCHEDULER");
@@ -841,6 +907,7 @@ int psx_hle_scheduler_enabled(void)
         else           s_mode = s_hle_sched_default;
     }
     return s_mode;
+#endif
 }
 
 static int psx_change_thread(CPUState* cpu, uint32_t target_tcb)
@@ -1357,6 +1424,34 @@ void psx_unknown_dispatch(CPUState* cpu, uint32_t addr, uint32_t phys) {
         }
     }
 
+    /* External firmware does not share PS1-specific instruction rescues or
+     * kernel-address no-ops. Keep native module lookup, then reject the unknown
+     * PC before any opcode-pattern fallback can execute guest behavior. */
+#if PSX_BOARD_EXTERNAL
+    {
+        extern int dirty_ram_dispatch(CPUState *, uint32_t, uint32_t);
+        static char reason[128];
+        if (phys < PSX_MAIN_RAM_WINDOW_BYTES && dirty_ram_dispatch(cpu, addr, 0)) return;
+#ifdef PSX_HAS_OVERLAY_DISPATCH
+        if (phys >= PSX_MAIN_RAM_WINDOW_BYTES) {
+            extern int psx_overlay_dispatch(CPUState *, uint32_t);
+            extern int g_exec_phase;
+            size_t available;
+            if (psx_board_image(phys, &available)) {
+                const int previous_phase = g_exec_phase;
+                g_exec_phase = 3;
+                const int handled = psx_overlay_dispatch(cpu, addr);
+                g_exec_phase = previous_phase;
+                if (handled) return;
+            }
+        }
+#endif
+        cpu->pc = addr;
+        snprintf(reason, sizeof reason, "board_unknown_native_dispatch_at_%08X", addr);
+        psx_fatal_halt(reason);
+        return;
+    }
+#endif
     /* Exception handler chain-walk continuation: 0xBFC10910 (phys 0x00000E10)
      * is the return address set by jalr $s1 in the exception handler chain
      * walker.  In the merged exception handler function, the continuation

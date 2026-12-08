@@ -10,6 +10,7 @@ endif()
 file(TO_CMAKE_PATH "${PSXRECOMP_ROOT}" PSXRECOMP_ROOT)
 
 include("${PSXRECOMP_ROOT}/cmake/SharedCoreIntegration.cmake")
+include("${PSXRECOMP_ROOT}/cmake/psx_board.cmake")
 
 # The rebuild CLI configures this as `generate` for its instrumented pass and
 # `use` after it has merged the collected profile.  Keep the switch here,
@@ -846,6 +847,11 @@ endforeach()
 # link with "undefined reference to SCPH1001_psx_bios_backend", long after
 # configure had succeeded. Filtering here keeps SCPH1001 fully supported for
 # anyone who has regenerated it, without making it mandatory for everyone else.
+# A board/game consumer may own its generated firmware outside the framework
+# submodule. An omitted override retains the existing, relocated-root behavior.
+if(NOT DEFINED PSXRECOMP_BIOS_GENERATED_DIR)
+    set(PSXRECOMP_BIOS_GENERATED_DIR "${PSXRECOMP_ROOT}/generated")
+endif()
 set(PSXRECOMP_BIOS_GENERATED "")
 set(_psxrt_registry_externs "")
 set(_psxrt_registry_entries "")
@@ -907,7 +913,7 @@ function(_psxrt_validate_bios)
         message(FATAL_ERROR
             "No recompiled BIOS backend available. Wanted: ${PSXRECOMP_BIOS_STEMS}, "
             "but no matching generated/<stem>_full.c + <stem>_dispatch.c were found "
-            "under ${PSXRECOMP_ROOT}/generated.\n"
+            "under ${PSXRECOMP_BIOS_GENERATED_DIR}.\n"
             "Generate at least one before building the runtime:\n"
             "    bash tools/regen_bios.sh --config bios/OpenBIOS.toml\n"
             "(OpenBIOS is bundled and MIT-licensed, so this needs no BIOS dump.)\n"
@@ -1571,6 +1577,7 @@ function(psxrecomp_add_runtime_target target)
     # name. Callers pass PGXP alone.
     set(options ORACLE COSIM PGXP PGXP_CLONE TCP_DEBUG_RELEASE)
     set(oneValueArgs
+        BOARD
         GAME_GENERATED_DISPATCH_C
         GAME_OVERLAY_STATIC_C
         BIOS_GENERATED_FULL_C
@@ -1623,6 +1630,10 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRT_UNPARSED_ARGUMENTS}")
     endif()
 
+    if(NOT PSXRT_BOARD)
+        set(PSXRT_BOARD "PS1_RETAIL")
+    endif()
+    psxrecomp_validate_board("${PSXRT_BOARD}")
     _psxrt_validate_bios()
 
     # DEBUG_PORT and WINDOW_TITLE were previously required cmake-time defaults.
@@ -1808,6 +1819,7 @@ function(psxrecomp_add_runtime_target target)
     else()
         psxrecomp_execution_profile(${target} CONTRACT_FILES ${_execution_contract})
     endif()
+    psxrecomp_configure_board(${target} "${PSXRT_BOARD}")
     target_compile_definitions(${target} PRIVATE PSX_EXECUTION_COUNTS=1)
     psxrecomp_native_idle_wait(${target} ${PSXRT_NATIVE_IDLE_WAIT_SITES})
     psxrecomp_present_images(${target})

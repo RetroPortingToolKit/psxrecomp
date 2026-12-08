@@ -10256,8 +10256,8 @@ static void handle_savestate(int id, const char *json)
     }
     if (!staged) {
         /* Refused: bad slot, not configured, load on LLE, or netplay busy. */
-        send_err(id, "savestate request refused (LLE run cannot load states; "
-                     "check slot / configuration / netplay host)");
+        send_err(id, "savestate request refused (check safe restore context, "
+                     "slot, configuration and netplay host)");
         return;
     }
     send_fmt("{\"id\":%d,\"ok\":true,\"op\":\"%s\",\"slot\":%d}", id, op, slot);
@@ -10747,7 +10747,7 @@ static void handle_display_ring_aux(int id, const char *json)
     if (!disp_ring_materialize(e)) { send_err(id,"history readback failed"); return; }
     FILE *fp = fopen(path, "wb");
     if (!fp) { send_err(id, "cannot open file"); return; }
-    size_t n1 = fwrite(e->vram, sizeof(uint16_t), (size_t)1024 * 512, fp);
+    size_t n1 = fwrite(e->vram, sizeof(uint16_t), (size_t)PSX_GPU_VRAM_WORDS, fp);
     fclose(fp);
     send_fmt("{\"id\":%d,\"ok\":true,\"frame\":%d,\"path\":\"%s\","
              "\"vram_words\":%u}", id, f, path, (unsigned)n1);

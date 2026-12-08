@@ -207,7 +207,8 @@ static inline void glcap_forget(void) { s_glcap_blend = s_glcap_stencil = -1; }
 #endif
 
 #define VRAM_W 1024
-#define VRAM_H 512
+#include "psx_board_config.h"
+#define VRAM_H PSX_GPU_VRAM_HEIGHT
 /* GL_MAX_INTERNAL_SCALE (the compile-time ceiling) lives in gpu_render.h; the
  * effective scale is clamped to the driver and memory limits at init. */
 #ifndef PSXGL_MAX_RENDERBUFFER_SIZE
