@@ -27,6 +27,7 @@
 #if defined(PSX_HAS_RECOMP_NET)
 #include "netplay_state_digest.h"
 #endif
+#include "input_replay.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -1275,6 +1276,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                 fprintf(stderr, "savestate: %s slot %d @ pc=0x%08X -> %s\n",
                         ok ? "SAVED" : "SAVE FAILED", slot, (unsigned)pc, path);
                 psx_frontend_on_savestate_notify(0, slot, ok);
+                if (ok && g_input_replay_on) input_replay_on_state_saved(slot, path);
             } else {
                 s_last_save_pc = 0;
                 s_save_failed = 1;
@@ -1447,6 +1449,8 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                     t_after_frontend - t_load0,
                     path[0] ? "" : " [blob]");
             if (!quiet) psx_frontend_on_savestate_notify(1, slot, 1);
+            /* Input record/replay: a load starts a segment (input_replay.h). */
+            if (g_input_replay_on) input_replay_on_state_loaded(slot, path);
 #if defined(PSX_HAS_RECOMP_NET)
             savestate_load_trace("before_resume", load_trace_generation, slot,
                                  load_trace_source, cpu);

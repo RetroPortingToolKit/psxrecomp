@@ -39,6 +39,8 @@ extern "C" {
  * PSX_AUDIO_SHADOW env var is NOT set (env still wins for debug). Call before
  * spu_init() so spu_shadow_reset() records the right state. Default OFF. */
 void spu_shadow_set_enabled(int on);
+/* Optional "t=" clock (seconds) for the [spu_shadow] transition log. */
+extern double (*spu_shadow_clock_s)(void);
 
 /* Returns true if the shadow is enabled. Precedence: PSX_AUDIO_SHADOW env
  * (if set) overrides the config value set via spu_shadow_set_enabled(). */

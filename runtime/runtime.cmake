@@ -499,6 +499,10 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/crash_trace.c
     ${PSXRECOMP_ROOT}/runtime/src/execution_counts.c
     ${PSXRECOMP_ROOT}/runtime/src/interp_report.c
+    ${PSXRECOMP_ROOT}/runtime/src/live_commands.c
+    ${PSXRECOMP_ROOT}/runtime/src/stderr_async.c
+    ${PSXRECOMP_ROOT}/runtime/src/input_replay.c
+    ${PSXRECOMP_ROOT}/runtime/src/input_replay_format.c
     ${PSXRECOMP_ROOT}/runtime/src/bios_phase_report.c
     ${PSXRECOMP_ROOT}/runtime/src/freeze_dump_policy.c
     ${PSXRECOMP_ROOT}/runtime/src/freeze_heartbeat.c
@@ -1565,7 +1569,98 @@ function(psxrt_resolve_memcard_slots out_var value)
     set(${out_var} ${value} PARENT_SCOPE)
 endfunction()
 
+function(psxrecomp_tests_prepend_compiler_path)
+    # Deferred to the end of the directory: arguments of a deferred call are
+    # evaluated then, so the compiler dir is computed here.
+    get_filename_component(dir "${CMAKE_C_COMPILER}" DIRECTORY)
+    get_property(_tests DIRECTORY PROPERTY TESTS)
+    if(_tests AND dir)
+        set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${dir}")
+    endif()
+endfunction()
+
 function(psxrecomp_add_runtime_target target)
+    # Live-command file unit test (live_commands.c), registered once per game
+    # build here because a title's own CMakeLists.txt is part of its execution
+    # identity (editing it would reject existing save states).
+    get_property(_live_test_done GLOBAL PROPERTY PSXRECOMP_LIVE_COMMANDS_TEST_ADDED)
+    if(BUILD_TESTING AND NOT _live_test_done)
+        set_property(GLOBAL PROPERTY PSXRECOMP_LIVE_COMMANDS_TEST_ADDED TRUE)
+        add_executable(live_commands_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_live_commands.c"
+            "${PSXRECOMP_ROOT}/runtime/src/live_commands.c")
+        target_include_directories(live_commands_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        add_test(NAME live_commands_test COMMAND live_commands_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # PSX_X_LOG_ASYNC: stderr through a pipe + writer thread (stderr_async.c).
+        add_executable(stderr_async_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_stderr_async.c"
+            "${PSXRECOMP_ROOT}/runtime/src/stderr_async.c")
+        target_include_directories(stderr_async_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        if(NOT WIN32)
+            find_package(Threads REQUIRED)
+            target_link_libraries(stderr_async_test PRIVATE Threads::Threads)
+        endif()
+        add_test(NAME stderr_async_test COMMAND stderr_async_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # Audio bridge fast resume after an underrun (PSX_X_AUDIO_FAST_RESUME).
+        add_executable(audio_fast_resume_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_audio_fast_resume.c")
+        target_include_directories(audio_fast_resume_test PRIVATE "${PSXRECOMP_ROOT}/runtime/src")
+        if(NOT WIN32)
+            target_link_libraries(audio_fast_resume_test PRIVATE m)
+        endif()
+        add_test(NAME audio_fast_resume_test COMMAND audio_fast_resume_test)
+        # MinGW test executables need the compiler's bin dir (libstdc++ /
+        # libgcc / winpthread DLLs) on PATH, or they die with 0xc0000135 when
+        # ctest runs from a plain shell. Applied to every test of the title's
+        # directory once it has been fully processed.
+        if(WIN32 AND NOT MSVC)
+            cmake_language(DEFER CALL psxrecomp_tests_prepend_compiler_path)
+        endif()
+    endif()
+    get_property(_state_override_test_done GLOBAL PROPERTY PSXRECOMP_STATE_OVERRIDE_TEST_ADDED)
+    if(BUILD_TESTING AND NOT _state_override_test_done)
+        set_property(GLOBAL PROPERTY PSXRECOMP_STATE_OVERRIDE_TEST_ADDED TRUE)
+        add_executable(state_profile_override_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_state_profile_override.c")
+        target_include_directories(state_profile_override_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        add_test(NAME state_profile_override_test COMMAND state_profile_override_test)
+        # Unlocked presentation rate choice (frame_pacing.c pure part).
+        add_executable(pace_divisor_test "${PSXRECOMP_ROOT}/runtime/tests/test_pace_divisor.c")
+        target_include_directories(pace_divisor_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        # frame_pacing.h includes retro_presentation/pacing.h (recomp-presentation-core).
+        target_link_libraries(pace_divisor_test PRIVATE retro-runtime::presentation)
+        add_test(NAME pace_divisor_test COMMAND pace_divisor_test)
+        add_executable(present_lag_test "${PSXRECOMP_ROOT}/runtime/tests/test_present_lag.c")
+        target_include_directories(present_lag_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        if(NOT MSVC)
+            target_link_libraries(present_lag_test PRIVATE m)
+        endif()
+        add_test(NAME present_lag_test COMMAND present_lag_test)
+        # Vulkan textured/untextured batch-order rule (gpu_vk_batch_order.h,
+        # PSX_X_VK_TEXMIX_BATCH): header-only, no Vulkan needed.
+        add_executable(vk_batch_order_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_vk_batch_order.c")
+        if(NOT MSVC)
+            target_link_libraries(vk_batch_order_test PRIVATE m)
+        endif()
+        add_test(NAME vk_batch_order_test COMMAND vk_batch_order_test)
+        # Input record/replay format + player (input_replay_format.c).
+        add_executable(input_replay_test
+            "${PSXRECOMP_ROOT}/runtime/tests/test_input_replay.c"
+            "${PSXRECOMP_ROOT}/runtime/src/input_replay_format.c")
+        target_include_directories(input_replay_test PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
+        add_test(NAME input_replay_test COMMAND input_replay_test "${CMAKE_CURRENT_BINARY_DIR}")
+        # Title test (Ape Escape): Geometry Interpolation feature + frame_rate
+        # option + env -> Unlocked Frames switch set (header-only). Registered
+        # here because the title CMakeLists is part of its execution identity.
+        if(EXISTS "${CMAKE_SOURCE_DIR}/tests/test_unlocked_defaults.cpp")
+            add_executable(ape_unlocked_defaults_test
+                "${CMAKE_SOURCE_DIR}/tests/test_unlocked_defaults.cpp")
+            target_include_directories(ape_unlocked_defaults_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+            add_test(NAME ape_unlocked_defaults_test COMMAND ape_unlocked_defaults_test)
+        endif()
+    endif()
     # PGXP: build this target's objects with -DPSX_PGXP=1 so the PGXP_*()
     # hook macros the emitter writes into ALL generated C become real calls
     # into the value-propagation engine (pgxp_hooks.h; docs/ENHANCEMENTS.md G1.10),

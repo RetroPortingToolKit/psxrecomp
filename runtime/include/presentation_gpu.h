@@ -74,6 +74,11 @@ void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *us
  * Display-rate extras currently require OpenGL. Passing NULL disables them. */
 typedef uint64_t (*PsxPresentationPrepareFn)(void *user, double alpha);
 void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare);
+/* Vulkan (PSX_X_VK_UNLOCKED): render the display-rate sample for alpha with the
+ * registered callback (0 = refused / none registered), and whether a callback
+ * is registered. Emulation thread only. */
+uint64_t psx_presentation_vk_prepare(double alpha);
+int psx_presentation_vk_available(void);
 /* Full-rate titles (a new guest image every VBlank) never repeat a native
  * buffer, so no midpoint present ever arms the extras above. With this set,
  * the ordinary native VRAM present arms them too: the native image stays

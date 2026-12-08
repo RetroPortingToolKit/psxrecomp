@@ -169,12 +169,36 @@ static void presentation_display_cancel(void) {
     s_display_sample.version = 0;
 }
 
+#if defined(PSX_HAVE_VULKAN)
+/* PSX_X_VK_UNLOCKED (main.cpp): on Vulkan the display-rate callback is driven
+ * from the emulation thread's pacer wait instead of the GL render thread. */
+static PsxPresentationPrepareFn s_vk_display_prepare;
+uint64_t psx_presentation_vk_prepare(double alpha) {
+    if (gr_backend() != GR_BACKEND_VULKAN || !s_vk_display_prepare) return 0;
+    return s_vk_display_prepare(s_pgpu_provider_user, alpha);
+}
+int psx_presentation_vk_available(void) {
+    return gr_backend() == GR_BACKEND_VULKAN && s_vk_display_prepare != NULL;
+}
+#else
+uint64_t psx_presentation_vk_prepare(double alpha) { (void)alpha; return 0; }
+int psx_presentation_vk_available(void) { return 0; }
+#endif
 void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare) {
 #if defined(PSX_HAVE_VULKAN)
     if (gr_backend() == GR_BACKEND_VULKAN) {
         vk_geometry_invalidate();
+        vk_ut_title_lock(1);   /* PSX_X_VK_UNLOCKED_THREAD: not while the sampler calls it */
+        s_vk_display_prepare = prepare;   /* used only by PSX_X_VK_UNLOCKED(_THREAD) */
+        vk_ut_title_lock(0);
         return;
     }
+    /* Cold boot: the title activates (mod plan) before the renderer backend is
+     * selected, so gr_backend() is still SOFTWARE here even when Vulkan follows.
+     * Keep the callback for Vulkan too (psx_presentation_vk_prepare uses it only
+     * once the backend is Vulkan); before this, PSX_X_VK_UNLOCKED(_THREAD) never
+     * sampled after a cold boot (prep_avail=0) until a save state was loaded. */
+    s_vk_display_prepare = prepare;
 #endif
     GL_RT_SYNC("presentation_display_rate");
     presentation_display_cancel();
@@ -464,7 +488,12 @@ uint64_t psx_presentation_gpu_snapshot(void) {
     GL_RT_SYNC("presentation_snapshot");
     return pgpu_snapshot_pool(s_pgpu_versions,PGPU_VERSIONS);
 }
-void psx_presentation_gpu_acquire(void) {GL_RT_SYNC("presentation_owner");}
+void psx_presentation_gpu_acquire(void) {
+#if defined(PSX_HAVE_VULKAN)
+    if (gr_backend() == GR_BACKEND_VULKAN) vk_ut_block();   /* PSX_X_VK_UNLOCKED_THREAD: title reset/activate */
+#endif
+    GL_RT_SYNC("presentation_owner");
+}
 static void presentation_gpu_capture_record(const void *payload) {
     PgpuCapture capture;memcpy(&capture,payload,sizeof capture);
     if(capture.previous)psx_presentation_gpu_release(capture.previous);
@@ -490,13 +519,40 @@ static int pgpu_snapshot_async(uint64_t previous,int history,
     ready(user,history?pgpu_snapshot_pool(s_pgpu_history,PGPU_HISTORY_VERSIONS)
                       :psx_presentation_gpu_snapshot());return 1;
 }
+#if defined(PSX_HAVE_VULKAN)
+uint64_t vk_diag_thread_cycles(void);   /* diag, gpu_vk_geometry.inc */
+double vk_diag_snap_pre_ms(void);
+double vk_diag_snap_log_ms(void);
+#endif
 int psx_presentation_gpu_snapshot_async(PsxPresentationSnapshotReady ready,void *user) {
 #if defined(PSX_HAVE_VULKAN)
     if (gr_backend() == GR_BACKEND_VULKAN) {
         if (!ready) return 0;
+        const uint64_t snap_t0 = SDL_GetPerformanceCounter(), snap_c0 = vk_diag_thread_cycles();
+        vk_ut_snapshot_begin();   /* PSX_X_VK_UNLOCKED_THREAD: title frames change under this lock */
+        const uint64_t output_before = vk_geometry_output_version();
         const uint64_t version = vk_geometry_snapshot();
-        if (!version) return 0;
+        if (!version) { vk_ut_snapshot_end(0); return 0; }
+        const uint64_t snap_t1 = SDL_GetPerformanceCounter();
         ready(user,version);
+        {
+            const uint64_t output_after = vk_geometry_output_version();
+            vk_ut_snapshot_end(output_after && output_after != output_before);
+        }
+        {   /* diag (PSX_RUNTIME_PERF_DIAG=1): snapshot vs ready-callback split, events >= 4 ms. */
+            static int enabled = -1;
+            if (enabled < 0) { const char *e = getenv("PSX_RUNTIME_PERF_DIAG"); enabled = e && e[0] == '1'; }
+            if (enabled) {
+                const double f = 1000.0 / (double)SDL_GetPerformanceFrequency();
+                const double snap = (snap_t1 - snap_t0) * f, cb = (SDL_GetPerformanceCounter() - snap_t1) * f;
+                if (snap + cb >= 4.0) {
+                    fprintf(stderr, "[snapready-event] t=%.3fs snapshot=%.2fms ready_cb=%.2fms | snapshot pre=%.2f log=%.2f "
+                            "| cpu=%.1fMcyc\n", SDL_GetTicks() / 1000.0, snap, cb, vk_diag_snap_pre_ms(),
+                            vk_diag_snap_log_ms(), (vk_diag_thread_cycles() - snap_c0) / 1e6);
+                    fflush(stderr);
+                }
+            }
+        }
         return 1;
     }
 #endif

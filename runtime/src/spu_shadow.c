@@ -20,6 +20,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+/* Clock for the "t=" of the transition log; the host sets it to the SDL tick
+ * clock the other logs use (main.cpp). NULL (unit tests): clock(). */
+double (*spu_shadow_clock_s)(void) = NULL;
+
+/* Test-build diagnostics: one timestamped line whenever the OUTPUT source
+ * changes (float shadow mix <-> canon mix, or CD/XA bypass on/off). These are
+ * hard switches at block boundaries with no crossfade, so their times can be
+ * matched against audible clicks/cuts reported by the player. Log only. */
+static void shadow_log_switch(const char *what, int tap_n, int frames) {
+    fprintf(stderr, "[spu_shadow] t=%.3fs %s (block %d/%d frames)\n",
+            spu_shadow_clock_s ? spu_shadow_clock_s()
+                               : (double)clock() / CLOCKS_PER_SEC,
+            what, tap_n, frames);
+    fflush(stderr);
+}
 
 /* Same normalization the SNES/GBA shadows use: map int16 full-scale to ~1.0. */
 #define SHADOW_NORM (1.0f / 32768.0f)
@@ -97,10 +114,12 @@ void spu_shadow_process(int16_t* canon, int frames) {
             snprintf(s_info.last_revert, sizeof(s_info.last_revert),
                      "CD/XA input uses the complete canonical mix");
             fprintf(stderr, "[spu_shadow] CD/XA input: canonical mix immediately\n");
+            shadow_log_switch("cd bypass ON (output=canon, verifier reset)", 0, frames);
         }
         s_cd_bypass = 1;
         return;
     }
+    if (s_cd_bypass) shadow_log_switch("cd bypass OFF (output=canon until re-proven)", 0, frames);
     s_cd_bypass = 0;
 
     const SpuShadowFrameTapPub* tap =
@@ -157,6 +176,10 @@ void spu_shadow_process(int16_t* canon, int frames) {
     s_info.last_r     = s_verifier.last_r;
     s_info.last_ratio = s_verifier.last_ratio;
     s_info.gain       = shadow_verifier_gain(&s_verifier);
+    if (!was_proven && s_info.proven)
+        shadow_log_switch("PROVEN: output switches canon -> float shadow mix", tap_n, frames);
+    else if (was_proven && !s_info.proven)
+        shadow_log_switch("UNPROVEN: output switches float shadow -> canon mix", tap_n, frames);
 
     /* Revert LOUD: if we were proven and just paused, log DEGRADED once. */
     if (was_proven && !s_info.proven && s_verifier.reverted[0]) {

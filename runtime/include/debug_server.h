@@ -143,6 +143,8 @@ void debug_server_capture_mark(void);
 /* Block while paused, polling TCP + SDL events.
  * Call from vblank callback before frame processing. */
 void debug_server_wait_if_paused(void);
+/* PSX_X_DEBUG_PAUSE=1: pause / step / continue gate, once per guest VBlank. */
+void debug_server_pause_gate_vblank(void);
 
 /* Graceful shutdown. Call at exit. */
 void debug_server_shutdown(void);

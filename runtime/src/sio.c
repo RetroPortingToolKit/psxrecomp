@@ -50,6 +50,11 @@ static void sio_debug_poll_maybe(void) {
     }
 }
 
+/* Input record/replay hook (input_replay.c sets it when PSX_X_INPUT_RECORD or
+ * PSX_X_INPUT_REPLAY is on; NULL = off). Called for logical pad 0 where a poll
+ * reply is built; may replace the buttons and sticks (lx, ly, rx, ry). */
+void (*g_sio_pad_read_hook)(uint16_t *buttons, uint8_t sticks[4], uint8_t type) = NULL;
+
 /* Pad state: 0=pressed, 1=released (PS1 convention). Indexed by LOGICAL pad
  * 0 .. PSX_MAX_PLAYERS-1 (not physical SIO slot). */
 static uint16_t pad_buttons[PSX_MAX_PLAYERS] = { PSX_PAD_INIT(0xFFFF) };
@@ -1739,7 +1744,12 @@ static void pad_process_byte(uint8_t tx_byte) {
         } else if (tx_byte == 0x42) {
             /* Read poll. Analog (or in-config) uses the 8-byte format with the
              * four stick axes; a plain digital pad uses the 4-byte format. */
-            const uint16_t btn = pad_buttons[lp];
+            uint16_t btn = pad_buttons[lp];
+            uint8_t st[4] = { pad_stick[lp][0], pad_stick[lp][1],
+                              pad_stick[lp][2], pad_stick[lp][3] };
+            /* Input record/replay (input_replay.h): what the game reads. */
+            if (g_sio_pad_read_hook && lp == 0)
+                g_sio_pad_read_hook(&btn, st, pad_analog[lp]);
             pad_response[0] = cur_id;
             pad_response[1] = 0x5A;
             pad_response[2] = (uint8_t)(btn & 0xFF);
@@ -1748,10 +1758,10 @@ static void pad_process_byte(uint8_t tx_byte) {
                 pad_fill_jogcon_poll(lp, cur_id, pad_response);
                 pad_response_len = 8;
             } else if (pad_analog[lp] || pad_in_config[lp]) {
-                pad_response[4] = pad_stick[lp][2]; /* right X */
-                pad_response[5] = pad_stick[lp][3]; /* right Y */
-                pad_response[6] = pad_stick[lp][0]; /* left X */
-                pad_response[7] = pad_stick[lp][1]; /* left Y */
+                pad_response[4] = st[2]; /* right X */
+                pad_response[5] = st[3]; /* right Y */
+                pad_response[6] = st[0]; /* left X */
+                pad_response[7] = st[1]; /* left Y */
                 pad_response_len = 8;
             } else {
                 pad_response_len = 4;
@@ -1763,7 +1773,12 @@ static void pad_process_byte(uint8_t tx_byte) {
             /* Enter/exit config mode. The ID byte reflects the CURRENT mode; the
              * enter(0x01)/exit(0x00) flag is the second data byte, latched in
              * PAD_SEND_RESPONSE so it takes effect after this transaction. */
-            const uint16_t btn = pad_buttons[lp];
+            uint16_t btn = pad_buttons[lp];
+            uint8_t st[4] = { pad_stick[lp][0], pad_stick[lp][1],
+                              pad_stick[lp][2], pad_stick[lp][3] };
+            /* The enter attempt below sends the live poll frame: same hook. */
+            if (g_sio_pad_read_hook && lp == 0 && !g_pad_legacy_cfg && !pad_in_config[lp])
+                g_sio_pad_read_hook(&btn, st, pad_analog[lp]);
             pad_response[1] = 0x5A;
             if (g_pad_legacy_cfg) {
                 /* LEGACY (pre-98aa688): always config ID 0xF3, zero frame, no
@@ -1788,10 +1803,10 @@ static void pad_process_byte(uint8_t tx_byte) {
                     pad_fill_jogcon_poll(lp, cur_id, pad_response);
                     pad_response_len = 8;
                 } else if (pad_analog[lp]) {
-                    pad_response[4] = pad_stick[lp][2]; /* right X */
-                    pad_response[5] = pad_stick[lp][3]; /* right Y */
-                    pad_response[6] = pad_stick[lp][0]; /* left X */
-                    pad_response[7] = pad_stick[lp][1]; /* left Y */
+                    pad_response[4] = st[2]; /* right X */
+                    pad_response[5] = st[3]; /* right Y */
+                    pad_response[6] = st[0]; /* left X */
+                    pad_response[7] = st[1]; /* left Y */
                     pad_response_len = 8;
                 } else {
                     pad_response_len = 4;

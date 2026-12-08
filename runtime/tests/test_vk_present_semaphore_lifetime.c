@@ -110,6 +110,10 @@ static PFN_vkQueuePresentKHR p_vkQueuePresentKHR = queue_present;
 static uint64_t SDL_GetPerformanceCounter(void) { return 1; }
 static uint64_t perf_elapsed_us(uint64_t start) { (void)start; return 0; }
 static int vk_die(const char* message) { (void)message; return 0; }
+/* PSX_X_VK_PRESENT_THREAD hand-off and present-cadence diagnostics: OFF here,
+ * so submit_present presents inline as before. */
+static int dp_queue_present(uint32_t img_idx) { (void)img_idx; return 0; }
+static void perf_cadence_present(void) {}
 void psx_video_telemetry_compose(int a, int b, int c, int d, int e, int f, int g, int h) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
 }
