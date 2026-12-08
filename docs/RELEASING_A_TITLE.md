@@ -88,7 +88,8 @@ No step warns and then continues.
    the static AOT units from the original disc. On Windows, `--platform linux`
    or `all` prepares the sources once there. The WSL build then compiles those
    same audited sources.
-4. **Build.** Release, `PSX_DEBUG_TOOLS=OFF`, OpenBIOS-only backend
+4. **Build.** Release, diagnostic tools off unless the recipe explicitly
+   preserves diagnostic rings, OpenBIOS-only backend
    (`PSXRECOMP_BIOS_STEMS=OpenBIOS`), `PSX_RELEASE_CHANNEL=<channel>`, and
    `PSX_GAME_VERSION` from the title's version file. Every flag the command
    owns is read back from `CMakeCache.txt`. A title's `cmake_args` may not set
@@ -179,6 +180,7 @@ cmake_args = ["-DPSX_SDL_BACKEND=SDL3", "-DPSX_PGXP_VARIANT=OFF"]
 # selective_pgo = true                # default for supported native GNU/Ninja
 # pgo_train_frames = 600               # actual guest frames, integer 1..18000
 # pgo_train_headless = true            # software boot work, no SDL window/audio
+# preserve_diagnostic_rings = false   # explicit owner-approved player exception
 # Legacy pgo_train_seconds maps to seconds * 60 guest frames; it is not a deadline.
 
 [aot]
@@ -218,6 +220,13 @@ env_prefix = "JERSEYDEVIL_RECOMP"
 # command = ["{python}", "tools/check_my_payload.py", "{stage}"]
 # platforms = ["windows", "linux"]
 ```
+
+`build.preserve_diagnostic_rings` is a boolean and defaults to false. An explicit
+approved exception sets `PSX_DEBUG_TOOLS=ON` while retaining optimized Release
+code. Configure checks, retained-build checks and `RELEASE_MANIFEST.json` must
+agree with that declaration. Packaged players keep their TCP listener off until
+the player enables its mod or `PSX_DEBUG_SERVER=1` explicitly requests it;
+preserving diagnostic recorders alone does not start a listener.
 
 Selective PGO is a release **build step**, separate from gameplay regression
 tests. Each title gets fresh profiles from its own instrumented production

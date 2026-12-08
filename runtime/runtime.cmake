@@ -446,6 +446,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/render_pass_frame.c
     ${PSXRECOMP_ROOT}/runtime/src/dynamic_resolution.c
     ${PSXRECOMP_ROOT}/runtime/src/host_time.c
+    ${PSXRECOMP_ROOT}/runtime/src/host_vblank.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_profile.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_gate.c
     ${PSXRECOMP_ROOT}/runtime/src/netplay_host_cpu_sdl3.c
@@ -1764,6 +1765,17 @@ function(psxrecomp_add_runtime_target target)
         ${generated_sources}
         ${PSXRT_EXTRAS_SOURCES}
     )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # These runtime adapters use the legacy header-only fmt copy. Its
+        # compile-time parser forms an end-iterator reference, rejected by
+        # current Clang constant evaluation. Use fmt's runtime-checking
+        # configuration for these adapters without changing the dependency
+        # or the compile options of the runtime and generated game code.
+        set_property(SOURCE
+            "${PSXRECOMP_ROOT}/recompiler/src/config_loader.cpp"
+            "${PSXRECOMP_ROOT}/recompiler/src/ps1_exe_parser.cpp"
+            APPEND PROPERTY COMPILE_DEFINITIONS FMT_CONSTEVAL=)
+    endif()
     target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(PSX_MEMORY_CARD_MANAGER)
         target_compile_definitions(${target} PRIVATE PSX_MEMORY_CARD_MANAGER=1)
@@ -2402,6 +2414,11 @@ function(psxrecomp_add_runtime_target target)
     # also visible to psx-beetle / non-runtime-helper targets.
     if(NOT PSX_DEBUG_TOOLS)
         target_compile_definitions(${target} PRIVATE PSX_NO_DEBUG_TOOLS=1)
+    endif()
+    # Retaining diagnostic rings in an approved player build does not turn on
+    # its TCP listener. Packaged players still require an explicit request.
+    if(NOT "${PSX_RELEASE_CHANNEL}" STREQUAL "")
+        target_compile_definitions(${target} PRIVATE PSX_PACKAGED_PLAYER=1)
     endif()
 
     if(PSXRECOMP_HAS_RECOMP_NET)

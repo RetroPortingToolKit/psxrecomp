@@ -21,6 +21,7 @@
 #include "debug_bulk_write.h"
 #include "host_launch_timing.h"
 #include "host_sampler.h"
+#include "frame_pacing.h"
 #include "headroom_counters.h"
 #include "psx_static_calls.h"
 #include "psx_direct_memory.h"
@@ -9789,6 +9790,50 @@ static void handle_ws_aspect(int id, const char *json)
 extern int psx_debug_display_aspect(int num, int den, int adaptive);
 /* perf: host API completion cadence across the active presentation backend. */
 extern int psx_video_telemetry_cadence_json(int window_ms, int reset, char *out, int cap);
+/* pacer_stats: {"cmd":"pacer_stats","reset":0|1} -- guest frame pacer
+ * wake lateness and frames that arrived behind their deadline, with the last
+ * 64 events (kind 0 late wake, 1 behind, 2 re-anchor; t_us on the QPC clock). */
+static void handle_pacer_stats(int id, const char *json) {
+    FramePacerStats st;
+    frame_pacer_stats(&st, json_get_int(json, "reset", 0));
+    char buf[4096];
+    int pos = snprintf(buf, sizeof buf,
+        "{\"id\":%d,\"ok\":true,\"frames\":%llu,\"behind\":%llu,\"reanchors\":%llu,"
+        "\"behind_max_us\":%u,\"late_max_us\":%u,\"late_hist\":[%llu,%llu,%llu,%llu],\"events\":[",
+        id, (unsigned long long)st.frames, (unsigned long long)st.behind, (unsigned long long)st.reanchors,
+        st.behind_max_us, st.late_max_us, (unsigned long long)st.late_hist[0], (unsigned long long)st.late_hist[1],
+        (unsigned long long)st.late_hist[2], (unsigned long long)st.late_hist[3]);
+    const uint64_t n = st.nevents < FRAME_PACER_EVENTS ? st.nevents : FRAME_PACER_EVENTS;
+    for (uint64_t i = 0; i < n && pos < (int)sizeof buf - 64; i++) {
+        const FramePacerEvent *e = &st.events[(st.nevents - n + i) % FRAME_PACER_EVENTS];
+        pos += snprintf(buf + pos, sizeof buf - pos, "%s[%llu,%u,%u]", i ? "," : "",
+                        (unsigned long long)e->t_us, e->us, e->kind);
+    }
+    snprintf(buf + pos, sizeof buf - pos, "]}");
+    send_fmt("%s", buf);
+}
+
+/* present_latency: native present latency breakdown from the pacer
+ * deadline (gl_renderer_present_latency_json), last 600 native frames. */
+extern int gl_renderer_present_latency_json(char *out, int cap);
+/* vblank_lock: {"cmd":"vblank_lock","mode":0|1} (main.cpp vblank lock). */
+extern void psx_vblank_lock_set(int mode);
+extern int psx_vblank_lock_json(char *out, int cap);
+static void handle_vblank_lock(int id, const char *json) {
+    psx_vblank_lock_set(json_get_int(json, "mode", -1));
+    char buf[512];
+    psx_vblank_lock_json(buf, sizeof buf);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, buf);
+}
+
+extern void gl_renderer_present_latency_reset(void);
+static void handle_present_latency(int id, const char *json) {
+    if (json_get_int(json, "reset", 0)) gl_renderer_present_latency_reset();
+    char buf[4096];
+    gl_renderer_present_latency_json(buf, sizeof buf);
+    send_fmt("{\"id\":%d,\"ok\":true,%s}", id, buf);
+}
+
 static void handle_perf(int id, const char *json) {
     char buf[512];
     psx_video_telemetry_cadence_json(json_get_int(json, "window_ms", 0), json_get_int(json, "reset", 0),
@@ -11685,6 +11730,63 @@ static void handle_gl_fbo_peek(int id, const char *json)
              pend[0], pend[1], pend[2], pend[3], pend[4],
              pack[0], pack[1], pack[2], pack[3], pack[4], hex);
     free(hex);
+}
+
+/* {"cmd":"presentation_peek","x":X,"y":Y,"w":W,"h":H}: RGBA of the last
+ * completed private presentation image (display-rate in-between frames,
+ * presentation_gpu.h) in native VRAM pixels. present_shot only ever sees
+ * native presents; this is how an in-between image is inspected. */
+/* present_seq: {"cmd":"present_seq","start":N} captures the next N displayed
+ * images (native source crops, kind 0, and in-betweens, kind 1) in display
+ * order; {"cmd":"present_seq","get":i} returns image i (w, h, kind, t_ns,
+ * rgba hex, rows bottom-up); {"cmd":"present_seq"} the count. */
+extern void psx_present_seq_start(int n);
+extern const uint8_t *psx_present_seq_get(int i, int *w, int *h, int *kind, uint64_t *t);
+extern int psx_present_seq_count(void);
+static void handle_present_seq(int id, const char *json)
+{
+    const int start = json_get_int(json, "start", -1);
+    const int get = json_get_int(json, "get", -1);
+    if (start >= 0) psx_present_seq_start(start);
+    if (get < 0) { send_fmt("{\"id\":%d,\"ok\":true,\"count\":%d}", id, psx_present_seq_count()); return; }
+    int w = 0, h = 0, kind = 0; uint64_t t = 0;
+    const uint8_t *px = psx_present_seq_get(get, &w, &h, &kind, &t);
+    if (!px) { send_err(id, "no such image"); return; }
+    const size_t cap = (size_t)w * h * 4;
+    char *hex = (char *)malloc(cap * 2 + 1);
+    if (!hex) { send_err(id, "alloc failed"); return; }
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < cap; i++) { hex[i * 2] = digits[px[i] >> 4]; hex[i * 2 + 1] = digits[px[i] & 15]; }
+    hex[cap * 2] = 0;
+    send_fmt("{\"id\":%d,\"ok\":true,\"w\":%d,\"h\":%d,\"kind\":%d,\"t\":%llu,\"rgba\":\"%s\"}",
+             id, w, h, kind, (unsigned long long)t, hex);
+    free(hex);
+}
+
+static void handle_presentation_peek(int id, const char *json)
+{
+    int x = json_get_int(json, "x", 0);
+    int y = json_get_int(json, "y", 0);
+    int w = json_get_int(json, "w", 8);
+    int h = json_get_int(json, "h", 1);
+    if (w < 1 || h < 1 || w > 1024 || h > 512) { send_err(id, "bad rect"); return; }
+    const size_t cap = (size_t)w * h * 4;
+    uint8_t *px = (uint8_t *)malloc(cap);
+    char *hex = (char *)malloc(cap * 2 + 1);
+    if (!px || !hex) { free(px); free(hex); send_err(id, "alloc failed"); return; }
+    if (!psx_presentation_gpu_read_rgba(px, cap, x, y, w, h)) {
+        free(px); free(hex);
+        send_err(id, "no presentation output or rect out of range"); return;
+    }
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < cap; i++) {
+        hex[i * 2] = digits[px[i] >> 4];
+        hex[i * 2 + 1] = digits[px[i] & 15];
+    }
+    hex[cap * 2] = 0;
+    send_fmt("{\"id\":%d,\"ok\":true,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"rgba\":\"%s\"}",
+             id, x, y, w, h, hex);
+    free(px); free(hex);
 }
 
 extern int gl_renderer_vram_diff(uint32_t *count, int bbox[4],
@@ -16855,6 +16957,9 @@ static const CmdEntry s_commands[] = {
     { "ws_aspect",         handle_ws_aspect },
     { "display_aspect",    handle_display_aspect },
     { "perf",              handle_perf },
+    { "pacer_stats",       handle_pacer_stats },
+    { "present_latency",   handle_present_latency },
+    { "vblank_lock",       handle_vblank_lock },
     { "hd_uploads",        handle_hd_uploads },
     { "fmv_hd",            handle_fmv_hd },
     { "window_size",       handle_window_size },
@@ -16922,6 +17027,8 @@ static const CmdEntry s_commands[] = {
     { "gl_texwin_batch",   handle_gl_texwin_batch },
     { "synth_recurse",     handle_synth_recurse },
     { "gl_fbo_peek",       handle_gl_fbo_peek },
+    { "presentation_peek", handle_presentation_peek },
+    { "present_seq",       handle_present_seq },
     { "gl_vram_diff",      handle_gl_vram_diff },
     { "irq_state",         handle_irq_state },
     { "vblank_rate",       handle_vblank_rate },

@@ -93,6 +93,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "gpu_sw_renderer.h"
 #include "gpu_render.h"
 #include "gpu_gl_renderer.h"
+#include "presentation_gpu.h"
 #include "render_pass.h"
 /* Declarations only: STB_IMAGE_IMPLEMENTATION lives in psx_window_icon.cpp. */
 #define STBI_NO_STDIO
@@ -4137,6 +4138,84 @@ extern "C" void psx_display_timing_json(char *out, int cap) {
         (unsigned long long)shadow.pauses, (double)shadow.last_r,
         (double)shadow.last_ratio, (double)shadow.gain,
         manual_fast_forward_multiplier(), g_fast_forward_toggle_mode ? 1 : 0, swaps);
+}
+
+/* Vblank lock (OpenGL with the present thread, compositor timing from
+ * host_vblank.h): when the display refresh is a whole multiple of the guest
+ * rate (120 Hz for NTSC 59.94), pace the guest at exactly that multiple of
+ * the measured refresh period, and nudge the pacer's deadline so each native
+ * image is swapped at a fixed phase of the refresh (40 % in), clear of the
+ * boundary. Paced at 59.94 Hz on its own clock, the swaps drifted through
+ * the 120 Hz refresh grid; near the boundary scheduling jitter put two swaps
+ * in one refresh or none in another (measured: about 2.7 per second, each a
+ * visible hitch). The guest runs 0.1 % fast (60.00 Hz), as the existing
+ * matching-panel sync already does. Measured in Tomba at 120 Hz: 3.1 % of
+ * swaps in the wrong refresh with frame interpolation (3.3 % without),
+ * 0.3 % locked. On by default; PSX_VBLANK_LOCK=0 turns it off;
+ * {"cmd":"vblank_lock","mode":0|1} switches it live. Not a multiple, no
+ * compositor timing (Vulkan, SDL renderer, exclusive fullscreen without
+ * DWM) or no present thread: the pacer runs exactly as before. */
+static int g_vblank_lock = -1;   /* -1: not read yet (default on; PSX_VBLANK_LOCK=0 off) */
+static double s_vbl_saved_period_ms = 0.0;
+static double s_vbl_applied_period_ms = 0.0;
+static uint64_t s_vbl_seq = 0;
+static int64_t s_vbl_last_err_us = 0;
+static uint64_t s_vbl_nudges = 0;
+static int s_vbl_engaged = 0;
+
+static void vblank_lock_step(void) {
+    /* A guest video-standard switch or an explicit pacing change owns its
+     * new period. Do not restore a cached period from before that change. */
+    if (s_vbl_engaged && g_frame_period_ms != s_vbl_applied_period_ms)
+        s_vbl_engaged = 0;
+    if (g_vblank_lock < 0) {
+        const char *e = std::getenv("PSX_VBLANK_LOCK");
+        g_vblank_lock = !(e && e[0] == '0');
+    }
+    uint64_t phase = 0, period = 0, seq = 0;
+    const int usable = g_vblank_lock > 0 && g_gl_active && g_present_thread &&
+        g_guest_frame_period_ms > 0.0 &&
+        gl_renderer_native_present_phase(&phase, &period, &seq) && period > 0;
+    int k = 0;
+    double per_ms = 0.0;
+    if (usable) {
+        per_ms = (double)period / 1e6;
+        k = (int)(g_guest_frame_period_ms / per_ms + 0.5);
+        if (k < 1 || std::fabs(k * per_ms - g_guest_frame_period_ms) > g_guest_frame_period_ms * 0.01)
+            k = 0;
+    }
+    if (!k) {
+        if (s_vbl_engaged) {
+            g_frame_period_ms = s_vbl_saved_period_ms;
+            s_vbl_engaged = 0;
+        }
+        return;
+    }
+    if (!s_vbl_engaged) {
+        s_vbl_saved_period_ms = g_frame_period_ms;
+        s_vbl_engaged = 1;
+    }
+    g_frame_period_ms = s_vbl_applied_period_ms = k * per_ms;
+    if (seq == s_vbl_seq) return;
+    s_vbl_seq = seq;
+    int64_t err = (int64_t)phase - (int64_t)((double)period * 0.4);
+    if (err > (int64_t)period / 2) err -= (int64_t)period;
+    else if (err < -(int64_t)period / 2) err += (int64_t)period;
+    s_vbl_last_err_us = err / 1000;
+    int64_t adj = -err / 8;
+    if (adj > 250000) adj = 250000;
+    if (adj < -250000) adj = -250000;
+    frame_pacer_nudge(&s_frame_pacer, adj);
+    ++s_vbl_nudges;
+}
+
+extern "C" void psx_vblank_lock_set(int mode) { if (mode >= 0) g_vblank_lock = mode ? 1 : 0; }
+extern "C" int psx_vblank_lock_json(char *out, int cap) {
+    return std::snprintf(out, (size_t)cap,
+        "\"mode\":%d,\"engaged\":%d,\"period_ms\":%.5f,\"guest_ms\":%.5f,"
+        "\"last_phase_err_us\":%lld,\"nudges\":%llu",
+        g_vblank_lock, s_vbl_engaged, g_frame_period_ms, g_guest_frame_period_ms,
+        (long long)s_vbl_last_err_us, (unsigned long long)s_vbl_nudges);
 }
 
 static int present_should_wall_pace(void) {
@@ -10989,6 +11068,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     if (!psx_netplay_active() && !psx_selfcheck_resim_active()) {
         uint64_t perf_start = runtime_perf_section_begin();
         if (!manual_turbo_active && !turbo_load_paced && present_should_wall_pace()) {
+            /* Publish and wake before sleeping to the deadline: the frame's
+             * last records (fewer than the ring's wake batch) would otherwise
+             * wait the whole sleep and be drawn at the deadline, in front of
+             * this frame's present. */
+            rt_kick();
+            vblank_lock_step();
             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
             frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
             const uint64_t waited = SDL_GetPerformanceCounter() - dyn_t0;
@@ -11248,11 +11333,30 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                     return ep;
                 }
             } else {
+                /* The guest deadline this frame was paced to: the render
+                 * thread shows the native image on that schedule
+                 * (gl_present_swap), not whenever its replay finishes. */
+                if (g_render_thread && g_present_thread && !manual_turbo_active &&
+                    !turbo_load_paced && !psx_netplay_active() &&
+                    !psx_selfcheck_resim_active() && present_should_wall_pace() &&
+                    g_frame_period_ms > 0.0) {
+                    const uint64_t counter = SDL_GetPerformanceCounter();
+                    const uint64_t frequency = SDL_GetPerformanceFrequency();
+                    const uint64_t next = s_frame_pacer.next_deadline;
+                    const auto period_ns = (uint64_t)(g_frame_period_ms * 1e6);
+                    if (frequency && next > counter) {
+                        const auto remaining = (uint64_t)((double)(next - counter) * 1e9 / frequency);
+                        const uint64_t now = rt_now_ns();
+                        if (remaining <= period_ns && now + remaining >= period_ns)
+                            gl_renderer_set_present_deadline(now + remaining - period_ns);
+                    }
+                }
                 static const bool display_rate = [] {
                     const char *value = std::getenv("PSX_GEOMETRY_DISPLAY_RATE");
                     return value && std::strcmp(value, "1") == 0;
                 }();
-                if (display_rate && g_render_thread && g_present_thread && !manual_turbo_active &&
+                if ((display_rate || psx_presentation_gpu_display_rate_requested()) &&
+                    g_render_thread && g_present_thread && !manual_turbo_active &&
                     !turbo_load_paced && !fmv_frame && !psx_netplay_active() &&
                     !psx_selfcheck_resim_active() && present_should_wall_pace() &&
                     g_frame_period_ms > 0.0 && g_host_refresh_hz > 0.0 &&

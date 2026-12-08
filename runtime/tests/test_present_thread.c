@@ -13,6 +13,23 @@
 #include <stdlib.h>
 #include <time.h>
 
+#ifdef _WIN32
+#include <windows.h>
+static uint64_t mono_ns(void) {   /* the present thread's clock */
+    LARGE_INTEGER f, t;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return (uint64_t)((double)t.QuadPart * 1e9 / (double)f.QuadPart);
+}
+#else
+static uint64_t mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+#endif
+static _Atomic uint64_t last_present_ns;
+
 static int checks, failures;
 static void check(int ok, const char *label) {
     checks++;
@@ -37,6 +54,7 @@ static int fake_ctx(void *u, int cur) { (void)u; if (cur) { ctx_on++; return ctx
 static void *fake_present(void *u, int slot, void *ready) {
     (void)u;
     if (!atomic_load(&slot_busy[slot])) atomic_store(&order_bad, 1);
+    atomic_store(&last_present_ns, mono_ns());
     int i = atomic_fetch_add(&n_presented, 1);
     if (i < N_FRAMES + 8) presented[i] = (uintptr_t)ready;
     if (present_us) sleep_us(present_us + (rand() % 3) * present_us / 2);
@@ -111,8 +129,58 @@ static void run(int slots, long us, int expect_waits) {
     check(!pt_optional_room(), "stopped queue refuses optional work");
 }
 
+/* Timed (optional) submissions: held until their time, dropped when a newer
+ * submission queues behind them or once expired. */
+static void run_timed(void) {
+    reset();
+    present_us = 0;
+    PtConfig c = cfg(3);
+    check(pt_start(&c), "timed: start");
+    void *d = NULL;
+    uint64_t at = mono_ns() + 6000000;
+    atomic_store(&slot_busy[pt_current()], 1);
+    (void)pt_submit_at((void *)(uintptr_t)1, &d, NULL, at, at + 4000000);
+    pt_drain();
+    const uint64_t shown = atomic_load(&last_present_ns);
+    check(atomic_load(&n_presented) == 1 && shown >= at, "timed: held until its time");
+    check(shown < at + 3000000, "timed: shown promptly at its time");
+
+    at = mono_ns() + 30000000;
+    const int timed_slot = pt_current();
+    (void)pt_submit_at((void *)(uintptr_t)2, &d, NULL, at, at + 4000000);
+    atomic_store(&slot_busy[pt_current()], 1);
+    (void)pt_submit((void *)(uintptr_t)3, &d, NULL);
+    pt_drain();
+    check(atomic_load(&n_presented) == 2 && presented[1] == 3, "timed: superseded by a newer submission");
+    check(mono_ns() < at, "timed: superseded without waiting for its time");
+    check(atomic_load(&disposed) >= 1, "timed: dropped ready token disposed");
+    (void)timed_slot;
+
+    at = mono_ns();
+    (void)pt_submit_at((void *)(uintptr_t)4, &d, NULL, at, at + 1);
+    sleep_us(2000);
+    pt_drain();
+    check(atomic_load(&n_presented) == 2, "timed: expired image dropped");
+    /* No expiry: a held image is never dropped, even with a newer one
+     * queued behind it; both are presented in order, the first at its time. */
+    at = mono_ns() + 5000000;
+    atomic_store(&slot_busy[pt_current()], 1);
+    (void)pt_submit_at((void *)(uintptr_t)5, &d, NULL, at, 0);
+    atomic_store(&slot_busy[pt_current()], 1);
+    (void)pt_submit((void *)(uintptr_t)6, &d, NULL);
+    pt_drain();
+    check(atomic_load(&n_presented) == 4 && presented[2] == 5 && presented[3] == 6,
+          "timed: held native image presented, not superseded");
+    check(atomic_load(&last_present_ns) >= at, "timed: held native image waited for its time");
+    PtStats st;
+    pt_get_stats(&st);
+    check(st.skipped == 2, "timed: skips counted");
+    pt_stop();
+}
+
 int main(void) {
     srand(7);
+    run_timed();
     run(3, 0, 0);
     run(3, 1500, 1);
     run(2, 800, 1);

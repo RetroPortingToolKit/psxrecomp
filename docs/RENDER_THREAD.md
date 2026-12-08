@@ -178,6 +178,16 @@ if GL alone exceeds the frame budget the guest is still held back by the
 bound. Choosing an internal resolution that fits is the job of dynamic
 resolution (below), not of this layer.
 
+**Work off the present's path.** Records are published and the render thread
+woken in batches (`WAKE_RECORDS`, `WAKE_BYTES`). The emulation thread calls
+`rt_kick()` before it sleeps to the next frame deadline, so a frame's last
+partial batch is drawn during that sleep, not at the deadline in front of
+the present. When the ring drains, the render thread calls the backend's
+optional `idle` hook once before sleeping; GL submits its batched draws
+there (`gl_rth_idle`) instead of at the next present. Measured in Tomba
+(release, 120 Hz): native images ready to present 0.2 ms after the deadline
+at the median, 0.9 ms at p90 (0.6 / 3.2 ms before).
+
 ## Interoperation
 
 | Feature | Behaviour |
@@ -246,9 +256,45 @@ real or generated; with this it costs a fence and a hand-off.
   56.6-57.6 → 57.2-58.6 Hz; with generation forced (test knob) 1P guest
   25 → 41-44 Hz and presented 50 → 78-85 Hz.
 
+- **Native schedule.** Under the wall-clock pacer the emulation thread
+  records each present with its frame's deadline
+  (`gl_renderer_set_present_deadline`). `gl_present_swap` hands the native
+  image over with `pt_submit_at(deadline + hold)`: the present thread shows
+  it then, or at once if it is later. The hold is the 99th percentile of the
+  last 240 frames' deadline-to-hand-off times plus 0.5 ms, capped at 8 ms.
+  Handed over as soon as composed, native images reached a 120 Hz display
+  13-20 ms apart and stayed up for one or three refreshes; held, 99 % are
+  within about 1 ms of the guest period. The added latency is the hold minus
+  each frame's own render time (about 3 ms at the median in Tomba).
+
+- **Vblank lock** (`main.cpp` `vblank_lock_step`, `host_vblank.c`). With
+  the compositor's timing (Windows: `DwmGetCompositionTimingInfo`, the
+  exact refresh period and the upcoming vblank), when the refresh is a whole
+  multiple of the guest rate within 1 % (120 Hz for 59.94), the guest is
+  paced at exactly that multiple of the refresh period, and after each native
+  swap the pacer's next deadline moves by an eighth of the swap's phase error
+  (target 40 % into the refresh; at most 0.25 ms per frame). Paced at 59.94
+  Hz on its own clock, swaps drifted through the refresh grid and, near the
+  boundary, two landed in one refresh or none in another: 3.1 % of swaps
+  with frame interpolation in Tomba at 120 Hz, 3.3 % without; locked, 0.3 %.
+  The guest runs 0.1 % fast, like the matching-panel sync. Default on;
+  `PSX_VBLANK_LOCK=0` off; `{"cmd":"vblank_lock","mode":0|1}` live.
+  `{"cmd":"present_latency"}` reports the swap phase histogram and the
+  refreshes between swaps (`vblank`; `"reset":1` clears it).
+
 `{"cmd":"render_thread"}` carries `present_thread`: active, slots, submits,
 presents, waits and wait time (composing side blocked), swap time (avg/max,
-on the present thread), queue high water.
+on the present thread), queue high water, `timed_skipped` and
+`native_hold_us`. `{"cmd":"present_latency"}` breaks the last 600 native
+frames down from their deadline (recorded, reached by the render thread,
+handed over, shown, GPU done; p10..max) and attributes frames handed over
+more than 1.5 ms late to render ops and present stages. `{"cmd":"present_seq","start":N}` /
+`{"cmd":"present_seq","get":i}` capture the next N displayed images in
+display order (native source crops and display-rate in-betweens, read back
+on the render thread when composed).
+The pacer event and render-operation rings and GPU latency queries are recorded
+only when development diagnostics are compiled in (`PSX_DEBUG_TOOLS`); ordinary
+player builds retain presentation scheduling without recording these rings.
 
 ## Dynamic resolution (`[video] dynamic_resolution`)
 
