@@ -66,6 +66,7 @@
 #include "mdec.h"
 #include "interrupts.h"
 #include "psx_cycles.h"
+#include "psx_idle_skip.h"
 #include "timers.h"
 #include "dirty_ram_interp.h"
 #include "psx_memory.h"
@@ -17073,13 +17074,19 @@ static void handle_idle_skip(int id, const char *json)
     extern uint32_t g_idle_skip_last_pc, g_idle_skip_last_quantum;
     int en = json_get_int(json, "enable", -1);
     if (en == 0 || en == 1) g_idle_skip_enabled = en;
+    uint32_t anchor, streak, quantum, edges;
+    int shape;
+    psx_idle_skip_detector_state(&anchor, &streak, &quantum, &edges, &shape);
     send_fmt("{\"id\":%d,\"ok\":true,\"enabled\":%d,"
              "\"skips\":%llu,\"cycles_skipped\":%llu,"
-             "\"last_pc\":\"0x%08X\",\"last_quantum\":%u}",
+             "\"last_pc\":\"0x%08X\",\"last_quantum\":%u,"
+             "\"anchor\":\"0x%08X\",\"streak\":%u,\"quantum\":%u,"
+             "\"edges\":%u,\"shape\":%d}",
              id, g_idle_skip_enabled,
              (unsigned long long)g_idle_skip_count,
              (unsigned long long)g_idle_skip_cycles,
-             g_idle_skip_last_pc, g_idle_skip_last_quantum);
+             g_idle_skip_last_pc, g_idle_skip_last_quantum,
+             anchor, streak, quantum, edges, shape);
 }
 
 /* starv_ring: query the always-on starvation/PC-sample ring (16K entries,

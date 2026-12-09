@@ -3160,6 +3160,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_include_directories(idle_skip_store_counter_test PRIVATE include)
     add_test(NAME idle_skip_store_counter_test COMMAND idle_skip_store_counter_test)
 
+    # idle_skip poll sites: the VSync(-1) caller loop skips, near misses do not.
+    add_executable(idle_skip_poll_test
+        tests/test_idle_skip_poll.c
+        src/psx_cycles.c)
+    target_include_directories(idle_skip_poll_test PRIVATE include)
+    add_test(NAME idle_skip_poll_test COMMAND idle_skip_poll_test)
+
     add_executable(psx_vblank_clock_test
         tests/test_psx_vblank_clock.c
         src/psx_vblank_clock.c)

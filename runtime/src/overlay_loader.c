@@ -13,6 +13,7 @@
 #include "mod_plugins.h"
 #include "debug_server.h"
 #include "psx_cycles.h"
+#include "psx_idle_skip.h"
 #include "overlay_unit_defer.h"
 #include "host_span_ring.h"
 
@@ -2578,7 +2579,22 @@ static void overlay_ci_at_wrapper(CPUState *cpu, uint32_t resume_pc) {
         return;
     }
     if (overlay_irq_suppressed_now()) { s_ci_skip_supp++; overlay_note_skipped_edge(); return; }
-    if ((i_stat & i_mask) == 0) { s_ci_skip_none++; overlay_note_skipped_edge(); return; }
+    if ((i_stat & i_mask) == 0) {
+        s_ci_skip_none++; overlay_note_skipped_edge();
+        /* Nothing to deliver, but an audited idle-skip wait in overlay code
+         * still needs its edges: without them the detector never sees the
+         * loop (resident code reports them from its own fast path). A skip
+         * stops strictly before the next device event, so nothing becomes
+         * deliverable at this edge. */
+        if (g_idle_skip_enabled > 0 && psx_idle_skip_watches(resume_pc)) {
+            /* The detector measures passes and the next event on the
+             * published clock: commit this DLL's pending cycles first. */
+            if (g_overlay_flush_pending_cycles) g_overlay_flush_pending_cycles();
+            psx_cyc_batch_flush();
+            psx_idle_note_check(cpu, resume_pc);
+        }
+        return;
+    }
     if ((cpu->cop0[12] & ((1u << 10) | 1u)) != ((1u << 10) | 1u)) {
         s_ci_skip_sr++; overlay_note_skipped_edge();
         return;

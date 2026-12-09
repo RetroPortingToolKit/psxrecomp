@@ -1281,6 +1281,26 @@ uint64_t g_shadow_mmio_hits  = 0;
 uint64_t g_mmio_access_count = 0;
 #define SHADOW_NOTE_MMIO()  do { g_mmio_access_count++; \
     g_shadow_mmio_hits += (uint64_t)g_shadow_mmio_watch; } while (0)
+/* The subset of those accesses that are reads with no side effect: the value
+ * may change with time, but reading changes no device or guest state. Audited
+ * idle-skip poll sites (psx_cycles.c) accept these and nothing else; main.cpp
+ * hands the counter over with psx_idle_skip_set_pure_mmio_read_counter. */
+uint64_t g_mmio_pure_read_count = 0;
+static inline int mmio_read_side_effect_free(uint32_t addr) {
+    if (addr == 0x1F801814u) return 1;                  /* GPUSTAT */
+    if (addr == 0x1F801070u || addr == 0x1F801074u) return 1;   /* I_STAT, I_MASK */
+#ifdef PSX_ENABLE_BLOCK_CYCLES
+    /* Timer counter and target (not mode: reading it clears the reached
+     * flags). Without block cycles a counter read advances the counter. */
+    if (addr >= 0x1F801100u && addr < 0x1F801130u) {
+        const uint32_t reg = addr & 0x0Fu;
+        return reg == 0x0u || reg == 0x8u;
+    }
+#endif
+    return 0;
+}
+#define NOTE_PURE_MMIO_READ(addr) do { \
+    if (mmio_read_side_effect_free(addr)) g_mmio_pure_read_count++; } while (0)
 
 /* Always-on guest store counter, bumped at the top of every raw store
  * (RAM, scratchpad, MMIO, even discarded KSEG2/IsC stores — over-counting
@@ -1575,6 +1595,7 @@ static int board_write(uint32_t phys, unsigned width, uint32_t value) {
 
 static uint32_t mmio_read32_impl(uint32_t addr) {
     SHADOW_NOTE_MMIO();
+    NOTE_PURE_MMIO_READ(addr);
     /* Memory control: 0x1F801000..0x1F801020 */
     if (addr >= 0x1F801000u && addr <= 0x1F80103Cu) {
         return mem_ctrl[(addr - 0x1F801000u) >> 2];
@@ -1706,6 +1727,7 @@ static void mmio_write32(uint32_t addr, uint32_t val) {
 
 static uint16_t mmio_read16_impl(uint32_t addr) {
     SHADOW_NOTE_MMIO();
+    NOTE_PURE_MMIO_READ(addr);
     /* Memory control: 0x1F801000..0x1F80103C — halfword lane of the 32-bit
      * register (games touch EXP1/EXP2 config with sub-word accesses; Tomba2's
      * late attract byte-writes 0x1F801000). */

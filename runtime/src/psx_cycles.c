@@ -3,6 +3,7 @@
 #include "psx_cycles.h"
 #include "psx_board.h"
 #include "psx_native_idle_wait.h"
+#include "psx_idle_skip.h"
 #include "psx_cycle_freeze.h"
 #include "cpu_state.h"
 #include <stdlib.h>
@@ -861,14 +862,90 @@ static uint32_t s_idle_store_addr = 0xFFFFFFFFu;
 static uint32_t s_idle_store_val = 0;
 static int      s_idle_mem_progress = 0;
 
-static int idle_skip_ext_on(void) {
+/* Poll waits (opt-in on top of idle_skip: [runtime] idle_skip_poll_sites).
+ * The other common PsyQ frame wait is a caller loop around the VSync(-1)
+ * query:
+ *
+ *     do { n = VSync(-1); } while (n == last);
+ *
+ * Each pass the library routine spills ra/s1/s0 to its stack frame and reads
+ * GPUSTAT and Timer1 before it returns the RAM VBlank counter, which only the
+ * VBlank interrupt changes. The base detector refuses it for the stores and
+ * the MMIO reads. At an audited poll site the detector accepts, per pass:
+ *   - several block edges (the first edge seen is the anchor, as for the
+ *     store-counter shape);
+ *   - up to IDLE_POLL_STORES_MAX guest stores, the same number every pass,
+ *     the last one a word to the same RAM/scratchpad address with the same
+ *     value (stack spills of invariant registers rewrite what is there);
+ *   - MMIO reads of registers whose read has no side effect (memory.c counts
+ *     them apart: GPUSTAT, timer counters/targets, I_STAT/I_MASK), the same
+ *     number every pass, and no other MMIO access;
+ *   - every GPR, hi and lo identical at the anchor.
+ * The values those reads return vary with time, so only the site audit can
+ * establish that no exit depends on them: the loop must leave only through
+ * RAM an interrupt handler (or DMA) changes. A skip is k whole passes and
+ * lands on the anchor strictly before the next device event, so the last
+ * passes before the event run for real and an interrupt is taken at the same
+ * edge as without the skip. Skipped passes' stores and reads are not made;
+ * the stores rewrite values already in memory and the reads change no state. */
+enum { IDLE_POLL_STORES_MAX = 8 };
+static uint32_t s_poll_sites[IDLE_SITES_MAX];
+static int      s_poll_site_count = 0;
+void psx_idle_skip_set_poll_sites(const uint32_t *pcs, int n) {
+    if (n < 0 || !pcs) n = 0;
+    if (n > IDLE_SITES_MAX) n = IDLE_SITES_MAX;
+    for (int i = 0; i < n; i++) s_poll_sites[i] = pcs[i];
+    s_poll_site_count = n;
+}
+static int poll_site_listed(uint32_t pc) {
+    for (int i = 0; i < s_poll_site_count; i++)
+        if (s_poll_sites[i] == pc) return 1;
+    return 0;
+}
+/* memory.c's count of side-effect-free MMIO reads (installed by the runtime;
+ * without it every MMIO access counts as a side effect, as before). */
+static const uint64_t s_no_pure_reads = 0;
+static const uint64_t *s_pure_reads = &s_no_pure_reads;
+void psx_idle_skip_set_pure_mmio_read_counter(const uint64_t *count) {
+    s_pure_reads = count ? count : &s_no_pure_reads;
+}
+static uint64_t s_idle_last_pure = 0;      /* *s_pure_reads at the last edge */
+static int      s_idle_poll = 0;           /* the streak is a poll-site wait */
+static uint64_t s_idle_poll_stores = 0;    /* stores in the last whole pass */
+static uint64_t s_idle_poll_reads = 0;     /* pure MMIO reads in that pass */
+
+/* Bit 0: the store-counter extension may run. Bit 1: poll sites may. Last
+ * store tracking runs while either can (memory.c pays for it only then). */
+static int idle_tracking_modes(void) {
     if (g_idle_skip_ext < 0) {
         const char *e = getenv("PSX_IDLE_SKIP_EXT");
         g_idle_skip_ext = e ? (e[0] == '1') : 0;
     }
+    const int tracker = s_track != &s_track_dummy;
     /* Without a host writer the counter cannot be lowered: no extension. */
-    *s_track = g_idle_skip_ext > 0 && s_idle_host_write != NULL && s_track != &s_track_dummy;
-    return *s_track;
+    const int ext = g_idle_skip_ext > 0 && s_idle_host_write != NULL && tracker;
+    const int poll = s_poll_site_count > 0 && tracker;
+    *s_track = ext || poll;
+    return ext | (poll << 1);
+}
+
+/* Overlay code reports its block edges only when an interrupt is pending
+ * (overlay_loader.c). While idle_skip runs it also reports the edges an
+ * audited loop needs: a listed site, and every edge while the detector is
+ * anchored on one (they are that loop's inner edges until it leaves). */
+void psx_idle_skip_detector_state(uint32_t *pc, uint32_t *streak, uint32_t *quantum,
+                                  uint32_t *edges, int *shape) {
+    *pc = s_idle_pc;
+    *streak = s_idle_streak;
+    *quantum = s_idle_quantum;
+    *edges = s_idle_iter_edges;
+    *shape = s_idle_poll ? 2 : (s_idle_mem_progress ? 1 : 0);
+}
+
+int psx_idle_skip_watches(uint32_t pc) {
+    if (g_idle_skip_enabled <= 0) return 0;
+    if (idle_site_listed(pc) || poll_site_listed(pc)) return 1;
+    return s_idle_pc != 0 && (idle_site_listed(s_idle_pc) || poll_site_listed(s_idle_pc));
 }
 
 /* Stores since the last edge: 0, or (extension) one word store to RAM or
@@ -887,12 +964,32 @@ static int idle_stores_ok(uint64_t stores_now, int ext, uint32_t *addr, uint32_t
     return 1;
 }
 
+/* Poll sites: stores since the anchor's last visit, at most
+ * IDLE_POLL_STORES_MAX, the last one (if any) a word store to RAM or the
+ * scratchpad. The outputs give the count and the last store; its address
+ * is 0xFFFFFFFF when there is none. */
+static int idle_poll_stores_ok(uint64_t stores_now, uint64_t *count,
+                               uint32_t *addr, uint32_t *val) {
+    *addr = 0xFFFFFFFFu;
+    *val = 0;
+    *count = stores_now - s_idle_last_stores;
+    if (*count == 0) return 1;
+    if (*count > IDLE_POLL_STORES_MAX || *s_last_addr == 0xFFFFFFFFu) return 0;
+    const uint32_t phys = *s_last_addr & 0x1FFFFFFFu;
+    if ((phys & 3u) != 0u) return 0;
+    if (!(phys < 0x00800000u || (phys >= 0x1F800000u && phys < 0x1F800400u))) return 0;
+    *addr = *s_last_addr;
+    *val = *s_last_val;
+    return 1;
+}
+
 static void idle_reset_progress(void) {
     s_idle_streak = 0;
     s_idle_quantum = 0;
     s_idle_progress_reg = -2;
     s_idle_progress_delta = 0;
     s_idle_mem_progress = 0;
+    s_idle_poll = 0;
 }
 
 void psx_idle_skip_set_audited_only(int enabled) {
@@ -923,7 +1020,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
     }
     /* Build-declared waits do not train ordinary loops or track every store
      * through active gameplay. Leave a wait once, then keep this path cheap. */
-    if (s_idle_audited_only && !idle_site_listed(check_pc)) {
+    if (s_idle_audited_only && !idle_site_listed(check_pc) && !poll_site_listed(check_pc)) {
         if (s_idle_pc || s_idle_have_snap || s_idle_edges) {
             s_idle_pc = 0;
             s_idle_have_snap = 0;
@@ -945,21 +1042,33 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
     /* The extension applies only at an audited site: the anchor while
      * counting its inner edges, else the PC being checked. */
     const uint32_t site = (s_idle_pc != 0 && check_pc != s_idle_pc) ? s_idle_pc : check_pc;
-    const int ext = idle_skip_ext_on() && idle_site_listed(site);
+    const int modes = idle_tracking_modes();
+    const int ext = (modes & 1) && idle_site_listed(site);
+    const int poll = !ext && (modes & 2) && poll_site_listed(site);
+    /* MMIO since the last edge: none, or (poll site) only side-effect-free
+     * reads. */
+    const uint64_t pure_now = *s_pure_reads;
+    const int mmio_quiet = poll
+        ? g_mmio_access_count - pure_now == s_idle_last_mmio - s_idle_last_pure
+        : g_mmio_access_count == s_idle_last_mmio;
 
-    /* Extension: an edge inside the anchor's iteration. Only MMIO is checked
-     * here; stores are counted over the whole iteration at the anchor. */
-    if (ext && s_idle_pc != 0 && check_pc != s_idle_pc && s_idle_edges < IDLE_EDGES_MAX &&
-        g_mmio_access_count == s_idle_last_mmio) {
+    /* Extension or poll site: an edge inside the anchor's iteration. Only MMIO
+     * is checked here; stores are counted over the whole iteration at the
+     * anchor. */
+    if ((ext || poll) && s_idle_pc != 0 && check_pc != s_idle_pc &&
+        s_idle_edges < IDLE_EDGES_MAX && mmio_quiet) {
         s_idle_edges++;
         return;
     }
 
     uint64_t cyc = psx_cycle_count;
     uint32_t st_addr, st_val;
-    const int stores_ok = idle_stores_ok(g_guest_store_count, ext, &st_addr, &st_val);
-    if (check_pc == s_idle_pc && s_idle_have_snap && stores_ok &&
-        g_mmio_access_count == s_idle_last_mmio) {
+    uint64_t st_count = 0;
+    const int stores_ok = poll
+        ? idle_poll_stores_ok(g_guest_store_count, &st_count, &st_addr, &st_val)
+        : idle_stores_ok(g_guest_store_count, ext, &st_addr, &st_val);
+    const uint64_t pure_reads = pure_now - s_idle_last_pure;
+    if (check_pc == s_idle_pc && s_idle_have_snap && stores_ok && mmio_quiet) {
         int changed = -1, changed_count = 0;
         for (int i = 1; i < 32; i++) {
             if (cpu->gpr[i] != s_idle_gpr[i]) {
@@ -980,7 +1089,15 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         /* Extension: the one store must be the same counter word, one lower
          * than last iteration, positive; a progressing register must hold it. */
         int mem_progress = 0;
-        if (st_addr != 0xFFFFFFFFu) {
+        if (poll) {
+            /* Poll site: nothing progresses. Every register is invariant and
+             * the pass makes the same numbers of stores and pure reads as the
+             * last one, its last store rewriting the same word. */
+            if (changed_count != 0 || st_addr != s_idle_store_addr ||
+                st_val != s_idle_store_val || st_count != s_idle_poll_stores ||
+                pure_reads != s_idle_poll_reads)
+                progress_reg = -2;
+        } else if (st_addr != 0xFFFFFFFFu) {
             if (st_addr == s_idle_store_addr && st_val == s_idle_store_val - 1u &&
                 (int32_t)st_val > 1 &&
                 (progress_reg <= 0 || cpu->gpr[progress_reg] == st_val))
@@ -996,6 +1113,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
                 progress_reg == s_idle_progress_reg &&
                 progress_delta == s_idle_progress_delta &&
                 mem_progress == s_idle_mem_progress &&
+                poll == s_idle_poll &&
                 s_idle_edges == s_idle_iter_edges) {
                 if (s_idle_streak < 1000000u) s_idle_streak++;
             } else {
@@ -1003,6 +1121,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
                 s_idle_progress_reg = progress_reg;
                 s_idle_progress_delta = progress_delta;
                 s_idle_mem_progress = mem_progress;
+                s_idle_poll = poll;
                 s_idle_streak = 1;
             }
         } else {
@@ -1010,10 +1129,11 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         }
         s_idle_store_addr = st_addr;
         s_idle_store_val = st_val;
+        s_idle_poll_stores = st_count;
+        s_idle_poll_reads = pure_reads;
         s_idle_iter_edges = s_idle_edges;
         idle_snapshot_regs(cpu);
-    } else if (check_pc == s_idle_pc && stores_ok &&
-               g_mmio_access_count == s_idle_last_mmio) {
+    } else if (check_pc == s_idle_pc && stores_ok && mmio_quiet) {
         /* Second consecutive observation of this PC with no stores/MMIO —
          * take the baseline snapshot; the next hit can compare. Defers the
          * 31-GPR copy away from branchy VLC/decode edges that change resume
@@ -1022,6 +1142,8 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         s_idle_have_snap = 1;
         s_idle_store_addr = st_addr;
         s_idle_store_val = st_val;
+        s_idle_poll_stores = st_count;
+        s_idle_poll_reads = pure_reads;
         s_idle_iter_edges = s_idle_edges;
         idle_reset_progress();
     } else {
@@ -1034,13 +1156,16 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
     s_idle_last_cycle  = cyc;
     s_idle_last_stores = g_guest_store_count;
     s_idle_last_mmio   = g_mmio_access_count;
+    s_idle_last_pure   = pure_now;
 
     if (s_idle_streak < IDLE_STREAK_MIN) return;
     /* Several edges per pass are accepted only for the store-counter shape
      * (v_wait). Multi-edge loops with no counter store -- OpenBIOS's
      * 0xBFC057C0 poll, kernel 0x16BC -- moved R4's boot timing when skipped
-     * (frame 192, cyc +3857), so they keep running for real. */
-    if (s_idle_iter_edges && !s_idle_mem_progress) return;
+     * (frame 192, cyc +3857), so they keep running for real. Audited poll
+     * sites are the other exception; like v_wait they land strictly before
+     * the event. */
+    if (s_idle_iter_edges && !s_idle_mem_progress && !s_idle_poll) return;
     uint32_t q = s_idle_quantum;
     uint32_t dist = devices_cycles_to_next_idle_event();
     /* The devices report distances from where they were last serviced
@@ -1049,7 +1174,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
      * overstated distance lands the skip after the event and delivers the
      * IRQ late (R4 boot, frame 961: +402 cycles). */
 #if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
-    if (s_idle_iter_edges || s_idle_mem_progress) {
+    if (s_idle_iter_edges || s_idle_mem_progress || s_idle_poll) {
         const uint64_t lag = psx_cycle_count > s_devices_synced_cycle
             ? psx_cycle_count - s_devices_synced_cycle : 0;
         if ((uint64_t)dist <= lag) return;
@@ -1058,7 +1183,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
 #endif
     if (dist <= q) return;               /* one real iteration reaches it */
     uint32_t k;
-    if (s_idle_iter_edges == 0)
+    if (s_idle_iter_edges == 0 && !s_idle_poll)
         k = (dist + q - 1u) / q;         /* first check boundary >= event */
     else
         k = (dist - 1u) / q;             /* land on the anchor before it */
@@ -1092,11 +1217,14 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
     s_idle_streak = 0;
     idle_snapshot_regs(cpu);
     s_idle_have_snap = 1;
-    s_idle_store_addr = s_idle_mem_progress ? s_idle_store_addr : 0xFFFFFFFFu;
+    /* A poll pass keeps rewriting the same word: keep it for the next
+     * comparison, as the counter word is kept. */
+    s_idle_store_addr = (s_idle_mem_progress || s_idle_poll) ? s_idle_store_addr : 0xFFFFFFFFu;
     s_idle_store_val = s_idle_store_val - (s_idle_mem_progress ? k : 0u);
     s_idle_last_cycle  = psx_cycle_count;
     s_idle_last_stores = g_guest_store_count;
     s_idle_last_mmio   = g_mmio_access_count;
+    s_idle_last_pure   = *s_pure_reads;
 #endif
 }
 
@@ -1128,6 +1256,7 @@ void psx_cycles_resync_after_restore(CPUState *cpu) {
     idle_reset_progress();
     if (s_idle_audited_only) *s_track = 0;
     s_idle_last_cycle = psx_cycle_count;
+    s_idle_last_pure = *s_pure_reads;
     /* GTE/muldiv completion deadlines and load-absorb give-back are host-only
      * absolute cycle stamps (not in BS_SEC_CPU). After a warm load they still
      * hold the pre-load live timeline; the next psx_gte_stall / muldiv_stall
