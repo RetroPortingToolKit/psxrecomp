@@ -43,6 +43,11 @@ def main():
         stubs = (work / "stubs.c").read_text(encoding="utf-8")
         stubs = remove_function(stubs, "render_pass_store_to")
         stubs = remove_function(stubs, "debug_server_trace_ram_read")
+        # The fixture's timer registers read RAM, as a device synced by an
+        # MMIO read can.
+        timers_stub = "uint32_t timers_read(uint32_t addr) { (void)addr; return 0; }\n"
+        assert timers_stub in stubs
+        stubs = stubs.replace(timers_stub, "")
         (work / "stubs.c").write_text(stubs, encoding="utf-8")
         sanitize = sanitizer_flags(cc, work)
         print("AddressSanitizer:", "on" if sanitize else "not available", flush=True)

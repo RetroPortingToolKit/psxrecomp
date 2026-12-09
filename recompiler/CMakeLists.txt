@@ -1400,6 +1400,14 @@ if(BUILD_TESTING)
                     --compiler ${CMAKE_C_COMPILER}
                     --guest ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_load_delay_generated.c
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # ramread: every load's PC mark is the last thing before its read
+        # helper (no cycle charge between them; LWC2 marks after its stall).
+        add_test(
+            NAME load_pc_mark_order
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_load_pc_mark_order.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         add_test(
             NAME dirty_text_continuation_guards
             COMMAND ${Python3_EXECUTABLE}
@@ -1727,6 +1735,17 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME ramread_host_reads_guards
         COMMAND ${Python3_EXECUTABLE} -B
             "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_ramread_host_reads_guards.py")
+endif()
+
+# The ramread_* commands from debug_server.c's own source: ranges folded
+# through mirrors, an immediate clear with monotonic sequence numbers, and
+# $ra only for loads with a PC.
+if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+   AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    add_test(NAME ramread_commands
+        COMMAND ${Python3_EXECUTABLE} -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_ramread_commands.py"
+            --cc ${CMAKE_C_COMPILER})
 endif()
 
 # GTE deadline ownership includes pending CPU charges from both host sinks.

@@ -78,6 +78,14 @@ void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width, uin
     s_watch_load_pc = load_pc;
 }
 
+/* A timer register read that reads main RAM first, as an MMIO handler does
+ * when the device it syncs reads RAM. Only the nested-read check arms it. */
+static int s_timer_reads_ram;
+uint32_t timers_read(uint32_t addr) {
+    (void)addr;
+    return s_timer_reads_ram ? psx_read_word(0x80003000u) : 0u;
+}
+
 #define BIOS_BYTES (512u * 1024u)
 
 static int s_failures;
@@ -272,6 +280,17 @@ static void read_watch_load_pc(void) {
     (void)psx_read_word(0x80001000u);
     check(s_watch_hits == 2u && s_watch_load_pc == lw_pc,
           "read watch: the CPU load after the DMA read gets its PC");
+
+    /* An MMIO load whose handler reads RAM: the nested read gets no PC, the
+     * load itself gets its own. */
+    s_watch_hits = 0;
+    s_timer_reads_ram = 1;
+    g_debug_last_load_pc = lw_pc;
+    (void)psx_read_word(0x1F801100u);
+    s_timer_reads_ram = 0;
+    check(s_watch_hits == 2u && s_watch_pcs[0] == 0u && s_watch_pcs[1] == lw_pc &&
+              s_watch_addr == 0x1F801100u && g_debug_last_load_pc == 0u,
+          "read watch: a read inside an MMIO read does not take the load's PC");
 
     /* A load whose timing runs a device event: the DMA read and the event's
      * other read get no PC, the load's own read gets it. */

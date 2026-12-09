@@ -1374,26 +1374,34 @@ std::string CodeGenerator::translate_instruction(uint32_t addr, uint32_t instr,
 // ramread (debug_server.c) names the instruction behind a main-RAM read: every
 // guest load (LB/LH/LWL/LW/LBU/LHU/LWR/LWC2) publishes its PC first. The macro
 // is ((void)0) in release executables and one flag test otherwise (cpu_state.h).
+// The mark is the last statement before the load's read helper: no cycle
+// charge may sit between them, since a charge can run device events that read
+// RAM. LWC2 therefore marks after its GTE stall (psx_gte_stall advances the
+// clock); the helpers' own load timing parks the PC (memory.c, and
+// psx_direct_memory.h in overlay DLLs).
 // A [[mod_instruction]] memory site recurses with its rewritten address: the
 // inner call publishes, after psx_mod_memory_address has run, so nothing the
 // mod reads can take the PC.
 std::string CodeGenerator::translate_instruction_core(uint32_t addr, uint32_t instr,
     const std::string& memory_addr, uint32_t original_instruction) {
-    std::string body = translate_instruction_core_body(addr, instr, memory_addr,
-                                                       original_instruction);
     const uint32_t opcode = (instr >> 26) & 0x3Fu;
     const bool load = (opcode >= 0x20u && opcode <= 0x26u) || opcode == 0x32u;
-    if (!load) return body;
-    if (memory_addr.empty() && !mod_instruction_call(addr, instr).empty()) return body;
-    const std::string mark = fmt::format("PSX_DEBUG_LOAD_PC(0x{:08X}u); ", runtime_pc(addr));
+    const bool mark = load &&
+        !(memory_addr.empty() && !mod_instruction_call(addr, instr).empty());
+    const std::string load_pc_mark = mark
+        ? fmt::format("PSX_DEBUG_LOAD_PC(0x{:08X}u); ", runtime_pc(addr)) : std::string();
+    std::string body = translate_instruction_core_body(addr, instr, memory_addr,
+        original_instruction, opcode == 0x32u ? load_pc_mark : std::string());
+    if (!mark || opcode == 0x32u) return body;
     const size_t at = body.compare(0, config_.indent.size(), config_.indent) == 0
         ? config_.indent.size() : 0u;
-    body.insert(at, mark);
+    body.insert(at, load_pc_mark);
     return body;
 }
 
 std::string CodeGenerator::translate_instruction_core_body(uint32_t addr, uint32_t instr,
-    const std::string& memory_addr, uint32_t original_instruction) {
+    const std::string& memory_addr, uint32_t original_instruction,
+    const std::string& lwc2_load_pc_mark) {
     uint32_t opcode = (instr >> 26) & 0x3F;
     uint32_t funct = instr & 0x3F;
     const bool memory = (opcode >= 0x20 && opcode <= 0x26) || opcode == 0x28 || opcode == 0x29 ||
@@ -2413,12 +2421,12 @@ std::string CodeGenerator::translate_instruction_core_body(uint32_t addr, uint32
                      * register may hold a MASKED value (write helper), and
                      * the shadow must validate against the word as loaded. */
                     if (special) {
-                        code = gte_stall + fmt::format(
+                        code = gte_stall + lwc2_load_pc_mark + fmt::format(
                             "{{ uint32_t _pgxa = {}; uint32_t _pgxv = psx_cyc_lwc2_read(cpu, _pgxa); "
                             "gte_write_data(cpu, {}, _pgxv); PGXP_COP2(0x{:08X}u, _pgxv, _pgxa); }}  /* lwc2 gte[{}] */",
                             addr, rt, instr, rt);
                     } else {
-                        code = gte_stall + fmt::format(
+                        code = gte_stall + lwc2_load_pc_mark + fmt::format(
                             "{{ uint32_t _pgxa = {}; uint32_t _pgxv = psx_cyc_lwc2_read(cpu, _pgxa); "
                             "cpu->gte_data[{}] = _pgxv; PGXP_COP2(0x{:08X}u, _pgxv, _pgxa); }}  /* lwc2 gte[{}], ({}) */",
                             addr, rt, instr, rt, addr);

@@ -65,6 +65,8 @@ static volatile int direct_recording,direct_card;
 static uint64_t direct_stores;
 static uint32_t direct_last_addr,direct_last_value,direct_watch[64],direct_exec[64];
 static uint32_t direct_load_pc;   /* the host's g_debug_last_load_pc */
+/* The host's load-PC word as the published charge and the read see it. */
+static uint32_t charge_saw_load_pc=0xFFFFFFFFu,read_saw_load_pc=0xFFFFFFFFu;
 static PSXDirectMemoryStats direct_sites;
 static PSXMemoryWidthStats direct_widths;
 static void (*direct_flush_owner)(void);
@@ -77,7 +79,7 @@ static uint8_t *direct_byte_ptr(uint32_t a) {
     return NULL;
 }
 static uint32_t direct_read(uint32_t a,unsigned width) {
-    ++direct_reads;assert(!s_pending_cycles);
+    ++direct_reads;assert(!s_pending_cycles);read_saw_load_pc=direct_load_pc;
     uint32_t v=0;
     for(unsigned i=0;i<width;++i){uint8_t *p=direct_byte_ptr(a+i);if(p)v|=(uint32_t)*p<<(i*8);}
     return v;
@@ -102,7 +104,7 @@ static void direct_store_half(uint32_t a,uint16_t v){direct_write(a,v,2);}
 static void direct_store_byte(uint32_t a,uint8_t v){direct_write(a,v,1);}
 static uint32_t direct_forward(uint32_t a){++custom_reads;return direct_word(a);}
 static void direct_forward_store(uint32_t a,uint32_t v){++custom_writes;direct_store_word(a,v);}
-static void direct_charge(uint32_t cycles){++direct_charges;direct_published+=cycles;}
+static void direct_charge(uint32_t cycles){++direct_charges;direct_published+=cycles;charge_saw_load_pc=direct_load_pc;}
 static void foreign_flush(void){foreign_published+=foreign_pending;foreign_pending=0;}
 static uint32_t foreign_custom_read(uint32_t a){
     (void)a;assert(!s_pending_cycles && !foreign_pending);
@@ -215,6 +217,24 @@ static void check_direct_memory(CPUState *cpu,OverlayCallbacks *callbacks){
     psx_cpu_charge(9);assert(timed_word(cpu,aliases[0],2,0)==0x11223344u);psx_store_cycle_barrier();PSX_STORE_WORD(cpu,aliases[0],0x11223344u);
     const PSXMemoryWidthStats zero={0};assert(!memcmp(&zero,&direct_widths,sizeof zero));
     view.native_spans=0;before=direct_reads;assert(timed_word(cpu,aliases[0],2,0)==0x11223344u && direct_reads==before+1);view.native_spans=1;
+    /* ramread: a DLL load's shim publishes its pending charge before the
+     * read, and the charge can run device events that read RAM. With the
+     * host's watch armed, the charge sees no load PC and the read sees the
+     * load's own, through the native-span fallback and through the timed
+     * shims (word, half, byte, LWC2). */
+    cpu->read_half=direct_half;cpu->read_byte=direct_byte;direct_guards[5]=1;
+    for(unsigned k=0;k<5;++k){
+        view.native_spans=k!=0;psx_cpu_charge(4);
+        charge_saw_load_pc=read_saw_load_pc=0xFFFFFFFFu;
+        PSX_DEBUG_LOAD_PC(0x80065810u+4u*k);
+        if(k<2)(void)timed_word(cpu,aliases[0],2,0);
+        else if(k==2)(void)timed_half(cpu,aliases[0],2,0);
+        else if(k==3)(void)timed_byte(cpu,aliases[0],2,0);
+        else (void)psx_cyc_lwc2_read(cpu,aliases[0]);
+        assert(charge_saw_load_pc==0u && read_saw_load_pc==0x80065810u+4u*k);
+        direct_load_pc=0u;
+    }
+    view.native_spans=1;direct_guards[5]=0;
     --view.bytes;overlay_init(callbacks);assert(!g_psx_overlay_memory_view);++view.bytes;
     callbacks->direct_memory=NULL;overlay_init(callbacks);
     puts("PASS real DLL preamble:18 charged inline loads+18 stores,zero value helpers;6 original store-charge publications;live guards/custom buses/widths/mirrors/edges/counterOFF");

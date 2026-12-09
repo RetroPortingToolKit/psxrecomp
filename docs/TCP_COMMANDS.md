@@ -533,13 +533,22 @@ interpreter runs, and from DMA.
   `0xA006AF6C` and, with 2 MB of RAM, `0x0026AF6C` are one address. Up to 8
   ranges. A load counts when any of its bytes falls in a range. Arming
   starts recording and does not clear earlier results.
+  The range covers `hi - lo` bytes from `lo` folded. One that runs past the
+  end of RAM continues at its start, as the next mirror does, and one of a
+  whole RAM size or more is all of RAM. When `hi` is not above `lo` as given
+  (`lo` in a mirror and `hi` in base RAM, say), both are folded first. The
+  reply and `ramread_stats` give each range as `spans`, the physical
+  half-open intervals it matches (`lo`/`hi` repeat the first one).
 - `ramread_disarm` removes every range; `ramread_disarm slot=N` removes one
   (the later slots move down). The results stay readable.
-- `ramread_clear` drops the recorded loads and the histogram.
+- `ramread_clear` drops the recorded loads and the histogram at once.
+  Sequence numbers are not reset: the next load gets the next number, so a
+  `since` taken before the clear still pages correctly.
 - `ramread_stats` returns `active` (1 while at least one range is armed),
-  `total` (loads recorded since the last clear), the ring and histogram
-  sizes, `hist_dropped`, `since_frame` (when recording started) and the
-  ranges. `read_watch_env` is 1 when the `PSX_READ_WATCH` environment
+  `total` (loads recorded since the last clear), `oldest_seq` and
+  `next_seq` (the readable sequence numbers are `oldest_seq` to
+  `next_seq - 1`), the ring and histogram sizes, `hist_dropped`,
+  `since_frame` (when recording started) and the ranges. `read_watch_env` is 1 when the `PSX_READ_WATCH` environment
   variable armed the access recorder's read watch, which shares the hook.
 - `ramread_dump` returns loads, oldest first, from a ring of the last
   65536. Without `since`, it returns the newest `count` (default 256, max
@@ -547,18 +556,21 @@ interpreter runs, and from DMA.
   over the whole ring first. With `since` (a sequence number, 64-bit), it
   returns the first `count` matching loads from that sequence number on.
   Each entry has `seq`, `addr` (physical, mirrors folded), `size`, `val`,
-  `pc`, `src`, `ra` and `frame` (host vblank count). `ra` is `$ra` at the
-  load: the reader's caller, unless the reader has already made a call
-  itself. `next_seq` in the reply is the `since` for the next call.
+  `pc`, `src`, `ra` and `frame` (host vblank count). For a `native` or
+  `interp` load, `ra` is `$ra` at the load: the reader's caller, unless the
+  reader has already made a call itself. It is 0 for `dma` and `other`,
+  which happen at no particular instruction. `next_seq` in the reply is the
+  `since` for the next call.
 - `ramread_hist` returns one row per (`pc`, `addr`, `src`), most loads
   first: `n`, `size`, `first_frame`, `last_frame`, `last_val` and
-  `last_ra`.
+  `last_ra` (0 for `dma` and `other`, as `ra`).
   It keeps counting after the ring wraps (16K rows; `dropped` counts loads
   that found the table full). Optional `lo`/`hi`, `min` (minimum `n`) and
   `count` (default 512, max 4096).
 
 The `lo`/`hi` filters of `ramread_dump` and `ramread_hist` fold segments and
-mirrors the same way.
+mirrors the same way as `ramread_arm`. Without `hi`, a filter runs to the end
+of the address space.
 
 `src` names where the PC comes from:
 
@@ -567,7 +579,7 @@ mirrors the same way.
 | `native` | Generated code, in the executable or an overlay DLL | The load instruction. The emitter writes `PSX_DEBUG_LOAD_PC(pc)` before every load. |
 | `interp` | The dirty-RAM interpreter | The load instruction. |
 | `dma` | A DMA transfer reading RAM | The PC that started the DMA. |
-| `other` | A guest read with no PC: the recompiled BIOS, or host code that stands in for guest code (BIOS HLE, syscall handlers) | `0` |
+| `other` | A guest read with no PC: the recompiled BIOS, runtime routines that replace BIOS kernel code (thread scheduling, for example), or a read made by a device while it serves a CPU access | `0` |
 
 What is not recorded:
 
@@ -578,9 +590,14 @@ What is not recorded:
 - The read half of the SWL/SWR read-modify-write: the instruction is a store.
 
 The published PC is consumed by the read that uses it, so a later read
-that publishes none is never given an older load's PC. A DMA that runs inside a
-load's timing is recorded as `dma` and leaves the PC to that load. A load that
-faults (address error) publishes nothing.
+that publishes none is never given an older load's PC. The read takes it
+before it runs: a read nested inside it (an I/O register handler that syncs a
+device which reads RAM) finds none. Load timing that can run device events
+(the load's own timing, LWC2's GTE stall, an overlay DLL's cycle flush) comes
+before the PC is published or parks it, so a read made by such an event never
+takes it. A DMA that runs inside a load's timing is recorded as `dma` and
+leaves the PC to that load. A load that faults (address error) publishes
+nothing.
 
 Cost: while no range is armed, a generated load pays one test of
 `g_ram_read_watch_active`, and so does an interpreted load. An executable

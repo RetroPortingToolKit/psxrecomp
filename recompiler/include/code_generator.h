@@ -529,8 +529,11 @@ private:
                                       PgxpPlainSpan* precision_span = nullptr);
     std::string translate_instruction_core(uint32_t addr, uint32_t instr,
         const std::string& memory_addr = "", uint32_t original_instruction = 0);
+    // lwc2_load_pc_mark: the PSX_DEBUG_LOAD_PC statement an LWC2 places
+    // after its GTE stall (empty for every other instruction).
     std::string translate_instruction_core_body(uint32_t addr, uint32_t instr,
-        const std::string& memory_addr, uint32_t original_instruction);
+        const std::string& memory_addr, uint32_t original_instruction,
+        const std::string& lwc2_load_pc_mark);
     // The [[draw_distance.clamp]] statement for (addr, instr), or "".
     std::string draw_distance_clamp_prefix(uint32_t addr, uint32_t instr) const;
     std::string mod_instruction_call(uint32_t addr, uint32_t instr) const;

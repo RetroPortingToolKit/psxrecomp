@@ -1395,17 +1395,23 @@ extern void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t wid
  * point at it in every build. */
 uint32_t g_debug_last_load_pc;
 
-/* Main-RAM read watch, out of line (the flag test stays in the caller). The
- * read consumes the published PC, so a later read that published none is not
- * given it. A DMA read (one serviced inside a load's timing included) leaves
- * the PC to the CPU load it belongs to. The SWL/SWR merge read is dropped. */
-static void ram_read_watch_note(uint32_t addr, uint32_t val, uint8_t width) {
-    uint32_t load_pc = 0u;
-    if (g_dma_exec_depth == 0) {
-        load_pc = g_debug_last_load_pc;
-        g_debug_last_load_pc = 0u;
-        if (load_pc == PSX_LOAD_PC_SKIP) return;
-    }
+/* Main-RAM read watch, out of line (the flag test stays in the callers,
+ * psx_read_word/half/byte). The read takes the published PC before it runs,
+ * so a read nested inside it (an MMIO handler that syncs a device which reads
+ * RAM, a lockstep or data-shard hook) finds none and never takes the load's
+ * PC; the load reports after its value is known. A later read that published
+ * nothing is not given it either. A DMA read (one serviced inside a load's
+ * timing included) leaves the PC to the CPU load it belongs to. */
+static uint32_t ram_read_watch_take_pc(void) {
+    if (g_dma_exec_depth != 0) return 0u;
+    const uint32_t load_pc = g_debug_last_load_pc;
+    g_debug_last_load_pc = 0u;
+    return load_pc;
+}
+/* The SWL/SWR merge read published PSX_LOAD_PC_SKIP: it is not reported. */
+static void ram_read_watch_note(uint32_t addr, uint32_t val, uint8_t width,
+                                uint32_t load_pc) {
+    if (load_pc == PSX_LOAD_PC_SKIP) return;
     debug_server_trace_ram_read(addr, val, width, load_pc);
 }
 extern void debug_server_trace_entryint_write(uint32_t phys, uint32_t old_val,
@@ -2024,8 +2030,10 @@ static uint32_t psx_read_word_guest(uint32_t addr);
 /* Main-RAM read watch (debug): the flag is 0 in normal runs, so a guest
  * load pays one predictable branch. */
 uint32_t psx_read_word(uint32_t addr) {
+    if (!g_ram_read_watch_active) return psx_read_word_guest(addr);
+    const uint32_t load_pc = ram_read_watch_take_pc();
     const uint32_t v = psx_read_word_guest(addr);
-    if (g_ram_read_watch_active) ram_read_watch_note(addr, v, 4u);
+    ram_read_watch_note(addr, v, 4u, load_pc);
     return v;
 }
 /* data-shard capture feed (data_shards.c): record guest reads/writes while a
@@ -2562,8 +2570,10 @@ static uint16_t psx_read_half_guest(uint32_t addr);
 /* Main-RAM read watch (debug): the flag is 0 in normal runs, so a guest
  * load pays one predictable branch. */
 uint16_t psx_read_half(uint32_t addr) {
+    if (!g_ram_read_watch_active) return psx_read_half_guest(addr);
+    const uint32_t load_pc = ram_read_watch_take_pc();
     const uint16_t v = psx_read_half_guest(addr);
-    if (g_ram_read_watch_active) ram_read_watch_note(addr, v, 2u);
+    ram_read_watch_note(addr, v, 2u, load_pc);
     return v;
 }
 uint16_t psx_host_read_half(uint32_t addr) {
@@ -2714,8 +2724,10 @@ static uint8_t psx_read_byte_guest(uint32_t addr);
 /* Main-RAM read watch (debug): the flag is 0 in normal runs, so a guest
  * load pays one predictable branch. */
 uint8_t psx_read_byte(uint32_t addr) {
+    if (!g_ram_read_watch_active) return psx_read_byte_guest(addr);
+    const uint32_t load_pc = ram_read_watch_take_pc();
     const uint8_t v = psx_read_byte_guest(addr);
-    if (g_ram_read_watch_active) ram_read_watch_note(addr, v, 1u);
+    ram_read_watch_note(addr, v, 1u, load_pc);
     return v;
 }
 uint8_t psx_host_read_byte(uint32_t addr) {

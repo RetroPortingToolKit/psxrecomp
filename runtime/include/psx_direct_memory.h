@@ -130,7 +130,27 @@ static inline int psx_direct_pending_cycles(void) {
     void (*owner)(void)=PSX_DM_VALUE(g_overlay_flush_pending_cycles);
     return *g_psx_overlay_pending_cycles_p || (owner && owner!=overlay_flush_cycles);
 }
+/* ramread (cpu_state.h PSX_DEBUG_LOAD_PC): a DLL load publishes its PC in the
+ * host's word, then its shim publishes pending cycles before the read. That
+ * charge can run device events that read RAM; they must neither take the PC
+ * nor be given it. The PC is parked across the flush and published again for
+ * the load's own read, as memory.c does across its load timing. */
+static inline uint32_t *psx_direct_load_pc_word(void) {
+    const PSXDirectMemoryView *v=g_psx_overlay_memory_view;
+    return v && v->g_debug_last_load_pc && *v->g_ram_read_watch_active
+        ? v->g_debug_last_load_pc : NULL;
+}
+static inline void psx_direct_load_flush(void) {
+    uint32_t *pc_word=psx_direct_load_pc_word();
+    const uint32_t pc=pc_word?*pc_word:0u;
+    if(pc_word)*pc_word=0u;
+    overlay_flush_cycles();
+    if(pc_word)*pc_word=pc;
+}
 static inline void psx_direct_callback_barrier(void) {
+    uint32_t *pc_word=psx_direct_load_pc_word();
+    const uint32_t pc=pc_word?*pc_word:0u;
+    if(pc_word)*pc_word=0u;
     overlay_flush_cycles();
     /* Maintained module entry already publishes the previous owner. Still
      * fail safely when an unproved/foreign scope reaches a private callback:
@@ -139,6 +159,7 @@ static inline void psx_direct_callback_barrier(void) {
         void (*owner)(void)=PSX_DM_VALUE(g_overlay_flush_pending_cycles);
         if(owner && owner!=overlay_flush_cycles)owner();
     }
+    if(pc_word)*pc_word=pc;
 }
 #else
 #define PSX_DM_VALUE(name) (name)
