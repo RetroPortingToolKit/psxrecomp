@@ -14,6 +14,15 @@ typedef struct PsxPresentationWidePrimitive {
     unsigned char cancel_view_shift, tagged, world, background;
 } PsxPresentationWidePrimitive;
 
+/* Flat screen filters cover the complete wide target, independently of the
+ * world-view shift/padding. Native and source-geometry presenters share this
+ * canonical-span test; ordinary smaller menu rectangles remain unchanged. */
+static inline int psx_presentation_wide_flat_cover(
+    double x, double width, int native_x, int native_width) {
+    return native_width > 0 && width > 0.0 && x <= native_x &&
+        x + width >= (double)native_x + native_width;
+}
+
 static inline int psx_presentation_wide_translation(int offset, int shift, int base) {
     return offset + shift - base;
 }
