@@ -43,6 +43,10 @@ void psx_pgxp_load_delay_end(uint32_t reg, int keep) { (void)reg; (void)keep; }
 uint64_t s_frame_count;
 uint32_t g_debug_current_func_addr;
 uint32_t g_debug_last_store_pc;
+/* ramread (cpu_state.h PSX_DEBUG_LOAD_PC): never armed here. */
+int g_ram_read_watch_active;
+uint32_t g_debug_last_load_pc;
+void psx_interpreted_instruction_check(uint32_t pc) { (void)pc; }
 uint32_t g_dirty_ram_code_gen;
 uint64_t g_dispatch_static_hits;
 uint32_t g_psx_mod_instruction_hooks;

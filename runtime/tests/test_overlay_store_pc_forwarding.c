@@ -64,6 +64,7 @@ static int direct_guards[7]; /* LS,replay,DMA,host,render,read-watch,last-store 
 static volatile int direct_recording,direct_card;
 static uint64_t direct_stores;
 static uint32_t direct_last_addr,direct_last_value,direct_watch[64],direct_exec[64];
+static uint32_t direct_load_pc;   /* the host's g_debug_last_load_pc */
 static PSXDirectMemoryStats direct_sites;
 static PSXMemoryWidthStats direct_widths;
 static void (*direct_flush_owner)(void);
@@ -122,6 +123,7 @@ static void check_direct_memory(CPUState *cpu,OverlayCallbacks *callbacks){
     view.g_psx_direct_memory_stats=&direct_sites;view.width_stats=&direct_widths;view.record_write=direct_history;
     view.g_psx_overlay_watch_bitmap=direct_watch;view.g_dirty_ram_exec_page_bitmap=direct_exec;
     view.g_overlay_flush_pending_cycles=&direct_flush_owner;
+    view.g_debug_last_load_pc=&direct_load_pc;
     callbacks->direct_memory=&view;callbacks->cpu_charge=direct_charge;
     callbacks->bus_read_word=direct_word;callbacks->bus_read_half=direct_half;callbacks->bus_read_byte=direct_byte;
     callbacks->bus_write_word=direct_store_word;callbacks->bus_write_half=direct_store_half;callbacks->bus_write_byte=direct_store_byte;
@@ -129,7 +131,13 @@ static void check_direct_memory(CPUState *cpu,OverlayCallbacks *callbacks){
     cpu->read_word=direct_word;cpu->read_half=direct_half;cpu->read_byte=direct_byte;
     cpu->write_word=direct_store_word;cpu->write_half=direct_store_half;cpu->write_byte=direct_store_byte;
     direct_flush_owner=overlay_flush_cycles;overlay_init(callbacks);
-    assert(PSX_OVERLAY_ABI_VERSION==40 && g_psx_overlay_memory_view==&view);
+    assert(PSX_OVERLAY_ABI_VERSION==42 && g_psx_overlay_memory_view==&view);
+    /* ramread (ABI v42): a DLL load publishes its PC in the host's word while
+     * the host's read watch is armed, and leaves it alone otherwise, although
+     * the DLL is built with PSX_NO_DEBUG_TOOLS. */
+    PSX_DEBUG_LOAD_PC(0x80065800u);assert(direct_load_pc==0u);
+    direct_guards[5]=1;PSX_DEBUG_LOAD_PC(0x80065800u);direct_guards[5]=0;
+    assert(direct_load_pc==0x80065800u);direct_load_pc=0u;
     const uint32_t aliases[]={0x00120000u,0x80120000u,0xA0320000u,0x1F800100u,0x9F800100u,0xBF800100u};
     for(unsigned i=0;i<6;++i){
         uint8_t *p=direct_byte_ptr(aliases[i]);p[0]=0x44;p[1]=0x33;p[2]=0x22;p[3]=0x11;
@@ -388,6 +396,7 @@ int main(void)
     callbacks.last_store_pc = &host_last_store_pc;
     overlay_init(&callbacks);
     assert((overlay_abi() & 0xFFFF) >= 24);
+    PSX_DEBUG_LOAD_PC(0x80065800u);   /* no host memory view: nothing to publish */
 
     host_last_store_pc = 0xBFC04E90u;  /* last static/BIOS store */
     shard_store(&cpu);

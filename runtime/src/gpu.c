@@ -66,9 +66,9 @@
  * own address (mod_memory.h). */
 #define GPU_RAM_KEY(a) psx_gpu_packet_key(a)
 
-extern uint16_t psx_read_half(uint32_t addr);
-extern uint8_t  psx_read_byte(uint32_t addr);
-extern uint32_t psx_read_word(uint32_t addr);
+extern uint16_t psx_host_read_half(uint32_t addr);
+extern uint8_t  psx_host_read_byte(uint32_t addr);
+extern uint32_t psx_host_read_word(uint32_t addr);
 
 /* ---- VRAM ---- */
 static uint16_t vram[PSX_GPU_VRAM_WORDS];
@@ -364,7 +364,7 @@ void gpu_ws_set_gameplay_state_gate(uint32_t addr,
 static int ws_gameplay_state_matches(void) {
     if (!ws_gameplay_state_addr || ws_gameplay_state_value_count == 0)
         return -1;
-    uint32_t state = psx_read_word(ws_gameplay_state_addr);
+    uint32_t state = psx_host_read_word(ws_gameplay_state_addr);
     for (int i = 0; i < ws_gameplay_state_value_count; i++)
         if (state == ws_gameplay_state_values[i]) return 1;
     return 0;
@@ -756,10 +756,10 @@ static void ws_view_sample(void) {
     if (ws_view_manual) return;
     if (!ws_view_enabled()) return;
     ws_view = ws_view_anchor(ws_nw_offset(),
-        (int16_t)psx_read_half(ws_view_camera_addr),
-        ws_view_bounds_override ? ws_view_bounds_min : (int16_t)psx_read_half(ws_view_min_addr),
-        ws_view_bounds_override ? ws_view_bounds_max : (int16_t)psx_read_half(ws_view_max_addr));
-    if (!psx_read_byte(ws_view_active_addr)) {
+        (int16_t)psx_host_read_half(ws_view_camera_addr),
+        ws_view_bounds_override ? ws_view_bounds_min : (int16_t)psx_host_read_half(ws_view_min_addr),
+        ws_view_bounds_override ? ws_view_bounds_max : (int16_t)psx_host_read_half(ws_view_max_addr));
+    if (!psx_host_read_byte(ws_view_active_addr)) {
         ws_view.left = ws_view.right = ws_nw_offset();
         ws_view.shift = ws_view.pad_left = ws_view.pad_right = 0;
     }
@@ -1567,7 +1567,7 @@ static WsAspectConeState *ws_aspect_cone_object_state(uint32_t site,
 static int ws_aspect_cone_queue_has_guard_room(uint32_t object) {
     if (object == 0) return 0;
     const uint8_t type =
-        psx_read_byte(object + ws_aspect_cone_object_type_offset);
+        psx_host_read_byte(object + ws_aspect_cone_object_type_offset);
     if (type >= 32) return 1;
     const uint32_t bit = 1u << type;
     for (int i = 0; i < 3; i++) {
@@ -1577,7 +1577,7 @@ static int ws_aspect_cone_queue_has_guard_room(uint32_t object) {
         if (cap == 0 || ws_aspect_cone_queue_count_addrs[i] == 0)
             return 1;
         const uint32_t count =
-            psx_read_half(ws_aspect_cone_queue_count_addrs[i]);
+            psx_host_read_half(ws_aspect_cone_queue_count_addrs[i]);
         return count < ((cap > reserve) ? cap - reserve : 0u);
     }
     return 1;
@@ -1590,7 +1590,7 @@ static void ws_aspect_cone_sample_queues(void) {
     for (int i = 0; i < 3; i++) {
         if (ws_aspect_cone_queue_count_addrs[i] == 0) continue;
         const uint32_t count =
-            psx_read_half(ws_aspect_cone_queue_count_addrs[i]);
+            psx_host_read_half(ws_aspect_cone_queue_count_addrs[i]);
         if (count > ws_aspect_cone_queue_highwater[i])
             ws_aspect_cone_queue_highwater[i] = count;
     }
@@ -1632,13 +1632,13 @@ uint32_t psx_ws_aspect_cone_result(uint32_t site_address, uint32_t vanilla,
         (total_margin > ws_px_to_320(ws_cull_guard_pixels))
             ? total_margin - ws_px_to_320(ws_cull_guard_pixels) : 0;
     const int32_t fx =
-        (int16_t)psx_read_half(ws_aspect_cone_forward_addr +
+        (int16_t)psx_host_read_half(ws_aspect_cone_forward_addr +
                              ws_aspect_cone_forward_offsets[0]);
     const int32_t fz =
-        (int16_t)psx_read_half(ws_aspect_cone_forward_addr +
+        (int16_t)psx_host_read_half(ws_aspect_cone_forward_addr +
                              ws_aspect_cone_forward_offsets[1]);
     const int32_t fy =
-        (int16_t)psx_read_half(ws_aspect_cone_forward_addr +
+        (int16_t)psx_host_read_half(ws_aspect_cone_forward_addr +
                              ws_aspect_cone_forward_offsets[2]);
     const uint32_t threshold = site->cosine_threshold;
 
@@ -1834,7 +1834,7 @@ static uint32_t ws_bg2d_host_packet(void) {
     uint32_t offset = command - g_bg2d_host_base - 4u;
     if ((offset & 31u) || offset > g_bg2d_host_size - 32u) return 0;
     uint32_t packet = command - 4u;
-    uint32_t magic = psx_read_word(packet + 28u) & ~GPU_WS_BG2D_MIRROR_X;
+    uint32_t magic = psx_host_read_word(packet + 28u) & ~GPU_WS_BG2D_MIRROR_X;
     return magic == GPU_WS_BG2D_PACKET_MAGIC || magic == GPU_WS_BG2D_BANK_PACKET_MAGIC ? packet : 0;
 }
 #define WS_VIEW_LAYERS 8
@@ -1850,10 +1850,10 @@ static WsViewAnchor ws_bg2d_layer_view(int layer) {
     if (!ws_view_enabled() || layer < 0 || layer >= WS_VIEW_LAYERS ||
         !(ws_view_independent_mask & (1u << layer))) return v;
     uint32_t b = g_bg2d_layer_base + (unsigned)layer * g_bg2d_layer_struct_stride;
-    if ((int8_t)psx_read_byte(b + 0x52) >= 0) return v;
-    int sx = (int16_t)psx_read_half(b + 0xa);
-    int lo = psx_read_byte(b + 0x4d) * 256;
-    int hi = (psx_read_byte(b + 0x4e) + 1) * 256;
+    if ((int8_t)psx_host_read_byte(b + 0x52) >= 0) return v;
+    int sx = (int16_t)psx_host_read_half(b + 0xa);
+    int lo = psx_host_read_byte(b + 0x4d) * 256;
+    int hi = (psx_host_read_byte(b + 0x4e) + 1) * 256;
     int width = ws_disp_w(), extra = ws_nw_offset();
     int frame_width = width + 2 * extra;
     /* Keep the foreground's desired origin until it would expose void in
@@ -1905,11 +1905,11 @@ static WsViewAnchor ws_view_packet(void) {
     uint32_t packet = ws_bg2d_host_packet();
     if (packet) {
         WsViewAnchor v = ws_view_current();
-        uint32_t metadata = psx_read_word(packet + 16u);
-        v.shift = (psx_read_word(packet + 28u) & ~GPU_WS_BG2D_MIRROR_X) ==
+        uint32_t metadata = psx_host_read_word(packet + 16u);
+        v.shift = (psx_host_read_word(packet + 28u) & ~GPU_WS_BG2D_MIRROR_X) ==
             GPU_WS_BG2D_BANK_PACKET_MAGIC ? (int16_t)metadata : (int32_t)metadata;
-        v.pad_left = (int32_t)psx_read_word(packet + 20u);
-        v.pad_right = (int32_t)psx_read_word(packet + 24u);
+        v.pad_left = (int32_t)psx_host_read_word(packet + 20u);
+        v.pad_right = (int32_t)psx_host_read_word(packet + 24u);
         v.left = ws_nw_offset() + v.shift - v.pad_left;
         v.right = 2 * ws_nw_offset() - v.left - v.pad_left - v.pad_right;
         return v;
@@ -2092,8 +2092,8 @@ static int bg2d_fill_column(int layer, int worldX, int worldY, int scrollX, int 
     int ringrow = ((wrapY < 0) ? wrapY + 0xf : wrapY) >> 4;             /* a2 */
     int trowInMeta = ringrow & 0xf;                                     /* t3 */
 
-    int mapLeft  = psx_read_byte(lbase + 0x4d);
-    int mapRight = psx_read_byte(lbase + 0x4e);
+    int mapLeft  = psx_host_read_byte(lbase + 0x4d);
+    int mapRight = psx_host_read_byte(lbase + 0x4e);
     /* C integer division toward zero makes worldX -255..-1 resolve to metatile
      * column 0 below. The native 4:3 streamer never requests those coordinates,
      * but the widened left window does at a stage starting on mapLeft. Treat
@@ -2115,11 +2115,11 @@ static int bg2d_fill_column(int layer, int worldX, int worldY, int scrollX, int 
             return 2;
         }
     }
-    int mapW = psx_read_byte(g_bg2d_map_size_addr);
-    uint32_t mapBase  = psx_read_word(0x1F800004u);
-    uint32_t metaBase = psx_read_word(0x1F800008u);
+    int mapW = psx_host_read_byte(g_bg2d_map_size_addr);
+    uint32_t mapBase  = psx_host_read_word(0x1F800004u);
+    uint32_t metaBase = psx_host_read_word(0x1F800008u);
     if (mapBase == 0 || metaBase == 0 || mapW <= 0) return 0;
-    int layerStride = (uint16_t)psx_read_half(g_bg2d_layer_stride_addr);
+    int layerStride = (uint16_t)psx_host_read_half(g_bg2d_layer_stride_addr);
 
     /*
      * The Capcom streamer has no map-height field or vertical bounds check.
@@ -2128,7 +2128,7 @@ static int bg2d_fill_column(int layer, int worldX, int worldY, int scrollX, int 
      * directly. Treating map_size_addr+1 as a guessed height rejects every
      * MMX4 column because that adjacent byte is zero.
      */
-    int metaIdx = psx_read_byte(
+    int metaIdx = psx_host_read_byte(
         mapBase + (uint32_t)(layer * layerStride + mapW * metaRow + metaCol));
 
     uint32_t ringbase = g_bg2d_ring_base
@@ -2136,19 +2136,19 @@ static int bg2d_fill_column(int layer, int worldX, int worldY, int scrollX, int 
     for (int i = 0; i < rows; i++) {
         uint32_t cell = ringbase + (uint32_t)(ringcol * 2)
                       + (uint32_t)((ringrow & 0x1f) * (int)(g_bg2d_ring_cols * 2u));
-        uint16_t tile = psx_read_half(metaBase + (uint32_t)metaIdx * 0x200u
+        uint16_t tile = psx_host_read_half(metaBase + (uint32_t)metaIdx * 0x200u
                                       + (uint32_t)(trowInMeta * 0x20) + (uint32_t)(tcolInMeta * 2));
         if (write) {
             psx_host_write_half(cell, tile);
         } else if (cmp_total) {
             (*cmp_total)++;
-            if (psx_read_half(cell) != tile && cmp_bad) (*cmp_bad)++;
+            if (psx_host_read_half(cell) != tile && cmp_bad) (*cmp_bad)++;
         }
         ringrow = (ringrow + 1) & 0x1f;
         if (++trowInMeta == 0x10) {
             trowInMeta = 0;
             metaRow++;
-            metaIdx = psx_read_byte(
+            metaIdx = psx_host_read_byte(
                 mapBase +
                 (uint32_t)(layer * layerStride + mapW * metaRow + metaCol));
         }
@@ -2179,15 +2179,15 @@ void psx_ws_mmx6_bg_refill_all(void) {
     g_mmx6_refill_cols = 0;
     for (uint32_t layer = 0; layer < g_bg2d_layer_count; layer++) {
         uint32_t lbase = g_bg2d_layer_base + layer * g_bg2d_layer_struct_stride;
-        int sx = (int16_t)psx_read_half(lbase + 0xa);
-        int sy = (int16_t)psx_read_half(lbase + 0xe);
-        int8_t parent = (int8_t)psx_read_byte(lbase + 0x52);
+        int sx = (int16_t)psx_host_read_half(lbase + 0xa);
+        int sy = (int16_t)psx_host_read_half(lbase + 0xe);
+        int8_t parent = (int8_t)psx_host_read_byte(lbase + 0x52);
         if (g_bg2d_parent_links &&
             parent >= 0 && (uint32_t)(uint8_t)parent < g_bg2d_layer_count) {
             uint32_t pbase = g_bg2d_layer_base
                            + (uint32_t)(uint8_t)parent * g_bg2d_layer_struct_stride;
-            sx += (int16_t)psx_read_half(pbase + 0xa);
-            sy += (int16_t)psx_read_half(pbase + 0xe);
+            sx += (int16_t)psx_host_read_half(pbase + 0xa);
+            sy += (int16_t)psx_host_read_half(pbase + 0xe);
         }
         WsViewAnchor layer_view = ws_bg2d_layer_view((int)layer);
         int left = (layer_view.left + 15) / 16;
@@ -2227,15 +2227,15 @@ int gpu_ws_mmx6_validate(int *bad_out) {
     int total = 0, bad = 0;
     for (uint32_t layer = 0; layer < g_bg2d_layer_count; layer++) {
         uint32_t lbase = g_bg2d_layer_base + layer * g_bg2d_layer_struct_stride;
-        int sx = (int16_t)psx_read_half(lbase + 0xa);
-        int sy = (int16_t)psx_read_half(lbase + 0xe);
-        int8_t parent = (int8_t)psx_read_byte(lbase + 0x52);
+        int sx = (int16_t)psx_host_read_half(lbase + 0xa);
+        int sy = (int16_t)psx_host_read_half(lbase + 0xe);
+        int8_t parent = (int8_t)psx_host_read_byte(lbase + 0x52);
         if (g_bg2d_parent_links &&
             parent >= 0 && (uint32_t)(uint8_t)parent < g_bg2d_layer_count) {
             uint32_t pbase = g_bg2d_layer_base
                            + (uint32_t)(uint8_t)parent * g_bg2d_layer_struct_stride;
-            sx += (int16_t)psx_read_half(pbase + 0xa);
-            sy += (int16_t)psx_read_half(pbase + 0xe);
+            sx += (int16_t)psx_host_read_half(pbase + 0xa);
+            sy += (int16_t)psx_host_read_half(pbase + 0xe);
         }
         for (int ci = 0; ci < g_bg2d_native_cols; ci++)
             bg2d_fill_column((int)layer, sx + ci * 16, sy - 0x10,
@@ -2707,7 +2707,7 @@ void psx_ws_sprite_tag(CPUState* cpu) {
     if (!ws_engaged() || !ws_anchor_addr) return;
     uint32_t key = GPU_RAM_KEY(cpu->gpr[4]);
     if (!key) return;
-    uint32_t sxy = cpu->read_word(ws_anchor_addr);
+    uint32_t sxy = psx_host_read_word(ws_anchor_addr);
     int32_t  ax  = (int32_t)(int16_t)(sxy & 0xFFFFu);
     uint32_t now = (uint32_t)s_frame_count;
     uint32_t idx = (key >> 2) & (WS_TAG_BUCKETS - 1);
@@ -2735,7 +2735,7 @@ static int ws_hud_command_words(uint32_t command_addr, uint32_t *words,
     if (phys > psx_ram_live_bytes() - 4u &&
         !psx_mod_gpu_dma_memory_contains(command_addr, 4u)) return 0;
 
-    words[0] = psx_read_word(command_addr);
+    words[0] = psx_host_read_word(command_addr);
     uint8_t op = (uint8_t)(words[0] >> 24);
     if (op < 0x20u || op > 0x7Fu) return 0;
     int count = gp0_command_word_count(op);
@@ -2745,7 +2745,7 @@ static int ws_hud_command_words(uint32_t command_addr, uint32_t *words,
         !psx_mod_gpu_dma_memory_contains(command_addr, bytes)) return 0;
 
     for (int i = 1; i < count; i++)
-        words[i] = psx_read_word(command_addr + (uint32_t)i * 4u);
+        words[i] = psx_host_read_word(command_addr + (uint32_t)i * 4u);
     *out_count = (uint32_t)count;
     return 1;
 }
@@ -4130,7 +4130,7 @@ void gpu_ws_set_local_viewport_state_gate(uint32_t addr,
 static int ws_local_viewport_state_ok(void) {
     if (!ws_local_viewport_state_addr || ws_local_viewport_state_value_count == 0)
         return 1;
-    const uint32_t state = psx_read_word(ws_local_viewport_state_addr);
+    const uint32_t state = psx_host_read_word(ws_local_viewport_state_addr);
     for (int i = 0; i < ws_local_viewport_state_value_count; i++)
         if (state == ws_local_viewport_state_values[i]) return 1;
     return 0;
@@ -4144,7 +4144,7 @@ static int ws_local_split_layout_active(void) {
     /* A declared layout state is available before the first camera packets;
      * it avoids presenting one incorrectly mapped transition frame. */
     return ws_local_split_state_addr
-         ? psx_read_word(ws_local_split_state_addr) == ws_local_split_state_value
+         ? psx_host_read_word(ws_local_split_state_addr) == ws_local_split_state_value
          : ws_vertical_split_active();
 }
 
@@ -6584,12 +6584,12 @@ static void gp0_exec_textured_16x16(void) {
     const int dw = (ws_w && ws_w != 16) ? ws_w : 16;
     if (draw_area_out_rect(x0, y0, dw, ws_h)) return;
     uint16_t bank = host_tile &&
-        (psx_read_word(host_packet + 28u) & ~GPU_WS_BG2D_MIRROR_X) == GPU_WS_BG2D_BANK_PACKET_MAGIC ?
-        (uint16_t)(psx_read_word(host_packet + 16u) >> 16) : 0;
+        (psx_host_read_word(host_packet + 28u) & ~GPU_WS_BG2D_MIRROR_X) == GPU_WS_BG2D_BANK_PACKET_MAGIC ?
+        (uint16_t)(psx_host_read_word(host_packet + 16u) >> 16) : 0;
     if (bank && (gr_backend() != GR_BACKEND_OPENGL ||
         !gl_renderer_select_texture_bank_live_clut(bank))) return;
     setup_textured_draw(color24, semi_trans, raw_texture);
-    if (host_tile && (psx_read_word(host_packet + 28u) & GPU_WS_BG2D_MIRROR_X))
+    if (host_tile && (psx_host_read_word(host_packet + 28u) & GPU_WS_BG2D_MIRROR_X))
         gr_draw_textured_rect_scaled(x0, y0, 16, 16, u0 + 15, v0, u0 - 1, v0 + 16,
                                      clut_x, clut_y, current_texpage());
     else if (dw != 16 || ws_h != 16)
@@ -6745,7 +6745,7 @@ static A0HistEntry a0_history[A0_HISTORY_CAP];
 static int a0_history_count = 0;
 static int a0_capture_slot = -1;  /* currently capturing data words for this slot */
 
-extern uint32_t psx_read_word(uint32_t addr);
+extern uint32_t psx_host_read_word(uint32_t addr);
 
 int gpu_get_a0_history(int index, int *x, int *y, int *w, int *h,
                        uint32_t *fw0, uint32_t *fw1, int *wcount) {
@@ -6826,7 +6826,7 @@ static void gp0_exec_cpu_to_vram(void) {
             a0_history[slot].a1_val = debug_cpu_ptr->gpr[5];  /* $a1 */
             uint32_t sp_phys = psx_ram_canonical_offset(sp);
             for (int si = 0; si < 10 && sp_phys + (si + 1) * 4 <= psx_ram_live_bytes(); si++)
-                a0_history[slot].stack[si] = psx_read_word(sp + si * 4);
+                a0_history[slot].stack[si] = psx_host_read_word(sp + si * 4);
         }
         a0_capture_slot = slot;
     }
@@ -7471,7 +7471,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
             ws_ui_prepass_nodes_reset();
             return;
         }
-        uint32_t header = psx_read_word(addr);
+        uint32_t header = psx_host_read_word(addr);
         uint32_t num_words = (header >> 24) & 0xFFu;
         if (ws_ui_prepass_node_count >= WS_UI_PREPASS_NODE_MAX) {
             ws_ui_reject.cap++;
@@ -7482,7 +7482,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
         uint32_t payload[255];
         uint32_t first_addr = psx_mod_gpu_dma_resolve_address(addr + 4u);
         for (uint32_t i = 0; i < num_words; i++) {
-            payload[i] = psx_read_word(psx_mod_gpu_dma_resolve_address(
+            payload[i] = psx_host_read_word(psx_mod_gpu_dma_resolve_address(
                 first_addr + i * 4u));
         }
         WsUiPrepassNode *node =
@@ -7499,7 +7499,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
                 psx_mod_gpu_dma_resolve_address(addr + 4u);
             uint32_t offset = 0;
             while (offset < num_words) {
-                uint32_t first = psx_read_word(
+                uint32_t first = psx_host_read_word(
                     psx_mod_gpu_dma_resolve_address(
                         word_addr + offset * 4u));
                 uint8_t op = (uint8_t)(first >> 24);
@@ -7518,7 +7518,7 @@ void gpu_ws_prepass_linked_list(uint32_t start_addr) {
                     max_rank = rank;
                 uint32_t words[12] = {0};
                 for (int i = 0; i < count && i < 12; i++) {
-                    words[i] = psx_read_word(
+                    words[i] = psx_host_read_word(
                         psx_mod_gpu_dma_resolve_address(
                             word_addr + (offset + (uint32_t)i) * 4u));
                 }
@@ -7612,7 +7612,7 @@ void gpu_ws_validate_linked_list_node(uint32_t addr, uint32_t num_words) {
     uint32_t first_addr =
         psx_mod_gpu_dma_resolve_address(node_addr + 4u);
     for (uint32_t i = 0; i < num_words; i++) {
-        payload[i] = psx_read_word(psx_mod_gpu_dma_resolve_address(
+        payload[i] = psx_host_read_word(psx_mod_gpu_dma_resolve_address(
             first_addr + i * 4u));
     }
     if (!ws_prepass_packet_matches(&node->payload_guard, payload, num_words)) {
@@ -7796,7 +7796,7 @@ typedef struct {
 static WsCensusEntry *ws_census = NULL;
 static uint64_t       ws_census_seq = 0;
 static int            ws_census_on  = 1;     /* always-on; toggle via ws_census */
-extern uint16_t       psx_read_half(uint32_t addr);
+extern uint16_t       psx_host_read_half(uint32_t addr);
 
 /* Screen-X extent (raw vertex coords = SX, pre-draw_offset) across a prim's
  * position vertices. Polygons (0x20-0x3F) decoded exactly via the packet stride
@@ -7892,8 +7892,8 @@ static void ws_census_record(uint8_t opcode, int32_t x, int32_t y) {
     WsCensusEntry *e = &ws_census[ws_census_seq & (WS_CENSUS_CAP - 1)];
     e->frame    = (uint32_t)s_frame_count;
     e->src_addr = gp0_cmd_source_addr;
-    e->cam_x    = (int16_t)psx_read_half(0x1F800176);
-    e->cam_y    = (int16_t)psx_read_half(0x1F800186);
+    e->cam_x    = (int16_t)psx_host_read_half(0x1F800176);
+    e->cam_y    = (int16_t)psx_host_read_half(0x1F800186);
     e->x        = (int16_t)x;
     e->y        = (int16_t)y;
     e->xmin     = (int16_t)xmn;

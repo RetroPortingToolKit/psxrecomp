@@ -10,7 +10,7 @@ uint32_t i_stat, i_mask, g_debug_current_func_addr, g_debug_last_store_pc;
 int g_psx_render_pass_active;
 uint64_t psx_get_cycle_count(void) { return 0; }
 int psx_get_in_exception(void) { return 0; }
-uint8_t psx_read_byte(uint32_t a) { (void)a;return 0; }
+uint8_t psx_host_read_byte(uint32_t a) { (void)a;return 0; }
 uint32_t psx_read_word(uint32_t a) { (void)a;return 0; }
 void psx_write_word(uint32_t a,uint32_t v) { (void)a;(void)v; }
 uint32_t memory_get_sr(void) { return 0; }

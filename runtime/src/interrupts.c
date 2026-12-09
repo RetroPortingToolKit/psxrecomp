@@ -1706,7 +1706,7 @@ irq_deliver_eval:
         g_irqctx_ring[g_irqctx_seq & (IRQCTX_RING_CAP - 1u)] = (IrqCtxEntry){
             .seq = g_irqctx_seq, .cycle = psx_get_cycle_count(),
             .frame = (uint32_t)s_frame_count, .istat = i_stat, .imask = i_mask,
-            .sr = cpu->cop0[COP0_SR], .d44 = cpu->read_word(0x80079D44u),
+            .sr = cpu->cop0[COP0_SR], .d44 = psx_host_read_word(0x80079D44u),
             .cdrom_active = (uint32_t)dma_cdrom_transfer_active(),
             .dma_depth = g_dma_exec_depth,
             .is_vblank = (uint32_t)(((i_stat & i_mask) & (1u << IRQ_VBLANK)) != 0),
@@ -1867,9 +1867,9 @@ irq_deliver_eval:
      * immune to two threads parked at the SAME guest PC (shared spin loops:
      * MMX6's card poll), where the PC heuristic force-restores the OLD thread's
      * GPRs into the NEW thread. */
-    extern uint32_t psx_read_word(uint32_t addr);   /* memory.c (plain RAM read) */
-    uint32_t entry_pcb = psx_read_word(0x108u);
-    uint32_t entry_tcb = entry_pcb ? psx_read_word(entry_pcb & 0x1FFFFFFFu) : 0u;
+    extern uint32_t psx_host_read_word(uint32_t addr);   /* memory.c (plain RAM read) */
+    uint32_t entry_pcb = psx_host_read_word(0x108u);
+    uint32_t entry_tcb = entry_pcb ? psx_host_read_word(entry_pcb & 0x1FFFFFFFu) : 0u;
 
     /* Dispatch the BIOS exception handler.
      * BEV (SR bit 22) selects between 0x80000080 and 0xBFC00180.
@@ -1888,8 +1888,8 @@ irq_deliver_eval:
     if (sr & 0x00400000u) {
         target_pc = 0xBFC00180u;
     } else {
-        uint32_t w0 = cpu->read_word(0x80000080u);
-        uint32_t w1 = cpu->read_word(0x80000084u);
+        uint32_t w0 = psx_host_read_word(0x80000080u);
+        uint32_t w1 = psx_host_read_word(0x80000084u);
         uint32_t hi_val = (w0 & 0xFFFF) << 16;
         int16_t lo_val = (int16_t)(w1 & 0xFFFF);
         target_pc = hi_val + (uint32_t)(int32_t)lo_val;
@@ -2100,9 +2100,9 @@ irq_deliver_eval:
         else
             s_str_mode = 1;
     }
-    extern uint32_t psx_read_word(uint32_t addr);   /* memory.c (plain RAM read) */
-    uint32_t exit_pcb = psx_read_word(0x108u);
-    uint32_t exit_tcb = exit_pcb ? psx_read_word(exit_pcb & 0x1FFFFFFFu) : 0u;
+    extern uint32_t psx_host_read_word(uint32_t addr);   /* memory.c (plain RAM read) */
+    uint32_t exit_pcb = psx_host_read_word(0x108u);
+    uint32_t exit_tcb = exit_pcb ? psx_host_read_word(exit_pcb & 0x1FFFFFFFu) : 0u;
     int same_thread_resume = 0;
     if (s_str_mode == 1) {
         same_thread_resume =
@@ -2313,8 +2313,8 @@ irq_deliver_eval:
      * switches threads by fiber). */
     if (prev_in_exception == 0 && psx_hle_scheduler_enabled() &&
         entry_tcb != 0u && exit_tcb != 0u && entry_tcb != exit_tcb) {
-        extern uint32_t psx_read_word(uint32_t addr);   /* memory.c (plain RAM read) */
-        uint32_t new_state = psx_read_word(exit_tcb & 0x1FFFFFFFu);
+        extern uint32_t psx_host_read_word(uint32_t addr);   /* memory.c (plain RAM read) */
+        uint32_t new_state = psx_host_read_word(exit_tcb & 0x1FFFFFFFu);
         /* Explicit ChangeThread takes any valid block, regardless of its state.
          * A handler that moved PCB[0] directly still requires a runnable block. */
         if (new_state == 0x4000u || changethread_at_call) {

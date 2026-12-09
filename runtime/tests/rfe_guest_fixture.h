@@ -29,6 +29,8 @@ static uint32_t fx_ram[0x200000u / 4u];
 static uint32_t fx_read(uint32_t a) { return fx_ram[(a & 0x1FFFFCu) / 4u]; }
 static void fx_write(uint32_t a, uint32_t v) { fx_ram[(a & 0x1FFFFCu) / 4u] = v; }
 uint32_t psx_read_word(uint32_t a) { return fx_read(a); }
+uint32_t psx_host_read_word(uint32_t a) { return fx_read(a); }
+uint32_t g_debug_last_load_pc;   /* memory.c: ramread's published load PC */
 uint8_t *memory_get_ram_ptr(void) { return (uint8_t *)fx_ram; }
 int psx_peek_word(uint32_t addr, uint32_t *out) {
     uint32_t phys=addr&0x1FFFFFFFu;

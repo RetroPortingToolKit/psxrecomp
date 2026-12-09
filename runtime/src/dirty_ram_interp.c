@@ -153,6 +153,9 @@ static inline void interp_cyc_step(CPUState *cpu, uint32_t reg_mask) {
 static int interp_exception(CPUState *cpu, uint32_t exc_code,
                             uint32_t badvaddr, uint32_t epc_pc) {
     uint32_t sr = cpu->cop0[12];
+    /* ramread (cpu_state.h): the handler's first read is not the faulting
+     * instruction's. */
+    g_debug_last_load_pc = 0u;
     /* BadVAddr */
     cpu->cop0[8] = badvaddr;
     /* Cause: ExcCode, clear BD (not tracking delay-slot exception here) */
@@ -903,8 +906,8 @@ static void dirty_ram_log_instruction(CPUState *cpu, uint32_t pc, uint32_t insn,
         if (!g_freeze_snap_valid) {
             g_freeze_snap_pc   = pc;
             g_freeze_snap_insn = insn;
-            uint32_t tcb_ptr = cpu->read_word(0x00000108u);
-            g_freeze_snap_tcb = tcb_ptr ? cpu->read_word(tcb_ptr) : 0;
+            uint32_t tcb_ptr = psx_host_read_word(0x00000108u);
+            g_freeze_snap_tcb = tcb_ptr ? psx_host_read_word(tcb_ptr) : 0;
             for (int r = 0; r < 32; r++) g_freeze_snap_gpr[r] = cpu->gpr[r];
             g_freeze_snap_valid = 1;
         }
@@ -920,9 +923,9 @@ static void dirty_ram_log_instruction(CPUState *cpu, uint32_t pc, uint32_t insn,
         return;
     }
 
-    uint32_t tcb_ptr_addr = cpu->read_word(0x00000108u);
-    uint32_t current_tcb = tcb_ptr_addr ? cpu->read_word(tcb_ptr_addr) : 0;
-    uint32_t task_ptr = cpu->read_word(0x1F8001D4u);
+    uint32_t tcb_ptr_addr = psx_host_read_word(0x00000108u);
+    uint32_t current_tcb = tcb_ptr_addr ? psx_host_read_word(tcb_ptr_addr) : 0;
+    uint32_t task_ptr = psx_host_read_word(0x1F8001D4u);
 
     uint64_t s = g_dirty_ram_insn_log_seq++;
     DirtyRamInsnLogEntry *e =
@@ -950,8 +953,8 @@ static void dirty_ram_log_instruction(CPUState *cpu, uint32_t pc, uint32_t insn,
     e->k1           = cpu->gpr[27];
     e->current_tcb  = current_tcb;
     e->task_ptr     = task_ptr;
-    e->task_mode    = task_ptr ? cpu->read_half(task_ptr + 72u) : 0;
-    e->task_submode = task_ptr ? cpu->read_half(task_ptr + 74u) : 0;
+    e->task_mode    = task_ptr ? psx_host_read_half(task_ptr + 72u) : 0;
+    e->task_submode = task_ptr ? psx_host_read_half(task_ptr + 74u) : 0;
     e->frame        = (uint32_t)s_frame_count;
     e->transferred  = (uint8_t)(transferred ? 1u : 0u);
 }
@@ -994,6 +997,7 @@ static inline uint32_t lwr_merge(uint32_t addr, uint32_t word, uint32_t rt_value
 
 static inline void interp_swl(CPUState *cpu, uint32_t addr, uint32_t value) {
     uint32_t aligned = addr & ~3u;
+    PSX_DEBUG_LOAD_PC(PSX_LOAD_PC_SKIP);   /* a store: not a read for ramread */
     uint32_t word = cpu->read_word(aligned);
     switch (addr & 3u) {
         case 0: word = (word & 0xFFFFFF00u) | (value >> 24); break;
@@ -1006,6 +1010,7 @@ static inline void interp_swl(CPUState *cpu, uint32_t addr, uint32_t value) {
 
 static inline void interp_swr(CPUState *cpu, uint32_t addr, uint32_t value) {
     uint32_t aligned = addr & ~3u;
+    PSX_DEBUG_LOAD_PC(PSX_LOAD_PC_SKIP);   /* a store: not a read for ramread */
     uint32_t word = cpu->read_word(aligned);
     switch (addr & 3u) {
         case 0: word = value; break;
@@ -1829,13 +1834,6 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
     uint32_t imm  = imm16_field(insn);
 
     *next_pc_out = pc + 4;
-#ifndef PSX_NO_DEBUG_TOOLS
-    /* ramread (debug_server.c): name this load in the main-RAM read hook. */
-    if (g_ram_read_watch_active && ((opc >= 0x20u && opc <= 0x26u) || opc == 0x32u)) {
-        extern uint32_t g_debug_interp_load_pc;
-        g_debug_interp_load_pc = pc;
-    }
-#endif
 
     /* MFC0/CFC0 observe COP0 as it stood when the instruction began. The fetch
      * and cycle charges below can reach a device deadline and run its event,
@@ -1903,9 +1901,9 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
                  * halfword 0x176. */
                 {
                     int      extent = (int)(int16_t)cpu->gpr[23];
-                    int      camx   = (int)(int16_t)(cpu->read_word(0x1F800174u) >> 16);
+                    int      camx   = (int)(int16_t)(psx_host_read_word(0x1F800174u) >> 16);
                     uint32_t s0a    = cpu->gpr[16] + 3u;
-                    int      count  = (int)((cpu->read_word(s0a & ~3u) >> ((s0a & 3u) * 8u)) & 0xFFu);
+                    int      count  = (int)((psx_host_read_word(s0a & ~3u) >> ((s0a & 3u) * 8u)) & 0xFFu);
                     /* base = s4 (gpr[20]) = backdrop data ptr (extent@+0, table@+4);
                      * dl = s0 (gpr[16]) = the ordering-table object. */
                     uint32_t a1 = cpu->gpr[20];
@@ -1917,7 +1915,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
                      * (table is ascending) + packet slack. */
                     if (extent > 0 && extent <= 256) {
                         extern uint32_t g_ws_backdrop_lo, g_ws_backdrop_hi;
-                        uint32_t tbl_last = cpu->read_word(a1 + 4u + (uint32_t)(extent - 1) * 4u);
+                        uint32_t tbl_last = psx_host_read_word(a1 + 4u + (uint32_t)(extent - 1) * 4u);
                         g_ws_backdrop_lo = a1;
                         g_ws_backdrop_hi = a1 + tbl_last + 0x400u;
                     }
@@ -2693,6 +2691,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         uint32_t addr = cpu->gpr[rs] + (uint32_t)simm;
         if (g_psx_mod_instruction_hooks)
             addr = psx_mod_memory_address(cpu, pc, original_instruction, addr);
+        PSX_DEBUG_LOAD_PC(pc | PSX_LOAD_PC_INTERP);
         cpu->gpr[rt] = (uint32_t)(int32_t)(int8_t)psx_cyc_load_byte(cpu, addr, rt, 1u << rs);
         psx_pgxp_load(cpu, insn, addr, cpu->gpr[rt]);
         cpu->gpr[0] = 0;
@@ -2703,6 +2702,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         if (g_psx_mod_instruction_hooks)
             addr = psx_mod_memory_address(cpu, pc, original_instruction, addr);
         if (addr & 1) return interp_exception(cpu, 4, addr, pc);  /* LoadAddressError */
+        PSX_DEBUG_LOAD_PC(pc | PSX_LOAD_PC_INTERP);
         cpu->gpr[rt] = ws_clip_edge_load(pc,
             (uint32_t)(int32_t)(int16_t)psx_cyc_load_half(cpu, addr, rt, 1u << rs));
         psx_pgxp_load(cpu, insn, addr, cpu->gpr[rt]);
@@ -2713,6 +2713,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         uint32_t addr = cpu->gpr[rs] + (uint32_t)simm;
         if (g_psx_mod_instruction_hooks)
             addr = psx_mod_memory_address(cpu, pc, original_instruction, addr);
+        PSX_DEBUG_LOAD_PC(pc | PSX_LOAD_PC_INTERP);
         uint32_t word = psx_cyc_load_word(cpu, addr & ~3u, rt, 1u << rs);
         cpu->gpr[rt] = lwl_merge(addr, word, cpu->gpr[rt]);
         psx_pgxp_load(cpu, insn, addr, cpu->gpr[rt]);
@@ -2724,6 +2725,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         if (g_psx_mod_instruction_hooks)
             addr = psx_mod_memory_address(cpu, pc, original_instruction, addr);
         if (addr & 3) return interp_exception(cpu, 4, addr, pc);  /* LoadAddressError */
+        PSX_DEBUG_LOAD_PC(pc | PSX_LOAD_PC_INTERP);
         if (psx_ws_is_local_viewport_width_site(pc))
             cpu->gpr[rt] = (uint32_t)psx_ws_local_viewport_width((int32_t)psx_cyc_load_word(cpu, addr, rt, 1u << rs));
         else if (psx_ws_is_cull_plane_nx_site(pc))
@@ -2744,6 +2746,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         uint32_t addr = cpu->gpr[rs] + (uint32_t)simm;
         if (g_psx_mod_instruction_hooks)
             addr = psx_mod_memory_address(cpu, pc, original_instruction, addr);
+        PSX_DEBUG_LOAD_PC(pc | PSX_LOAD_PC_INTERP);
         cpu->gpr[rt] = (uint32_t)psx_cyc_load_byte(cpu, addr, rt, 1u << rs);
         psx_pgxp_load(cpu, insn, addr, cpu->gpr[rt]);
         cpu->gpr[0] = 0;
@@ -2754,6 +2757,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         if (g_psx_mod_instruction_hooks)
             addr = psx_mod_memory_address(cpu, pc, original_instruction, addr);
         if (addr & 1) return interp_exception(cpu, 4, addr, pc);  /* LoadAddressError */
+        PSX_DEBUG_LOAD_PC(pc | PSX_LOAD_PC_INTERP);
         cpu->gpr[rt] = ws_clip_edge_load(pc,
             (uint32_t)psx_cyc_load_half(cpu, addr, rt, 1u << rs));
         psx_pgxp_load(cpu, insn, addr, cpu->gpr[rt]);
@@ -2764,6 +2768,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         uint32_t addr = cpu->gpr[rs] + (uint32_t)simm;
         if (g_psx_mod_instruction_hooks)
             addr = psx_mod_memory_address(cpu, pc, original_instruction, addr);
+        PSX_DEBUG_LOAD_PC(pc | PSX_LOAD_PC_INTERP);
         uint32_t word = psx_cyc_load_word(cpu, addr & ~3u, rt, 1u << rs);
         cpu->gpr[rt] = lwr_merge(addr, word, cpu->gpr[rt]);
         psx_pgxp_load(cpu, insn, addr, cpu->gpr[rt]);
@@ -2833,6 +2838,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
         psx_gte_stall(cpu);   /* COP2 reg write stalls to GTE completion */
 #endif
         {
+            PSX_DEBUG_LOAD_PC(pc | PSX_LOAD_PC_INTERP);
             uint32_t lw2 = psx_cyc_lwc2_read(cpu, addr);
             gte_write_data(cpu, (uint8_t)rt, lw2);
             psx_pgxp_cop2(cpu, insn, lw2, addr);

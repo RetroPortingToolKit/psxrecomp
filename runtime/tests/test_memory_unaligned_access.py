@@ -48,7 +48,9 @@ def main():
         print("AddressSanitizer:", "on" if sanitize else "not available", flush=True)
         for opt in ("-O0", "-O2"):
             exe = work / ("fixture" + opt + (".exe" if os.name == "nt" else ""))
-            cmd = [cc, "-std=c11", opt, *sanitize, "-fno-lto",
+            # Cycle charging on, as in the runtime: the read-watch check runs a
+            # device event from inside a load's timing (memory.c).
+            cmd = [cc, "-std=c11", opt, *sanitize, "-fno-lto", "-DPSX_ENABLE_BLOCK_CYCLES=1",
                    "-ffunction-sections", "-fdata-sections",
                    "-I", str(work), "-I", str(root / "runtime/include"),
                    str(root / "runtime/tests/test_memory_unaligned_access.c")]

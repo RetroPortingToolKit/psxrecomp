@@ -23,6 +23,7 @@
 
 #include <stdio.h>
 
+extern uint32_t psx_host_read_word(uint32_t addr);   /* memory.c */
 extern uint32_t g_debug_last_store_pc;
 extern int g_precise_mode;
 
@@ -129,8 +130,8 @@ int psx_vsync_query_hle_enter(CPUState* cpu, uint32_t func,
 #endif
 
     /* Fail closed if the verified PsyQ globals were repointed at runtime. */
-    if (cpu->read_word(gpustat_ptr_addr) != 0x1F801814u ||
-        cpu->read_word(timer1_ptr_addr) != 0x1F801110u) {
+    if (psx_host_read_word(gpustat_ptr_addr) != 0x1F801814u ||
+        psx_host_read_word(timer1_ptr_addr) != 0x1F801110u) {
         s_fallback_layout++;
         return 0;
     }

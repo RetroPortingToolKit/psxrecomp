@@ -28,7 +28,7 @@ static unsigned vram_write_remaining,s_frame_count;
 static int gp0_state;
 enum {GP0_VRAM_WRITE=2};
 static struct {uint32_t gpr[32];} *debug_cpu_ptr;
-uint32_t psx_read_word(uint32_t addr){(void)addr;assert(0);return 0;}
+uint32_t psx_host_read_word(uint32_t addr){(void)addr;assert(0);return 0;}
 void gr_vram_upload_begin(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
 """+production+'\nstatic void capture(uint32_t val) {\n'+capture+'}\n'+r"""
 int main(void) {

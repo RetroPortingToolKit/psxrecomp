@@ -68,8 +68,8 @@ int source_gpu_runtime_active(void) { return 0; }
 int fntrace_is_game_started(void) { return 1; }
 int psx_get_in_exception(void) { return 0; }
 uint64_t psx_get_cycle_count(void) { return psx_cycle_count; }
-void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width) {
-    (void)addr; (void)val; (void)width;
+void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width, uint32_t load_pc) {
+    (void)addr; (void)val; (void)width; (void)load_pc;
 }
 
 /* ---- the fixture -------------------------------------------------------- */

@@ -1373,16 +1373,18 @@ std::string CodeGenerator::translate_instruction(uint32_t addr, uint32_t instr,
 
 // ramread (debug_server.c) names the instruction behind a main-RAM read: every
 // guest load (LB/LH/LWL/LW/LBU/LHU/LWR/LWC2) publishes its PC first. The macro
-// is ((void)0) in release builds and one flag test otherwise (cpu_state.h).
-// A [[mod_instruction]] memory site recurses with its rewritten address; the
-// outer call (memory_addr empty) already published the PC.
+// is ((void)0) in release executables and one flag test otherwise (cpu_state.h).
+// A [[mod_instruction]] memory site recurses with its rewritten address: the
+// inner call publishes, after psx_mod_memory_address has run, so nothing the
+// mod reads can take the PC.
 std::string CodeGenerator::translate_instruction_core(uint32_t addr, uint32_t instr,
     const std::string& memory_addr, uint32_t original_instruction) {
     std::string body = translate_instruction_core_body(addr, instr, memory_addr,
                                                        original_instruction);
     const uint32_t opcode = (instr >> 26) & 0x3Fu;
     const bool load = (opcode >= 0x20u && opcode <= 0x26u) || opcode == 0x32u;
-    if (!load || !memory_addr.empty()) return body;
+    if (!load) return body;
+    if (memory_addr.empty() && !mod_instruction_call(addr, instr).empty()) return body;
     const std::string mark = fmt::format("PSX_DEBUG_LOAD_PC(0x{:08X}u); ", runtime_pc(addr));
     const size_t at = body.compare(0, config_.indent.size(), config_.indent) == 0
         ? config_.indent.size() : 0u;
@@ -4766,6 +4768,7 @@ void CodeGenerator::emit_unaligned_helpers(std::ostream& ss, bool as_inline) con
     ss << kw << "void psx_swl(CPUState* cpu, uint32_t addr, uint32_t rt_value) {\n";
     ss << "    psx_store_cycle_barrier();\n";
     ss << "    uint32_t aligned_addr = addr & ~3u;\n";
+    ss << "    PSX_DEBUG_LOAD_PC(PSX_LOAD_PC_SKIP); /* a store: not a read for ramread */\n";
     ss << "    uint32_t word = cpu->read_word(aligned_addr);\n";
     ss << "    switch (addr & 3u) {\n";
     ss << "        case 0: word = (word & 0xFFFFFF00u) | (rt_value >> 24); break;\n";
@@ -4783,6 +4786,7 @@ void CodeGenerator::emit_unaligned_helpers(std::ostream& ss, bool as_inline) con
     ss << kw << "void psx_swr(CPUState* cpu, uint32_t addr, uint32_t rt_value) {\n";
     ss << "    psx_store_cycle_barrier();\n";
     ss << "    uint32_t aligned_addr = addr & ~3u;\n";
+    ss << "    PSX_DEBUG_LOAD_PC(PSX_LOAD_PC_SKIP); /* a store: not a read for ramread */\n";
     ss << "    uint32_t word = cpu->read_word(aligned_addr);\n";
     ss << "    switch (addr & 3u) {\n";
     ss << "        case 0: word = rt_value; break;\n";

@@ -17,7 +17,9 @@
  *      (0x1F8003FF, 0x1F8003FD), the BIOS ROM end and the live RAM end;
  *   2. the same stores during a render pass;
  *   3. the inline main-RAM load fast path (psx_cyc.h) at the RAM end;
- *   4. that aligned accesses next to those ends are unchanged.
+ *   4. that aligned accesses next to those ends are unchanged;
+ *   5. the main-RAM read watch: which reads reach it and with which load PC
+ *      (cpu_state.h PSX_DEBUG_LOAD_PC, debug_server.c ramread_*).
  *
  * test_memory_unaligned_access.py builds it, with AddressSanitizer where the
  * toolchain has it, so an access past a host array fails the run even when
@@ -54,17 +56,26 @@ uint32_t g_psx_gcs_recip_q16 = 65536u, g_psx_gcs_frac;
 int g_psx_gcs_batch;
 int psx_in_device_service;
 void psx_advance_cycles_slow(uint32_t cycles) { (void)cycles; abort(); }
-void psx_devices_service_to_now(void) { abort(); }
+/* A device deadline inside a load's timing; only the read-watch check sets it. */
+static void (*s_device_event)(void);
+void psx_devices_service_to_now(void) {
+    if (!s_device_event) abort();
+    s_device_event();
+}
 
-/* The targeted RAM read watch, recorded. */
+/* The targeted RAM read watch, recorded: the last report, and the load PC of
+ * every report in order. */
 static unsigned s_watch_hits;
-static uint32_t s_watch_addr, s_watch_value;
+static uint32_t s_watch_addr, s_watch_value, s_watch_load_pc;
 static uint8_t s_watch_width;
-void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width) {
+static uint32_t s_watch_pcs[8];
+void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width, uint32_t load_pc) {
+    if (s_watch_hits < 8u) s_watch_pcs[s_watch_hits] = load_pc;
     s_watch_hits++;
     s_watch_addr = addr;
     s_watch_value = val;
     s_watch_width = width;
+    s_watch_load_pc = load_pc;
 }
 
 #define BIOS_BYTES (512u * 1024u)
@@ -202,6 +213,86 @@ static void misaligned_read_watch(void) {
           "read watch: a misaligned word read is reported once");
 }
 
+/* A device event run by a load's timing: a DMA read of RAM, then a read made
+ * by whatever host code the event runs. */
+extern int g_dma_exec_depth;
+static void dma_then_host_event(void) {
+    g_dma_exec_depth = 1;
+    (void)psx_read_word(0x80002000u);
+    g_dma_exec_depth = 0;
+    (void)psx_read_word(0x80002004u);
+    s_device_event = NULL;
+    psx_next_service_cycle = UINT64_MAX;   /* the next deadline is far away */
+}
+
+/* Main-RAM read watch: which reads reach the hook, and the load PC each one
+ * gets (cpu_state.h encoding). */
+static void read_watch_load_pc(void) {
+    const uint32_t lw_pc = 0x80012340u;
+    g_ram_read_watch_active = 1;
+
+    /* Host reads never reach the hook and leave a published PC alone. */
+    s_watch_hits = 0;
+    g_debug_last_load_pc = lw_pc;
+    (void)psx_host_read_word(0x80001000u);
+    (void)psx_host_read_half(0x80001000u);
+    (void)psx_host_read_byte(0x80001000u);
+    (void)psx_peek_word_untraced(0x80001000u);
+    (void)psx_peek_half_untraced(0x80001000u);
+    (void)psx_peek_byte_untraced(0x80001000u);
+    check(s_watch_hits == 0u, "read watch: host reads and untraced peeks are not reported");
+    check(g_debug_last_load_pc == lw_pc, "read watch: a host read leaves the load PC");
+
+    /* A guest read takes the published PC; the next one gets none. */
+    (void)psx_read_byte(0x80001000u);
+    (void)psx_read_half(0x80001000u);
+    check(s_watch_hits == 2u && s_watch_pcs[0] == lw_pc && s_watch_pcs[1] == 0u &&
+              g_debug_last_load_pc == 0u,
+          "read watch: a read consumes the published load PC");
+    g_debug_last_load_pc = 0x80012344u | PSX_LOAD_PC_INTERP;
+    (void)psx_read_word(0x80001000u);
+    check(s_watch_hits == 3u && s_watch_load_pc == (0x80012344u | PSX_LOAD_PC_INTERP),
+          "read watch: the interpreter tag reaches the hook");
+
+    /* The SWL/SWR merge read is dropped, and takes its marker. */
+    s_watch_hits = 0;
+    g_debug_last_load_pc = PSX_LOAD_PC_SKIP;
+    (void)psx_read_word(0x80001000u);
+    check(s_watch_hits == 0u && g_debug_last_load_pc == 0u,
+          "read watch: a store's merge read is not reported");
+
+    /* A DMA read is reported without the PC and leaves it to the CPU load. */
+    s_watch_hits = 0;
+    g_debug_last_load_pc = lw_pc;
+    g_dma_exec_depth = 1;
+    (void)psx_read_word(0x80002000u);
+    g_dma_exec_depth = 0;
+    check(s_watch_hits == 1u && s_watch_load_pc == 0u && g_debug_last_load_pc == lw_pc,
+          "read watch: a DMA read does not take the load PC");
+    (void)psx_read_word(0x80001000u);
+    check(s_watch_hits == 2u && s_watch_load_pc == lw_pc,
+          "read watch: the CPU load after the DMA read gets its PC");
+
+    /* A load whose timing runs a device event: the DMA read and the event's
+     * other read get no PC, the load's own read gets it. */
+    CPUState cpu = {0};
+    const int load_delay = g_psx_load_delay;
+    g_psx_load_delay = 1;
+    s_watch_hits = 0;
+    s_device_event = dma_then_host_event;
+    psx_next_service_cycle = 0u;          /* due now */
+    g_debug_last_load_pc = lw_pc;
+    (void)psx_cyc_load_word_slow(&cpu, 0x80001000u, 2u, 0u);
+    g_psx_load_delay = load_delay;
+    check(s_device_event == NULL, "read watch: the load's timing ran the device event");
+    check(s_watch_hits == 3u && s_watch_pcs[0] == 0u && s_watch_pcs[1] == 0u &&
+              s_watch_pcs[2] == lw_pc && s_watch_addr == 0x80001000u,
+          "read watch: reads inside a load's timing do not take its PC");
+    s_device_event = NULL;
+    g_ram_read_watch_active = 0;
+    g_debug_last_load_pc = 0u;
+}
+
 static void render_pass_stores(const char *bios) {
     uint64_t dropped;
 
@@ -250,6 +341,7 @@ int main(int argc, char **argv) {
     bios_end();
     retail_ram_end();
     misaligned_read_watch();
+    read_watch_load_pc();
 
     boot(argv[1], 1);
     scratchpad_end();

@@ -1220,7 +1220,7 @@ TranslateResult StrictTranslator::translate_impl(const PSXRecomp::DecodedInstruc
             "uint32_t psx_shift_bytes = psx_addr & 3u; "
             "uint32_t psx_shift_bits  = (3u - psx_shift_bytes) * 8u; "
             "uint32_t psx_keep_mask   = 0x00FFFFFFu >> (psx_shift_bytes * 8u); "
-            "uint32_t psx_mem = cpu->read_word(psx_aligned); "
+            "PSX_DEBUG_LOAD_PC(PSX_LOAD_PC_SKIP); uint32_t psx_mem = cpu->read_word(psx_aligned); "
             "uint32_t psx_new = (psx_mem & psx_keep_mask) | (cpu->gpr[{}] >> psx_shift_bits); "
             "g_debug_last_store_pc = 0x{:08X}u; "
             "PSX_STORE_WORD(cpu, psx_aligned, psx_new); }}",
@@ -1272,7 +1272,7 @@ TranslateResult StrictTranslator::translate_impl(const PSXRecomp::DecodedInstruc
             "uint32_t psx_shift_bytes = psx_addr & 3u; "
             "uint32_t psx_shift_bits  = psx_shift_bytes * 8u; "
             "uint32_t psx_keep_mask   = 0xFFFFFF00u << ((3u - psx_shift_bytes) * 8u); "
-            "uint32_t psx_mem = cpu->read_word(psx_aligned); "
+            "PSX_DEBUG_LOAD_PC(PSX_LOAD_PC_SKIP); uint32_t psx_mem = cpu->read_word(psx_aligned); "
             "uint32_t psx_new = (psx_mem & psx_keep_mask) | (cpu->gpr[{}] << psx_shift_bits); "
             "g_debug_last_store_pc = 0x{:08X}u; "
             "PSX_STORE_WORD(cpu, psx_aligned, psx_new); }}",

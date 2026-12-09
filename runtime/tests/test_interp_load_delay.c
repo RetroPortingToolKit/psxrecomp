@@ -39,6 +39,10 @@
 uint64_t s_frame_count;
 uint32_t g_debug_current_func_addr;
 uint32_t g_debug_last_store_pc;
+/* ramread (cpu_state.h PSX_DEBUG_LOAD_PC): armed by test_ramread_load_pc. */
+int g_ram_read_watch_active;
+uint32_t g_debug_last_load_pc;
+void psx_interpreted_instruction_check(uint32_t pc) { (void)pc; }
 uint32_t g_dirty_ram_code_gen;
 uint64_t g_dispatch_static_hits;
 uint32_t g_psx_mod_instruction_hooks;
@@ -66,13 +70,22 @@ uint32_t g_psx_ram_mask = PSX_MAIN_RAM_RETAIL_BYTES - 1u;
 static uint8_t test_ram[0x00200000u];
 
 uint8_t *memory_get_ram_ptr(void) { return test_ram; }
-uint8_t psx_read_byte(uint32_t a) { return test_ram[a & 0x1FFFFFu]; }
+/* Each read takes the load PC the interpreter published, as memory.c does
+ * while the read watch is armed; the last one is kept for the checks. */
+static uint32_t read_load_pc; static int read_n;
+static void take_load_pc(void) {
+    read_load_pc = g_debug_last_load_pc; g_debug_last_load_pc = 0u; read_n++;
+}
+uint8_t psx_read_byte(uint32_t a) { take_load_pc(); return test_ram[a & 0x1FFFFFu]; }
 uint16_t psx_read_half(uint32_t a) {
+    take_load_pc();
     uint16_t v; memcpy(&v, test_ram + (a & 0x1FFFFEu), sizeof v); return v;
 }
 uint32_t psx_read_word(uint32_t a) {
+    take_load_pc();
     uint32_t v; memcpy(&v, test_ram + (a & 0x1FFFFCu), sizeof v); return v;
 }
+static void ram_write_word(uint32_t a, uint32_t v) { memcpy(test_ram + (a & 0x1FFFFCu), &v, 4); }
 uint8_t psx_cyc_load_byte(CPUState *cpu, uint32_t a, uint32_t rt, uint32_t m) {
     (void)cpu; (void)rt; (void)m; return psx_read_byte(a);
 }
@@ -464,7 +477,63 @@ static void test_shared_provider(void) {
 }
 #endif
 
+/* ramread: an interpreted load publishes its PC, tagged PSX_LOAD_PC_INTERP,
+ * for the read it makes; a load that raises an address error publishes
+ * nothing; the read half of SWL/SWR is marked PSX_LOAD_PC_SKIP. */
+static void test_ramread_load_pc(void) {
+    CPUState cpu; reset(&cpu);
+    cpu.read_word = psx_read_word;
+    cpu.write_word = ram_write_word;
+    g_ram_read_watch_active = 1;
+    const uint32_t code[] = {
+        LW(T0, 0, T8),                         /* +0  aligned               */
+        i_type(0x24u, T8, T1, 1),              /* +4  lbu t1, 1(t8)         */
+        LW(T2, 2, T8),                         /* +8  misaligned: AdEL      */
+    };
+    put_code(CODE, code, 3);
+    put_word(DATA, 0x11223344u);
+    cpu.gpr[T8] = DATA;
+
+    read_n = 0; g_debug_last_load_pc = 0u;
+    run(&cpu, CODE, CODE + 4, 1);
+    CHECK(read_n == 1 && read_load_pc == (CODE | PSX_LOAD_PC_INTERP),
+          "lw: %d read(s), load PC 0x%08X, want 0x%08X", read_n, read_load_pc,
+          CODE | PSX_LOAD_PC_INTERP);
+    run(&cpu, CODE + 4, CODE + 8, 1);
+    CHECK(read_n == 2 && read_load_pc == ((CODE + 4u) | PSX_LOAD_PC_INTERP),
+          "lbu: load PC 0x%08X, want 0x%08X", read_load_pc, (CODE + 4u) | PSX_LOAD_PC_INTERP);
+
+    /* The faulting load reads nothing and leaves no PC behind. */
+    g_debug_last_load_pc = 0x80010000u;   /* a stale publication */
+    uint32_t next = 0;
+    cpu.pc = CODE + 8u;
+    const int transfer = exec_one(&cpu, CODE + 8u, &next);
+    CHECK(transfer && (cpu.cop0[13] & 0x7Cu) == (4u << 2),
+          "misaligned lw: ExcCode %u, want AdEL (4)", (cpu.cop0[13] >> 2) & 31u);
+    CHECK(read_n == 2, "misaligned lw read memory (%d reads)", read_n);
+    CHECK(g_debug_last_load_pc == 0u,
+          "misaligned lw left load PC 0x%08X published", g_debug_last_load_pc);
+
+    /* SWL/SWR: the merge read is not a load. */
+    reset(&cpu);
+    cpu.read_word = psx_read_word;
+    cpu.write_word = ram_write_word;
+    const uint32_t stores[] = { i_type(0x2Au, T8, T0, 1), i_type(0x2Eu, T8, T0, 1) };
+    put_code(CODE, stores, 2);
+    cpu.gpr[T8] = DATA;
+    cpu.gpr[T0] = 0xAABBCCDDu;
+    read_n = 0;
+    run(&cpu, CODE, CODE + 4, 1);
+    CHECK(read_n == 1 && read_load_pc == PSX_LOAD_PC_SKIP,
+          "swl: merge read saw load PC 0x%08X, want PSX_LOAD_PC_SKIP", read_load_pc);
+    run(&cpu, CODE + 4, CODE + 8, 1);
+    CHECK(read_n == 2 && read_load_pc == PSX_LOAD_PC_SKIP,
+          "swr: merge read saw load PC 0x%08X, want PSX_LOAD_PC_SKIP", read_load_pc);
+    g_ram_read_watch_active = 0;
+}
+
 int main(void) {
+    test_ramread_load_pc();
     test_vertex_loop();
     test_pairs();
     test_branch_in_slot();

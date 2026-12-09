@@ -472,6 +472,8 @@ extern "C" void     psx_write_half(uint32_t addr, uint16_t val);
 extern "C" uint8_t  psx_read_byte(uint32_t addr);
 extern "C" void     psx_write_byte(uint32_t addr, uint8_t val);
 extern "C" void     psx_host_write_half(uint32_t addr, uint16_t val);
+extern "C" uint32_t psx_host_read_word(uint32_t addr);
+extern "C" uint8_t  psx_host_read_byte(uint32_t addr);
 /* Guest-side data-read wrappers: same as psx_read_* but charge PS1 main-RAM
  * read wait states (R3000A has no D-cache). Wired to cpu->read_* below so the
  * timing applies to recompiled + interpreted guest loads, not debug/device reads. */
@@ -894,8 +896,8 @@ static void post_load_probe_on_vblank(int turbo_active, int present_reached) {
         im2 = (sr & (1u << 10)) ? 1 : 0;
         /* func_8004FD14 frame-counter compare at 0x800501E8. */
         if (debug_cpu_ptr->read_word) {
-            gp_a = debug_cpu_ptr->read_word(gp_reg + 2552u);
-            gp_b = debug_cpu_ptr->read_word(gp_reg + 2632u);
+            gp_a = psx_host_read_word(gp_reg + 2552u);
+            gp_b = psx_host_read_word(gp_reg + 2632u);
         }
     }
     /* Hot-path check_interrupts attribution (not delivery_needed — that only
@@ -11483,7 +11485,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         if (fmv_skip_active) {
             if (g_fmv_skip_total_table) {
                 /* End the active movie via its own frame-count teardown. */
-                uint8_t mid = psx_read_byte(g_fmv_skip_movie_id);
+                uint8_t mid = psx_host_read_byte(g_fmv_skip_movie_id);
                 psx_host_write_half(g_fmv_skip_total_table + (uint32_t)mid * 2u,
                                     (uint16_t)g_fmv_skip_end_total);
             } else {
@@ -24687,9 +24689,9 @@ session_reboot:
         debug_server_poll();
     }
     /* Read VSync counter from RAM. */
-    uint32_t vsync_counter = cpu.read_word(0x80079D9Cu);
-    uint32_t init_flag_48 = cpu.read_word(0x80079D48u);
-    uint32_t init_flag_4C = cpu.read_word(0x80079D4Cu);
+    uint32_t vsync_counter = psx_host_read_word(0x80079D9Cu);
+    uint32_t init_flag_48 = psx_host_read_word(0x80079D48u);
+    uint32_t init_flag_4C = psx_host_read_word(0x80079D4Cu);
     std::fprintf(stderr, "ORACLE: VSync counter = 0x%08X (%u), init_flag@48 = 0x%08X, init_flag@4C = 0x%08X\n",
                  vsync_counter, vsync_counter, init_flag_48, init_flag_4C);
     std::fprintf(stderr, "ORACLE: VSync incrementer hit count = %u\n", vsync_hits);
@@ -24875,7 +24877,7 @@ session_reboot:
             uint32_t sbase = (cpu.gpr[29] - 0x40u) & ~3u;
             for (int w = 0; w < 40; w++) {
                 uint32_t a = sbase + (uint32_t)w * 4u;
-                uint32_t v = cpu.read_word(a);
+                uint32_t v = psx_host_read_word(a);
                 std::fprintf(tf, "    {\"addr\":\"0x%08X\",\"val\":\"0x%08X\"}%s\n",
                              a, v, (w < 39) ? "," : "");
             }

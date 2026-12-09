@@ -78,11 +78,11 @@ extern "C" const char* host_launch_timing_stage_name(uint32_t stage) {
 static PSXModDiscRequestProvider g_disc_request_provider;
 static const PSXRecompV4::ModResolution::Plugin* g_disc_request_owner;
 
-extern "C" uint8_t psx_read_byte(uint32_t addr);
+extern "C" uint8_t psx_host_read_byte(uint32_t addr);
 extern "C" void psx_write_byte(uint32_t addr, uint8_t value);
-extern "C" uint16_t psx_read_half(uint32_t addr);
+extern "C" uint16_t psx_host_read_half(uint32_t addr);
 extern "C" void psx_write_half(uint32_t addr, uint16_t value);
-extern "C" uint32_t psx_read_word(uint32_t addr);
+extern "C" uint32_t psx_host_read_word(uint32_t addr);
 extern "C" void psx_write_word(uint32_t addr, uint32_t value);
 extern "C" uint32_t psx_mod_memory_alloc(uint32_t size, uint32_t alignment);
 extern "C" uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t size,
@@ -629,7 +629,7 @@ bool apply_main_plan(RuntimeMods& s,bool restoring) {
         if(w.target!=ModPatchTarget::MainExe)continue;
         for(size_t i=0;i<w.expected.size();++i) {
             const uint32_t address=(uint32_t)w.location+(uint32_t)i;
-            const uint8_t expected=restoring?psx_read_byte(address):w.expected[i];
+            const uint8_t expected=restoring?psx_host_read_byte(address):w.expected[i];
             const auto inserted=bytes.emplace(address,Byte{expected,expected});
             if(!inserted.second&&inserted.first->second.expected!=expected)return false;
         }
@@ -672,7 +672,7 @@ bool apply_main_plan(RuntimeMods& s,bool restoring) {
     engine.begin=[](void*){return 1;};
     engine.read=[](void*,const char* space,uint64_t a,uint8_t* out,size_t n){
         if(std::strcmp(space,"ram")||a>UINT32_MAX||n>UINT32_MAX-a)return 0;
-        for(size_t i=0;i<n;++i)out[i]=psx_read_byte((uint32_t)(a+i));return 1;
+        for(size_t i=0;i<n;++i)out[i]=psx_host_read_byte((uint32_t)(a+i));return 1;
     };
     engine.write=[](void*,const char* space,uint64_t a,const uint8_t* in,size_t n){
         if(std::strcmp(space,"ram")||a>UINT32_MAX||n>UINT32_MAX-a)return 0;
@@ -711,7 +711,7 @@ bool restored_main_matches_plan(const RuntimeMods& s, uint32_t& failed_at) {
         for (size_t i = 0; i < write.expected.size(); ++i) {
             const uint32_t address =
                 (uint32_t)write.location + (uint32_t)i;
-            const uint8_t observed = psx_read_byte(address);
+            const uint8_t observed = psx_host_read_byte(address);
             if (observed == write.expected[i]) continue;
             const auto replacement = desired.find(address);
             if (replacement != desired.end() &&
@@ -4099,7 +4099,7 @@ static void ho_drop_byte(uint32_t, uint8_t) {}
 
 extern "C" uint8_t psx_mod_read_byte(uint32_t address) {
     if (psx_mod_host_output_scope()) return ho_peek_byte(address);
-    return psx_read_byte(address);
+    return psx_host_read_byte(address);
 }
 
 extern "C" int psx_mod_current_resource_bytes(const char* resource_id,
@@ -4131,7 +4131,7 @@ extern "C" void psx_mod_write_byte(uint32_t address, uint8_t value) {
 
 extern "C" uint16_t psx_mod_read_half(uint32_t address) {
     if (psx_mod_host_output_scope()) return ho_peek_half(address);
-    return psx_read_half(address);
+    return psx_host_read_half(address);
 }
 
 static bool mod_host_output_write_blocked(void);
@@ -4142,7 +4142,7 @@ extern "C" void psx_mod_write_half(uint32_t address, uint16_t value) {
 
 extern "C" uint32_t psx_mod_read_word(uint32_t address) {
     if (psx_mod_host_output_scope()) return ho_peek_word(address);
-    return psx_read_word(address);
+    return psx_host_read_word(address);
 }
 
 static bool mod_host_output_write_blocked(void);

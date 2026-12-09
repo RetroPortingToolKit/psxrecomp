@@ -148,6 +148,11 @@ uint8_t psx_read_byte(uint32_t addr) {
     return (uint8_t)(word >> ((addr & 3u) * 8u));
 }
 
+/* gpu.c's own reads of guest state (memory.c psx_host_read_*). */
+uint32_t psx_host_read_word(uint32_t addr) { return psx_read_word(addr); }
+uint16_t psx_host_read_half(uint32_t addr) { return psx_read_half(addr); }
+uint8_t psx_host_read_byte(uint32_t addr) { return psx_read_byte(addr); }
+
 void psx_write_half(uint32_t addr, uint16_t val) {
     (void)addr;
     (void)val;

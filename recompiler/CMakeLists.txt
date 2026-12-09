@@ -1711,12 +1711,22 @@ endif()
 # BIOS ROM and the live RAM (retail and 8 MB maps, render passes, the inline
 # load fast path) split into bytes instead of indexing past a host array: the
 # production memory.c in a fixture, built with AddressSanitizer where available.
+# The same fixture checks which reads reach the main-RAM read watch (ramread)
+# and with which load PC.
 if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
    AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     add_test(NAME memory_unaligned_access
         COMMAND ${Python3_EXECUTABLE} -B
             "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_memory_unaligned_access.py"
             --cc ${CMAKE_C_COMPILER})
+endif()
+
+# Host reads stay out of the main-RAM read watch; SWL/SWR merge reads and the
+# interpreter's load PCs are marked where the read happens.
+if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    add_test(NAME ramread_host_reads_guards
+        COMMAND ${Python3_EXECUTABLE} -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_ramread_host_reads_guards.py")
 endif()
 
 # GTE deadline ownership includes pending CPU charges from both host sinks.

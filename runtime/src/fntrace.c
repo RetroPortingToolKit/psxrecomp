@@ -9,9 +9,11 @@
 #include <string.h>
 #include <stdlib.h>
 
-/* RAM reader adapter for the parity trace (cpu->read_word takes only addr). */
+/* RAM reader adapter for the parity trace: a host read, not a guest load. */
 static uint32_t parity_rw_cb(void* ctx, uint32_t addr) {
-    return ((CPUState*)ctx)->read_word(addr);
+    extern uint32_t psx_host_read_word(uint32_t addr);   /* memory.c */
+    (void)ctx;
+    return psx_host_read_word(addr);
 }
 
 /* Frame + guest-cycle accessors for parity_trace.c (decoupled per process). */
@@ -165,16 +167,16 @@ void fntrace_record(CPUState* cpu, uint32_t target)
         if (((sp_now ^ s_spdom_prev_sp) & 0xFFFF0000u) != 0u) {
             if (s_spdom_prev_sp != 0u) {
                 extern uint64_t psx_get_cycle_count(void);
-                extern uint32_t psx_read_word(uint32_t addr);
+                extern uint32_t psx_host_read_word(uint32_t addr);
                 SpDomainEntry *e = &g_spdom_ring[g_spdom_seq % SPDOM_RING_CAP];
-                uint32_t pcb = psx_read_word(0x108u);
+                uint32_t pcb = psx_host_read_word(0x108u);
                 e->seq     = g_spdom_seq;
                 e->cycle   = psx_get_cycle_count();
                 e->prev_sp = s_spdom_prev_sp;
                 e->new_sp  = sp_now;
                 e->target  = target;
                 e->ra      = cpu->gpr[31];
-                e->tcb     = pcb ? psx_read_word(pcb & 0x1FFFFFFFu) : 0u;
+                e->tcb     = pcb ? psx_host_read_word(pcb & 0x1FFFFFFFu) : 0u;
                 e->frame   = (uint32_t)s_frame_count;
                 g_spdom_seq++;
             }

@@ -403,28 +403,44 @@ static inline void debug_server_log_call_entry(uint32_t func_addr) {
 
 /* ramread (debug_server.c, TCP ramread_*): the emitter puts
  * PSX_DEBUG_LOAD_PC(pc) before every guest load so the main-RAM read hook in
- * memory.c can name the load instruction. While nothing is armed it costs one
- * load and branch of g_ram_read_watch_active per load (the native-span load
- * path tests the same flag); nothing in release builds. The hook consumes the
- * PC, so a later load that did not publish one is never misattributed. */
-#ifndef PSX_NO_DEBUG_TOOLS
+ * memory.c can name the load instruction. One word, g_debug_last_load_pc
+ * (memory.c), holds the PC of the load about to read, tagged in its low bits
+ * (PCs are word-aligned):
+ *   pc                     generated code (native)
+ *   pc | PSX_LOAD_PC_INTERP  the dirty-RAM interpreter
+ *   PSX_LOAD_PC_SKIP       the next read is not a load: the read half of the
+ *                          SWL/SWR read-modify-write, which ramread drops
+ *   0                      nothing published
+ * The latest publication wins and the hook consumes it, so a load that
+ * published nothing is never given an older load's PC.
+ *
+ * Cost while nothing is armed: one load and branch of g_ram_read_watch_active
+ * per load (the native-span load path tests the same flag). Executable code
+ * built with PSX_NO_DEBUG_TOOLS compiles it away. Overlay DLLs are always
+ * built with PSX_NO_DEBUG_TOOLS (compile_overlays.py) and may run under any
+ * host, so they publish through the live memory view, gated on the host's
+ * flag; that is one more test per load in a DLL, next to the bus callback the
+ * load already makes. */
+#define PSX_LOAD_PC_INTERP 1u
+#define PSX_LOAD_PC_SKIP   2u
+#ifndef PSX_OVERLAY_DLL_BUILD
 #ifdef __cplusplus
 extern "C" {
 #endif
-void debug_server_ramread_note_pc(uint32_t pc);
-#ifdef PSX_OVERLAY_DLL_BUILD
-#define PSX_DEBUG_LOAD_PC(pc) \
-    do { if (g_psx_overlay_memory_view && *g_psx_overlay_memory_view->g_ram_read_watch_active) \
-             debug_server_ramread_note_pc(pc); } while (0)
-#else
 extern int g_ram_read_watch_active;
 extern uint32_t g_debug_last_load_pc;
-#define PSX_DEBUG_LOAD_PC(pc) \
-    do { if (g_ram_read_watch_active) g_debug_last_load_pc = (pc); } while (0)
-#endif
 #ifdef __cplusplus
 }
 #endif
+#endif
+#ifdef PSX_OVERLAY_DLL_BUILD
+#define PSX_DEBUG_LOAD_PC(pc) \
+    do { const PSXDirectMemoryView *psx_lpv_ = g_psx_overlay_memory_view; \
+         if (psx_lpv_ && *psx_lpv_->g_ram_read_watch_active) \
+             *psx_lpv_->g_debug_last_load_pc = (pc); } while (0)
+#elif !defined(PSX_NO_DEBUG_TOOLS)
+#define PSX_DEBUG_LOAD_PC(pc) \
+    do { if (g_ram_read_watch_active) g_debug_last_load_pc = (pc); } while (0)
 #else
 #define PSX_DEBUG_LOAD_PC(pc) ((void)0)
 #endif

@@ -98,6 +98,9 @@ typedef struct PSXDirectMemoryView {
     /* ABI v39: the same pre-write passive history producer as canonical memory.
      * Required for DLL inline stores; NULL refuses direct-store admission. */
     void (*record_write)(uint32_t,uint32_t,uint32_t,uint8_t);
+    /* ABI v42: where a DLL load publishes its PC for the main-RAM read watch
+     * (cpu_state.h PSX_DEBUG_LOAD_PC), read with g_ram_read_watch_active. */
+    uint32_t *g_debug_last_load_pc;
 } PSXDirectMemoryView;
 const PSXDirectMemoryView *psx_direct_memory_host_view(void);
 #ifdef PSX_OVERLAY_DLL_BUILD

@@ -22,9 +22,10 @@
 #include "parity_trace.h"  /* general two-process control-flow parity ring */
 #include "psx_break_vector.h"
 
-/* RAM reader adapter for the parity trace (cpu->read_word takes only addr). */
+/* RAM reader adapter for the parity trace: a host read, not a guest load. */
 static uint32_t traps_parity_rw(void* ctx, uint32_t addr) {
-    return ((CPUState*)ctx)->read_word(addr);
+    (void)ctx;
+    return psx_host_read_word(addr);
 }
 
 /* Forward declarations from interrupts.c */
@@ -1288,7 +1289,7 @@ int psx_syscall(CPUState* cpu, uint32_t code) {
     }
 
     /* Unknown syscalls: route through the real BIOS exception handler. */
-    uint32_t handler_word = cpu->read_word(0x80000080u);
+    uint32_t handler_word = psx_host_read_word(0x80000080u);
     if (handler_word != 0) {
         /* Route through the real BIOS exception handler. */
         cpu->cop0[14] = cpu->pc;  /* EPC */
@@ -1339,7 +1340,7 @@ int psx_break_enter_guest_vector(CPUState* cpu, uint32_t pc) {
         return 0;
     if (s_break_guest_count == 0u) {
         s_break_guest_first_pc = pc;
-        s_break_guest_first_code = (cpu->read_word(pc) >> 6) & 0xFFFFFu;
+        s_break_guest_first_code = (psx_host_read_word(pc) >> 6) & 0xFFFFFu;
     }
     if (s_break_guest_count != 0xFFFFFFFFu) s_break_guest_count++;
     return 1;
@@ -1362,7 +1363,9 @@ void psx_arith_overflow(CPUState* cpu) {
 
 void psx_unaligned_access(CPUState* cpu, uint32_t addr, uint32_t pc) {
     /* Survivable fault: log diagnostics and let the generated code's
-     * `return;` skip the rest of the current function. */
+     * `return;` skip the rest of the current function. The faulting load
+     * published its PC for ramread (cpu_state.h) and reads nothing. */
+    g_debug_last_load_pc = 0u;
     static int count = 0;
     if (count < 3) {
         char buf[1024];
@@ -1371,12 +1374,12 @@ void psx_unaligned_access(CPUState* cpu, uint32_t addr, uint32_t pc) {
             "  Callback table at 0x800DFEE0:",
             addr, pc, cpu->gpr[31], cpu->gpr[2], cpu->gpr[4], cpu->gpr[25], count + 1);
         for (int i = 0; i < 11; i++) {
-            uint32_t cb = cpu->read_word(0x800DFEE0u + (uint32_t)(i * 4));
+            uint32_t cb = psx_host_read_word(0x800DFEE0u + (uint32_t)(i * 4));
             n += snprintf(buf + n, sizeof(buf) - (size_t)n, " [%d]=0x%08X", i, cb);
         }
         n += snprintf(buf + n, sizeof(buf) - (size_t)n,
             "\n  Mask=0x%08X s0=0x%08X s1=0x%08X s2=0x%08X",
-            cpu->read_word(0x800DFF0Cu),
+            psx_host_read_word(0x800DFF0Cu),
             cpu->gpr[16], cpu->gpr[17], cpu->gpr[18]);
         trap_crash(buf);
         count++;
@@ -1548,9 +1551,9 @@ void psx_unknown_dispatch(CPUState* cpu, uint32_t addr, uint32_t phys) {
      * and re-dispatch to the computed target.
      */
     {
-        uint32_t w0 = cpu->read_word(addr);
-        uint32_t w1 = cpu->read_word(addr + 4);
-        uint32_t w2 = cpu->read_word(addr + 8);
+        uint32_t w0 = psx_host_read_word(addr);
+        uint32_t w1 = psx_host_read_word(addr + 4);
+        uint32_t w2 = psx_host_read_word(addr + 8);
         uint32_t op0 = (w0 >> 26) & 0x3F;
         uint32_t op1 = (w1 >> 26) & 0x3F;
 
@@ -1646,9 +1649,9 @@ void psx_unknown_dispatch(CPUState* cpu, uint32_t addr, uint32_t phys) {
              * 0x500+.  rM holds the function number (set by the A0/B0/C0
              * trampoline delay slot before we get here). */
             if (have_target) {
-                uint32_t w3 = cpu->read_word(addr + 12);
-                uint32_t w4 = cpu->read_word(addr + 16);
-                uint32_t w5 = cpu->read_word(addr + 20);
+                uint32_t w3 = psx_host_read_word(addr + 12);
+                uint32_t w4 = psx_host_read_word(addr + 16);
+                uint32_t w5 = psx_host_read_word(addr + 20);
 
                 /* w2: sll rM, rM, 2  (opcode 0, func 0, sa 2) */
                 if ((w2 & 0xFC0007FF) == 0x00000080) { /* SLL with sa=2 */
@@ -1665,12 +1668,12 @@ void psx_unknown_dispatch(CPUState* cpu, uint32_t addr, uint32_t phys) {
                                 /* w5: jr rN — or nop then jr rN (load delay slot) */
                                 uint32_t jr_word = w5;
                                 if (w5 == 0x00000000u) {
-                                    jr_word = cpu->read_word(addr + 24);
+                                    jr_word = psx_host_read_word(addr + 24);
                                 }
                                 if ((jr_word & 0xFC1FFFFF) == 0x00000008 && ((jr_word >> 21) & 0x1F) == rt0) {
                                     uint32_t index_val = cpu->gpr[idx_rt];
                                     uint32_t table_addr = computed + (index_val << 2);
-                                    uint32_t func_ptr = cpu->read_word(table_addr);
+                                    uint32_t func_ptr = psx_host_read_word(table_addr);
                                     cpu->pc = func_ptr;
                                     return;
                                 }

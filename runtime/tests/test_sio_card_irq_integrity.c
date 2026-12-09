@@ -14,7 +14,7 @@ static int checks, failures;
 
 uint64_t psx_get_cycle_count(void) { return clock_now; }
 int psx_get_in_exception(void) { return 0; }
-uint8_t psx_read_byte(uint32_t a) { (void)a; return 0; }
+uint8_t psx_host_read_byte(uint32_t a) { (void)a; return 0; }
 uint32_t psx_read_word(uint32_t a) {
     return (a == 0x800A6C10u || a == 0x800B4E30u) ? 1u : 0u;
 }
