@@ -1,7 +1,7 @@
 # Native feature review panel
 
 `tools/native_qa_panel.py` is a small Tk scenario selector for owner review.
-It starts no game until the owner clicks **Start**, uses the normal launcher,
+It starts no game until **Start** or an explicitly requested `--start` handoff, uses the normal launcher,
 and controls only its test-owned process and loopback TCP connection. It never
 drives desktop controls or opens a file picker.
 
@@ -12,6 +12,11 @@ separate. Launch with a Python installation that provides Tk:
 ```text
 python tools/native_qa_panel.py /absolute/path/to/review.json
 ```
+
+When the owner asks to leave a preconfigured player open, add `--start`.
+It opens the first scenario through the same normal launcher path;
+`auto_play: false` leaves Play under the owner's control.
+
 
 The manifest has this shape. Scenario launch fields override `defaults`; environment
 maps merge, and a null environment value removes an inherited variable.

@@ -7,22 +7,11 @@ Title releases are built locally through the shared framework tools using
 
 ## Retired hosted title releases
 
-The hosted title-release workflow is gone from the default branch and its
-title callers have been retired. The old
-[`templates/game-release.yml`](templates/game-release.yml) remains a historical
-reference. Do not copy it into a title repository or use older scaffolding,
-`tools/generate_ci` or `tools/migrate_bundled_release.py` to restore that flow.
-Their advice to commit generated game C is obsolete: generated output stays
-in the developer build tree.
-
-Use the current add-title entry and shared source-build workflow for new
-projects. Historical CI templates and `tools/ci/check_generated.sh` describe a
-retired tracked-generated-code layout; do not copy those requirements.
-
-The historical template's OS matrix, version-bumping inputs, emitter cache
-and configure assertions describe that template, not a currently supported
-hosted release service. Keep the actual local release procedure and the
-framework's current checks as the authority.
+Hosted title-release workflows and their tracked-generated-code templates have
+been removed. New titles use `tools/title.py add`; releases use the shared
+local packager and `packaging/release.toml`. Generated code stays in the
+developer build tree and is never committed. Player packages contain compiled
+code and runtime data, without a compiler, SDK or first-run build wizard.
 
 ## Shared helpers
 
@@ -35,7 +24,6 @@ Some checks retain assumptions from the historical template, as noted below.
 | `tools/ci/check_bios_stamps.sh` | Historical stamp checker; normal source builds generate BIOS backends in the runtime build tree. |
 | `tools/ci/normalize_version.sh` | Normalize/write `VERSION` and `TAG`; `--next` derives a version from existing tags. |
 | `tools/ci/check_boot_exe.sh` | Check agreement between the configured boot-EXE names. |
-| `tools/ci/check_generated.sh` | Historical check for tracked generated C; its tracked-output requirement is not source-build guidance. |
 | `tools/ci/record_pins.sh` | Log framework, recomp-ui and recomp-net revisions. |
 | `tools/ci/verify_pins.sh` | Optional local check against `framework_pins.txt`. |
 | `tools/ci/build_emitters.sh` | Build developer-side game/BIOS emitters. |
@@ -43,7 +31,7 @@ Some checks retain assumptions from the historical template, as noted below.
 | `tools/release_stage.py` | Shared staging surface for the mod catalog and compiled overlay cache. |
 | `tools/bundle_mingw_dlls.sh` | Resolve imported non-system DLLs beside Windows executables. |
 | `cmake/toolchain-macos-osxcross.cmake` | Developer cross-toolchain configuration. |
-| `templates/game.gitignore` | Historical title ignores for build outputs and original retail inputs; it leaves `generated/` tracked (retired layout). |
+| `tools/new_project_layout/templates/gitignore.in` | Ignores developer build output, generated sources and original retail inputs. |
 
 Setup-host and bundled-SDK distribution is retired. Player packages contain
 compiled game and BIOS code and the required runtime data/notices. Generation,

@@ -70,8 +70,7 @@ extern const PsxBiosBackend *psx_bios_active;
 extern const PsxBiosBackend *const psx_bios_builtin_registry[];
 extern const uint32_t              psx_bios_builtin_registry_count;
 
-/* The live registry: the builtins plus any backend registered at run time
- * (a BIOS module built from the player's dump, psx_bios_module.h). Walk it
+/* The live registry is seeded from the compiled-in BIOS backends. Walk it
  * only after psx_bios_registry_seeded_count() or any lookup below has run;
  * the count is 0 until then in a process that never looked. */
 extern const PsxBiosBackend *psx_bios_registry[];

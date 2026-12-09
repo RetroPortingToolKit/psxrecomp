@@ -1,3 +1,6 @@
+#if defined(PSX_HAS_SETUP_WIZARD) || defined(PSX_HAS_CODEGEN_SETUP_HOST)
+#error Player-side setup and code generation are retired; build compiled title code.
+#endif
 #include <recomp_input.h>
 #include "audio_sync.h"
 #include "audio_catchup.h"
@@ -39,7 +42,6 @@
 #include "bios_hle_plan.h"
 #include "psx_bios_known_images.h"
 #include "psx_bios_backend.h"
-#include "psx_bios_module.h"
 #include "psx_cycles.h"
 #include "starvation_ring.h"
 #include "load_accel.h"
@@ -221,18 +223,6 @@ static constexpr bool kLauncherNativeMouse = false;
 #if defined(PSX_MEMORY_CARD_MANAGER) && defined(RECOMP_LAUNCHER_HAS_CARD_MANAGER)
 #include "psx_card_manager/launcher_service.hpp"
 #endif
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-extern "C" void psx_game_codegen_setup_apply(RecompLauncherCGameInfo* gi);
-extern "C" void psx_game_codegen_relaunch_or_exit(const char* disc_path);
-#endif
-#endif
-/* Setup-host relaunch hook: only exists when a codegen_setup.c-style host was
- * actually linked (PSX_HAS_CODEGEN_SETUP_HOST) — that file depends on
- * recomp-ui/launcher headers a --no-recomp-ui build does not have, so this
- * must NOT be gated on PSX_HAS_GAME_CODEGEN (set for any linked game C) or
- * RECOMP_LAUNCHER alone. */
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-extern "C" void psx_game_codegen_forward_if_built(int argc, char** argv);
 #endif
 #include "psx_sdl.h"
 #include "controller_binding_snapshot.h"
@@ -1291,12 +1281,12 @@ extern "C" void psx_mod_set_texture_filter(int mode) {
  * GameInfo cannot clear: an older recomp-ui still draws it, and the runtime
  * ignores what it returns.) */
 static void psx_launcher_hide_mod_owned_rows(RecompLauncherCGameInfo* gi) {
-    gi->has_frame_interp=g_offer_frame_interpolation?1:0;
+    gi->has_frame_interp = 0; /* Retired generic interpolation; title mods own motion. */
 #ifdef RECOMP_LAUNCHER_HAS_VSYNC_VRR
     gi->has_vsync_vrr = 1;
 #endif
 #ifdef RECOMP_LAUNCHER_HAS_FRAME_GENERATION_HIDDEN
-    gi->frame_generation_hidden = 0; /* Supported host presentation preference. */
+    gi->frame_generation_hidden = 1; /* Retired generic frame generation. */
 #endif
     gi->has_supersampling = 0;       /* Display: Internal resolution (and the
                                       * legacy Supersampling cycle) */
@@ -3603,16 +3593,6 @@ static const PsxBiosBackend* bios_backend_for_file(const std::filesystem::path& 
 
 /* What a player may supply, for mismatch and picker copy. The bundled image is
  * excluded: it is never something to go and find. */
-/* Directory of the running executable, for the BIOS module cache and
- * toolchain (psx_bios_module.h). Set by resolve_bios_for_runtime before any
- * selection; empty means "unknown", which disables module building. */
-static std::string s_bios_exe_dir;
-
-static bool bios_module_supported_here() {
-    return !s_bios_exe_dir.empty() &&
-           psx_bios_module_supported(s_bios_exe_dir.c_str()) != 0;
-}
-
 static std::string bios_accepted_images() {
     std::string s;
     for (uint32_t i = 0; i < psx_bios_registry_count; i++) {
@@ -3621,16 +3601,6 @@ static std::string bios_accepted_images() {
         if (!s.empty()) s += ", ";
         s += b->image->image_id;
         s += " (" + std::to_string(b->image->image_size / 1024u) + " KB)";
-    }
-    /* A bundled build can also BUILD a backend for any image it ships a
-     * profile for (psx_bios_module.h), so those count as accepted too. */
-    if (bios_module_supported_here()) {
-        for (const PsxKnownBiosImage& k : psx_known_bios_images) {
-            if (s.find(k.id) != std::string::npos) continue;
-            if (!s.empty()) s += ", ";
-            s += k.id;
-            s += " (" + std::to_string(k.size / 1024u) + " KB, built on first use)";
-        }
     }
     return s.empty() ? std::string("(this build ships its own BIOS)") : s;
 }
@@ -3646,32 +3616,6 @@ static bool validate_bios_for_launch(const std::filesystem::path& path) {
             return false;
         }
         return psx_bios_activate(b) != 0;
-    }
-
-    /* Not linked, but this build can build it from the player's dump
-     * (docs/BIOS_SELECTION.md, "player-side backend build"). A cached
-     * module loads silently; a first build is announced, since it can take
-     * a minute with gcc, and its failure explained before falling through
-     * to the ordinary mismatch/fallback path. */
-    if (bios_module_supported_here() &&
-        psx_bios_module_known_id(crc, (uint32_t)size)) {
-        const std::string dump = path.string();
-        char err[256] = {0};
-        if (!psx_bios_module_is_cached(dump.c_str(), s_bios_exe_dir.c_str())) {
-            launcher_info("Preparing your BIOS",
-                std::string(psx_bios_module_known_id(crc, (uint32_t)size)) +
-                " is not part of this build, so it will be compiled from your "
-                "own image now. This happens once and can take a minute; the "
-                "game starts when it finishes.");
-        }
-        const PsxBiosBackend* m = psx_bios_module_acquire(
-            dump.c_str(), s_bios_exe_dir.c_str(), /*allow_build=*/1, err, sizeof(err));
-        if (m) return psx_bios_activate(m) != 0;
-        launcher_warning("BIOS Not Prepared",
-            std::string("Could not build a backend for this BIOS: ") + err +
-            "\n\nSee the log beside the executable. Clear the BIOS field to "
-            "play on the bundled OpenBIOS.");
-        return false;
     }
 
     char buf[512];
@@ -3703,9 +3647,8 @@ static std::filesystem::path resolve_bios_for_runtime(const char* requested,
                                                       bool requested_is_explicit) {
     const bool openbios_allowed = s_openbios_allowed;
     const PsxBiosBackend* bundled = psx_bios_bundled();
-    s_bios_exe_dir = exe_dir_from_argv(argv0).string();
     const bool player_bios_selectable =
-        psx_bios_has_selectable() != 0 || bios_module_supported_here();
+        psx_bios_has_selectable() != 0;
     const bool bundled_only =
         openbios_allowed && bundled && !player_bios_selectable;
 
@@ -3865,27 +3808,8 @@ static std::filesystem::path resolve_bios_path(const char* requested, const char
 static bool retail_bios_file_ok(const std::filesystem::path& path) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) return false;
-    if (psx_bios_registry_count > 0) {
-        uint32_t crc = 0; uint64_t size = 0;
-        const PsxBiosBackend* b = bios_backend_for_file(path, &crc, &size);
-        if (b) return b->image && !b->image->image_bundled;
-        /* Bundled build: a dump this build can compile a backend from. */
-        return bios_module_supported_here() &&
-               psx_bios_module_known_id(crc, (uint32_t)size) != nullptr;
-    }
-    /* Setup host (no backends linked yet): accept the retail image THIS build
-     * pins, from psx_bios_known_images.h. This used to hardcode SCPH-1001, so
-     * a kit pinning anything else refused to seed from a correct dump. An
-     * unknown pinned stem seeds nothing and the player is asked instead. */
-    const PsxKnownBiosImage* want = psx_expected_bios();
-    if (!want) return false;
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f.is_open()) return false;
-    const auto size = static_cast<uint64_t>(f.tellg());
-    if (size != static_cast<uint64_t>(want->size)) return false;
-    std::vector<uint8_t> data(static_cast<size_t>(size));
-    if (!read_at(f, 0, data.data(), data.size())) return false;
-    return crc32_compute(data.data(), data.size()) == want->crc32;
+    const PsxBiosBackend* b = bios_backend_for_file(path, nullptr, nullptr);
+    return b && b->image && !b->image->image_bundled;
 }
 
 static std::filesystem::path discover_retail_bios_near(const char* argv0) {
@@ -13227,7 +13151,6 @@ namespace {
      * backend: the codegen host wired Generate (dev tree / setup kit), or
      * nothing is linked yet (setup host). A shipped bundled build is neither,
      * and must never answer a BIOS pick with "Generate & rebuild". */
-    bool        g_lnch_can_regen     = false;
 
 #if PSX_BOARD_EXTERNAL
 #ifndef RECOMP_LAUNCHER_HAS_SYSTEM_FILES
@@ -13295,107 +13218,6 @@ namespace {
         } catch (const std::exception& error) {
             std::snprintf(out->detail, sizeof(out->detail), "BIOS image could not be read: %s", error.what());
         }
-        return 1;
-    }
-
-    /* Launcher BIOS prepare job (recomp-ui bios_prepare_with_progress): build
-     * the module for the staged dump with progress, on the worker thread. The
-     * launcher re-verifies afterwards; validate_bios_for_launch then finds the
-     * cached module at Play. */
-    struct AeBiosPrepareCtx { RecompLauncherCPrepareProgressFn fn; void* ctx; };
-    void ae_bios_prepare_progress(void* ctx, float pct, const char* msg) {
-        AeBiosPrepareCtx* c = (AeBiosPrepareCtx*)ctx;
-        if (c && c->fn) c->fn(c->ctx, pct, msg);
-    }
-    int ae_bios_prepare(const char* bios_path, char* err_msg, size_t err_cap,
-                        RecompLauncherCPrepareProgressFn on_progress, void* progress_ctx) {
-        if (err_msg && err_cap) err_msg[0] = '\0';
-        if (!bios_path || !bios_path[0]) {
-            if (err_msg && err_cap) std::snprintf(err_msg, err_cap, "No BIOS selected.");
-            return 0;
-        }
-        const std::string exe_dir =
-            exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "").string();
-        std::filesystem::path resolved =
-            resolve_bios_path(bios_path, g_lnch_argv0 ? g_lnch_argv0 : "");
-        const std::string dump = (!resolved.empty() ? resolved : std::filesystem::path(bios_path)).string();
-        AeBiosPrepareCtx c{on_progress, progress_ctx};
-        psx_bios_module_set_progress(ae_bios_prepare_progress, &c);
-        char err[256] = {0};
-        const PsxBiosBackend* m = psx_bios_module_acquire(
-            dump.c_str(), exe_dir.c_str(), /*allow_build=*/1, err, sizeof(err));
-        psx_bios_module_set_progress(nullptr, nullptr);
-        if (!m) {
-            if (err_msg && err_cap) std::snprintf(err_msg, err_cap, "%s", err);
-            return 0;
-        }
-        if (on_progress) on_progress(progress_ctx, 1.0f, "BIOS ready.");
-        return 1;
-    }
-
-    int ae_prepare_disc(const char* source_path, char* out_disc_path, size_t out_cap,
-                        char* err_msg, size_t err_cap) {
-        if (!source_path || !source_path[0] || !out_disc_path || out_cap == 0) return 0;
-        out_disc_path[0] = '\0';
-        if (err_msg && err_cap) err_msg[0] = '\0';
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        if (!fs::is_regular_file(source_path, ec)) {
-            if (err_msg && err_cap)
-                std::snprintf(err_msg, err_cap, "Source dump not found.");
-            return 0;
-        }
-        const fs::path exe_dir = exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "");
-        const fs::path root = find_upward(exe_dir, "tools/prepare_disc.py");
-        if (root.empty()) {
-            if (err_msg && err_cap)
-                std::snprintf(err_msg, err_cap,
-                              "tools/prepare_disc.py not found near the executable.");
-            return 0;
-        }
-        const fs::path script = root / "tools" / "prepare_disc.py";
-        const fs::path out_dir = root / "motk";
-        fs::create_directories(out_dir, ec);
-        /* Prefer python3; fall back to python (Windows). */
-        const char* py = "python3";
-#if defined(_WIN32)
-        /* On Windows `python` is the usual launcher; python3 may be absent. */
-        py = "python";
-#endif
-        std::string cmd = std::string(py) + " \"" + script.string() + "\" \"" +
-                          source_path + "\" --out-dir \"" + out_dir.string() + "\"";
-#if !defined(_WIN32)
-        /* If python3 missing, retry with python. */
-        int rc = std::system(cmd.c_str());
-        if (rc != 0) {
-            cmd = std::string("python \"") + script.string() + "\" \"" + source_path +
-                  "\" --out-dir \"" + out_dir.string() + "\"";
-            rc = std::system(cmd.c_str());
-        }
-#else
-        int rc = std::system(cmd.c_str());
-#endif
-        if (rc != 0) {
-            if (err_msg && err_cap)
-                std::snprintf(err_msg, err_cap,
-                              "prepare_disc.py failed (exit %d). Check the dump is "
-                              "2448 bytes/sector.",
-                              rc);
-            return 0;
-        }
-        const fs::path cue =
-            out_dir / "Star Wars - Masters of Teras Kasi (USA).cue";
-        const fs::path bin =
-            out_dir / "Star Wars - Masters of Teras Kasi (USA).bin";
-        fs::path playable = fs::exists(cue, ec) ? cue : bin;
-        if (!fs::exists(playable, ec)) {
-            if (err_msg && err_cap)
-                std::snprintf(err_msg, err_cap,
-                              "prepare_disc finished but no .cue/.bin was written.");
-            return 0;
-        }
-        playable = normalize_disc_path_for_launch(playable);
-        std::snprintf(out_disc_path, out_cap, "%s", playable.string().c_str());
         return 1;
     }
 
@@ -20202,11 +20024,6 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
 
-    /* Setup-host zip-root exe: after Generate & rebuild, hand off to the
-     * product binary under build-release/ (bios/, mods/, assets/, settings). */
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-    psx_game_codegen_forward_if_built(argc, argv);
-#endif
 
     /* Install crash handlers early so they catch issues during init too.
      * Writes psx_last_run_report.json on signal/SEH/atexit/fail-fast. */
@@ -21908,9 +21725,7 @@ int main(int argc, char** argv) {
             recomp_launcher_set_preserve_sdl(1);
             int lr = 2; /* 0 = launch, 1 = quit, 2 = unavailable */
             const bool bios_choice_supported =
-                psx_bios_has_selectable() != 0 || psx_bios_registry_count == 0 ||
-                psx_bios_module_supported(
-                    exe_dir_from_argv(argv[0]).string().c_str()) != 0;
+                psx_bios_has_selectable() != 0 || psx_bios_registry_count == 0;
             PSXRecompV4::UserSettings seed;
             /* Netplay session BIOS is match-only; never overwrite seed/bios.cfg. */
             std::filesystem::path match_session_bios_path;
@@ -22245,90 +22060,6 @@ int main(int argc, char** argv) {
                 /*resume_netplay_room=*/0);
             gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
             gi.num_discs = (int)rui_discs.size();
-#if defined(PSX_HAS_SETUP_WIZARD)
-            /* MotK ships tools/prepare_disc.py (2448→2352). Offer it in the
-             * first-run wizard so players need not run the script by hand. */
-            {
-                const auto root = find_upward(exe_dir_from_argv(argv[0]),
-                                              "tools/prepare_disc.py");
-                if (!root.empty()) {
-                    gi.prepare_disc = ae_prepare_disc;
-                    gi.prepare_disc_label = "Convert 2448-byte dump…";
-                    gi.prepare_disc_note =
-                        "If you have a 2448-byte/sector MotK ISO dump, convert it "
-                        "to a MODE2/2352 .bin/.cue under motk/ (same as "
-                        "tools/prepare_disc.py).";
-                }
-            }
-            /* Quiet first-run detection: missing/unreadable BIOS or disc opens
-             * the setup wizard inside recomp-ui (cross-platform file pickers). */
-            {
-                bool bios_ok = false;
-                RecompLauncherCBiosVerify bv{};
-                if (ls.bios_path[0]) {
-                    if (ae_bios_verify(ls.bios_path, &bv) && bv.ok) {
-                        bios_ok = true;
-                        /* Keep an absolute path in the model / settings writeback. */
-                        std::filesystem::path resolved =
-                            resolve_bios_path(ls.bios_path, argv[0]);
-                        std::error_code ec;
-                        if (!resolved.empty() &&
-                            std::filesystem::exists(resolved, ec)) {
-                            auto abs = std::filesystem::weakly_canonical(resolved, ec);
-                            if (ec) abs = PSXRecompV4::host_absolute(resolved, ec);
-                            std::snprintf(ls.bios_path, sizeof(ls.bios_path), "%s",
-                                          abs.string().c_str());
-                        }
-                    } else {
-                        ls.bios_path[0] = '\0';
-                    }
-                }
-                if (!bios_ok) {
-                    if (ae_bios_verify("", &bv) && bv.ok) bios_ok = true;
-                }
-                bool disc_ok = false;
-                if (!rui_initial_disc.empty()) {
-                    std::error_code ec;
-                    if (std::filesystem::exists(rui_initial_disc, ec)) {
-                        const DiscValidation dv =
-                            validate_disc_image(rui_initial_disc, game_id);
-                        disc_ok = dv.opened && dv.has_header;
-                    }
-                    if (!disc_ok) rui_initial_disc.clear();
-                }
-                gi.needs_setup = (!bios_ok || !disc_ok) ? 1 : 0;
-            }
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-            /* Local codegen: missing generated/ or MOTK_FORCE_SETUP opens the
-             * generate & rebuild wizard (may also set prepare_required). */
-            psx_game_codegen_setup_apply(&gi);
-            /* The BIOS row exists when a choice can mean something: a retail
-             * backend is linked, nothing is linked yet (setup host), or the
-             * host wired Generate so a dump can be ingested and compiled in.
-             * A shipped bundled build is none of these; forcing the row there
-             * offered "Generate & rebuild" with no CLI or toolchain to run it. */
-            g_lnch_can_regen = gi.prepare_with_progress != nullptr ||
-                               psx_bios_registry_count == 0;
-            {
-                const bool module_ok = psx_bios_module_supported(
-                    exe_dir_from_argv(argv[0]).string().c_str()) != 0;
-                gi.has_bios = (psx_bios_has_selectable() || g_lnch_can_regen || module_ok) ? 1 : 0;
-                /* The launcher resolves a buildable dump with this job instead
-                 * of Generate & rebuild (which a bundled build does not have). */
-                if (module_ok && !gi.prepare_with_progress) {
-                    gi.bios_prepare_with_progress = ae_bios_prepare;
-                    gi.bios_prepare_title = "Prepare this BIOS";
-                    gi.bios_prepare_note =
-                        "This BIOS is not part of the build yet. Preparing it compiles "
-                        "a backend from your own image on this machine, once (about a "
-                        "minute); no disc or rebuild is needed. Or use OpenBIOS to play now.";
-                    gi.bios_prepare_button = "Prepare BIOS";
-                    gi.bios_prepare_busy_status = "Compiling your BIOS for this build…";
-                    gi.bios_prepare_success_status = "BIOS ready — continue to the launcher.";
-                }
-            }
-#endif
-#endif /* PSX_HAS_SETUP_WIZARD */
             launcher_boot_timing_mark("host:setup_checks_done");
 #if defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
             g_lnch_netplay_game_name = game_name.empty() ? "PSX" : game_name;
@@ -22653,24 +22384,6 @@ int main(int argc, char** argv) {
                 SDL_Quit();
                 return 0;
             }
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-            if (lr == RECOMP_LAUNCHER_RESULT_RELAUNCH) {
-                const char* disc_for_relaunch =
-                    rui_out_disc[0] ? rui_out_disc
-                                    : (rui_initial_disc.empty()
-                                           ? ""
-                                           : rui_initial_disc.c_str());
-                std::fprintf(stdout,
-                             "psxrecomp: relaunch after generate/rebuild\n");
-                psx_crash_trace_set_exit_origin("setup_relaunch");
-                if (overlay_init_thread.joinable())
-                    overlay_init_thread.join();
-                psx_game_codegen_relaunch_or_exit(disc_for_relaunch);
-                /* Does not return on success. */
-                SDL_Quit();
-                return 1;
-            }
-#endif
             if (lr == 0) {
                 if (ls.netplay_launch.enabled) {
                     net_cfg.enabled = 1;
@@ -25164,27 +24877,6 @@ soft_return_lobby:
             /*resume_netplay_room=*/rui_resume_room);
         gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
         gi.num_discs = (int)rui_discs.size();
-#if defined(PSX_HAS_SETUP_WIZARD) && defined(PSX_HAS_CODEGEN_SETUP_HOST)
-        psx_game_codegen_setup_apply(&gi);
-        g_lnch_can_regen = gi.prepare_with_progress != nullptr ||
-                           psx_bios_registry_count == 0;
-        {
-            const bool module_ok = psx_bios_module_supported(
-                exe_dir_from_argv(argv[0]).string().c_str()) != 0;
-            gi.has_bios = (psx_bios_has_selectable() || g_lnch_can_regen || module_ok) ? 1 : 0;
-            if (module_ok && !gi.prepare_with_progress) {
-                gi.bios_prepare_with_progress = ae_bios_prepare;
-                gi.bios_prepare_title = "Prepare this BIOS";
-                gi.bios_prepare_note =
-                    "This BIOS is not part of the build yet. Preparing it compiles "
-                    "a backend from your own image on this machine, once (about a "
-                    "minute); no disc or rebuild is needed. Or use OpenBIOS to play now.";
-                gi.bios_prepare_button = "Prepare BIOS";
-                gi.bios_prepare_busy_status = "Compiling your BIOS for this build…";
-                gi.bios_prepare_success_status = "BIOS ready — continue to the launcher.";
-            }
-        }
-#endif
 
         char rui_out_disc[1024] = {0};
         recomp_launcher_set_preserve_sdl(1);
@@ -25202,20 +24894,6 @@ soft_return_lobby:
             SDL_Quit();
             return 0;
         }
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-        if (rui_rc == RECOMP_LAUNCHER_RESULT_RELAUNCH) {
-            const char* disc_for_relaunch =
-                rui_out_disc[0] ? rui_out_disc
-                                : (rui_initial_disc.empty()
-                                       ? ""
-                                       : rui_initial_disc.c_str());
-            std::fprintf(stdout,
-                         "psxrecomp: relaunch after generate/rebuild\n");
-            psx_game_codegen_relaunch_or_exit(disc_for_relaunch);
-            SDL_Quit();
-            return 1;
-        }
-#endif
 
         if (rui_rc == 0) {
             /* The rematch launcher can rebind keys just like the first-boot

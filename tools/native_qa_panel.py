@@ -2,8 +2,8 @@
 """Native, owner-operated scenario review for a PSX player and its JSON TCP API.
 
 The manifest supplies isolated player profiles and launch commands. This tool
-never drives desktop controls, opens native pickers, or starts a game on its own.
-See docs/NATIVE_QA_PANEL.md for the manifest and result formats.
+never drives desktop controls or opens native pickers. It launches only on
+Start or explicit --start. See docs/NATIVE_QA_PANEL.md for the formats.
 """
 from __future__ import annotations
 
@@ -317,7 +317,7 @@ def lines(value):
     return "\n".join(value) if isinstance(value, list) else str(value or "")
 
 
-def run_ui(manifest_path):
+def run_ui(manifest_path, *, start=False):
     import tkinter as tk
     from tkinter import ttk
 
@@ -493,6 +493,8 @@ def run_ui(manifest_path):
     select()
     window.protocol("WM_DELETE_WINDOW", close)
     window.after(250, pump)
+    if start:
+        window.after(0, lambda: selected_action(game.start))
     try:
         window.mainloop()
     finally:
@@ -503,8 +505,10 @@ def run_ui(manifest_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--start", action="store_true",
+                        help="Open the first scenario immediately for an explicitly requested handoff")
     args = parser.parse_args()
-    run_ui(args.manifest)
+    run_ui(args.manifest, start=args.start)
 
 
 if __name__ == "__main__":

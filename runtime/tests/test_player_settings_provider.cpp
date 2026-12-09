@@ -58,7 +58,7 @@ int main() {
     const auto path=std::filesystem::temp_directory_path()/
         ("player-settings-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".toml");
     struct Cleanup { std::filesystem::path p; ~Cleanup(){std::error_code ec;std::filesystem::remove(p,ec);} } cleanup{path};
-    { std::ofstream f(path); f<<"[video]\nadaptive_view=true\n[parappa_timing]\nmode='stock'\nextra_early=2\nextra_late=3\n"; }
+    { std::ofstream f(path); f<<"[video]\nadaptive_view=true\nframe_generation_method='reprojection'\n[parappa_timing]\nmode='stock'\nextra_early=2\nextra_late=3\n"; }
     RecompLauncherCModProvider original{};
     original.feature_count=no_features;original.feature_get=no_feature;
     original.feature_option_get=no_option;original.feature_set_option=no_set;original.feature_enable=no_enable;
@@ -78,7 +78,7 @@ int main() {
         {"video.anisotropic_filtering","8"},{"video.accurate_blending","true"},
         {"video.dithering","fine"},{"video.pgxp_color_correction","true"},
         {"video.pgxp_seam","wide"},{"video.pgxp_depth_threshold","2048.5"},
-        {"video.texture_window_batching","false"},{"video.frame_generation_method","reprojection"},
+        {"video.texture_window_batching","false"},
         {"video.dynamic_resolution","true"},{"video.dynamic_resolution_min","2x"},{"video.match_display_max_lines","1080"},
         {"video.supersample_disable_at_lines","2160"},{"video.geometry_correction","true"},
         {"video.perspective_texturing","false"},{"runtime.bios_hle_keep_intro","true"},
@@ -105,7 +105,9 @@ int main() {
             ++controls;
         }
     }
-    assert(controls==49);
+    assert(controls==48);
+    assert(!placed.count("video.frame_generation_method"));
+    assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.frame_generation_method","reprojection"));
     /* The launcher layout: Internal resolution on Display, the CRT filter,
      * Image filtering and Automatic resolution sections on Display, the four
      * PGXP settings on PGXP, and Enhanced audio and Rewind on General. */
@@ -131,7 +133,8 @@ int main() {
     assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.match_display_max_lines","1"));
     // Leading-zero editor input must save as legal TOML and reload as integer64.
     auto prefs=PSXRecompV4::load_user_settings(path);
-    assert(!prefs.parse_error && prefs.extra_player_settings.size()==42);
+    assert(!prefs.parse_error && prefs.extra_player_settings.size()==41);
+    assert(!prefs.extra_player_settings.count("video.frame_generation_method"));
     assert(prefs.has_fast_boot && prefs.fast_boot && prefs.has_bios_hle && prefs.bios_hle);
     assert(prefs.fov_scale==1.5 && !prefs.low_latency_input && prefs.mouse_sensitivity==2.5 && prefs.mouse_capture);
     assert(prefs.memcard_dir=="cards/test");
@@ -145,7 +148,7 @@ int main() {
     assert(g_video_pgxp_preserve_projection && g_video_pgxp_depth_buffer && g_video_fmv_chroma);
     assert(g_video_texture_lod==1 && g_video_aniso==8 && g_video_accurate_blending && g_video_dithering==2);
     assert(g_video_pgxp_color_correction && g_video_pgxp_seam==2 && g_video_pgxp_depth_threshold==2048.5f);
-    assert(!texture_batching && g_frame_generation_method==1 && g_video_dynres_min==PSX_IR_SCALE(2));
+    assert(!texture_batching && g_frame_generation_method==0 && g_video_dynres_min==PSX_IR_SCALE(2));
     assert(g_video_match_max_lines==1080 && g_video_ss_disable_at_lines==2160);
     assert(g_video_geometry_correction && !g_video_perspective_texturing && g_player_geometry_set && g_player_texture_set);
     assert(g_video_pgxp_cpu_mode && g_player_pgxp_cpu_set && g_player_pgxp_culling);

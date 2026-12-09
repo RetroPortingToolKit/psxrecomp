@@ -37,7 +37,6 @@ static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
         if (id=="video.pgxp_seam") { g_video_pgxp_seam=value=="off" ? 0 : value=="fine" ? 1 : 2; }
         if (id=="video.pgxp_depth_threshold") { g_video_pgxp_depth_threshold=static_cast<decltype(g_video_pgxp_depth_threshold)>(std::strtod(value.c_str(),nullptr)); }
         if (id=="video.texture_window_batching") { g_player_texture_window_batching=value=="true"; gl_renderer_set_texture_window_batching(g_player_texture_window_batching); }
-        if (id=="video.frame_generation_method") { g_frame_generation_method=value=="redraw" ? 0 : 1; }
         if (id=="video.dynamic_resolution") { g_video_dynres=value=="true"; g_title_resolution.dynamic_resolution=g_video_dynres; }
         if (id=="video.dynamic_resolution_min") { psx_ir_parse(value.c_str(),&g_video_dynres_min); g_title_resolution.dynamic_resolution_min=g_video_dynres_min; }
         if (id=="video.match_display_max_lines") { g_video_match_max_lines=std::stoi(value); }
@@ -74,7 +73,6 @@ static std::map<std::string,std::string> player_settings_baseline(bool fast_boot
     values["video.pgxp_seam"]=g_video_pgxp_seam==0 ? "off" : g_video_pgxp_seam==1 ? "fine" : "wide";
     values["video.pgxp_depth_threshold"]=player_setting_text(g_video_pgxp_depth_threshold);
     values["video.texture_window_batching"]=player_setting_flag(g_player_texture_window_batching!=0);
-    values["video.frame_generation_method"]=g_frame_generation_method==0 ? "redraw" : "reprojection";
     values["video.dynamic_resolution"]=player_setting_flag(g_video_dynres!=0);
     values["video.dynamic_resolution_min"]=player_setting_text(g_video_dynres_min);
     values["video.match_display_max_lines"]=player_setting_text(g_video_match_max_lines);

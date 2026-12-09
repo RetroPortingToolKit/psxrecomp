@@ -43,9 +43,8 @@ int g_psx_dispatch_depth = 0;
  *
  * The build lists the backends it LINKS in psx_bios_builtin_registry (written
  * by runtime.cmake as psx_bios_registry.c). The registry every consumer walks
- * is this mutable table: it starts as a copy of the builtins and grows when a
- * BIOS module built on the player's machine registers itself
- * (psx_bios_module.c). A backend is never removed: the published image and
+ * is this mutable table: it starts as a copy of the compiled-in builtins.
+ * A registered backend is never removed: the published image and
  * kernel tables may point into it for the life of the process. */
 #define PSX_BIOS_REGISTRY_CAP 8
 

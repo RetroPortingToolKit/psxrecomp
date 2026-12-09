@@ -136,8 +136,9 @@ insert=r'''
     assert(!g_render_thread && !g_present_thread);
     assert(g_video_aspect_num==21 && g_video_aspect_den==9);
     RecompLauncherCGameInfo offered{};
+    offered.has_frame_interp=1;
     psx_launcher_hide_mod_owned_rows(&offered);
-    assert(!offered.frame_generation_hidden);
+    assert(!offered.has_frame_interp && offered.frame_generation_hidden);
     set_environment("PSX_LOW_LATENCY_INPUT","1");
 '''+env+r'''
     assert(g_low_latency_input);
@@ -166,7 +167,8 @@ insert=r'''
     assert(renderer_arguments.at("anisotropic_filtering")=="8" && renderer_arguments.at("accurate_blending")=="1");
     assert(renderer_arguments.at("dithering")=="2" && renderer_arguments.at("pgxp_color_perspective")=="1");
     assert(renderer_arguments.at("pgxp_seam")=="2" && renderer_arguments.at("pgxp_depth_threshold")=="2048.5");
-    assert(renderer_arguments.at("frame_generation_method")=="1");
+    // The retired smooth-motion preference is not exposed or applied.
+    assert(renderer_arguments.at("frame_generation_method")=="0");
     puts("PASS:41 functional controls composed through real startup/clamps/env/session reset;PGXP plugin/netplay/env precedence;no renderer-output claim");
 '''
 if env_declaration:

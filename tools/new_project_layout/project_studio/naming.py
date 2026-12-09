@@ -217,7 +217,6 @@ def build_token_map(
     region: str = "USA",
     lobby_url: str = DEFAULT_LOBBY_URL,
     enable_recomp_ui: bool = True,
-    enable_wizard: bool = True,
     enable_netplay: bool = False,
     has_boxart: bool = False,
     github_owner: str | None = None,
@@ -233,15 +232,11 @@ def build_token_map(
 
     if enable_recomp_ui:
         recomp_ui_block = "# recomp-ui submodule present (PSX_RECOMP_UI defaults ON)."
-        codegen_arg = (
-            '    CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/codegen_setup.c"'
-        )
     else:
         recomp_ui_block = (
             'set(PSX_RECOMP_UI OFF CACHE BOOL\n'
             '    "No recomp-ui submodule in this scaffold" FORCE)'
         )
-        codegen_arg = "    # CODEGEN_SETUP_SOURCES — add with recomp-ui / wizard later"
 
     if enable_netplay:
         netplay_block = (
@@ -261,19 +256,6 @@ def build_token_map(
         )
         netplay_runtime = "    # ENABLE_NETPLAY_IF_PRESENT"
         netplay_lobby = f'    # NETPLAY_LOBBY_URL "ws://{DEFAULT_LOBBY_HOST}:8765"'
-
-    if enable_wizard:
-        wizard_block = (
-            "set(PSX_SETUP_WIZARD ON CACHE BOOL\n"
-            '    "Advertise first-run setup wizard + Generate & rebuild in recomp-ui" FORCE)'
-        )
-        wizard_runtime = "    ENABLE_SETUP_WIZARD"
-    else:
-        wizard_block = (
-            "# First-run setup wizard — enable after testing:\n"
-            '# set(PSX_SETUP_WIZARD ON CACHE BOOL "…" FORCE)'
-        )
-        wizard_runtime = "    # ENABLE_SETUP_WIZARD"
 
     if has_boxart:
         boxart = (
@@ -310,11 +292,8 @@ def build_token_map(
         "ENTRY_PC": entry_pc,
         "NETPLAY_RUNTIME_ARG": netplay_runtime,
         "NETPLAY_LOBBY_URL_ARG": netplay_lobby,
-        "WIZARD_RUNTIME_ARG": wizard_runtime,
         "BOXART_CMAKE_ARG": boxart,
         "APP_ICON_CMAKE_ARG": app_icon,
         "NETPLAY_CMAKE_BLOCK": netplay_block,
-        "WIZARD_CMAKE_BLOCK": wizard_block,
         "RECOMP_UI_CMAKE_BLOCK": recomp_ui_block,
-        "CODEGEN_SETUP_ARG": codegen_arg,
     }

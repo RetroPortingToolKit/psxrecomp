@@ -233,8 +233,8 @@
 #  define PSX_OVERLAY_CODEGEN_HASH 0u
 #endif
 
-/* Named so consumers that only forward the table (overlay_loader.h,
- * psx_bios_module.h) can declare `struct OverlayCallbacks` without pulling
+/* Named so consumers that only forward the table (overlay_loader.h)
+ * can declare `struct OverlayCallbacks` without pulling
  * this header in. Layout unchanged. */
 struct PSXDirectMemoryView;
 typedef struct OverlayCallbacks {

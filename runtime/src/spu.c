@@ -1910,7 +1910,7 @@ const uint8_t* spu_get_ram(void) {
 static void spu_get_mix_voice_state(int idx, SpuVoiceState* out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    if (idx < 0 || idx >= SPU_MIX_VOICES) return;
+    if (idx < 0 || (unsigned)idx >= SPU_MIX_VOICES) return;
     SpuVoice *v = &voices[idx];
     out->active      = v->active;
     out->vol_ctrl_l  = voice_reg(idx, 0);
