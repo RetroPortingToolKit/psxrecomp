@@ -61,6 +61,10 @@ int boot_state_last_vram_incremental(void) { return 0; }
 
 #include "netplay_snap_ring.h"
 #include "../src/netplay_snap_ring.c"
+/* psx_netplay.c: the local seat and resimulation flag name the optional
+ * PSX_RB_SNAP_AUDIT file and its lines; not under test here. */
+int psx_netplay_local_slot(void) { return 0; }
+int psx_netplay_is_resimulating(void) { return 0; }
 
 static int failures;
 

@@ -11,6 +11,8 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# debug_client.py imports its sibling debug_transport, as when run from tools/.
+sys.path.insert(0, str(ROOT))
 SPEC = importlib.util.spec_from_file_location("perf_campaign", ROOT / "perf_campaign.py")
 PERF = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None

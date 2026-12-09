@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../src/gpu.c"
+#define GPU_EXEC_REAL_UI_GROUP /* links the real src/ws_ui_group.c */
 #include "gpu_exec_stubs.inc"
 
 int main(void) {

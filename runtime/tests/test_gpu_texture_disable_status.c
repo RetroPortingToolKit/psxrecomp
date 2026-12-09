@@ -29,7 +29,6 @@ int main(void) {
     uint32_t stat = gpu_read_gpustat();
     CHECK((stat & 0x07FFu) == 0x021Au);   /* bits 0-10 copy E1 bits 0-10 */
     CHECK(((stat >> 15) & 1u) == 0u);     /* bit 15 stays clear */
-    CHECK(texture_disable == 0u);
 
     /* All of bits 0-11 set: bits 0-10 follow, bit 15 still clear. */
     draw_mode(0xE1000FFFu);

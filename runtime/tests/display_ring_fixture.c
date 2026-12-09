@@ -2,6 +2,7 @@
  * test_display_ring_capture.py; PNG encoding and the GL/RPC boundary are stubs. */
 #include "gpu.h"
 #include "color_lut.h"
+#include "psx_diagnostics_policy.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,7 @@ static void screen_lut_ensure(void) { /* Config selection is a boundary stub. */
 static void check(int condition) { ++checks; if (!condition) ++failures; }
 void gpu_get_display_info(GpuDisplayInfo *p) { *p = current; }
 const uint16_t *gpu_get_vram(void) { return live; }
+static int gl_renderer_render_thread_active(void) { return 0; } /* no render thread here */
 static void gpu_timeline_note(int event, int a, uint32_t b) { (void)event;(void)a;(void)b; }
 static int gl_renderer_fbo_peek_deferred(int x,int y,int w,int h,uint16_t *p) {
     (void)x;(void)y; check(w == 1024 && h == 512); ++peek_calls;

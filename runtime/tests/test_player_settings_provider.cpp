@@ -44,6 +44,7 @@ static int g_low_latency_input=1;
 static bool g_mouse_capture_wanted;
 static int texture_batching;
 static void gl_renderer_set_texture_window_batching(int value) { texture_batching=value; }
+#include "psx_path_utf8.h" /* main.cpp includes it before this .inc */
 #include "../src/launcher_player_settings.inc"
 #include "../src/player_startup_settings.inc"
 

@@ -25,18 +25,25 @@ PACING = (ROOT / "runtime" / "include" / "frame_pacing.h").read_text(
 # The skip sites are the branches that increment the probe skip counter and
 # return without reaching SDL_GL_SwapWindow. Both consult the OSD, the
 # interpolation-cadence owner, and the vsync-cadence owner.
-skips = RENDERER.count("s_probe_skip++;")
-assert skips >= 2, "expected the VRAM and wide-FBO present-skip sites"
-assert RENDERER.count("!psx_present_vsync_owns_cadence() &&") == skips, (
-    "every present-skip site must be gated on psx_present_vsync_owns_cadence(); "
-    "an ungated skip lets the guest free-run when driver vsync owns cadence"
-)
-# The OSD query goes through ov_needs_present(), which is host_osd_needs_present()
-# except when the render thread replays a present recorded with its own copy
-# of the overlay state (docs/RENDER_THREAD.md).
-assert RENDERER.count("!ov_needs_present() &&") == skips
+# Each site's own condition is checked: the guards are also used elsewhere
+# (e.g. the display-rate extras arm also tests ov_needs_present()).
+sites = []
+at = RENDERER.find("s_probe_skip++;")
+while at != -1:
+    sites.append(RENDERER[RENDERER.rfind("if (", 0, at):at])
+    at = RENDERER.find("s_probe_skip++;", at + 1)
+assert len(sites) >= 2, "expected the VRAM and wide-FBO present-skip sites"
+for site in sites:
+    assert "!psx_present_vsync_owns_cadence() &&" in site, (
+        "every present-skip site must be gated on psx_present_vsync_owns_cadence(); "
+        "an ungated skip lets the guest free-run when driver vsync owns cadence"
+    )
+    # The OSD query goes through ov_needs_present(), which is
+    # host_osd_needs_present() except when the render thread replays a present
+    # recorded with its own copy of the overlay state (docs/RENDER_THREAD.md).
+    assert "!ov_needs_present() &&" in site
+    assert "!gl_renderer_interpolation_owns_cadence()) {" in site
 assert ": host_osd_needs_present();" in RENDERER
-assert RENDERER.count("!gl_renderer_interpolation_owns_cadence()) {") == skips
 
 # The query is declared beside the pacer it is the XOR partner of, and defined
 # in the frontend that owns the cadence decision.
@@ -44,4 +51,4 @@ assert "int psx_present_vsync_owns_cadence(void);" in PACING
 assert 'extern "C" int psx_present_vsync_owns_cadence(void) {' in MAIN
 assert "return present_vsync_owns_cadence();" in MAIN
 
-print("present-skip cadence guard passed (%d skip sites gated)" % skips)
+print("present-skip cadence guard passed (%d skip sites gated)" % len(sites))
