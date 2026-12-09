@@ -15,7 +15,9 @@ the PCSX-Redux authors, licensed **MIT** (notice: `bios/OpenBIOS.LICENSE`;
 the binary also links permissively-licensed code from
 [uC-sdk](https://github.com/grumpycoders/uC-sdk), noted there too). Vendored
 as the prebuilt image `bios/openbios.bin` (pin and build recipe recorded in
-`bios/OpenBIOS.toml`) and statically recompiled by
+`bios/OpenBIOS.toml`; the image adds the
+[nugget](https://github.com/pcsx-redux/nugget) memory card fix #418, also MIT)
+and statically recompiled by
 `psxrecomp-bios --config bios/OpenBIOS.toml` exactly like the retail BIOS.
 Normal runtime builds stage it automatically so players supply only a disc;
 `bios/OpenBIOS.LICENSE` always rides alongside the shipped image.
