@@ -1281,12 +1281,12 @@ extern "C" void psx_mod_set_texture_filter(int mode) {
  * GameInfo cannot clear: an older recomp-ui still draws it, and the runtime
  * ignores what it returns.) */
 static void psx_launcher_hide_mod_owned_rows(RecompLauncherCGameInfo* gi) {
-    gi->has_frame_interp=g_offer_frame_interpolation?1:0;
+    gi->has_frame_interp = 0; /* Retired generic interpolation; title mods own motion. */
 #ifdef RECOMP_LAUNCHER_HAS_VSYNC_VRR
     gi->has_vsync_vrr = 1;
 #endif
 #ifdef RECOMP_LAUNCHER_HAS_FRAME_GENERATION_HIDDEN
-    gi->frame_generation_hidden = 0; /* Supported host presentation preference. */
+    gi->frame_generation_hidden = 1; /* Retired generic frame generation. */
 #endif
     gi->has_supersampling = 0;       /* Display: Internal resolution (and the
                                       * legacy Supersampling cycle) */
