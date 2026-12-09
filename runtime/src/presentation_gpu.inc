@@ -363,7 +363,7 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     }
     int lx, ly, lw, lh;
     if (s_display_sample.force_4_3)
-        letterbox_rect_aspect(ww, wh, 4, 3, &lx, &ly, &lw, &lh);
+        letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
     else
         letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
     const int *crop = s_display_sample.crop;

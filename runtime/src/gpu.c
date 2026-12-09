@@ -24,6 +24,8 @@
 #include "gpu_vram_dirty.h"
 #include "gpu_render.h"
 #include "ws_view_anchor.h"
+#include "ws_shutter.h"
+#include <stdatomic.h>
 #include "text_xlate.h"
 #include "crash_trace.h"
 #include "debug_server.h"
@@ -743,6 +745,43 @@ void gpu_ws_set_manual_view_anchor(int enabled, int shift) {
         ws_view_frame = UINT32_MAX;
         gr_wide_set_view(0, 0, 0, 0);
     }
+}
+/* Presentation-only side shutters. Written by the emulation thread, read by
+ * whichever thread presents; a relaxed atomic is enough for a single value. */
+static _Atomic uint32_t ws_shutter_open_q16 = WS_SHUTTER_OPEN_FULL;
+void gpu_ws_set_shutter_open(uint32_t open_q16) {
+    atomic_store_explicit(&ws_shutter_open_q16, ws_shutter_clamp(open_q16),
+                          memory_order_relaxed);
+}
+uint32_t gpu_ws_shutter_open(void) {
+    return atomic_load_explicit(&ws_shutter_open_q16, memory_order_relaxed);
+}
+static _Atomic int ws_fixed_frame_on;
+static _Atomic uint64_t ws_wide_geometry;   /* reveal << 32 | total, 0 = none yet */
+void gpu_ws_set_fixed_frame(int enabled) {
+    atomic_store_explicit(&ws_fixed_frame_on, enabled ? 1 : 0, memory_order_relaxed);
+}
+void gpu_ws_note_wide_present(int reveal_src, int total_src) {
+    if (reveal_src > 0 && total_src > 0)
+        atomic_store_explicit(&ws_wide_geometry,
+            ((uint64_t)(uint32_t)reveal_src << 32) | (uint32_t)total_src,
+            memory_order_relaxed);
+}
+int gpu_ws_fixed_frame_geometry(int *reveal_src, int *total_src) {
+    if (!atomic_load_explicit(&ws_fixed_frame_on, memory_order_relaxed) ||
+        !ws_native_wide_configured()) return 0;
+    uint64_t g = atomic_load_explicit(&ws_wide_geometry, memory_order_relaxed);
+    int reveal = (int)(g >> 32), total = (int)(uint32_t)g;
+    if (reveal <= 0 || total <= 0) {
+        /* No wide present yet: derive it as a 320-wide frame would. */
+        int64_t numr = (int64_t)3 * ws_cfg_num - (int64_t)4 * ws_cfg_den;
+        reveal = (int)((320 * numr + (int64_t)4 * ws_cfg_den) / ((int64_t)8 * ws_cfg_den));
+        total = 320 + 2 * reveal;
+    }
+    if (reveal <= 0) return 0;
+    if (reveal_src) *reveal_src = reveal;
+    if (total_src) *total_src = total;
+    return 1;
 }
 static WsViewAnchor ws_view_current(void) {
     WsViewAnchor centered = {ws_nw_offset(), ws_nw_offset(), 0, 0, 0};
@@ -4400,6 +4439,8 @@ static void gpu_reset_state(int clear_vram) {
 }
 
 void gpu_init(void) {
+    gpu_ws_set_shutter_open(WS_SHUTTER_OPEN_FULL);
+    gpu_ws_set_fixed_frame(0);
     gpu_reset_state(1);
     video_mode = s_power_on_video_mode;
     (void)psx_video_timing_set_pal((int)video_mode);
