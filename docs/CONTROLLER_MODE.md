@@ -9,7 +9,10 @@ The left stick supplies D-pad directions while the controller is digital.
 In analog mode, the sticks supply axes and the physical D-pad remains separate.
 Startup Analog/D-Pad preferences no longer force the live mode in ordinary
 local play. The launcher's **Type** list presents this controller as
-**Auto (DualShock)**; with a steering wheel as the Input it is a JogCon. A
+**Auto (DualShock)**; with a steering wheel as the Input it is a JogCon.
+**DualShock (Analog)** (`pN_mode = "analog_hold"`) holds one seat's DualShock
+in analog mode the way an analog-locked title does: no Analog-button toggle.
+Saved `"analog"` and `"digital"` still mean Auto. A
 title that locks the mode shows the locked device instead: **DualShock
 (Analog)** or **Digital Pad**.
 

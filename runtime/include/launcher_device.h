@@ -61,16 +61,21 @@ inline std::string launcher_device_from_source(
     return "gamepad";
 }
 
-inline int launcher_pad_mode_to_launcher(int mode, bool negcon_mode) {
-    return (!negcon_mode && mode == 3) ? 1
-                                                            : mode;
+// A launcher without a mode (neGcon 3, held analog 4) shows that seat as
+// Auto (1); handing back an unchanged Auto keeps the stored mode.
+inline int launcher_pad_mode_to_launcher(int mode, bool negcon_mode,
+                                         bool analog_hold_mode = false) {
+    if ((!negcon_mode && mode == 3) || (!analog_hold_mode && mode == 4)) return 1;
+    return mode;
 }
 
 inline int launcher_pad_mode_from_launcher(int launcher_mode, int previous_mode,
-                                           bool negcon_mode) {
-    if (!negcon_mode && previous_mode == 3 &&
-        launcher_mode == 1)
-        return 3;
+                                           bool negcon_mode,
+                                           bool analog_hold_mode = false) {
+    if (launcher_mode == 1 &&
+        ((!negcon_mode && previous_mode == 3) ||
+         (!analog_hold_mode && previous_mode == 4)))
+        return previous_mode;
     return launcher_mode;
 }
 

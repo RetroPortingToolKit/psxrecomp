@@ -49,6 +49,13 @@ static void test_values() {
           "game.toml does not take negcon (falls back)");
     check(std::strcmp(pad_mode_to_string(PAD_MODE_NEGCON), "negcon") == 0,
           "neGcon writes as \"negcon\"");
+    check(PAD_MODE_ANALOG_HOLD == 4 &&
+          pad_mode_from_settings_string("analog_hold", PAD_MODE_ANALOG) == PAD_MODE_ANALOG_HOLD &&
+          std::strcmp(pad_mode_to_string(PAD_MODE_ANALOG_HOLD), "analog_hold") == 0,
+          "settings \"analog_hold\" is the held-analog DualShock and writes back");
+    check(pad_mode_from_settings_string("analog", PAD_MODE_DIGITAL) == PAD_MODE_ANALOG &&
+          pad_mode_from_settings_string("digital", PAD_MODE_ANALOG) == PAD_MODE_DIGITAL,
+          "old analog / digital still read as before (Auto)");
     check(std::strcmp(pad_mode_to_string(PAD_MODE_DIGITAL), "digital") == 0 &&
           std::strcmp(pad_mode_to_string(PAD_MODE_ANALOG), "analog") == 0,
           "analog and digital write as before");

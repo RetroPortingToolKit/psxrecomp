@@ -45,9 +45,10 @@ keep precedence. `game.toml`'s mode vocabulary is unchanged.
 
 The paired launcher advertises these choices only when the runtime explicitly
 provides their capabilities. In its controller card, **Type** is the emulated
-device (Auto (DualShock), NeGcon, PS1 Mouse, GunCon) and **Input** is the
+device (Auto (DualShock), DualShock (Analog), NeGcon, PS1 Mouse, GunCon) and **Input** is the
 physical device (None, Keyboard, a gamepad, or Mouse for the two pointer
-devices); the stored `pN_device` / `pN_mode` values are unchanged. A one-player Mouse title can keep a keyboard or
+devices). Stored values are unchanged, plus `pN_mode = "analog_hold"` for
+DualShock (Analog). The mouse and GunCon work in either console port. A one-player Mouse title can keep a keyboard or
 gamepad in the other port and swap the Mouse between ports. Existing public
 automatic controller mode and NeGcon/JogCon protocol behavior are retained.
 

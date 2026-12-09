@@ -35,7 +35,11 @@ namespace PSXRecompV4 {
 //   analog  — always present a DualShock/analog pad (id 0x73). The D-pad is
 //             independent from both sticks, matching real hardware. Default.
 //   digital — always present a digital pad (id 0x41); sticks disabled.
-enum PadMode { PAD_MODE_ANALOG = 1, PAD_MODE_DIGITAL = 2, PAD_MODE_NEGCON = 3 };
+/* PAD_MODE_ANALOG_HOLD: a DualShock held in analog mode for one seat -- the
+ * per-seat form of game.toml lock_mode with default_mode = "analog". Stored as
+ * "analog_hold"; "analog"/"digital" keep their meaning (a live DualShock). */
+enum PadMode { PAD_MODE_ANALOG = 1, PAD_MODE_DIGITAL = 2, PAD_MODE_NEGCON = 3,
+               PAD_MODE_ANALOG_HOLD = 4 };
 
 // Renderer IDs shared by game.toml/settings parsing and runtime startup.
 // OpenGL is the default because the Windows software/SDL_Renderer path is slow
