@@ -26,7 +26,7 @@ def main():
     source = (runtime / 'src/debug_server.c').read_text(encoding='utf-8')
     frontend = (runtime / 'src/main.cpp').read_text(encoding='utf-8')
     vblank = frontend[frontend.index('static NetplayVblankEpilogue sdl_vblank_present_body(void) {'):]
-    poll_start = vblank.index('#ifndef PSX_NO_DEBUG_TOOLS\n    debug_server_set_fmv_quiet')
+    poll_start = vblank.index('    debug_server_set_fmv_quiet(mdec_recently_active(2));')
     poll_end = vblank.index('    /* Always-on wall-time stamp', poll_start)
     input_poll = vblank[poll_start:poll_end]
     declarations = source.split('#define INPUT_ROUTE_MAX_STEPS', 1)[1].split(
@@ -38,6 +38,7 @@ def main():
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #define PSX_BSS
 static uint64_t s_frame_count;
 typedef struct { unsigned unused; } PsxFrameFingerprint;
@@ -55,9 +56,15 @@ static uint16_t s_host_buttons;
 static char response[512];
 static unsigned poll_calls, record_calls, watch_calls;
 static void debug_server_poll(void){++poll_calls;}
-#ifndef PSX_NO_DEBUG_TOOLS
 static int mdec_recently_active(int frames){(void)frames;return 0;}
 static void debug_server_set_fmv_quiet(int quiet){(void)quiet;}
+static void debug_server_record_display_frame(void){}
+#define PSX_HEADROOM_RECORD_FRAME() ((void)0)
+static void debug_server_history_frame(void){}
+/* No capture session: the TCP route owns the pad overrides. */
+static bool psx_capture_requested(void){return false;}
+static void psx_capture_input(int *port1,int *port2){(void)port1;(void)port2;assert(0);}
+#ifndef PSX_NO_DEBUG_TOOLS
 static void debug_server_wait_if_paused(void){}
 static void debug_server_record_frame(void){++record_calls;++s_frame_count;}
 static void debug_server_check_watchpoints(void){++watch_calls;}

@@ -91,7 +91,8 @@ static void test_pass_only_tags_and_phase(void) {
     ws_nw_phase_backdrop = 1;
     ws_bg_phase_note(0x28u);
     assert(psx_ws_prim_in_backdrop() == 1);
-    assert(!gpu_ws_background_requires_full_composite());
+    /* The backdrop phase alone keeps full mirroring on (42ddce61), so the
+     * composite latch does not observe tag rollback here; the tags do. */
     assert(gpu_pass_checkpoint_save());
     gpu_ws_tag_background_prim(command_addr - 4u);
     gpu_ws_tag_hud_prim(command_addr - 4u, 1);
@@ -104,7 +105,6 @@ static void test_pass_only_tags_and_phase(void) {
     assert(!ws_nw_explicit_background());
     assert(!ws_nw_explicit_hud_delta(NULL));
     assert(!gpu_ws_background_stretch_active());
-    assert(!gpu_ws_background_requires_full_composite());
     assert(!ws_tagged_world_primitive());
     assert(psx_ws_prim_in_backdrop() == 1); /* Original early-backdrop phase. */
 }

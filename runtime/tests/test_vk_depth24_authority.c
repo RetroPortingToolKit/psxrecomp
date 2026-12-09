@@ -53,6 +53,7 @@ int psx_ws_prim_in_backdrop(void){return test_backdrop_phase;}
 int gpu_ws_nw_flat_backdrop_enabled(void){return test_flat_backdrop;}
 static int test_background_full_composite;
 int gpu_ws_background_requires_full_composite(void){return test_background_full_composite;}
+int gpu_ws_local_split_source_width(void){return 0;} /* gpu.c: no split-screen local view */
 
 static void gpu_rgb555_to_rgb888(uint16_t c,uint8_t*r,uint8_t*g,uint8_t*b){*r=(uint8_t)(((c&31)<<3)|((c&31)>>2));*g=(uint8_t)((((c>>5)&31)<<3)|(((c>>5)&31)>>2));*b=(uint8_t)((((c>>10)&31)<<3)|(((c>>10)&31)>>2));}
 #include "vk_depth24_scanout.inc"

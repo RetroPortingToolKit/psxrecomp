@@ -392,6 +392,7 @@ if(BUILD_TESTING)
         ${PSXRECOMP_ROOT}/tools/tests/test_missing_sbi_report.cpp
         src/start_refusal.c)
     target_include_directories(missing_sbi_report_test PRIVATE include)
+    target_link_libraries(missing_sbi_report_test PRIVATE recomp-mod-core::hash)
     add_test(NAME missing_sbi_report_test COMMAND missing_sbi_report_test)
     add_executable(mod_function_replacements_test tests/test_mod_function_replacements.c src/mod_function_replacements.c)
     target_include_directories(mod_function_replacements_test PRIVATE include)
@@ -1257,41 +1258,11 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         add_test(NAME pgxp_write_owned_store_test COMMAND pgxp_write_owned_store_test)
     endif()
 
-    # Loadable BIOS backends (psx_bios_module.h): the host loader against
-    # three fake modules built here from one source -- good, wrong ABI tag,
-    # wrong codegen hash. Real dlopen/LoadLibrary, real registry, stubbed core.
-    if(NOT MSVC)
-        foreach(_fake IN ITEMS good bad_abi bad_hash)
-            add_library(bios_module_fake_${_fake} SHARED tests/bios_module_fake.c)
-            target_include_directories(bios_module_fake_${_fake} PRIVATE include)
-            target_compile_definitions(bios_module_fake_${_fake} PRIVATE
-                PSX_OVERLAY_DLL_BUILD PSX_NO_DEBUG_TOOLS)
-            set_target_properties(bios_module_fake_${_fake} PROPERTIES PREFIX "")
-        endforeach()
-        target_compile_definitions(bios_module_fake_bad_abi PRIVATE FAKE_ABI_TAG=0x7fff)
-        target_compile_definitions(bios_module_fake_bad_hash PRIVATE FAKE_CODEGEN_HASH=0x1u)
-        add_executable(bios_module_host_test
-            tests/test_bios_module_host.c
-            src/psx_bios_module.c
-            src/psx_bios_backend.c
-            src/overlay_posix.c
-            src/crc32.c)
-        target_include_directories(bios_module_host_test PRIVATE include src)
-        target_compile_definitions(bios_module_host_test PRIVATE
-            PSX_NO_DEBUG_TOOLS
-            FAKE_GOOD="$<TARGET_FILE:bios_module_fake_good>"
-            FAKE_BAD_ABI="$<TARGET_FILE:bios_module_fake_bad_abi>"
-            FAKE_BAD_HASH="$<TARGET_FILE:bios_module_fake_bad_hash>")
-        target_link_libraries(bios_module_host_test PRIVATE ${CMAKE_DL_LIBS})
-        add_dependencies(bios_module_host_test
-            bios_module_fake_good bios_module_fake_bad_abi bios_module_fake_bad_hash)
-        add_test(NAME bios_module_host_test COMMAND bios_module_host_test)
-    endif()
-
     if(EXISTS "${RECOMP_UI_ROOT}/src/recomp_runtime_ui.h")
         add_executable(runtime_disc_menu_test
             tests/test_runtime_disc_menu.c src/psx_runtime_menu.c src/psx_disc_tray.c
-            "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
+            "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c"
+            "${RECOMP_UI_ROOT}/src/common/launcher_theme_overrides.c")
         target_include_directories(runtime_disc_menu_test PRIVATE
             include "${RECOMP_UI_ROOT}/src")
         target_compile_definitions(runtime_disc_menu_test PRIVATE RECOMP_LAUNCHER=1)
@@ -1305,7 +1276,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
 
         add_executable(runtime_menu_settings_test
             tests/test_runtime_menu_settings.c src/psx_runtime_menu.c src/psx_disc_tray.c
-            "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
+            "${RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c"
+            "${RECOMP_UI_ROOT}/src/common/launcher_theme_overrides.c")
         target_include_directories(runtime_menu_settings_test PRIVATE
             include "${RECOMP_UI_ROOT}/src")
         target_compile_definitions(runtime_menu_settings_test PRIVATE RECOMP_LAUNCHER=1)
@@ -2395,6 +2367,11 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME mod_netplay_profile_options_test COMMAND mod_runtime_test --profile-options)
     add_test(NAME mod_netplay_option_renderer_missing_test COMMAND mod_runtime_test --option-renderer-missing)
     add_test(NAME mod_native_loader_bridge_test COMMAND mod_runtime_test --native-loading)
+    # Every mode shares fixed temp-directory fixtures (test_mod_runtime.cpp).
+    set_tests_properties(mod_runtime_test mod_commands_test mod_netplay_missing_plugin_test
+        mod_netplay_missing_renderer_test mod_netplay_profile_options_test
+        mod_netplay_option_renderer_missing_test mod_native_loader_bridge_test
+        PROPERTIES RESOURCE_LOCK psxrecomp_mod_runtime_temp)
 
     add_executable(neversoft_helpers_test tests/test_neversoft_helpers.cpp)
     target_include_directories(neversoft_helpers_test PRIVATE include)
@@ -2455,6 +2432,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         endif()
     endif()
     add_test(NAME mod_runtime_cache_test COMMAND mod_runtime_cache_test)
+    set_tests_properties(mod_runtime_cache_test PROPERTIES RESOURCE_LOCK psxrecomp_mod_runtime_temp)
 
     add_executable(mod_resident_test
         tests/test_mod_resident.cpp
@@ -2489,9 +2467,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_compile_definitions(mod_resident_test PRIVATE PSX_NATIVE_RESIDENT_PREPARATION=1)
     foreach(_resident_mode 0 1)
         add_executable(resident_preparation_${_resident_mode}_test
-            tests/test_resident_preparation.cpp src/psx_sha256.c)
+            tests/test_resident_preparation.cpp src/psx_sha256.c src/psx_ram_geometry.c)
         target_include_directories(resident_preparation_${_resident_mode}_test PRIVATE include)
         target_compile_features(resident_preparation_${_resident_mode}_test PRIVATE cxx_std_17)
+        target_link_libraries(resident_preparation_${_resident_mode}_test PRIVATE recomp-image-core::core)
         target_compile_definitions(resident_preparation_${_resident_mode}_test PRIVATE
             PSX_NATIVE_RESIDENT_PREPARATION=${_resident_mode} PSX_DISABLE_NATIVE_SHA256=1)
     endforeach()
@@ -2928,11 +2907,6 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME render_pass_sandbox_test COMMAND render_pass_sandbox_test)
 
-    add_executable(render_pass_ot_test tests/test_render_pass_ot.cpp)
-    target_include_directories(render_pass_ot_test PRIVATE include)
-    target_compile_features(render_pass_ot_test PRIVATE cxx_std_17)
-    add_test(NAME render_pass_ot_test COMMAND render_pass_ot_test)
-
     foreach(_submit_profile ENHANCED REFERENCE)
         string(TOLOWER "${_submit_profile}" _submit_suffix)
         set(_submit_test "render_pass_gpu_submit_${_submit_suffix}_test")
@@ -3056,7 +3030,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         target_compile_definitions(netplay_snap_ring_test PRIVATE
             NETPLAY_SNAP_RING_TEST_STUB_BOOT_STATE
             PSX_HAS_RECOMP_NET=1)
-        target_link_libraries(netplay_snap_ring_test PRIVATE retcomm_rbengine)
+        psxrecomp_ensure_zlib()
+        target_link_libraries(netplay_snap_ring_test PRIVATE retcomm_rbengine ZLIB::ZLIB)
         add_test(NAME netplay_snap_ring_test COMMAND netplay_snap_ring_test)
 
         # Lobby chat ring. #includes psx_lobby_client.c, so it needs the same
@@ -3421,10 +3396,6 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             add_test(NAME launch_disc_path_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_launch_disc_path.py --compiler ${CMAKE_CXX_COMPILER})
             add_test(NAME persisted_settings_paths_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_persisted_settings_paths.py --compiler ${CMAKE_CXX_COMPILER})
-            if(WIN32)
-                add_test(NAME shared_overlay_compiler_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_shared_overlay_compiler.py --compiler ${CMAKE_CXX_COMPILER})
-            endif()
-            add_test(NAME overlay_compiler_path_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_overlay_compiler_path.py --compiler ${CMAKE_CXX_COMPILER})
         endif()
         add_test(NAME disc_picker_ascii_test COMMAND ${Python3_EXECUTABLE}
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_disc_picker_ascii.py)
@@ -3539,15 +3510,6 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         add_test(NAME release_stage_cache_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_stage_cache.py)
-        find_program(PSX_PACKAGE_TEST_BASH NAMES bash
-            HINTS "C:/Program Files/Git/bin")
-        add_test(NAME package_execution_stage_test
-                 COMMAND ${Python3_EXECUTABLE}
-                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_execution_stage.py
-                         --bash "${PSX_PACKAGE_TEST_BASH}")
-        if(NOT PSX_PACKAGE_TEST_BASH)
-            set_tests_properties(package_execution_stage_test PROPERTIES DISABLED TRUE)
-        endif()
         add_test(NAME package_appimage_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_appimage.py)

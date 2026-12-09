@@ -69,10 +69,13 @@ class WriteTraceQuery(unittest.TestCase):
 
         end = source.index("} WriteTraceEntry;") + len("} WriteTraceEntry;")
         start = source.rfind("typedef struct {", 0, end)
+        # The ring/history macros the production functions consult.
+        policy = (Path(__file__).parents[1] / "include/psx_diagnostics_policy.h").read_text(encoding="utf-8")
         harness = """#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+""" + policy + """
 #define WRITE_TRACE_CAP 8
 """ + source[start:end] + """
 static WriteTraceEntry ring[WRITE_TRACE_CAP], *s_wtrace=ring;

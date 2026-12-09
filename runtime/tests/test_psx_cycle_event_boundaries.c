@@ -30,10 +30,11 @@ static uint32_t s_vblank_phase;
 static int s_cd_ready = 0;
 static uint32_t s_dma_ready_cycles = 0;
 static int s_cd_raise_irq;
+/* overlay_loader.c owns this in the runtime; psx_block_edge.h reads it. */
+void (*g_overlay_flush_pending_cycles)(void);
 #if defined(PSX_TEST_BLOCK_MATERIALIZE) && PSX_TEST_BLOCK_MATERIALIZE
 #include "psx_native_span.h"
 volatile int g_ds_recording;
-void (*g_overlay_flush_pending_cycles)(void);
 static unsigned s_materializations, s_missing_receipt;
 static uint32_t s_receipt;
 static int s_require_receipt, s_redirect_observer;

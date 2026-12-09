@@ -7,7 +7,6 @@
 #include "gte_view.h"
 #include "gte_presentation.h"
 #include "gte_nclip_stats.h"
-#include "render_pass_projection.h"
 #include "mod_plugins.h"
 #include <limits>
 extern "C" void gte_set_fov_scale(int, int);

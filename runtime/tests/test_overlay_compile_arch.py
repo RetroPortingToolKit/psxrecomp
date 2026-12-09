@@ -139,7 +139,7 @@ def bios_module_command(gcc='gcc'):
     with mock.patch.object(bmb.subprocess, 'run', ran), \
          contextlib.redirect_stdout(io.StringIO()):
         bmb.compile_module(['/x/a.c'], '/x/m.so', ['/x/inc'],
-                           'SCPH1001', 0, 'gcc', gcc, 'tcc')
+                           'SCPH1001', 0, 0, 'gcc', gcc, 'tcc')  # flavor, codegen hash
     return ran.cmds[-1]
 
 

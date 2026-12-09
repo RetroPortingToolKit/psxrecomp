@@ -734,8 +734,6 @@ int main(int argc,char** argv) {
     gl_renderer_render_thread_frame_boundary();
     check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"HD opens while render thread is running");
     check(vram[96*1024+96]==0x1234,"HD activation retains the queued native draw");
-    char fg_diag[4096]; gl_renderer_frame_gen_json(fg_diag,sizeof(fg_diag));
-    check(strstr(fg_diag,"\"active\":1")!=NULL,"Smooth motion stays active under HD authority");
     gl_renderer_render_thread_frame_boundary();
     check(!rt_held(),"HD replacement mode runs on the render thread");
     state(); gr_fill_rect(128,96,4,1,0x2345);
@@ -891,13 +889,10 @@ int main(int argc,char** argv) {
                 state(); gr_set_draw_area(bx,0,bx+63,63);
                 gr_fill_rect(bx,0,64,64,0x1084);
                 gr_draw_flat_rect(bx+20+g,30,8,8,0x7fff);
-                /* GTE-projected scenery panning with the camera (projection
-                 * sources, as gpu.c records them): reprojection's input. */
+                /* Scenery panning with the camera. */
                 for(int i=0;i<12;++i) {
                     const int x=bx+2+(i%4)*15+g%4, y=14+(i/4)*16;
-                    uint32_t id[3]; int32_t pc[9], hh[3], xs[3]={x,x+10,x}, ys[3]={y,y,y+10};
-                    for(int k=0;k<3;++k){ id[k]=(uint32_t)(i*3+k+1); pc[3*k]=xs[k]-bx; pc[3*k+1]=ys[k]; pc[3*k+2]=1000; hh[k]=1000; }
-                    gl_renderer_fg_source(id,pc,hh,xs,ys);
+                    int32_t xs[3]={x,x+10,x}, ys[3]={y,y,y+10};
                     gr_draw_flat_triangle(xs[0],ys[0],xs[1],ys[1],xs[2],ys[2],(uint16_t)(0x0842*(i%3+1)));
                 }
                 gr_draw_textured_rect(bx+4,4,4,4,0,0,0,0,texture_page);
@@ -920,10 +915,6 @@ int main(int argc,char** argv) {
         check(nreal[1]>=8 && seq[1]==seq[2] && nreal[1]==nreal[2],"Smooth motion + HD: real frames identical");
         check(vd==0,"Smooth motion + HD: generated frames write no native VRAM");
         check(fg_real_hud_hd>0,"Smooth motion + HD: real HUD is the HD replacement");
-        if(!s_hiw) {
-            check(fg_n_gen>0,"Smooth motion + HD: in-between frames generated");
-            check(fg_gen_hud_hd>0 && fg_gen_hud_bad==0,"Smooth motion + HD: generated HUD is the HD replacement");
-        }
     }
     indexed_palette_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));

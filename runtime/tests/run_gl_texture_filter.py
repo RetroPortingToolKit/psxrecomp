@@ -37,7 +37,8 @@ def main():
         print(r.stdout,r.stderr[-4000:],flush=True)
         if r.returncode: raise subprocess.CalledProcessError(r.returncode,command)
     flags=['-std=gnu11','-O'+args.optimization,'-DPSX_SDL3=1',*([] if args.debug_tools else ['-DPSX_NO_DEBUG_TOOLS=1']),
-           '-ffunction-sections','-fdata-sections','-I',fw/'runtime/include','-I',fw/'runtime/src']
+           '-ffunction-sections','-fdata-sections','-I',fw/'runtime/include','-I',fw/'runtime/src',
+           '-I',fw/'external/shared-cores/recomp-presentation-core/include']  # frame_pacing.h
     # MinGW reports undefined symbols even from sections it would discard.
     # Match the other standalone GL runners: eliminate them before PE linking.
     if platform.system()=='Windows': flags.append('-flto')

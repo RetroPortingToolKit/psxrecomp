@@ -27,6 +27,7 @@ enum { VRAM_W = 1024, VRAM_H = 512, MAX_SCALE = 4 };
 /* Link stubs for the renderer's dependencies outside the software backend. */
 int g_ws_bd_stretch_on, g_ws_bd_stretch_pct;
 int psx_ws_prim_in_backdrop(void) { return 0; }
+int gpu_ws_local_split_source_width(void) { return 0; } /* gpu.c: no split-screen local view */
 int g_psx_vram_dirty_tracking = 1;
 static unsigned char g_dirty[VRAM_H];
 void gpu_vram_dirty_mark_row_impl(uint32_t y) { if (y < VRAM_H) g_dirty[y] = 1; }

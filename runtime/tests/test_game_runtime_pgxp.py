@@ -11,8 +11,8 @@ stubbed to record what they receive. Checks that:
      that selects the hook flavor for the primary (no PGXP_CLONE, so no _pgxp
      suffix and no sibling);
   3. PGXP written after CODEGEN_SETUP_SOURCES is still the option, not a
-     source file (it used to be swallowed by the multi-value argument);
-  4. the setup-host path (no generated C) forwards it the same way.
+     source file (it used to be swallowed by the multi-value argument).
+(Setup hosts, the no-generated-C path, were retired in 17d33b4a.)
 """
 import argparse
 import re
@@ -131,12 +131,6 @@ def main() -> int:
     if a is not None:
         check("PGXP" in a,
               "PGXP after a multi-value argument is still the option")
-
-    t, a, out = run_case(args.cmake, body, base.replace("@EXTRA@", "PGXP"),
-                         False)
-    check(a is not None, "setup-host configure with PGXP runs", out)
-    if a is not None:
-        check("PGXP" in a, "the setup host gets the same flavor")
 
     if failures:
         print("test_game_runtime_pgxp: %d FAILURES" % failures)

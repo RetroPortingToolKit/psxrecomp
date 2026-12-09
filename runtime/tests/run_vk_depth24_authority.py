@@ -47,7 +47,8 @@ def main():
          *sorted(p for p in shaders.iterdir() if p.suffix in ('.vert', '.frag', '.comp'))])
     flags = ['-std=gnu11', '-O1', '-DPSX_SDL3=1', '-DPSX_NO_DEBUG_TOOLS=1',
              '-ffunction-sections', '-fdata-sections', '-I', root / 'runtime/include',
-             '-I', out, '-I', root / 'runtime/src', '-I', args.vulkan_include]
+             '-I', out, '-I', root / 'runtime/src', '-I', args.vulkan_include,
+             '-I', root / 'external/shared-cores/recomp-presentation-core/include']  # frame_pacing.h
     if args.renderer_source:
         flags += ['-DPSX_VK_RENDERER_SOURCE="' + args.renderer_source.resolve().as_posix() + '"']
     for include in args.sdl_include.split(';'):
@@ -65,7 +66,10 @@ def main():
         libraries += ['-Wl,--gc-sections', '-ldl', '-lpthread']
     executable = out / ('depth24.exe' if os.name == 'nt' else 'depth24')
     run([args.cc, *flags, args.fixture or root / 'runtime/tests/test_vk_depth24_authority.c',
-         root / 'runtime/src/gpu_sw_renderer.c', args.sdl_library, '-o', executable,
+         root / 'runtime/src/gpu_sw_renderer.c',
+         # Present-thread pacing and host sleep used by the Vulkan presenter.
+         root / 'runtime/src/frame_pacing.c', root / 'runtime/src/host_deadline.c',
+         root / 'runtime/src/host_time.c', args.sdl_library, '-o', executable,
          *libraries])
     run([executable])
     return 0

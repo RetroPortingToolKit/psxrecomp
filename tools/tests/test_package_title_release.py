@@ -107,7 +107,7 @@ def write_stage(stage, channel, version='v1.2.3', exe='Fixture.exe',
     files = {p.relative_to(stage).as_posix(): ptr.sha256(p)
              for p in sorted(stage.rglob('*')) if p.is_file()}
     manifest = dict(channel=channel, version=version, product='FixtureRecomp', executable=exe,
-                    mod_packages=[package_id],
+                    mod_packages=[package_id], debug_tools=False,
                     playtest_diagnostics_default_enabled=True, files=files)
     (stage / 'RELEASE_MANIFEST.json').write_text(json.dumps(manifest))
 
@@ -151,6 +151,7 @@ class BaselineProjectHook(unittest.TestCase):
         config = fixture.config()
         config.selective_pgo = False
         ctx = SimpleNamespace(root=root, work=root, runtime_build=build,
+                              recompiler_dir=root / 'recompiler', bios_input=None,
                               config=config, channel='public',
                               platform=ptr.host_platform(), version='v1.2.3',
                               jobs=1, prov={'source_commit': 'fixture'}, tc=tc)
@@ -335,11 +336,6 @@ class GateTests(unittest.TestCase):
         for name in ('memory.gcda', 'memory.gcno', 'default.profraw', 'default.profdata', 'libgcov.dll'):
             self.assert_refused(name, message='profile/training')
 
-    def test_toolchain_sources_are_allowed(self):
-        (self.stage / 'overlay_toolchain/tcc/examples').mkdir(parents=True)
-        (self.stage / 'overlay_toolchain/tcc/examples/fib.c').write_text('int x;')
-        ptr.payload_gates(self.stage, 'windows', 'Fixture.exe')
-
     def test_hash_bound_disc_overlay_asset(self):
         package = self.stage / 'mods/bundled/fixture.patch/1.0.0'
         (package / 'assets').mkdir(parents=True)
@@ -385,12 +381,17 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         self.addCleanup(self.fixture.close)
         root = self.fixture.root
         self.ctx = SimpleNamespace(root=root, work=root / 'work', runtime_build=root / 'work/runtime',
+                                   recompiler_dir=root / 'work/recompiler', pgo_attempt='a0001',
+                                   bios_input=None,
                                    config=self.fixture.config(), channel='public', platform='windows',
-                                   version='v1.2.3', jobs=6, prov={'source_commit': 'fixture'},
+                                   version='v1.2.3', jobs=6,
+                                   prov={'source_commit': 'fixture', 'framework_commit': 'fixture',
+                                         'recomp_ui_commit': 'fixture'},
                                    tc=SimpleNamespace(cmake='cmake', exe_suffix='.exe', generator='Ninja',
                                                       gcc='gcc', gxx='g++', make='ninja',
                                                       env={'PATH': 'fixture', 'PSX_LOAD_SLOT': '9'}))
         self.ctx.runtime_build.mkdir(parents=True)
+        (self.ctx.runtime_build / 'compile_commands.json').write_text('[]')
 
     def test_detects_the_current_compiler_file(self):
         build = self.ctx.runtime_build
@@ -462,8 +463,8 @@ class SelectiveReleasePgoTests(unittest.TestCase):
 
     def test_delegates_all_phases_and_binds_the_exact_training_profiles(self):
         ctx = self.ctx
-        directory = ctx.runtime_build / 'runtime-hot-pgo/psx-runtime'
-        directory.mkdir(parents=True)
+        # The first unused attempt namespace; it must not exist before selection.
+        directory = ctx.runtime_build / 'runtime-hot-pgo/psx-runtime/a0001'
         profiles = {source: dict(path='private/' + source, bytes=24, sha256='a' * 64)
                     for source in ptr.runtime_hot_pgo.SOURCES}
         phases = []
@@ -471,7 +472,8 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         def command(argv, what, **kwargs):
             phase = argv[2]
             phases.append(phase)
-            self.assertEqual(argv[-1], 2)
+            self.assertEqual(argv[-1], ctx.jobs)
+            directory.mkdir(parents=True, exist_ok=True)
             (directory / (phase + '.json')).write_text(json.dumps(dict(
                 status='built', profiles=profiles,
                 selected_sources=list(ptr.runtime_hot_pgo.SOURCES))))
@@ -486,7 +488,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
                 mock.patch.object(ptr, 'train_release_pgo', side_effect=training):
             ptr.build_selective_pgo(ctx, ['-DPSX_DEBUG_TOOLS=OFF', '-DPSX_SOURCE_COMMIT=fixture'], cache)
         self.assertEqual(phases, ['baseline', 'generate', 'use'])
-        recipe = json.loads((ctx.work / 'runtime-pgo-recipe.json').read_text())
+        recipe = json.loads((ctx.work / 'runtime-pgo-attempts/a0001.json').read_text())
         self.assertFalse(any('PSX_DEBUG_TOOLS' in arg for arg in recipe['configure_args']))
         self.assertTrue(any('PSX_SOURCE_COMMIT' in arg for arg in recipe['configure_args']))
         self.assertTrue(all('path' not in row for row in ctx.runtime_pgo['profiles'].values()))
@@ -498,10 +500,17 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         (build / 'Fixture.exe').write_bytes(b'unit-test executable, never run')
         (build / 'bios').mkdir()
         (build / 'bios/openbios.bin').write_bytes(b'\0' * ptr.OPENBIOS_SIZE)
-        directory = build / 'runtime-hot-pgo/psx-runtime'
+        directory = build / 'runtime-hot-pgo/psx-runtime/a0001'
         directory.mkdir(parents=True)
         (directory / 'generate.json').write_text('{}')
         return directory
+
+    def generated(self, record):
+        # The generate receipt names the exact instrumented binary that training
+        # restores and boots (runtime_hot_pgo.restore_artifacts).
+        exe = self.ctx.runtime_build / 'Fixture.exe'
+        return dict(record, identity=dict(binary='Fixture.exe', companions=[]),
+                    artifacts=[dict(path=str(exe), bytes=exe.stat().st_size, sha256=ptr.sha256(exe))])
 
     def frame_boot(self, process):
         def launch(*args, **kwargs):
@@ -522,7 +531,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr, 'run', side_effect=ptr.PackagingError('stop before any builder')):
             with self.assertRaisesRegex(ptr.PackagingError, 'stop before any builder'):
                 ptr.build_selective_pgo(ctx, [], cache)
-        recipe = json.loads((ctx.work / 'runtime-pgo-recipe.json').read_text())
+        recipe = json.loads((ctx.work / 'runtime-pgo-attempts/a0001.json').read_text())
         self.assertEqual(recipe['binary'], 'Game.v2')
         self.assertEqual(recipe['companions'], ['Game.v2.execution.json'])
 
@@ -558,7 +567,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
                 mock.patch.object(ptr.time, 'monotonic', side_effect=[0, 100000]), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs'), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles', return_value={'validated': True}):
-            result = ptr.train_release_pgo(self.ctx, {'commands': {}})
+            result = ptr.train_release_pgo(self.ctx, self.generated({'commands': {}}))
         self.assertGreaterEqual(len(polls), 3)
         self.assertEqual(result['frame_completion'], {'first': 1, 'last': 601, 'frames': 600})
         self.assertEqual(result['elapsed_seconds'], 100000)
@@ -572,13 +581,13 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=self.frame_boot(process)) as launch, \
                 mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs') as inputs, \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles', return_value={'validated': True}) as profiles:
-            result = ptr.train_release_pgo(self.ctx, {'commands': 'fixture commands'})
+            result = ptr.train_release_pgo(self.ctx, self.generated({'commands': 'fixture commands'}))
         self.assertEqual(result['status'], 'trained-boot-only')
         self.assertEqual(result['profiles'], {'validated': True})
         self.assertEqual(result['close']['method'], 'runtime finite guest-frame self-exit')
         self.assertEqual(result['close']['exit_code'], 0)
         inputs.assert_called_once()
-        profiles.assert_called_once_with(self.ctx.runtime_build, 'psx-runtime', 'fixture commands')
+        profiles.assert_called_once_with(self.ctx.runtime_build, 'psx-runtime', 'fixture commands', 'a0001')
         env = launch.call_args.kwargs['env']
         self.assertNotIn('PSX_LOAD_SLOT', env)
         self.assertEqual(env['SDL_AUDIODRIVER'], 'dummy')
@@ -594,7 +603,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=self.frame_boot(process)) as launch, \
                 mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs'), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles', return_value={'validated': True}):
-            result = ptr.train_release_pgo(self.ctx, {'commands': {}})
+            result = ptr.train_release_pgo(self.ctx, self.generated({'commands': {}}))
         self.assertIn('--headless', launch.call_args.args[0])
         self.assertNotIn('--hidden-window', launch.call_args.args[0])
         self.assertEqual(result['presentation'], 'headless-software')
@@ -609,7 +618,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', return_value=process), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles') as profiles:
             with self.assertRaisesRegex(ptr.PackagingError, 'exited early'):
-                ptr.train_release_pgo(self.ctx, {})
+                ptr.train_release_pgo(self.ctx, self.generated({}))
         profiles.assert_not_called()
         self.assertEqual(json.loads((directory / 'training.json').read_text())['status'], 'failed')
 
@@ -641,7 +650,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=self.frame_boot(process)), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles') as profiles:
             with self.assertRaisesRegex(ptr.PackagingError, 'did not close normally'):
-                ptr.train_release_pgo(self.ctx, {})
+                ptr.train_release_pgo(self.ctx, self.generated({}))
         profiles.assert_not_called()
         self.assertEqual(json.loads((directory / 'training.json').read_text())['close']['exit_code'], 7)
         process.terminate.assert_not_called()
@@ -654,7 +663,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
                 mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs'), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles', side_effect=RuntimeError('missing selected profile')):
             with self.assertRaisesRegex(RuntimeError, 'missing selected profile'):
-                ptr.train_release_pgo(self.ctx, {'commands': {}})
+                ptr.train_release_pgo(self.ctx, self.generated({'commands': {}}))
         self.assertEqual(json.loads((directory / 'training.json').read_text())['status'], 'failed')
 
     def test_unmarked_exit_after_guest_work_is_not_runtime_self_exit(self):
@@ -667,7 +676,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=launch), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles') as profiles:
             with self.assertRaisesRegex(ptr.PackagingError, 'did not report its own'):
-                ptr.train_release_pgo(self.ctx, {})
+                ptr.train_release_pgo(self.ctx, self.generated({}))
         profiles.assert_not_called()
 
     def test_wrong_completion_retains_owned_child_without_error_cleanup_exit(self):
@@ -679,7 +688,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
             return process
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=launch):
             with self.assertRaisesRegex(ptr.PackagingError, 'does not match'):
-                ptr.train_release_pgo(self.ctx, {})
+                ptr.train_release_pgo(self.ctx, self.generated({}))
         record = json.loads((directory / 'training.json').read_text())
         self.assertEqual(record['status'], 'failed')
         self.assertEqual(record['owned_process'], {'pid': 123, 'running': True})

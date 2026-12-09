@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+int g_boot_state_cpu_timing_restored = 0; /* boot_state.c, read by psx_cycles.c */
+int psx_mod_host_output_scope(void) { return 0; } /* mod_runtime.cpp: no host-output mod callback */
 
 int g_ls_replay_active = 0;
 int g_ls_mode = 0;
