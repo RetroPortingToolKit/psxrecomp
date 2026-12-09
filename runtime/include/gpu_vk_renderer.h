@@ -13,6 +13,7 @@
  * The backend supplies its vtable through vk_backend_get() (NULL until a context
  * is created and the pipeline is ready). */
 
+#include <stddef.h>
 #include <stdint.h>
 
 struct SDL_Window;
