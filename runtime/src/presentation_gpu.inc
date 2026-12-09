@@ -154,7 +154,9 @@ int psx_presentation_gpu_output_ready(uint64_t version) {
 
 static PsxPresentationPrepareFn s_display_prepare;
 static _Atomic int s_display_rate_requested;
+static _Atomic int s_display_rate_target_fps;
 static _Atomic int s_pgpu_native_display_rate;
+static _Atomic int s_pgpu_wide_display_rate;
 static struct {
     GeometryTiming timing;
     PsxPresentationSlot slot;
@@ -167,6 +169,17 @@ static uint64_t s_display_prepare_ns;
 static void presentation_display_cancel(void) {
     s_display_sample.timing.native_ns = 0;
     s_display_sample.version = 0;
+}
+
+int psx_presentation_gpu_set_target_fps(int frames_per_second) {
+    if (frames_per_second < 0 || frames_per_second > 1000) return 0;
+    if (atomic_exchange(&s_display_rate_target_fps, frames_per_second) != frames_per_second)
+        gl_renderer_invalidate_display_rate();
+    return 1;
+}
+
+int psx_presentation_gpu_target_fps(void) {
+    return atomic_load(&s_display_rate_target_fps);
 }
 
 #if defined(PSX_HAVE_VULKAN)
@@ -185,6 +198,8 @@ uint64_t psx_presentation_vk_prepare(double alpha) { (void)alpha; return 0; }
 int psx_presentation_vk_available(void) { return 0; }
 #endif
 void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare) {
+    if (!prepare) (void)psx_presentation_gpu_set_target_fps(0);
+    if (!prepare) psx_presentation_gpu_set_wide_display_rate(0);
 #if defined(PSX_HAVE_VULKAN)
     if (gr_backend() == GR_BACKEND_VULKAN) {
         vk_geometry_invalidate();
@@ -219,6 +234,20 @@ static int presentation_native_display_rate(void) {
     return s_display_prepare && atomic_load(&s_pgpu_native_display_rate);
 }
 
+void psx_presentation_gpu_set_wide_display_rate(int enabled) {
+    enabled = enabled != 0;
+    if (atomic_exchange(&s_pgpu_wide_display_rate, enabled) != enabled)
+        atomic_fetch_add(&s_display_rate_epoch, 1);
+}
+
+int psx_presentation_gpu_wide_display_rate_requested(void) {
+    return atomic_load(&s_pgpu_wide_display_rate) && atomic_load(&s_display_rate_requested);
+}
+
+static int presentation_wide_display_rate(void) {
+    return presentation_native_display_rate() && atomic_load(&s_pgpu_wide_display_rate);
+}
+
 static void presentation_display_arm(int w, int h, int linear, int force_4_3,
                                      const int crop[4]) {
     GeometryTiming timing = s_geometry_replay_timing;
@@ -239,7 +268,7 @@ static void presentation_display_arm(int w, int h, int linear, int force_4_3,
         }
     }
     if (!s_display_prepare || !s_pt_on || !rt_on_render_thread() ||
-        !psx_presentation_extra_slot(timing.midpoint_ns, timing.native_ns,
+        !psx_presentation_grid_slot(timing.midpoint_ns, timing.native_ns,
                                     timing.interval_ns, 1, &s_display_sample.slot)) return;
     s_display_sample.timing = timing;
     s_display_sample.index = 1;
@@ -391,12 +420,21 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     atomic_fetch_add(&s_display_rate_submitted, 1);
 
     s_display_sample.version = 0;
-    if (psx_presentation_extra_slot(timing.midpoint_ns, timing.native_ns,
+    if (psx_presentation_grid_slot(timing.midpoint_ns, timing.native_ns,
             timing.interval_ns, ++s_display_sample.index, &s_display_sample.slot))
         return rt_now_ns();
     presentation_display_cancel();
     return 0;
 }
+static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated) {
+    if (!s_pgpu_provider || !pgpu_available() || psx_openxr_session_active()) return 0;
+    int crop[4] = {0};
+    /* A full-rate provider may return zero to retain the native image while
+     * latching an immutable pair for its later display-rate samples. */
+    (void)s_pgpu_provider(s_pgpu_provider_user,x,y,w,h,repeated,crop);
+    return 1;
+}
+
 static int presentation_gpu_source(int x,int y,int w,int h,int repeated,int crop[4],
     GLuint *fbo,GLuint *texture,int *scale) {
     if(!s_pgpu_provider || !pgpu_available() || psx_openxr_session_active() ||

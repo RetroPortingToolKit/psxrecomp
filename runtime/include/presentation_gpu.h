@@ -74,6 +74,13 @@ void psx_presentation_gpu_set_provider(PsxPresentationProvider provider,void *us
  * Display-rate extras currently require OpenGL. Passing NULL disables them. */
 typedef uint64_t (*PsxPresentationPrepareFn)(void *user, double alpha);
 void psx_presentation_gpu_set_display_rate(PsxPresentationPrepareFn prepare);
+/* Optional-image target, never the guest's logic or native-image rate.
+ * Zero follows the current display; explicit rates are 1..1000 images/sec.
+ * Returns 0 for an invalid value without changing the previous selection.
+ * May change on the emulation thread; old optional slots are invalidated.
+ * Removing the display-rate producer resets the target to zero. */
+int psx_presentation_gpu_set_target_fps(int frames_per_second);
+int psx_presentation_gpu_target_fps(void);
 /* Vulkan (PSX_X_VK_UNLOCKED): render the display-rate sample for alpha with the
  * registered callback (0 = refused / none registered), and whether a callback
  * is registered. Emulation thread only. */
@@ -86,9 +93,17 @@ int psx_presentation_vk_available(void);
  * alpha keeps its psx_presentation_extra_slot() meaning (0.5 at this native
  * present through 1.0 at the next); a title maps it onto its own pair. The
  * output crop is the native display rectangle, so the title renders into
- * that VRAM-space region of the private target. Native-wide presents and
- * post effects are not armed. Default off; titles clear it on deactivation. */
+ * that VRAM-space region of the private target. Post effects are not armed.
+ * Default off; titles clear it on deactivation. */
 void psx_presentation_gpu_set_native_display_rate(int enabled);
+/* Separate opt-in for a producer that redraws the complete native-wide view.
+ * The provider receives the real wide width at the native boundary; its extra
+ * output occupies {0,display_y,wide_width,height} in the private target. Never
+ * enable this for a producer that only redraws the canonical 4:3 rectangle.
+ * Default off; removal of the display-rate producer clears the selection. */
+void psx_presentation_gpu_set_wide_display_rate(int enabled);
+/* Main-thread scheduling query; does not inspect render-thread callbacks. */
+int psx_presentation_gpu_wide_display_rate_requested(void);
 /* Emulation-thread query: a title has a display-rate producer registered.
  * The host uses it to publish display-rate timing without the
  * PSX_GEOMETRY_DISPLAY_RATE development switch. */

@@ -3253,10 +3253,10 @@ void ws_bg_phase_note(uint32_t op) {
     uint32_t f = (uint32_t)s_frame_count;
     if (f != s_bg_phase_frame) { s_bg_phase_frame = f; s_bg_phase_over = 0; }
     if (op >= 0x30u && op <= 0x3Fu) {
-        s_bg_phase_over = 1;   /* shaded = 3D world (within-frame draw order) */
         ws_last_3d_stamp = f;  /* diagnostic only — see ws_2d_only_scene() for
                                   why shaded prims are NOT the scene classifier */
     }
+    psx_presentation_wide_phase_note(&s_bg_phase_over, op);
 }
 static int ws_bg_phase_over(void) {
     uint32_t f = (uint32_t)s_frame_count;
@@ -3277,19 +3277,19 @@ int psx_ws_prim_in_backdrop(void) {
     if (g_dbg_mode != 0) return dbg_gate_match();   /* correlation override */
     /* Explicit title provenance outranks the legacy draw-order heuristic.
      * Early-sorted world sprites must not be stretched into the reveal. */
-    if (ws_tagged_world_primitive()) return 0;
-    if (ws_nw_textured_edges) {
-        uint32_t op = (gp0_cmd_buf[0] >> 24) & 0xFFu;
-        if (op >= 0x20u && op <= 0x3Fu && (op & 0x04u))
-            return 2; /* GL gate: expand only vertices beyond canonical edges */
-    }
-    if (ws_nw_phase_backdrop && !ws_bg_phase_over()) return 1;
     /* Real gate: stretch the 2D backdrop = sprite-tagged prims drawn in the
      * background phase (before the 3D world). Fills the native-wide void for both
      * the flower grid and the sky band; HUD/characters (tagged but post-3D) and the
      * GTE world (untagged) are excluded. */
-    if (ws_bg_phase_over()) return 0;
-    return psx_ws_prim_is_tagged();
+    PsxPresentationWideLayout view = {0};
+    PsxPresentationWidePrimitive primitive = {0};
+    view.active = 1;
+    view.phase_backdrop = ws_nw_phase_backdrop;
+    view.textured_edges = ws_nw_textured_edges;
+    primitive.world = (unsigned char)ws_tagged_world_primitive();
+    primitive.tagged = (unsigned char)psx_ws_prim_is_tagged();
+    return psx_presentation_wide_backdrop(&view, &primitive, ws_bg_phase_over(),
+                                         (gp0_cmd_buf[0] >> 24) & 0xFFu);
 }
 
 int psx_ws_prim_is_tagged(void) {
@@ -3737,7 +3737,7 @@ static int32_t ws_nw_hud_shift(int32_t x, int32_t w) {
     int hud_edge = ws_tagged_hud_edge();
     /* The compositor's anchor shifts the world origin too. Cancel that part
      * for producer-owned HUD so both edges stay attached to the viewport. */
-    if (hud_edge) return hud_edge * off - ws_view_current().shift;
+    if (hud_edge) return psx_presentation_wide_hud_shift(off, ws_view_current().shift, hud_edge);
     int32_t explicit_delta = 0;
     if (ws_nw_explicit_hud_delta(&explicit_delta)) return explicit_delta;
     if (!ws_nw_left_hud_packet() && !ws_nw_hud_corners) return 0;
@@ -3780,6 +3780,149 @@ static void ws_nw_hud_shift_vertices(int32_t *vx, int count) {
     }
     int32_t d = ws_nw_hud_shift(lo, hi - lo);
     if (d) for (int i = 0; i < count; i++) vx[i] += d;
+}
+
+/* Snapshot the same packet provenance the native renderer consumes. Unlike
+ * its hot-path helpers this takes explicit captured words, never borrows the
+ * mutable GP0 decoder or advances the native backdrop phase. */
+static int ws_presentation_tagged(uint32_t source) {
+    const uint32_t now = (uint32_t)s_frame_count;
+    for (unsigned variant = 0; variant < 2; ++variant) {
+        const uint32_t key = GPU_RAM_KEY(source - (variant ? 0u : 4u));
+        const uint32_t slot = (key >> 2) & (WS_TAG_BUCKETS - 1u);
+        for (unsigned i = 0; i < WS_TAG_PROBES; ++i) {
+            const WsTag *tag = &ws_tags[(slot + i) & (WS_TAG_BUCKETS - 1u)];
+            if (key && tag->key == key && now - tag->stamp <= 2u && !tag->screen_space)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+void gpu_ws_presentation_layout(int native_x, int native_width,
+                               PsxPresentationWideLayout *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->native_x = native_x;
+    out->native_width = native_width;
+    if (!ws_native_wide_active() || native_width <= 0 ||
+        gpu_ws_local_split_source_width() || gpu_ws_netplay_local_viewport_width()) return;
+    const int offset = ws_nw_offset();
+    const int width = native_width + 2 * offset;
+    /* The immutable private target is 1024 columns. Unsupported layouts keep
+     * the ordinary wide frame, never a clipped or stretched partial image. */
+    if (offset <= 0 || width <= native_width || width > 1024) return;
+    const WsViewAnchor view = ws_view_current();
+    out->active = 1;
+    out->width = width;
+    out->offset = offset;
+    out->view_shift = view.shift;
+    out->pad_left = view.pad_left;
+    out->pad_right = view.pad_right;
+    out->phase_backdrop = ws_nw_phase_backdrop;
+    out->textured_edges = ws_nw_textured_edges;
+}
+
+/* Bounds in the command's own pre-draw-offset coordinates, exactly where
+ * ws_nw_hud_shift operates. Only the native fixed command families use these
+ * bounds; variable polylines still retain their explicit packet anchors. */
+static int ws_presentation_bounds(const uint32_t *words, unsigned count,
+                                  int *left, int *width) {
+    if (!words || count < 2) return 0;
+    const unsigned op = words[0] >> 24;
+    if (op >= 0x60u && op <= 0x7Fu) {
+        *left = ((int32_t)(words[1] << 21)) >> 21;
+        const unsigned size = (op >> 3) & 3u;
+        if (size) *width = size == 1 ? 1 : size == 2 ? 8 : 16;
+        else {
+            const unsigned at = (op & 4u) ? 3u : 2u;
+            if (at >= count) return 0;
+            *width = (int)(words[at] & 0x3FFu);
+        }
+        return 1;
+    }
+    unsigned vertices, stride, at = 1;
+    if (op >= 0x20u && op <= 0x3Fu) {
+        vertices = (op & 8u) ? 4u : 3u;
+        stride = 1u + ((op & 4u) != 0) + ((op & 0x10u) != 0);
+    } else if (op >= 0x40u && op <= 0x5Fu && !(op & 8u)) {
+        vertices = 2;
+        stride = 1u + ((op & 0x10u) != 0);
+    } else return 0;
+    int lo = 0, hi = 0;
+    for (unsigned v = 0; v < vertices; ++v, at += stride) {
+        if (at >= count) return 0;
+        const int x = ((int32_t)(words[at] << 21)) >> 21;
+        if (!v || x < lo) lo = x;
+        if (!v || x > hi) hi = x;
+    }
+    *left = lo;
+    *width = hi - lo;
+    return 1;
+}
+
+void gpu_ws_presentation_primitive(uint32_t source, const uint32_t *words,
+                                 uint32_t available,
+                                 PsxPresentationWidePrimitive *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    /* The caller captured an active frame layout once. Do not run the scene
+     * predicate again for every word in that frame's bounded packet stream. */
+    if (!words || !available || source == UINT32_MAX || (source & 3u) ||
+        !ws_native_wide_configured()) return;
+    const unsigned op = words[0] >> 24;
+    if (op < 0x20u || op > 0x7Fu) return;
+    const uint32_t now = (uint32_t)s_frame_count;
+    const WsPrimitiveRole *role = ws_role_read(ws_primitive_roles, source, now);
+    out->world = (unsigned char)(role && role->world);
+    out->tagged = (unsigned char)ws_presentation_tagged(source);
+    const int command_words = gp0_command_word_count((uint8_t)op);
+    const unsigned count = command_words > 0 && (unsigned)command_words <= available
+                         ? (unsigned)command_words : 0;
+    const uint32_t key = source & 0x1FFFFFFFu;
+    int explicit_anchor = 0, have_anchor = 0;
+    if (count && count <= 12) {
+        if (key < psx_ram_live_bytes() || psx_mod_gpu_dma_memory_contains(source, 4u))
+            have_anchor = ws_hud_anchor_lookup(ws_hud_anchor_tags,
+                WS_HUD_ANCHOR_TABLE_SIZE, GPU_RAM_KEY(source), words, count, now,
+                &explicit_anchor);
+        if (key < 0x00200000u && ws_background_tags_used &&
+            now >= ws_background_tag_frame &&
+            now - ws_background_tag_frame <= WS_HUD_ANCHOR_FRESH_FRAMES)
+            out->background = (unsigned char)ws_hud_anchor_lookup(ws_background_tags,
+                WS_HUD_ANCHOR_TABLE_SIZE, key, words, count, now, NULL);
+    }
+    const int rect = op >= 0x60u;
+    if (rect && g_bg2d_host_size && out->world) return;
+    const int offset = ws_nw_configured_offset();
+    /* Rect HUD roles are authoritative; polygon/line sprite-tag titles keep
+     * the original native rule and do not apply automatic HUD relocation. */
+    if (rect && role && role->hud_edge) {
+        out->hud_delta = role->hud_edge * offset;
+        out->cancel_view_shift = 1;
+        return;
+    }
+    if (have_anchor) {
+        out->hud_delta = ws_hud_anchor_native_delta(1, offset, explicit_anchor);
+        return;
+    }
+    if (!rect && ws_anchor_addr) return;
+    if (!rect && role && role->hud_edge) {
+        out->hud_delta = role->hud_edge * offset;
+        out->cancel_view_shift = 1;
+        return;
+    }
+    const uint32_t packet = key;
+    const int left_hud = ws_nw_left_hud_packet_hi > ws_nw_left_hud_packet_lo &&
+        packet >= ws_nw_left_hud_packet_lo && packet < ws_nw_left_hud_packet_hi;
+    if ((!left_hud && !ws_nw_hud_corners) ||
+        (rect && ws_anchor_addr && !ws_nw_hud_tag_rects && out->tagged)) return;
+    int x, width;
+    if (!count || !ws_presentation_bounds(words, count, &x, &width)) return;
+    const int center2 = 2 * (x - ws_disp_x()) + width;
+    const int native_width = (int)ws_disp_w();
+    if (3 * center2 < 2 * native_width) out->hud_delta = -offset;
+    else if (3 * center2 > 4 * native_width) out->hud_delta = offset;
 }
 
 /* ---- Native-wide full-frame 2D backdrop stretch ([widescreen] nw_backdrop) ---

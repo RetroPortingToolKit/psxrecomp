@@ -115,6 +115,12 @@ typedef struct PsxPresentationSlot {
  * caller owns the native deadline and can iterate by increasing slot_index. */
 int psx_presentation_extra_slot(uint64_t midpoint_ns, uint64_t native_ns,
     uint64_t display_interval_ns, unsigned slot_index, PsxPresentationSlot *slot);
+/* Optional samples on one monotonic-clock grid, rather than restarting the
+ * display interval at each native image. Half an interval around each native
+ * boundary belongs to that native image. slot_index starts at 1 within this
+ * window; alpha has the same 0.5..1.0 meaning as extra_slot above. */
+int psx_presentation_grid_slot(uint64_t midpoint_ns, uint64_t native_ns,
+    uint64_t display_interval_ns, unsigned slot_index, PsxPresentationSlot *slot);
 
 #ifdef __cplusplus
 }

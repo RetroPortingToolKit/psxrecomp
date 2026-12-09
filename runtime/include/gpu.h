@@ -9,6 +9,7 @@
 
 #include <stdint.h>
 #include "psx_board_config.h"
+#include "presentation_wide.h"
 
 typedef struct CPUState CPUState;
 
@@ -320,6 +321,16 @@ int gpu_ws_configured_x_reveal(void);
 int  ws_nw_present_width(void);
 /* Display width (native px) the native-wide margins are derived from. */
 int  gpu_ws_display_width(void);
+/* Emulation-thread snapshots for immutable title presentation records. The
+ * source address names a GP0 command word, not its preceding P_TAG. Words are
+ * the caller's captured command bytes; primitive capture never reads guest RAM.
+ * Layout capture follows the existing scene gate on the emulation thread;
+ * capture primitive metadata only while that frame layout is active. */
+void gpu_ws_presentation_layout(int native_x, int native_width,
+                               PsxPresentationWideLayout *out);
+void gpu_ws_presentation_primitive(uint32_t source, const uint32_t *words,
+                                 uint32_t available,
+                                 PsxPresentationWidePrimitive *out);
 void gpu_ws_set_netplay_local_viewport(int enabled, int slot);
 int  gpu_ws_netplay_local_viewport_base_x(void);
 int  gpu_ws_netplay_local_viewport_width(void);
