@@ -100,6 +100,8 @@ bool mod_runtime_savestate_scope(std::string& scope, std::string* error = nullpt
 /* Host diagnostics may copy the persisted offline selection from this root. */
 const std::filesystem::path& mod_runtime_root();
 const std::filesystem::path& mod_runtime_effective_disc_path();
+/* Verified source media before optional derived-image preparation. */
+const std::filesystem::path& mod_runtime_original_disc_path();
 /* Read an effective-disc file as whole sectors (true end-of-file tail bytes
  * included). max_bytes = 0 allows a full CD. Emulation-thread only. */
 bool mod_runtime_read_disc_file_sectors(const std::string& path, uint32_t max_bytes,

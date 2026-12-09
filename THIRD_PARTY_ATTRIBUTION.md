@@ -214,6 +214,16 @@ Keep the pin above accurate when re-syncing. These files are the reason a
 standalone setup-wizard install and a Retro build produce the same
 multi-disc `game.toml`; if the two drift, so do those two paths.
 
+## rcheevos - optional RetroAchievements integration
+
+[rcheevos](https://github.com/RetroAchievements/rcheevos) is licensed MIT.
+The optional Windows Casual-mode integration uses version 12.5.0, pinned to
+the organisation-owned [fork](https://github.com/RetroPortingToolKit/rcheevos)
+at `8e13634dd890b89138c2ee49641c4a8eeb1d572c`. Its two game-unload lifecycle
+guards do not change achievement conditions or award rules. Exact upstream
+provenance is recorded in `third_party/rcheevos/UPSTREAM.json`; the complete
+license ships as `runtime/licenses/rcheevos-LICENSE.txt`.
+
 ## OpenXR SDK loader - optional PC headset backend
 
 [OpenXR-SDK](https://github.com/KhronosGroup/OpenXR-SDK) by The Khronos Group

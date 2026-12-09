@@ -383,6 +383,16 @@ endif()
 # psxrecomp — games that need the launcher own the pin.
 option(PSX_MEMORY_CARD_MANAGER "Offer the optional PS1 memory-card editor" OFF)
 option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" ON)
+option(PSX_RETROACHIEVEMENTS "Build optional RetroAchievements Casual support on Windows" "${WIN32}")
+set(PSX_RETROACHIEVEMENTS_AVAILABLE OFF)
+if(PSX_RETROACHIEVEMENTS AND WIN32)
+    set(PSX_RETROACHIEVEMENTS_AVAILABLE ON)
+    if(NOT TARGET psx_retroachievements)
+        add_subdirectory("${PSXRECOMP_ROOT}/runtime/retroachievements" "${CMAKE_BINARY_DIR}/retroachievements")
+    endif()
+elseif(PSX_RETROACHIEVEMENTS)
+    message(STATUS "RetroAchievements is unavailable on this platform; the player builds without it")
+endif()
 option(PSX_SHELLWIN_INTERP "Default the shell-window dirty-RAM interpreter to ON ( BIOS without shell seeds )" OFF)
 set(RECOMP_UI_ROOT "" CACHE PATH
     "Path to recomp-ui; empty = <game>/recomp-ui")
@@ -1423,6 +1433,9 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
     if(EXISTS "${_builtin_root}")
         _psxrt_package_ids("${_builtin_root}" _available_builtins)
     endif()
+    if(NOT PSX_RETROACHIEVEMENTS_AVAILABLE)
+        list(REMOVE_ITEM _available_builtins psx.integration.retroachievements)
+    endif()
     set(_allowlist "")
     if(DEFINED PSX_BUILTIN_MOD_ALLOWLIST AND NOT
        "${PSX_BUILTIN_MOD_ALLOWLIST}" STREQUAL "")
@@ -1900,6 +1913,11 @@ function(psxrecomp_add_runtime_target target)
             APPEND PROPERTY COMPILE_DEFINITIONS FMT_CONSTEVAL=)
     endif()
     target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
+    if(PSX_RETROACHIEVEMENTS_AVAILABLE)
+        target_sources(${target} PRIVATE "${PSXRECOMP_ROOT}/runtime/src/retroachievements_host.cpp")
+        target_compile_definitions(${target} PRIVATE PSX_RETROACHIEVEMENTS=1)
+        target_link_libraries(${target} PRIVATE psx_retroachievements)
+    endif()
     if(PSX_MEMORY_CARD_MANAGER)
         target_compile_definitions(${target} PRIVATE PSX_MEMORY_CARD_MANAGER=1)
         if(WIN32)
@@ -2387,6 +2405,15 @@ function(psxrecomp_add_runtime_target target)
     # DIFFERENT command producing the SAME path on single-config generators,
     # which CMake rejects even when the content is identical (the ae9e6a4e
     # hotfix fixed the same-target duplicate but not the multi-target one).
+    if(PSX_RETROACHIEVEMENTS_AVAILABLE)
+        # Only the RA host includes this file. Release version changes must not
+        # invalidate every generated game translation unit.
+        set(_ra_identity_dir "${CMAKE_CURRENT_BINARY_DIR}/psx-ra/${target}")
+        file(GENERATE OUTPUT "${_ra_identity_dir}/psx_ra_identity.h"
+            CONTENT "#define PSX_RA_APPLICATION \"${_psxrt_exe_name}/${PSXRT_GAME_VERSION}\"\n")
+        target_include_directories(${target} PRIVATE "${_ra_identity_dir}")
+    endif()
+
     # All runtime targets in one tree share one PSXRT_GAME_VERSION, so a
     # single stamp is the correct semantics anyway.
     get_property(_psxrt_ver_stamped GLOBAL PROPERTY PSXRT_GAME_VERSION_STAMPED)

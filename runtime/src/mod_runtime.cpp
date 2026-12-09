@@ -15,6 +15,9 @@
 #include "mod_disc_read_session.h"
 #include "mod_packages.h"
 #include "mod_plugins.h"
+#if defined(PSX_RETROACHIEVEMENTS)
+#include "retroachievements_host.h"
+#endif
 #include "mod_netplay.h"
 #include "mod_immediate.h"
 #include "psx_netplay.h"
@@ -3198,8 +3201,27 @@ const std::filesystem::path& mod_runtime_effective_disc_path() {
     return state().effective_disc_path;
 }
 
+const std::filesystem::path& mod_runtime_original_disc_path() {
+    return state().disc_path;
+}
+
 #if defined(RECOMP_LAUNCHER)
 const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
+#if defined(PSX_RETROACHIEVEMENTS) && defined(RECOMP_LAUNCHER_HAS_MOD_ACCOUNTS)
+    provider.feature_account_status=[](void*,const char* package,const char* feature,const char* path,RecompLauncherCModAccountState* out)->int {
+        if(!package || !feature || std::strcmp(package,"psx.integration.retroachievements") || std::strcmp(feature,"retroachievements"))return 0;
+        return psx_ra_account_status(path,state().manager.feature_enabled(package,feature)?1:0,out);
+    };
+    provider.feature_account_login=[](void*,const char* package,const char* feature,const char* user,const char* password) {
+        if(package && feature && !std::strcmp(package,"psx.integration.retroachievements") && !std::strcmp(feature,"retroachievements"))psx_ra_login(user,password);
+    };
+    provider.feature_account_logout=[](void*,const char* package,const char* feature) {
+        if(package && feature && !std::strcmp(package,"psx.integration.retroachievements") && !std::strcmp(feature,"retroachievements")) {
+            psx_ra_logout();
+            mutate([&](std::string& error){return state().manager.set_feature_enabled(package,feature,false,&error) && state().manager.save_state(&error);});
+        }
+    };
+#endif
 #if defined(RECOMP_LAUNCHER_HAS_QUICK_MODS)
     provider.feature_set_quick = provider_feature_set_quick;
 #endif
