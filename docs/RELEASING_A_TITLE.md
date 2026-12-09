@@ -210,6 +210,7 @@ package_id = "jerseydevil.diagnostics"
 [payload]
 start_here = "packaging/release/START_HERE.txt"   # must contain @VERSION@
 files = ["README.md", { from = "packaging/release/input.ini", to = "input.ini" }]
+# A "recomplauncher.json" here is also copied to the AppImage root.
 # build_files = ["..."]   # extra files from beside the built executable
 
 [linux]

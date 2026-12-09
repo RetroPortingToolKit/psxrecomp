@@ -66,7 +66,17 @@ def main():
         assert bound["binary_sha256"] != manifest["binary_sha256"]
         assert (appdir / "usr/bin/assets").is_symlink()
         assert not (appdir / "usr/share/fixture/Game").exists()
+        assert not (appdir / "recomplauncher.json").exists()
         assert output.is_file() and Path(str(output)+".sha256").is_file()
+        # A payload recomplauncher.json is also placed at the AppDir root.
+        launcher_manifest = b'{"format": 1}\n'
+        (payload / "recomplauncher.json").write_bytes(launcher_manifest)
+        result = run(work / "with-launcher.AppImage")
+        assert result.returncode == 0, result.stdout + result.stderr
+        appdir = Path(next(line.split("AppDir: ",1)[1] for line in result.stdout.splitlines() if line.startswith("AppDir: ")))
+        assert (appdir / "recomplauncher.json").read_bytes() == launcher_manifest
+        assert (appdir / "usr/share/fixture/recomplauncher.json").read_bytes() == launcher_manifest
+        (payload / "recomplauncher.json").unlink()
         for name in tools: assert (cache / name).read_bytes() == (remote / name).read_bytes()
         # A bad build contract must fail before the stand-in compressor runs.
         manifest["identity"] = "0" * 64
