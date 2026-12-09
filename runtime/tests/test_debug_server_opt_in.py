@@ -27,6 +27,9 @@ EXE, BIOS, MANIFEST = args.runtime.resolve(), args.bios.resolve(), args.manifest
 
 def request(port, command):
     with socket.create_connection(('127.0.0.1', port), timeout=2) as sock:
+        # The connection timeout must not become a command deadline under a
+        # shared CPU cap. The child's finite frame workload owns its exit.
+        sock.settimeout(None)
         sock.sendall(json.dumps({'id': 47, **command}).encode() + b'\n')
         response = sock.makefile('rb').readline()
     return json.loads(response)
@@ -90,13 +93,13 @@ def run(name, env_choice, mod_choice, expected):
                     assert bytes.fromhex(request(port, {'cmd': 'read_ram', 'addr': addr, 'len': len(data)})['hex']) == data
                 assert not request(port, {'cmd': 'write_bulk', 'addr': '0x801fffff', 'hex': '0011'})['ok']
                 print(f'PASS {name}: listener enabled, 128-byte round-trip, atomic rejection; write {elapsed*1000:.1f} ms', flush=True)
+                request(port, {'cmd': 'quit'})
             else:
                 assert 'executing from PC=' in (folder / 'stdout.log').read_text(errors='replace'), name
                 print(f'PASS {name}: running with no listener (explicit debug port supplied)', flush=True)
         finally:
-            if proc.poll() is None and listening(port):
-                request(port, {'cmd': 'quit'})
-            # A finite frame workload owns normal exit; elapsed time never kills it.
+            # A failed request must not terminate a healthy child. Its finite
+            # frame workload owns exit; elapsed time never kills it.
             code = proc.wait()
             assert code == 0, (name, code, folder)
 

@@ -48,7 +48,7 @@ class CompanionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.image = self.root / "input track.bin"
         self.image.write_bytes(prepare.iso_to_bin(cooked_disc()))
         self.sha1 = hashlib.sha1(self.image.read_bytes()).hexdigest()
