@@ -62,14 +62,17 @@ assert (
     in CONFIG_LOADER
 ), "PadMode values changed; test_launcher_pad_mode_resolve.cpp hard-codes them"
 
-# ---- both launcher-exit readback loops go through it ----------------------
+# ---- both launcher-exit loops and the live overlay go through it ----------
 CALL = "PSXRecompV4::resolve_player_mode_after_launcher("
 calls = [i for i in range(len(MAIN)) if MAIN.startswith(CALL, i)]
-assert len(calls) == 2, (
-    "expected exactly 2 launcher-exit readback sites calling "
-    f"resolve_player_mode_after_launcher(), found {len(calls)}. A third "
-    "readback path must call it too; a missing one is the original bug."
+assert len(calls) == 3, (
+    "expected the live overlay and both launcher-exit readback sites calling "
+    f"resolve_player_mode_after_launcher(), found {len(calls)}"
 )
+# The live overlay applies its resolved mode directly to PlayerInput; the two
+# startup/soft-return paths below resolve player_mode[] before persisting it.
+assert "post.pad_mode[i], g_ovl_lock_mode, g_ovl_locked_modes[i]," in MAIN
+calls = calls[1:]
 
 # ---- and none of them still coerces a keyboard seat destructively --------
 # The keyboard seat needs no coercion here: effective_player_mode() reports
@@ -88,7 +91,7 @@ assert "player_mode[i] = PSXRecompV4::PAD_MODE_DIGITAL;" not in MAIN, (
 # neGcon seat on a launcher without that choice, which the readback restores
 # (launcher_pad_mode_from_launcher).
 assert MAIN.count("ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher("
-                  "player_mode[i],kLauncherNegconMode);") == 2, (
+                  "player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode);") == 2, (
     "the host must seed the launcher with the seat's configured mode "
     "verbatim, at both launcher-entry sites"
 )
@@ -149,14 +152,14 @@ assert MAIN.index("\nsession_reboot:") > MAIN.index(APPLY), (
     "the soft-return re-assert in the readback loop may be redundant -- "
     "re-derive before deleting it"
 )
-assert MAIN.count("g_mod_controller_mode_override[i])") == 2, (
-    "both launcher-exit resolutions must be passed the live override; found "
+assert MAIN.count("g_mod_controller_mode_override[i])") == 3, (
+    "both launcher-exit and live overlay resolutions must use the live override; found "
     f"{MAIN.count('g_mod_controller_mode_override[i])')} such argument(s)"
 )
 # The direct apply block reads it twice (the >= 0 test and the assignment).
-assert MAIN.count("g_mod_controller_mode_override[i]") == 4, (
-    "expected 4 g_mod_controller_mode_override[i] reads: the apply block's "
-    "guard + assignment, plus one argument per launcher-exit resolution; "
+assert MAIN.count("g_mod_controller_mode_override[i]") == 5, (
+    "expected 5 g_mod_controller_mode_override[i] reads: the apply block's "
+    "guard + assignment, plus one argument per readback resolution; "
     f"found {MAIN.count('g_mod_controller_mode_override[i]')}"
 )
 

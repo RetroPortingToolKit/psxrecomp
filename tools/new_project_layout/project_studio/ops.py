@@ -1,4 +1,4 @@
-"""Apply migration plan steps (bundled releases: committed generated/ C, compiled game shipped)."""
+"""Apply project metadata and shared dependency maintenance steps."""
 
 from __future__ import annotations
 
@@ -24,14 +24,8 @@ from .naming import (
     window_title_from_cmake,
     window_title_from_name,
 )
-from .paths import ci_release_template, psxrecomp_root_from_toolkit, templates_dir, toolkit_dir
+from .paths import psxrecomp_root_from_toolkit, templates_dir, toolkit_dir
 
-# The title's packager wrapper (bundled release) and the retired setup-host one.
-PACKAGER_WRAPPER = "package_release.sh"
-LEGACY_PACKAGER_WRAPPER = "package_setup_release.sh"
-# A .gitignore line that hides the release's inputs: `/generated/`, `generated/`,
-# `generated`, with optional surrounding whitespace.
-_GENERATED_IGNORE_RE = re.compile(r"^\s*/?generated/?\s*$")
 
 
 def _run(cmd: list[str], cwd: Path, dry_run: bool) -> tuple[bool, str]:
@@ -228,7 +222,6 @@ def _resolve_tokens(root: Path, options: MigrateOptions) -> dict[str, str]:
         entry_pc=entry_pc_from_game_toml(root / "game.toml"),
         lobby_url=normalize_lobby_url(options.lobby_url),
         enable_recomp_ui=options.enable_recomp_ui,
-        enable_wizard=options.enable_wizard if options.enable_recomp_ui else False,
         enable_netplay=enable_netplay if options.enable_recomp_ui else False,
         has_boxart=has_boxart,
         github_owner=options.github_owner,
@@ -597,24 +590,6 @@ def op_ensure_recomp_ui_submodule(root: Path, options: MigrateOptions) -> ApplyR
     )
 
 
-def op_emit_codegen_setup(root: Path, options: MigrateOptions) -> ApplyResult:
-    tokens = _resolve_tokens(root, options)
-    tdir = templates_dir()
-    changed = []
-    for name in ("codegen_setup.c", "codegen_setup.h"):
-        src = tdir / f"{name}.in"
-        dst = root / name
-        if dst.is_file() and not options.force:
-            # Refresh if missing forward helper
-            if name.endswith(".c") and "psx_game_codegen_forward_if_built" in dst.read_text(
-                encoding="utf-8", errors="replace"
-            ):
-                continue
-        _fill(src, dst, tokens, options.dry_run)
-        changed.append(name)
-    if not changed:
-        return ApplyResult("emit_codegen_setup", True, "Already up to date", [])
-    return ApplyResult("emit_codegen_setup", True, "Wrote codegen_setup", changed)
 
 
 def op_emit_version(root: Path, options: MigrateOptions) -> ApplyResult:
@@ -668,13 +643,13 @@ def op_merge_gitignore(root: Path, options: MigrateOptions) -> ApplyResult:
 
     dst = root / ".gitignore"
     existing = dst.read_text(encoding="utf-8") if dst.is_file() else ""
-    # generated/ is deliberately NOT here: releases build from the committed
-    # game C, so an ignore rule for it is removed below, never added.
+    # Recompiler output stays in ignored build trees.
     required = [
         "/disc/",
         "/bios/",
         "/dist/",
         "/build/",
+        "/generated/",
         "/build-*/",
         "/saves/",
         # Local analysis scratch: GPU frame captures / parity dumps and disc
@@ -693,19 +668,7 @@ def op_merge_gitignore(root: Path, options: MigrateOptions) -> ApplyResult:
         _write(dst, template if not template.startswith("@") else "\n".join(required) + "\n", options.dry_run)
         return ApplyResult("merge_gitignore", True, "Wrote .gitignore from template", [".gitignore"])
 
-    # The setup-host layout ignored generated/; a bundled release is built
-    # from it, so that rule hides the release's inputs from CI. Drop it.
-    kept_lines = []
-    dropped = 0
-    for line in existing.splitlines():
-        if _GENERATED_IGNORE_RE.match(line):
-            dropped += 1
-            continue
-        kept_lines.append(line)
-    if dropped:
-        existing = "\n".join(kept_lines) + ("\n" if existing.endswith("\n") else "")
-
-    if not additions and not dropped:
+    if not additions:
         return ApplyResult("merge_gitignore", True, "No gitignore changes needed", [])
 
     text = existing.rstrip() + "\n"
@@ -719,8 +682,6 @@ def op_merge_gitignore(root: Path, options: MigrateOptions) -> ApplyResult:
     parts = []
     if additions:
         parts.append(f"appended {len(additions)} ignore rule(s)")
-    if dropped:
-        parts.append("un-ignored generated/ (releases build from the committed game C)")
     return ApplyResult("merge_gitignore", True, "; ".join(parts).capitalize(), [".gitignore"])
 
 
@@ -872,272 +833,14 @@ def op_ensure_app_icon(root: Path, options: MigrateOptions) -> ApplyResult:
     )
 
 
-def op_rewrite_cmake_setup_host(root: Path, options: MigrateOptions) -> ApplyResult:
-    tokens = _resolve_tokens(root, options)
-    # The wizard is the shipped game's first-run disc picker; keep it on.
-    if not options.enable_wizard and options.enable_recomp_ui:
-        options = MigrateOptions(**{**options.to_dict(), "enable_wizard": True})
-        tokens = _resolve_tokens(root, options)
-
-    cmake = root / "CMakeLists.txt"
-    changed = ["CMakeLists.txt"]
-    extras_note = root / "CMakeLists.migrate_extras.txt"
-
-    old = cmake.read_text(encoding="utf-8") if cmake.is_file() else ""
-    # Capture extras for the user
-    extras_bits = []
-    if "EXTRAS_SOURCES" in old:
-        extras_bits.append("Old CMakeLists used EXTRAS_SOURCES — re-attach mod/plugin sources.")
-    if "add_test(" in old or "BUILD_TESTING" in old:
-        extras_bits.append("Old CMakeLists had tests — restore from CMakeLists.txt.pre_migrate.bak.")
-    if "POST_BUILD" in old and "mods/preloaded" in old:
-        extras_bits.append("Old CMakeLists copied mods/preloaded POST_BUILD — re-add if needed.")
-
-    bak = root / "CMakeLists.txt.pre_migrate.bak"
-    if cmake.is_file() and not options.dry_run:
-        if not bak.is_file() or options.force:
-            bak.write_text(old, encoding="utf-8")
-            changed.append("CMakeLists.txt.pre_migrate.bak")
-
-    _fill(templates_dir() / "CMakeLists.txt.in", cmake, tokens, options.dry_run)
-
-    go = root / "game_options.toml"
-    if not go.is_file():
-        _fill(templates_dir() / "game_options.toml.in", go, tokens, options.dry_run)
-        changed.append("game_options.toml")
-
-    if extras_bits and not options.dry_run:
-        extras_note.write_text(
-            "Preserved notes after the CMake rewrite:\n\n"
-            + "\n".join(f"- {b}" for b in extras_bits)
-            + "\n\nFull previous file: CMakeLists.txt.pre_migrate.bak\n",
-            encoding="utf-8",
-        )
-        changed.append("CMakeLists.migrate_extras.txt")
-
-    return ApplyResult(
-        "rewrite_cmake_setup_host",
-        True,
-        "Wrote CMakeLists.txt (psxrecomp_add_game_runtime; backup .pre_migrate.bak)",
-        changed,
-    )
 
 
-def op_emit_packager(root: Path, options: MigrateOptions) -> ApplyResult:
-    tokens = _resolve_tokens(root, options)
-    dst = root / "scripts" / PACKAGER_WRAPPER
-    if dst.is_file() and not options.force:
-        return ApplyResult("emit_packager", True, "Packager already present", [])
-    _fill(templates_dir() / (PACKAGER_WRAPPER + ".in"), dst, tokens, options.dry_run)
-    if not options.dry_run:
-        dst.chmod(dst.stat().st_mode | 0o111)
-    msg = f"Wrote scripts/{PACKAGER_WRAPPER} (bundled release: compiled game)"
-    legacy = root / "scripts" / LEGACY_PACKAGER_WRAPPER
-    if legacy.is_file():
-        msg += (f"; scripts/{LEGACY_PACKAGER_WRAPPER} is the retired setup-host "
-                "wrapper and can be deleted")
-    return ApplyResult("emit_packager", True, msg, [f"scripts/{PACKAGER_WRAPPER}"])
 
 
-_PACKAGER_BLURB = {
-    "src": (
-        "# Game-owned C that CMakeLists.txt compiles into the runtime — mod\n"
-        "# activation plugins live here (CODEGEN_SETUP_SOURCES \"src/*_mods.c\").\n"
-    ),
-    "mods": (
-        "# Preloaded mod packages (mods/preloaded/packages/<id>). Plugins compiled\n"
-        "# in above select themselves through these; without them a mod is built\n"
-        "# and never enabled.\n"
-    ),
-}
 
 
-def op_sync_packager_project_dirs(root: Path, options: MigrateOptions) -> ApplyResult:
-    """Stage paths CMakeLists.txt needs but the packager allowlist omits.
-
-    Patches the existing wrapper rather than regenerating it: packagers are
-    routinely hand-extended with extra --project-file lines, and rewriting from
-    the template would silently drop them.
-    """
-    from .detect import (
-        packager_missing_optional_paths,
-        packager_missing_paths,
-        packager_wrapper,
-        packager_is_bundled,
-    )
-
-    dst = packager_wrapper(root)
-    if dst is None:
-        return ApplyResult(
-            "sync_packager_project_dirs", False, f"No scripts/{PACKAGER_WRAPPER}", []
-        )
-    if packager_is_bundled(dst):
-        # A bundled release ships the compiled game and no sources, so there
-        # is no source allowlist to keep in step with CMakeLists.txt.
-        return ApplyResult(
-            "sync_packager_project_dirs", True,
-            "Bundled packager ships no sources; nothing to stage", [])
-    missing = sorted(set(packager_missing_paths(root)) |
-                     set(packager_missing_optional_paths(root)))
-    if not missing:
-        return ApplyResult(
-            "sync_packager_project_dirs", True, "Packager already stages every needed path", []
-        )
-
-    text = dst.read_text(encoding="utf-8")
-    anchor = "\ncd \"${ROOT}\"\n"
-    if anchor not in text:
-        return ApplyResult(
-            "sync_packager_project_dirs",
-            False,
-            "Unrecognised packager layout (no cd \"${ROOT}\" anchor); fix by hand",
-            [],
-        )
-
-    added: list[str] = []
-    block = ""
-    for rel in missing:
-        target = root / rel
-        kind = "dir" if target.is_dir() else "file"
-        test = "-d" if kind == "dir" else "-f"
-        block += _PACKAGER_BLURB.get(rel, "")
-        block += (
-            f'if [[ {test} "${{ROOT}}/{rel}" ]]; then\n'
-            f"  EXTRA_PROJECT+=(--project-{kind} {rel})\n"
-            "fi\n"
-        )
-        added.append(rel)
-
-    text = text.replace(anchor, "\n" + block + anchor, 1)
-    _write(dst, text, options.dry_run)
-    rel = dst.relative_to(root).as_posix()
-    return ApplyResult(
-        "sync_packager_project_dirs",
-        True,
-        "Staged " + ", ".join(added) + f" in {rel}",
-        [rel],
-    )
 
 
-def _ci_step_names(text: str) -> list[str]:
-    """`- name:` values under a workflow's steps, in order.
-
-    Deliberately a regex over the raw text rather than a YAML parse: this runs
-    against a template that still holds @TOKEN@ placeholders, which are valid
-    YAML here but need no interpretation, and the check must not depend on a
-    yaml module being importable inside Studio.
-    """
-    names: list[str] = []
-    for line in text.splitlines():
-        m = re.match(r"^\s*-\s+name:\s*(.+?)\s*$", line)
-        if m:
-            names.append(m.group(1).strip().strip('"\''))
-    return names
-
-
-# Steps earlier templates defined that the current one deliberately dropped. An
-# installed workflow still running one is stale even though it lacks nothing
-# the template has: the setup-host wipe and the CI-side OpenBIOS emission both
-# call scripts that no longer exist in the pinned framework, so the job dies
-# at that step. A step-name comparison that only looked for MISSING steps
-# called such a file current (TM4 v0.3.34, first attempt).
-RETIRED_CI_STEPS = (
-    "Setup host mode (no game C / BIOS backends in CI)",
-    "Generate OpenBIOS backend C",
-)
-
-
-def _ci_steps_missing_from(installed: Path, template: Path) -> list[str]:
-    """Template step names absent from the installed workflow, plus retired
-    step names the installed workflow still carries (reported as
-    'retired: <name>')."""
-    try:
-        have_list = _ci_step_names(installed.read_text(encoding="utf-8", errors="replace"))
-        have = set(have_list)
-        want = _ci_step_names(template.read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        return []
-    # Names carrying a token cannot be compared literally -- the installed copy
-    # has them substituted -- so they are not evidence either way.
-    missing = [n for n in want if n not in have and "@" not in n]
-    retired = [f"retired: {n}" for n in RETIRED_CI_STEPS if n in have]
-    return missing + retired
-
-
-def op_emit_ci_workflow(root: Path, options: MigrateOptions) -> ApplyResult:
-    tokens = _resolve_tokens(root, options)
-    src = ci_release_template(root)
-    if src is None:
-        return ApplyResult(
-            "emit_ci_workflow",
-            False,
-            "Cannot find docs/ci/templates/game-release.yml (need a psxrecomp "
-            "submodule pinned at or after bundled releases)",
-            [],
-        )
-    dst = root / ".github" / "workflows" / "release.yml"
-    if dst.is_file() and not options.force and "YOUR_ZIP_PREFIX" not in dst.read_text(
-        encoding="utf-8", errors="replace"
-    ):
-        # "Filled" is not the same as "current". This used to stop here, so a
-        # project that installed the workflow once never learned the template
-        # had gained steps -- which is how a release gate can exist in the
-        # framework and be missing from every title that predates it.
-        #
-        # Compare STEP NAMES rather than text: a filled workflow legitimately
-        # differs from the template (tokens, and titles customise theirs), so a
-        # textual diff would cry stale on every project forever. A step the
-        # template defines and the installed file does not is unambiguous.
-        missing = _ci_steps_missing_from(dst, src)
-        if missing:
-            return ApplyResult(
-                "emit_ci_workflow",
-                False,
-                "release.yml is out of date with the CI template; missing step(s): "
-                + ", ".join(missing)
-                + " — re-emit with force to update (review the diff first: a "
-                  "customised workflow is overwritten wholesale)",
-                [],
-            )
-        return ApplyResult(
-            "emit_ci_workflow", True, "release.yml already filled and current", []
-        )
-    _fill(src, dst, tokens, options.dry_run, ci=True)
-    return ApplyResult(
-        "emit_ci_workflow",
-        True,
-        "Wrote .github/workflows/release.yml (bundled release: builds the committed generated/ C)",
-        [".github/workflows/release.yml"],
-    )
-
-
-def op_annotate_legacy_packaging(root: Path, options: MigrateOptions) -> ApplyResult:
-    note = root / "packaging" / "PACKAGING_MIGRATION.txt"
-    text = (
-        "This title releases through the shared bundled-release flow:\n"
-        f"scripts/{PACKAGER_WRAPPER} + .github/workflows/release.yml build the\n"
-        "COMMITTED generated/ game C and ship the compiled game\n"
-        "(see psxrecomp/docs/GAME_PROJECT_SETUP.md and docs/ci/BUNDLED_RELEASES.md).\n"
-        "Hand-forked packagers in this folder (package_release.ps1,\n"
-        "package_appimage.sh, ...) are superseded and can be deleted once CI is green.\n"
-    )
-    if (root / "packaging").is_dir():
-        _write(note, text, options.dry_run)
-        return ApplyResult(
-            "annotate_legacy_packaging",
-            True,
-            "Wrote packaging/PACKAGING_MIGRATION.txt",
-            ["packaging/PACKAGING_MIGRATION.txt"],
-        )
-    # tools-only legacy
-    tools_note = root / "tools" / "PACKAGING_MIGRATION.txt"
-    _write(tools_note, text, options.dry_run)
-    return ApplyResult(
-        "annotate_legacy_packaging",
-        True,
-        "Wrote tools/PACKAGING_MIGRATION.txt",
-        ["tools/PACKAGING_MIGRATION.txt"],
-    )
 
 
 # probe_disc.py renders a whole scaffold game.toml and seed list. On a project
@@ -1512,7 +1215,6 @@ _OPS = {
     "ensure_psxrecomp_submodule": op_ensure_psxrecomp_submodule,
     "repair_psxrecomp_submodule": op_repair_psxrecomp_submodule,
     "ensure_recomp_ui_submodule": op_ensure_recomp_ui_submodule,
-    "emit_codegen_setup": op_emit_codegen_setup,
     "emit_version": op_emit_version,
     "emit_symbols_toml": op_emit_symbols_toml,
     "emit_sync_symbols": op_emit_sync_symbols,
@@ -1521,11 +1223,6 @@ _OPS = {
     "relocate_boxart": op_relocate_boxart,
     "emit_boxart_stub": op_emit_boxart_stub,
     "ensure_app_icon": op_ensure_app_icon,
-    "rewrite_cmake_setup_host": op_rewrite_cmake_setup_host,
-    "emit_packager": op_emit_packager,
-    "sync_packager_project_dirs": op_sync_packager_project_dirs,
-    "emit_ci_workflow": op_emit_ci_workflow,
-    "annotate_legacy_packaging": op_annotate_legacy_packaging,
     "probe_disc_refresh": op_probe_disc_refresh,
     "record_framework_pins": op_record_framework_pins,
     "patch_readme_metrics": op_patch_readme_metrics,
@@ -1536,15 +1233,6 @@ def apply_plan(plan: Plan, *, selected: list[str] | None = None) -> list[ApplyRe
     root = Path(plan.root)
     options = plan.options
     results: list[ApplyResult] = []
-
-    # Setup-host exclusive: never leave wizard off when CI/packager are applied
-    if options.enable_ci or any(
-        s.op_id in ("emit_ci_workflow", "emit_packager", "rewrite_cmake_setup_host")
-        and s.selected
-        for s in plan.steps
-    ):
-        options.enable_wizard = True
-        options.enable_recomp_ui = True
 
     for step in plan.steps:
         if not step.selected:

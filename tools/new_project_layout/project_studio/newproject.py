@@ -1,4 +1,4 @@
-"""New-project wizard: drive setup_project.sh / .ps1 non-interactively."""
+"""Create titles through the engine's shared title entry."""
 
 from __future__ import annotations
 
@@ -6,18 +6,19 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from .gitops import CmdResult, switch_modules
-from .paths import toolkit_dir
+from .paths import psxrecomp_root_from_toolkit
 
 
 @dataclass
 class NewProjectOptions:
-    """Mirrors setup_project.sh / setup_project.ps1 CLI flags."""
+    """Project metadata plus retained Studio option compatibility."""
 
     name: str = ""
     disc: str = ""
@@ -60,10 +61,13 @@ class NewProjectOptions:
     dry_run: bool = False
 
 
-def setup_script_paths() -> tuple[Path, Path]:
-    """Return (setup_project.sh, setup_project.ps1) under the toolkit."""
-    base = toolkit_dir()
-    return base / "setup_project.sh", base / "setup_project.ps1"
+def title_script_path() -> Path:
+    """Use the same title entry as source builds and release packaging."""
+    root = psxrecomp_root_from_toolkit()
+    path = root / "tools" / "title.py" if root is not None else None
+    if path is None or not path.is_file():
+        raise FileNotFoundError("The shared psxrecomp tools/title.py entry is missing")
+    return path
 
 
 def is_windows() -> bool:
@@ -124,140 +128,14 @@ def validate_options(opts: NewProjectOptions) -> list[str]:
 
 
 def build_command(opts: NewProjectOptions) -> tuple[list[str], dict[str, str]]:
-    """Build argv + env for the OS-appropriate setup script.
-
-    Always passes ``--yes`` / ``-Yes`` so the GUI/CLI supply every choice.
-    """
-    sh, ps1 = setup_script_paths()
-    env = os.environ.copy()
-    env["PSXRECOMP_SETUP_YES"] = "1"
-    if (opts.recomp_net_ref or "").strip():
-        env["RECOMP_NET_REF"] = opts.recomp_net_ref.strip()
-
-    if is_windows():
-        if not ps1.is_file():
-            raise FileNotFoundError(f"Missing setup script: {ps1}")
-        powershell = (
-            shutil.which("pwsh")
-            or shutil.which("powershell")
-            or "powershell"
-        )
-        cmd: list[str] = [
-            powershell,
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(ps1),
-            "-Disc",
-            str(Path(opts.disc).expanduser().resolve()),
-            "-Name",
-            opts.name.strip(),
-            "-Yes",
-            "-Players",
-            str(int(opts.players)),
-            "-PsxrecompRef",
-            (opts.psxrecomp_ref or "master").strip(),
-            "-RecompUiRef",
-            (opts.recomp_ui_ref or "master").strip(),
-            "-GithubVisibility",
-            (opts.github_visibility or "private").strip().lower(),
-        ]
-        parent = (opts.parent_dir or ".").strip() or "."
-        cmd.extend(["-Dir", str(Path(parent).expanduser().resolve())])
-        if opts.bios:
-            cmd.extend(["-Bios", str(Path(opts.bios).expanduser().resolve())])
-        if opts.boot_exe:
-            cmd.extend(["-BootExe", opts.boot_exe.strip()])
-        if opts.zip_prefix:
-            cmd.extend(["-ZipPrefix", opts.zip_prefix.strip()])
-        if opts.github_owner:
-            cmd.extend(["-GithubOwner", opts.github_owner.strip()])
-        if opts.github_repo:
-            cmd.extend(["-GithubRepo", opts.github_repo.strip()])
-        if opts.description:
-            cmd.extend(["-Description", opts.description.strip()])
-        if opts.publisher:
-            cmd.extend(["-Publisher", opts.publisher.strip()])
-        if opts.year:
-            cmd.extend(["-Year", opts.year.strip()])
-        if opts.region:
-            cmd.extend(["-Region", opts.region.strip()])
-        if opts.lobby_url:
-            cmd.extend(["-LobbyUrl", opts.lobby_url.strip()])
-
-        def sw(yes: bool, on: str, off: str) -> None:
-            cmd.append(on if yes else off)
-
-        sw(opts.enable_recomp_ui, "-EnableRecompUi", "-NoRecompUi")
-        sw(opts.enable_wizard, "-EnableWizard", "-NoWizard")
-        sw(opts.enable_netplay, "-EnableNetplay", "-NoNetplay")
-        sw(opts.enable_ci, "-EnableCi", "-NoCi")
-        sw(opts.fetch_boxart, "-FetchBoxart", "-NoFetchBoxart")
-        sw(opts.do_generate, "-Generate", "-NoGenerate")
-        sw(opts.do_build, "-EnableBuild", "-NoBuild")
-        sw(opts.create_github, "-CreateGithub", "-NoGithub")
-        if opts.stage_disc:
-            cmd.append("-StageDisc")
-        return cmd, env
-
-    if not sh.is_file():
-        raise FileNotFoundError(f"Missing setup script: {sh}")
-    cmd = [
-        "sh",
-        str(sh),
-        "--yes",
-        "--disc",
-        str(Path(opts.disc).expanduser().resolve()),
-        "--name",
-        opts.name.strip(),
-        "--players",
-        str(int(opts.players)),
-        "--psxrecomp-ref",
-        (opts.psxrecomp_ref or "master").strip(),
-        "--recomp-ui-ref",
-        (opts.recomp_ui_ref or "master").strip(),
-        "--github-visibility",
-        (opts.github_visibility or "private").strip().lower(),
-    ]
-    parent = (opts.parent_dir or ".").strip() or "."
-    cmd.extend(["--dir", str(Path(parent).expanduser().resolve())])
+    """Build the supported shared add-title command on every host."""
+    cmd = [sys.executable, str(title_script_path()), "add",
+           "--project-root", str(project_root_for(opts)),
+           "--disc", str(Path(opts.disc).expanduser().resolve()),
+           "--mode", "release"]
     if opts.bios:
         cmd.extend(["--bios", str(Path(opts.bios).expanduser().resolve())])
-    if opts.boot_exe:
-        cmd.extend(["--boot-exe", opts.boot_exe.strip()])
-    if opts.zip_prefix:
-        cmd.extend(["--zip-prefix", opts.zip_prefix.strip()])
-    if opts.github_owner:
-        cmd.extend(["--github-owner", opts.github_owner.strip()])
-    if opts.github_repo:
-        cmd.extend(["--github-repo", opts.github_repo.strip()])
-    if opts.description:
-        cmd.extend(["--description", opts.description.strip()])
-    if opts.publisher:
-        cmd.extend(["--publisher", opts.publisher.strip()])
-    if opts.year:
-        cmd.extend(["--year", opts.year.strip()])
-    if opts.region:
-        cmd.extend(["--region", opts.region.strip()])
-    if opts.lobby_url:
-        cmd.extend(["--lobby-url", opts.lobby_url.strip()])
-    if (opts.recomp_net_ref or "").strip():
-        cmd.extend(["--recomp-net-ref", opts.recomp_net_ref.strip()])
-
-    def flag(yes: bool, on: str, off: str) -> None:
-        cmd.append(on if yes else off)
-
-    flag(opts.enable_recomp_ui, "--enable-recomp-ui", "--no-recomp-ui")
-    flag(opts.enable_wizard, "--enable-wizard", "--no-wizard")
-    flag(opts.enable_netplay, "--enable-netplay", "--no-netplay")
-    flag(opts.enable_ci, "--enable-ci", "--no-ci")
-    flag(opts.fetch_boxart, "--fetch-boxart", "--no-fetch-boxart")
-    flag(opts.do_generate, "--generate", "--no-generate")
-    flag(opts.do_build, "--enable-build", "--no-build")
-    flag(opts.create_github, "--create-github", "--no-github")
-    cmd.append("--stage-disc" if opts.stage_disc else "--no-stage-disc")
-    return cmd, env
+    return cmd, os.environ.copy()
 
 
 def run_new_project(
@@ -266,7 +144,7 @@ def run_new_project(
     on_line: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> CmdResult:
-    """Run setup_project end-to-end; stream lines via ``on_line``."""
+    """Run the shared title entry; stream lines via ``on_line``."""
     errs = validate_options(opts)
     if errs:
         return CmdResult(False, "Invalid new-project options", "\n".join(errs))
@@ -287,7 +165,7 @@ def run_new_project(
         preview = " ".join(cmd)
         if on_line:
             on_line(f"[dry-run] {preview}")
-        return CmdResult(True, "dry-run: would run setup_project", preview)
+        return CmdResult(True, "dry-run: would run title.py add", preview)
 
     if on_line:
         on_line(f"$ {' '.join(cmd)}")
@@ -319,12 +197,39 @@ def run_new_project(
     if code != 0:
         return CmdResult(
             False,
-            f"setup_project failed (exit {code})",
+            f"title.py add failed (exit {code})",
             str(root),
         )
 
-    # Optional nested rbengine (and net on Windows, where script has no ref flag)
-    post_notes: list[str] = []
+    # Legacy setup-only toggles are not parameters of the shared title API.
+    # Keep old saved Studio options loadable, but report their retirement.
+    post_notes = [
+        "Shared title creation derives metadata from the original disc and always "
+        "generates code. Legacy wizard, staging, GitHub, pin and scaffold toggles "
+        "are not forwarded; edit title.toml or use the separate Studio Git tools."
+    ]
+    if opts.do_build:
+        build_cmd = list(cmd)
+        build_cmd[2] = "build"
+        if on_line:
+            on_line(f"$ {' '.join(build_cmd)}")
+        built = subprocess.Popen(
+            build_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", env=env,
+            cwd=str(root),
+        )
+        assert built.stdout is not None
+        for line in built.stdout:
+            if cancel_event is not None and cancel_event.is_set():
+                built.terminate()
+                return CmdResult(False, "New project build cancelled")
+            if on_line:
+                on_line(line.rstrip("\n"))
+        code = built.wait()
+        if code:
+            return CmdResult(False, f"title.py build failed (exit {code})", str(root))
+
+    # Optional nested dependency branch updates use the existing Studio Git op.
     if root.is_dir():
         nested_branches: dict[str, str] = {}
         net = (opts.recomp_net_ref or "").strip()

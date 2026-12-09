@@ -361,20 +361,6 @@ class NativeToolchainTests(unittest.TestCase):
         self.assertFalse(namespace[function.name](Path(".")))
         namespace["resolve_toolchain_bin"].assert_not_called()
 
-    def test_host_native_guards_precede_cache_and_download_paths(self):
-        source = (ROOT / "host/psxrecomp_codegen_host.c").read_text(encoding="utf-8")
-        for start, native, portable in (
-                ("static void activate_toolchain_path(void)", "return;", "if (!resolve_toolchain_bin"),
-                ("static int host_toolchain_is_ready(void)", "return host_system_toolchain_ready();", "migrate_legacy_psxrecomp_toolchain();"),
-                ("static int host_ensure_toolchain_with_progress(", "if (host_system_toolchain_ready())", "migrate_legacy_psxrecomp_toolchain();")):
-            body = source[source.index(start):]
-            self.assertLess(body.index("#if !defined(_WIN32)"), body.index(native))
-            self.assertLess(body.index(native), body.index(portable))
-        body = source[source.index("static int host_system_toolchain_ready(void)"):
-                      source.index("/* True when pack bin/ can compile+link")]
-        for tool in ("cmake", "ninja", "python3", "cc", "c++"):
-            self.assertIn('find_on_path("' + tool + '"', body)
-        self.assertIn("xcode-select -p", body)
 
     def test_posix_uses_native_probes_and_never_touches_pack_cache_or_network(self):
         for platform in ("linux", "darwin"):

@@ -1,98 +1,37 @@
-# New Project Layout + Project Studio
+# Title setup and Project Studio
 
-Scaffold **new** titles and **migrate** older ones onto the New Project Layout.
-
-**Policy:** public releases are **bundled** — `generated/` is committed and CI
-builds and ships the compiled game (`docs/ci/BUNDLED_RELEASES.md`).
-
-## New project
+Create titles through the engine's shared entry:
 
 ```bash
-sh tools/new_project_layout/setup_project.sh --disc /path/to/game.cue --dir ~/src
+python tools/title.py add --project-root /path/to/NewTitle --disc /path/to/original.cue
+python tools/title.py build --project-root /path/to/NewTitle --mode release --disc /path/to/original.cue --bios /path/to/original-SCPH1001.bin
 ```
 
-See [`docs/GAME_PROJECT_SETUP.md`](../../docs/GAME_PROJECT_SETUP.md).
+The title declares its data in `title.toml` and uses `cmake/PsxTitle.cmake`.
+Generated code stays in the ignored build tree. Player packages contain compiled
+code and open the normal disc picker. Developer generation, compilation and
+packaging are outside the player application. See
+[GAME_PROJECT_SETUP.md](../../docs/GAME_PROJECT_SETUP.md) and
+[RELEASING_A_TITLE.md](../../docs/RELEASING_A_TITLE.md).
 
-## Project Studio (migrate / update)
-
-Shared Python library under `project_studio/` with CLI + CustomTkinter GUI.
-CLI stays stdlib-only. First GUI launch auto-creates
-`tools/new_project_layout/.venv` and installs `requirements-gui.txt`
-(network once); later launches are silent.
+Project Studio keeps metadata, disc probing, shared dependency, Git, build and
+release-workflow tools:
 
 ```bash
-python3 tools/new_project_layout/project_studio_gui.py
+python tools/new_project_layout/migrate_project.py audit --root /path/to/Title
+python tools/new_project_layout/migrate_project.py plan --root /path/to/Title
+python tools/new_project_layout/migrate_project.py apply --root /path/to/Title --dry-run
+python tools/new_project_layout/migrate_project.py git status --root /path/to/Title
+python tools/new_project_layout/migrate_project.py git release --root /path/to/Title --bump patch
 ```
 
-```bash
-# Audit layout gaps
-python3 tools/new_project_layout/migrate_project.py audit \
-  --root /path/to/ApeEscapeRecomp
+Studio's New Project route uses `title.py add`; its optional Build uses
+`title.py build --mode release`. The project name selects the folder; title
+metadata comes from the disc and can be edited in `title.toml`. Legacy setup
+wizard, staging, GitHub, engine-pin and scaffold switches are not forwarded to
+the shared title API. Retained saved options remain loadable. Submodule and
+GitHub work uses the separate Studio Git tools.
 
-# Show ordered plan
-python3 tools/new_project_layout/migrate_project.py plan \
-  --root /path/to/ApeEscapeRecomp
-
-# Dry-run apply (recommended first)
-python3 tools/new_project_layout/migrate_project.py apply \
-  --root /path/to/ApeEscapeRecomp --dry-run
-
-# Apply for real (rewrites CMake with .pre_migrate.bak)
-python3 tools/new_project_layout/migrate_project.py apply \
-  --root /path/to/ApeEscapeRecomp \
-  --disc /path/to/game.cue
-
-# GUI (auto-bootstraps .venv + customtkinter on first run)
-python3 tools/new_project_layout/migrate_project.py gui
-# or
-python3 tools/new_project_layout/project_studio_gui.py
-
-# Git / GitHub (also available as the GUI "Git / GitHub" tab)
-python3 tools/new_project_layout/migrate_project.py git status \
-  --root /path/to/ApeEscapeRecomp
-python3 tools/new_project_layout/migrate_project.py git ensure-submodules \
-  --root /path/to/ApeEscapeRecomp \
-  --psxrecomp-branch master --recomp-ui-branch master
-python3 tools/new_project_layout/migrate_project.py git set-branch \
-  --root /path/to/ApeEscapeRecomp --submodule psxrecomp --branch master
-python3 tools/new_project_layout/migrate_project.py git ensure-nested \
-  --root /path/to/ApeEscapeRecomp \
-  --recomp-net-branch main --rbengine-branch main
-python3 tools/new_project_layout/migrate_project.py git update-nested \
-  --root /path/to/ApeEscapeRecomp --remote
-python3 tools/new_project_layout/migrate_project.py git commit-nested \
-  --root /path/to/ApeEscapeRecomp -m "chore: bump nested modules"
-python3 tools/new_project_layout/migrate_project.py git update-submodules \
-  --root /path/to/ApeEscapeRecomp --remote
-python3 tools/new_project_layout/migrate_project.py git commit \
-  --root /path/to/ApeEscapeRecomp -m "chore: bump submodules"
-python3 tools/new_project_layout/migrate_project.py git push \
-  --root /path/to/ApeEscapeRecomp
-python3 tools/new_project_layout/migrate_project.py git release \
-  --root /path/to/ApeEscapeRecomp --bump patch
-```
-
-Git ops shell out to `git` / `gh` (no force-push, amend, or hook skips). Submodule **branch** in `.gitmodules` is for `update --remote`; CI builds the committed **gitlink SHAs**.
-
-For **bulk ops across many titles / platforms**, use the sibling tool
-`retcomm-studio` (`~/…/GitHub/retcomm-studio` — catalog-backed CLI + plugin API).
-
-### Ops (subset)
-
-| Op | Purpose |
-|----|---------|
-| `rename_psxrecomp_submodule` | Promote/keep `psxrecomp/`; delete leftover `psxrecomp-v4` |
-| `repair_psxrecomp_submodule` | Re-clone when `psxrecomp/.git` gitdir is broken / absorbed |
-| `ensure_recomp_ui_submodule` | Add `recomp-ui` |
-| `emit_codegen_setup` | Thin `codegen_setup.c/.h` |
-| `rewrite_cmake_setup_host` | `psxrecomp_add_game_runtime` + wizard |
-| `merge_gitignore` | Disc/BIOS/dist rules; **un-ignores** `generated/` |
-| `emit_packager` | `scripts/package_release.sh` (bundled) |
-| `emit_ci_workflow` | Bundled `release.yml` |
-| `probe_disc_refresh` | TOC / catalog / seeds (needs `--disc`) |
-| `annotate_legacy_packaging` | Mark hand-forked packagers obsolete |
-
-Wizard + `recomp-ui` are forced on for `apply` (the shipped game's first-run
-disc picker).
-
-Helpers reused: `probe_disc.py`, `fill_tokens.py`, `sync_symbols.py`, `write_recomp_json.py` (`.recomp.json`, [recomp.fyi spec](https://recomp.fyi/spec)), `templates/*`.
+Retired setup-host/codegen templates, bundled-source migration and per-title
+CI/packager installation commands have been removed. Existing release workflows
+can still be dispatched; packaging uses the engine's `package_title_release.py`.

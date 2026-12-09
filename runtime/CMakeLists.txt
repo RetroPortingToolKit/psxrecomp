@@ -1,8 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(psxrecomp-runtime C CXX)
 include(CTest)
-option(PSX_RUN_KNOWN_FAILING_TESTS
-    "Run retained checks for recorded product failures" OFF)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_CXX_STANDARD 17)
@@ -3734,18 +3732,3 @@ foreach(_target IN LISTS _shared_targets)
     target_link_libraries(${_target} PRIVATE recomp-image-core::core)
   endif()
 endforeach()
-
-if(BUILD_TESTING)
-    # spu_block_audio: beads-cbzsj, signed voice-index comparison in product code.
-    # player_settings_presets_test: beads-7nt1r, presets target retired mod IDs.
-    foreach(_known_failure spu_block_audio player_settings_presets_test)
-        if(TEST ${_known_failure})
-            set_property(TEST ${_known_failure} APPEND PROPERTY LABELS known-failing)
-            if(PSX_RUN_KNOWN_FAILING_TESTS)
-                set_tests_properties(${_known_failure} PROPERTIES DISABLED FALSE)
-            else()
-                set_tests_properties(${_known_failure} PROPERTIES DISABLED TRUE)
-            endif()
-        endif()
-    endforeach()
-endif()

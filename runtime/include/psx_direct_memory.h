@@ -145,14 +145,8 @@ static inline int psx_direct_pending_cycles(void) {return g_overlay_flush_pendin
 static inline void psx_direct_callback_barrier(void) {}
 #endif
 
-/* The live main-RAM mask. A BIOS module build maps the name g_psx_ram_mask
- * to the host's mask (psx_bios_module.h), so the view field of that name
- * cannot be spelled there; the mapped value is the same mask. */
-#if defined(PSX_BIOS_MODULE_BUILD)
-#define PSX_DM_RAM_MASK() (g_psx_ram_mask)
-#else
+/* The live main-RAM mask follows the active runtime memory view. */
 #define PSX_DM_RAM_MASK() PSX_DM_VALUE(g_psx_ram_mask)
-#endif
 
 static inline void psx_memory_note_inline_width(unsigned store, unsigned region,
                                                 uint32_t width) {

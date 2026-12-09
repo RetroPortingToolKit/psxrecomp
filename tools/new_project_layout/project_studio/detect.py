@@ -115,114 +115,13 @@ def _cmake_has(text: str, needle: str) -> bool:
     return needle in text
 
 
-# Trees the packager stages on its own (framework submodules, build output,
-# and the app-icon dir it installs) — never project files.
-_PACKAGER_IMPLICIT = {
-    "psxrecomp", "recomp-ui", "gbarecomp", "snesrecomp", "ndsrecomp",
-    "assets", "generated", "build", "variants", "third_party",
-}
-
-
-def _cmake_source_refs(cmake: str) -> tuple[set[str], set[str]]:
-    """Paths CMakeLists.txt reads from the project root.
-
-    Returns (referenced, guarded). ``guarded`` are those used only inside
-    ``if(EXISTS ...)``, which are optional by construction. Globs and paths
-    built from cmake variables cannot be resolved statically and are dropped.
-    """
-    refs: set[str] = set()
-    for m in re.finditer(r"\$\{CMAKE_CURRENT_SOURCE_DIR\}/([^\"\s)]+)", cmake):
-        rel = m.group(1).rstrip('"')
-        if not rel or any(c in rel for c in "*?$"):
-            continue
-        refs.add(rel)
-    guarded = set()
-    for m in re.finditer(
-        r"if\(EXISTS\s+\"\$\{CMAKE_CURRENT_SOURCE_DIR\}/([^\"]+)\"", cmake
-    ):
-        guarded.add(m.group(1))
-    return refs, guarded
-
-
-# The bundled-release wrapper and the retired setup-host one. Audits accept
-# either as "a packager is present" but only the first as current.
-PACKAGER_WRAPPER = "package_release.sh"
-LEGACY_PACKAGER_WRAPPER = "package_setup_release.sh"
-
-
 def packager_wrapper(root: Path) -> Path | None:
-    """The title's packager wrapper: the bundled one, else the retired one."""
-    for name in (PACKAGER_WRAPPER, LEGACY_PACKAGER_WRAPPER):
-        p = root / "scripts" / name
-        if p.is_file():
-            return p
+    """Locate an existing wrapper used by Studio's local export command."""
+    for name in ("package_release.sh", "package_setup_release.sh"):
+        path = root / "scripts" / name
+        if path.is_file():
+            return path
     return None
-
-
-def packager_is_bundled(packager: Path) -> bool:
-    """True when the wrapper calls the shared bundled packager (no source allowlist)."""
-    return "package_game_release.sh" in _read(packager)
-
-
-def packager_staged_paths(packager_text: str) -> set[str]:
-    """Top-level paths the packager passes as --project-file / --project-dir."""
-    out: set[str] = set()
-    # Two call shapes appear: the template's trailing-backslash argument list
-    # ("--project-dir seeds \") and the conditional array form
-    # ("EXTRA_PROJECT+=(--project-dir mods)"), whose closing paren is not part
-    # of the path.
-    for m in re.finditer(r"--project-(?:file|dir)\s+([^\s\\)]+)", packager_text):
-        out.add(m.group(1).strip('"\'').split("/")[0])
-    return out
-
-
-def packager_missing_paths(root: Path) -> list[str]:
-    """Paths CMakeLists.txt requires that the release zip would not contain.
-
-    The packager allowlist has to track CMakeLists.txt by hand, and when it
-    drifts the zip still builds — the failure only lands on a user's machine,
-    at cmake configure ("Cannot find source file"). Same rule the packager's
-    own pre-zip gate applies, so the two cannot disagree.
-    """
-    cmake_path = root / "CMakeLists.txt"
-    packager = packager_wrapper(root)
-    if not cmake_path.is_file() or packager is None or packager_is_bundled(packager):
-        return []
-    refs, guarded = _cmake_source_refs(_read(cmake_path))
-    staged = packager_staged_paths(_read(packager))
-    missing: set[str] = set()
-    for rel in refs - guarded:
-        top = rel.split("/")[0]
-        if top in _PACKAGER_IMPLICIT or top in staged:
-            continue
-        if not (root / rel).exists():
-            continue  # dangling in the repo too — a different problem
-        missing.add(top)
-    return sorted(missing)
-
-
-def packager_missing_optional_paths(root: Path) -> list[str]:
-    """Present in the repo, referenced under if(EXISTS ...), not in the zip.
-
-    These do not break the build — cmake skips the guarded block — but the
-    feature quietly does not ship. mods/preloaded/packages is the case that
-    matters: the activation plugin is compiled in and then has no package to
-    select, so the mod builds and never enables.
-    """
-    cmake_path = root / "CMakeLists.txt"
-    packager = packager_wrapper(root)
-    if not cmake_path.is_file() or packager is None or packager_is_bundled(packager):
-        return []
-    refs, guarded = _cmake_source_refs(_read(cmake_path))
-    staged = packager_staged_paths(_read(packager))
-    out: set[str] = set()
-    for rel in guarded & refs:
-        top = rel.split("/")[0]
-        if top in _PACKAGER_IMPLICIT or top in staged:
-            continue
-        if (root / rel).exists():
-            out.add(top)
-    return sorted(out)
 
 
 def audit_project(root: Path) -> AuditReport:
@@ -320,7 +219,7 @@ def audit_project(root: Path) -> AuditReport:
                 title="recomp-ui submodule",
                 status=CheckStatus.PASS,
                 severity=Severity.REQUIRED,
-                detail="recomp-ui/ present (required for setup-host wizard).",
+                detail="recomp-ui/ present for the shared launcher.",
             )
         )
     else:
@@ -330,321 +229,24 @@ def audit_project(root: Path) -> AuditReport:
                 title="recomp-ui submodule",
                 status=CheckStatus.FAIL,
                 severity=Severity.REQUIRED,
-                detail="Missing recomp-ui/ — setup-host wizard needs it.",
+                detail="Missing recomp-ui/ for the shared launcher.",
                 fix_op="ensure_recomp_ui_submodule",
             )
         )
 
-    # --- CMake API ---
-    if not cmake_path.is_file():
-        checks.append(
-            CheckResult(
-                id="cmake_game_runtime",
-                title="psxrecomp_add_game_runtime",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail="No CMakeLists.txt.",
-                fix_op="rewrite_cmake_setup_host",
-            )
+    # The engine's title entry owns generated sources and runtime setup.
+    # The retired setup-host rewrite is not an applicable migration repair.
+    shared_title = _cmake_has(cmake, "psxrecomp_add_title")
+    checks.append(
+        CheckResult(
+            id="cmake_game_runtime",
+            title="Engine title entry",
+            status=CheckStatus.PASS if shared_title else CheckStatus.FAIL,
+            severity=Severity.REQUIRED,
+            detail=("Uses psxrecomp_add_title." if shared_title else
+                    "Use the shared cmake/PsxTitle.cmake title entry."),
         )
-    elif _cmake_has(cmake, "psxrecomp_add_game_runtime"):
-        detail = "Uses psxrecomp_add_game_runtime."
-        status = CheckStatus.PASS
-        fix = None
-        if "psxrecomp-v4" in cmake:
-            status = CheckStatus.WARN
-            detail += " Still references psxrecomp-v4 path."
-            fix = "rewrite_cmake_setup_host"
-        checks.append(
-            CheckResult(
-                id="cmake_game_runtime",
-                title="psxrecomp_add_game_runtime",
-                status=status,
-                severity=Severity.REQUIRED,
-                detail=detail,
-                fix_op=fix,
-            )
-        )
-    elif _cmake_has(cmake, "psxrecomp_add_runtime_target"):
-        checks.append(
-            CheckResult(
-                id="cmake_game_runtime",
-                title="psxrecomp_add_game_runtime",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail="Legacy psxrecomp_add_runtime_target — rewrite to setup-host helper.",
-                fix_op="rewrite_cmake_setup_host",
-            )
-        )
-    else:
-        checks.append(
-            CheckResult(
-                id="cmake_game_runtime",
-                title="psxrecomp_add_game_runtime",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail="CMakeLists.txt does not call a known runtime helper.",
-                fix_op="rewrite_cmake_setup_host",
-            )
-        )
-
-    # Split-gen / GEN_FULL_GLOB
-    if _cmake_has(cmake, "GEN_FULL_GLOB") or re.search(
-        r"full_\*\.c|full_\[0-9\]", cmake
-    ):
-        checks.append(
-            CheckResult(
-                id="split_gen",
-                title="Split-gen generated shards",
-                status=CheckStatus.PASS,
-                severity=Severity.RECOMMENDED,
-                detail="CMake already globs *_full_*.c / GEN_FULL_GLOB.",
-            )
-        )
-    elif cmake:
-        checks.append(
-            CheckResult(
-                id="split_gen",
-                title="Split-gen generated shards",
-                status=CheckStatus.WARN,
-                severity=Severity.RECOMMENDED,
-                detail="No GEN_FULL_GLOB / shard glob — regenerate will need shard support.",
-                fix_op="rewrite_cmake_setup_host",
-            )
-        )
-
-    # Wizard
-    wizard_ok = (
-        _cmake_has(cmake, "PSX_SETUP_WIZARD")
-        or _cmake_has(cmake, "ENABLE_SETUP_WIZARD")
     )
-    if wizard_ok:
-        checks.append(
-            CheckResult(
-                id="setup_wizard",
-                title="Setup wizard flags",
-                status=CheckStatus.PASS,
-                severity=Severity.REQUIRED,
-                detail="PSX_SETUP_WIZARD / ENABLE_SETUP_WIZARD present.",
-            )
-        )
-    else:
-        checks.append(
-            CheckResult(
-                id="setup_wizard",
-                title="Setup wizard flags",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail="Missing wizard flags — setup-host CI will not open first-run UI.",
-                fix_op="rewrite_cmake_setup_host",
-            )
-        )
-
-    # codegen_setup
-    if (root / "codegen_setup.c").is_file() and (root / "codegen_setup.h").is_file():
-        cg = _read(root / "codegen_setup.c")
-        if "psx_game_codegen_forward_if_built" in cg:
-            checks.append(
-                CheckResult(
-                    id="codegen_setup",
-                    title="codegen_setup.c / .h",
-                    status=CheckStatus.PASS,
-                    severity=Severity.REQUIRED,
-                    detail="codegen_setup present with forward_if_built.",
-                )
-            )
-        else:
-            checks.append(
-                CheckResult(
-                    id="codegen_setup",
-                    title="codegen_setup.c / .h",
-                    status=CheckStatus.WARN,
-                    severity=Severity.REQUIRED,
-                    detail="codegen_setup.c missing psx_game_codegen_forward_if_built.",
-                    fix_op="emit_codegen_setup",
-                )
-            )
-    else:
-        checks.append(
-            CheckResult(
-                id="codegen_setup",
-                title="codegen_setup.c / .h",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail="Missing thin codegen_setup sources for setup-host.",
-                fix_op="emit_codegen_setup",
-            )
-        )
-
-    # Packager
-    packager = packager_wrapper(root)
-    if packager is not None and packager_is_bundled(packager):
-        checks.append(
-            CheckResult(
-                id="setup_host_packager",
-                title=f"scripts/{PACKAGER_WRAPPER}",
-                status=CheckStatus.PASS,
-                severity=Severity.REQUIRED,
-                detail="Bundled-release packager wrapper present (ships the compiled game).",
-            )
-        )
-    elif packager is not None:
-        checks.append(
-            CheckResult(
-                id="setup_host_packager",
-                title=f"scripts/{PACKAGER_WRAPPER}",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail=(
-                    f"Only the retired setup-host wrapper scripts/{packager.name} is present; "
-                    "releases now ship the compiled game. Re-emit the packager (force)."
-                ),
-                fix_op="emit_packager",
-            )
-        )
-        # Present is not the same as current: the allowlist inside it has to
-        # track CMakeLists.txt, and when it drifts the zip ships without a
-        # source the build needs.
-        missing_pkg = packager_missing_paths(root)
-        if missing_pkg:
-            checks.append(
-                CheckResult(
-                    id="packager_stages_sources",
-                    title="Packager stages everything CMakeLists.txt needs",
-                    status=CheckStatus.FAIL,
-                    severity=Severity.REQUIRED,
-                    detail=(
-                        "Release zip would omit "
-                        + ", ".join(missing_pkg + [])
-                        + " — CMakeLists.txt references them, so cmake configure "
-                        "fails on the user's machine with \"Cannot find source file\"."
-                    ),
-                    fix_op="sync_packager_project_dirs",
-                )
-            )
-        else:
-            checks.append(
-                CheckResult(
-                    id="packager_stages_sources",
-                    title="Packager stages everything CMakeLists.txt needs",
-                    status=CheckStatus.PASS,
-                    severity=Severity.REQUIRED,
-                    detail="Every path CMakeLists.txt requires is in the zip.",
-                )
-            )
-        # Guarded paths do not break the build, but the feature ships dead.
-        optional_pkg = packager_missing_optional_paths(root)
-        if optional_pkg:
-            checks.append(
-                CheckResult(
-                    id="packager_stages_optional",
-                    title="Packager stages optional runtime data",
-                    status=CheckStatus.WARN,
-                    severity=Severity.RECOMMENDED,
-                    detail=(
-                        "Release zip would omit "
-                        + ", ".join(optional_pkg)
-                        + " — present here and used by CMakeLists.txt under "
-                        "if(EXISTS ...), so the build succeeds and the feature "
-                        "(e.g. preloaded mods) never activates for users."
-                    ),
-                    fix_op="sync_packager_project_dirs",
-                )
-            )
-    else:
-        checks.append(
-            CheckResult(
-                id="setup_host_packager",
-                title=f"scripts/{PACKAGER_WRAPPER}",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail="Missing bundled-release packager wrapper (required).",
-                fix_op="emit_packager",
-            )
-        )
-
-    # CI
-    wf = root / ".github" / "workflows" / "release.yml"
-    if wf.is_file():
-        wtext = _read(wf)
-        if "YOUR_ZIP_PREFIX" in wtext or "YOUR_GAME_TITLE" in wtext:
-            checks.append(
-                CheckResult(
-                    id="ci_release",
-                    title="Bundled release CI",
-                    status=CheckStatus.WARN,
-                    severity=Severity.REQUIRED,
-                    detail="release.yml still has YOUR_* placeholders.",
-                    fix_op="emit_ci_workflow",
-                )
-            )
-        elif "clear_generated.sh" in wtext or "FORCE_SETUP_HOST=ON" in wtext:
-            checks.append(
-                CheckResult(
-                    id="ci_release",
-                    title="Bundled release CI",
-                    status=CheckStatus.FAIL,
-                    severity=Severity.REQUIRED,
-                    detail=(
-                        "release.yml is the retired setup-host workflow (wipes generated/ and "
-                        "ships an uncompiled kit). Re-emit it (force) to ship the compiled game."
-                    ),
-                    fix_op="emit_ci_workflow",
-                )
-            )
-        else:
-            checks.append(
-                CheckResult(
-                    id="ci_release",
-                    title="Bundled release CI",
-                    status=CheckStatus.PASS,
-                    severity=Severity.REQUIRED,
-                    detail=".github/workflows/release.yml present.",
-                )
-            )
-    else:
-        checks.append(
-            CheckResult(
-                id="ci_release",
-                title="Bundled release CI",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail="Missing release.yml workflow.",
-                fix_op="emit_ci_workflow",
-            )
-        )
-
-    # Hand-forked per-title packagers — warn only. The shared bundled packager
-    # (scripts/package_release.sh -> psxrecomp/tools/package_game_release.sh)
-    # supersedes them; forks are where the cache-tag drift lived.
-    legacy_pack = False
-    if (root / "packaging").is_dir() or (root / "tools" / "package_release.ps1").is_file() \
-            or (root / "tools" / "package_appimage.sh").is_file():
-        legacy_pack = True
-        checks.append(
-            CheckResult(
-                id="legacy_prebuilt",
-                title="Hand-forked packaging scripts",
-                status=CheckStatus.WARN,
-                severity=Severity.RECOMMENDED,
-                detail=(
-                    "Found packaging/, tools/package_release.ps1 or tools/package_appimage.sh. "
-                    "Releases go through scripts/package_release.sh + release.yml; "
-                    "remove the forks once CI is green."
-                ),
-                fix_op="annotate_legacy_packaging",
-            )
-        )
-    else:
-        checks.append(
-            CheckResult(
-                id="legacy_prebuilt",
-                title="Hand-forked packaging scripts",
-                status=CheckStatus.PASS,
-                severity=Severity.INFO,
-                detail="No hand-forked packager detected.",
-            )
-        )
 
     # VERSION
     ver_text = ""
@@ -864,12 +466,9 @@ def audit_project(root: Path) -> AuditReport:
     gi = _read(root / ".gitignore")
     missing_gi = [
         pat
-        for pat in ("/disc/", "/bios/", "/dist/", "/analysis/")
+        for pat in ("/disc/", "/bios/", "/dist/", "/analysis/", "/generated/")
         if pat not in gi and pat.rstrip("/") not in gi
     ]
-    ignores_generated = any(
-        re.match(r"^\s*/?generated/?\s*$", line) for line in gi.splitlines()
-    )
     if not (root / ".gitignore").is_file():
         checks.append(
             CheckResult(
@@ -878,20 +477,6 @@ def audit_project(root: Path) -> AuditReport:
                 status=CheckStatus.FAIL,
                 severity=Severity.RECOMMENDED,
                 detail="Missing .gitignore.",
-                fix_op="merge_gitignore",
-            )
-        )
-    elif ignores_generated:
-        checks.append(
-            CheckResult(
-                id="gitignore",
-                title=".gitignore rules",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail=(
-                    ".gitignore ignores generated/ (the retired setup-host rule). Releases "
-                    "build the committed game C, so CI would find nothing to compile."
-                ),
                 fix_op="merge_gitignore",
             )
         )
@@ -913,79 +498,7 @@ def audit_project(root: Path) -> AuditReport:
                 title=".gitignore rules",
                 status=CheckStatus.PASS,
                 severity=Severity.RECOMMENDED,
-                detail="Disc / BIOS / dist / analysis ignored; generated/ tracked.",
-            )
-        )
-
-    # Committed game C: the release's input. Present and tracked, or the
-    # workflow has nothing to build.
-    if boot:
-        marker = root / "generated" / f"{boot}_dispatch.c"
-        tracked = False
-        if marker.is_file():
-            try:
-                r = subprocess.run(
-                    ["git", "-C", str(root), "ls-files", "--error-unmatch",
-                     f"generated/{boot}_dispatch.c"],
-                    capture_output=True, text=True, check=False,
-                )
-                tracked = r.returncode == 0
-            except OSError:
-                tracked = False
-        if not marker.is_file():
-            checks.append(
-                CheckResult(
-                    id="generated_committed",
-                    title="Committed game C",
-                    status=CheckStatus.FAIL,
-                    severity=Severity.REQUIRED,
-                    detail=(
-                        f"generated/{boot}_dispatch.c is missing. Generate once from a legal "
-                        "disc (psxrecomp_cli.py generate) and commit generated/."
-                    ),
-                )
-            )
-        elif not tracked:
-            checks.append(
-                CheckResult(
-                    id="generated_committed",
-                    title="Committed game C",
-                    status=CheckStatus.FAIL,
-                    severity=Severity.REQUIRED,
-                    detail=(
-                        f"generated/{boot}_dispatch.c exists but is not tracked by git; "
-                        "release CI checks out the repo and would find nothing to build. "
-                        "git add generated."
-                    ),
-                )
-            )
-        else:
-            checks.append(
-                CheckResult(
-                    id="generated_committed",
-                    title="Committed game C",
-                    status=CheckStatus.PASS,
-                    severity=Severity.REQUIRED,
-                    detail=f"generated/{boot}_dispatch.c tracked.",
-                )
-            )
-    retail_c = sorted(
-        p.relative_to(root).as_posix()
-        for d in (root / "generated", root / "psxrecomp" / "generated")
-        if d.is_dir()
-        for p in d.glob("SCPH*_*.c")
-    )
-    if retail_c:
-        checks.append(
-            CheckResult(
-                id="retail_bios_c",
-                title="Retail BIOS C absent",
-                status=CheckStatus.FAIL,
-                severity=Severity.REQUIRED,
-                detail=(
-                    "Retail-BIOS-derived C present: " + ", ".join(retail_c[:4])
-                    + ". It must never be committed or shipped; only OpenBIOS links in a release."
-                ),
+                detail="Disc / BIOS / dist / analysis / generated output ignored.",
             )
         )
 
@@ -1083,10 +596,10 @@ def audit_project(root: Path) -> AuditReport:
         for c in checks
         if c.status == CheckStatus.WARN and c.severity == Severity.RECOMMENDED
     ]
-    if legacy_pack or "psxrecomp_add_runtime_target" in cmake or has_v4:
+    if "psxrecomp_add_runtime_target" in cmake or has_v4:
         layout = LayoutClass.LEGACY_PACKAGING
     elif fails:
-        if packager is not None or wizard_ok or (root / "codegen_setup.c").is_file():
+        if shared_title:
             layout = LayoutClass.SETUP_HOST_PARTIAL
         else:
             layout = LayoutClass.UNKNOWN
@@ -1098,7 +611,7 @@ def audit_project(root: Path) -> AuditReport:
     if boot is None:
         notes.append("Could not parse [game].exe from game.toml — set --boot-exe when applying.")
     notes.append(
-        "Policy: bundled releases -- generated/ is committed and CI ships the compiled game."
+        "Policy: the shared engine builds compiled player releases from original inputs; generated output stays uncommitted."
     )
 
     return AuditReport(

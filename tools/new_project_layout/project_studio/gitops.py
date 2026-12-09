@@ -1455,106 +1455,6 @@ def push_psxrecomp(
     return CmdResult(r.ok, f"psxrecomp: {r.message}", r.detail)
 
 
-def install_and_push_release_ci(
-    root: Path,
-    *,
-    zip_prefix: str = "",
-    force: bool = False,
-    push_remote: bool = True,
-    dry_run: bool = False,
-) -> CmdResult:
-    """Write psxrecomp game-release.yml (+ packager), commit, and push.
-
-    Uses the same template as ``setup_project --enable-ci`` /
-    ``op_emit_ci_workflow``. After push, best-effort checks that Actions has
-    registered ``release.yml`` (nudge commit if needed).
-    """
-    from .models import MigrateOptions
-    from .ops import op_emit_ci_workflow, op_emit_packager
-
-    root = root.expanduser().resolve()
-    if not _is_git_repo(root):
-        return CmdResult(False, "Not a git repository")
-
-    opts = MigrateOptions(
-        zip_prefix=zip_prefix.strip() or None,
-        enable_ci=True,
-        force=force,
-        dry_run=dry_run,
-    )
-    pack = op_emit_packager(root, opts)
-    if not pack.ok:
-        return CmdResult(False, f"Packager: {pack.message}")
-    ci = op_emit_ci_workflow(root, opts)
-    if not ci.ok:
-        return CmdResult(False, f"CI workflow: {ci.message}")
-
-    paths = sorted({*pack.changed_paths, *ci.changed_paths})
-    if not paths and not dry_run:
-        # Already present — still allow push of any uncommitted workflow edits.
-        wf = root / ".github" / "workflows" / "release.yml"
-        pkg = root / "scripts" / "package_release.sh"
-        for p in (wf, pkg):
-            if p.is_file():
-                rel = str(p.relative_to(root)).replace("\\", "/")
-                if rel not in paths:
-                    paths.append(rel)
-
-    if dry_run:
-        return CmdResult(
-            True,
-            "dry-run: would install CI + commit + push\n"
-            + "\n".join(f"  {p}" for p in paths),
-        )
-
-    if not paths:
-        return CmdResult(False, "No CI files to commit")
-
-    code, out, err = _git(root, "add", "--", *paths)
-    if code != 0:
-        return CmdResult(False, "git add failed", err or out)
-
-    code, porcelain, _ = _git(root, "diff", "--cached", "--name-only")
-    staged = [ln.strip() for ln in porcelain.splitlines() if ln.strip()]
-    if not staged:
-        # Nothing new staged — still try push so remote gets existing commits.
-        detail = f"{pack.op_id}: {pack.message}; {ci.op_id}: {ci.message}"
-        if not push_remote:
-            return CmdResult(True, "CI already up to date (nothing to commit)", detail)
-        push_r = push(root, dry_run=False)
-        if not push_r.ok:
-            return CmdResult(
-                True,
-                "CI already up to date locally; push skipped/failed",
-                (detail + "\n" + push_r.message).strip(),
-            )
-        nudge = ensure_actions_registers_release_yml(root)
-        msg = "CI already up to date; pushed existing commits"
-        if nudge.message:
-            msg += f"\n{nudge.message}"
-        return CmdResult(True, msg, detail)
-
-    code, out, err = _git(
-        root,
-        "commit",
-        "-m",
-        "ci: add bundled release.yml (psxrecomp template)",
-    )
-    if code != 0:
-        return CmdResult(False, "git commit failed", err or out)
-
-    if not push_remote:
-        return CmdResult(True, "Installed + committed release CI (not pushed)", out)
-
-    push_r = push(root, dry_run=False)
-    if not push_r.ok:
-        return CmdResult(False, f"Committed CI but push failed: {push_r.message}", push_r.detail)
-
-    nudge = ensure_actions_registers_release_yml(root)
-    msg = f"Installed + pushed release CI\n{push_r.message}"
-    if nudge.message:
-        msg += f"\n{nudge.message}"
-    return CmdResult(True, msg, out)
 
 
 def ensure_actions_registers_release_yml(root: Path) -> CmdResult:
@@ -1616,7 +1516,7 @@ def ensure_actions_registers_release_yml(root: Path) -> CmdResult:
     return CmdResult(
         False,
         "release.yml nudged but Actions still has not listed it; "
-        "open the repo Actions tab or re-run Install & push CI later",
+        "open the repo Actions tab and check its release workflow",
     )
 
 

@@ -4955,6 +4955,21 @@ def select_static_fragment_demands(requested_keys, parts) -> list:
     return sorted(set(requested_keys) - served_static_variant_keys(parts))
 
 
+def static_partition_boundaries(parts) -> dict:
+    """Freeze the entries each static image's existing parts already serve.
+
+    A sibling capture at the same address has different resident bytes and
+    cannot supply a boundary. Keep this snapshot unchanged while isolated
+    fragments are generated, as on the DLL path.
+    """
+    entries = {}
+    for part in parts:
+        entries.setdefault(part['image_crc'], set()).update(
+            variant['addr'] & PHYS_MASK for variant in part['variants'])
+    return {image_crc: tuple(sorted(addrs))
+            for image_crc, addrs in entries.items()}
+
+
 _STATIC_IMAGE_SOURCES: dict = {}
 
 
@@ -4973,66 +4988,94 @@ def static_fragment_job(entry: int, image_key, args):
 
     Module-level and self-contained so it runs in a ProcessPoolExecutor.
     Returns (part or None, reason)."""
-    data, load_addr, size, phys_addr, guard_bytes = \
+    data, load_addr, size, phys_addr, guard_bytes, boundaries = \
         _STATIC_IMAGE_SOURCES[image_key]
     with image_segment(segment_of(load_addr)):
         return generate_interior_fragment_static(
             entry, data, load_addr, size, phys_addr, args,
-            guard_bytes=guard_bytes)
+            guard_bytes=guard_bytes, partition_boundaries=boundaries)
 
 
 def generate_interior_fragment_static(interior: int, data: bytes,
                                       load_addr: int, size: int,
                                       phys_addr: int, args, *,
-                                      guard_bytes: int):
+                                      guard_bytes: int,
+                                      partition_boundaries=()):
     """Generate one isolated, exact-range-gated static interior shard.
 
     Returns (part, reason): part is None on failure and reason then says
     why. Reasons starting with 'generated-c-audit:', 'requested-entry-audit:'
     or 'guest-walk-audit:' are deterministic verdicts on these exact bytes
     (the interior is data in this image) and are safe to memoize; anything
-    else (recompiler exit, missing output) is not."""
+    else (recompiler exit, missing output) is not. An oversized island is
+    regenerated capped at entries already served for the same image; islands
+    within the compile-unit budget retain their historical output."""
     with tempfile.TemporaryDirectory() as tmp:
         psx = os.path.join(tmp, 'frag.psx')
         psx, raw_flags = write_module_input(psx, load_addr, interior, data,
                                             guard_bytes=guard_bytes)
-        seeds_path = os.path.join(tmp, 'seeds.txt')
-        with open(seeds_path, 'w') as f:
-            f.write(f'dispatch_root 0x{interior:08X}\n')
-        out_dir_tmp = os.path.join(tmp, 'out')
-        os.makedirs(out_dir_tmp)
-        cmd = [args.recompiler, psx, '--seeds', seeds_path,
-               '--out-dir', out_dir_tmp, '--overlay',
-               '--ws-config', os.path.abspath(args.game_toml)]
-        cmd += raw_flags + recompiler_project_root_args(args)
+        image_lo = load_addr & PHYS_MASK
+        analysable_hi = image_lo + size - guard_bytes
+        boundaries = sorted(
+            boundary | segment_of(load_addr)
+            for boundary in {entry & PHYS_MASK
+                             for entry in partition_boundaries}
+            if boundary != (interior & PHYS_MASK) and not boundary & 3 and
+            image_lo <= boundary < analysable_hi)
         sub_env = dict(os.environ)
         if args.cps:
             sub_env['PSX_CPS'] = '1'
-        result = subprocess.run(
-            cmd, capture_output=True, text=True,
-            cwd=os.path.dirname(os.path.abspath(args.game_toml)), env=sub_env)
-        if result.returncode != 0:
-            # A walk from this interior that runs off the image (a branch at
-            # the last word, its delay slot past the end) is the recompiler's
-            # own verdict that these bytes are not code from here: it throws
-            # rather than auditing. Deterministic for the image, so memoizable
-            # alongside the audit rejections.
-            text = (result.stderr or '') + (result.stdout or '')
-            walk = [ln.strip() for ln in text.splitlines()
-                    if 'outside the input image' in ln or
-                    'cannot emit control flow' in ln]
-            if walk:
-                return None, 'guest-walk-audit: ' + walk[0][:160]
-            return None, f'recompiler: exit {result.returncode}'
 
-        full_c = ranges_src = None
-        for filename in os.listdir(out_dir_tmp):
-            if filename.endswith('_full.c'):
-                full_c = os.path.join(out_dir_tmp, filename)
-            elif filename.endswith('_full.ranges'):
-                ranges_src = os.path.join(out_dir_tmp, filename)
-        if not full_c or not ranges_src:
-            return None, 'no-output: recompiler emitted no _full.c/_full.ranges'
+        def generate(capped: bool):
+            seeds_path = os.path.join(tmp, 'seeds.txt')
+            with open(seeds_path, 'w') as f:
+                for boundary in (boundaries if capped else ()):
+                    f.write(f'partition_boundary 0x{boundary:08X}\n')
+                f.write(f'dispatch_root 0x{interior:08X}\n')
+            out_dir_tmp = os.path.join(tmp, 'out-capped' if capped else 'out')
+            os.makedirs(out_dir_tmp)
+            cmd = [args.recompiler, psx, '--seeds', seeds_path,
+                   '--out-dir', out_dir_tmp, '--overlay',
+                   '--ws-config', os.path.abspath(args.game_toml)]
+            cmd += raw_flags + recompiler_project_root_args(args)
+            result = subprocess.run(
+                cmd, capture_output=True, text=True,
+                cwd=os.path.dirname(os.path.abspath(args.game_toml)), env=sub_env)
+            if result.returncode != 0:
+                # A walk past the image is the recompiler's deterministic
+                # verdict on these bytes, as in the uncapped historical path.
+                text = (result.stderr or '') + (result.stdout or '')
+                walk = [ln.strip() for ln in text.splitlines()
+                        if 'outside the input image' in ln or
+                        'cannot emit control flow' in ln]
+                if walk:
+                    return None, 'guest-walk-audit: ' + walk[0][:160]
+                return None, f'recompiler: exit {result.returncode}'
+
+            full_c = ranges_src = None
+            for filename in os.listdir(out_dir_tmp):
+                if filename.endswith('_full.c'):
+                    full_c = os.path.join(out_dir_tmp, filename)
+                elif filename.endswith('_full.ranges'):
+                    ranges_src = os.path.join(out_dir_tmp, filename)
+            if not full_c or not ranges_src:
+                return None, 'no-output: recompiler emitted no _full.c/_full.ranges'
+            return (full_c, ranges_src), None
+
+        generated, failure = generate(capped=False)
+        if failure:
+            return None, failure
+        full_c, ranges_src = generated
+        if boundaries and _count_lines(full_c) > FRAGMENT_LINE_BUDGET:
+            island_lines = _count_lines(full_c)
+            generated, failure = generate(capped=True)
+            if failure:
+                return None, failure
+            full_c, ranges_src = generated
+            print(f'  static fragment 0x{interior:08X}: island of '
+                  f'{island_lines} lines exceeds the {FRAGMENT_LINE_BUDGET}-line '
+                  f'unit budget; capped at {len(boundaries)} region '
+                  f'boundaries -> {_count_lines(full_c)} lines', flush=True)
 
         with open(full_c) as f:
             src, func_addrs = patch_generated_c_static(
@@ -6340,8 +6383,7 @@ def _bom_free_incdir(d: str) -> str:
         return _TCC_BOMFREE_INC[d]
     out = tempfile.mkdtemp(prefix='tcc_inc_')
     for name in os.listdir(d):
-        # Headers, and the .c.inc fragments a BIOS module's glue.c includes by
-        # name (overlay_dispatch_preamble.c.inc, psx_bios_module_glue.c.inc).
+        # Headers and textual .inc dependencies are copied together.
         # tcc sees only this copy, so a file left out here is "not found".
         if not name.endswith(('.h', '.inc')):
             continue
@@ -9559,8 +9601,9 @@ def main():
         fail_memo = load_interior_fail_memo(args.out_dir)
         expected_abi = overlay_abi_tag(args.runtime_include, args.flavor)
         forced_phys = {entry & 0x1FFFFFFF for entry in forced_interiors}
+        boundaries_by_image = static_partition_boundaries(static_parts)
         fragment_jobs = []      # (demand key, memo key, image key)
-        image_sources = {}      # image key -> (data, load, size, phys, guard)
+        image_sources = {}      # image key -> (data, load, size, phys, guard, bounds)
         fragment_memo_skipped = 0
         for key in unresolved:
             source = static_entry_sources.get(key)
@@ -9568,9 +9611,11 @@ def main():
                 continue
             entry, image_crc = key
             data, load_addr, size, phys_addr, guard_bytes = source
+            boundaries = boundaries_by_image.get(image_crc, ())
             memo_key = _interior_fail_key(
                 phys_addr, entry, data, load_addr, size, [], [],
-                expected_abi, bool(args.cps), toml, guard_bytes=guard_bytes)
+                expected_abi, bool(args.cps), toml, guard_bytes=guard_bytes,
+                partition_boundaries=boundaries)
             if (memo_key in fail_memo and
                     (entry & 0x1FFFFFFF) not in forced_phys):
                 fragment_memo_skipped += 1
@@ -9580,7 +9625,7 @@ def main():
             # own view's load address, which fixes the segment it is spelled,
             # named and baked in.
             image_key = (image_crc, phys_addr, size, segment_of(load_addr))
-            image_sources.setdefault(image_key, source)
+            image_sources.setdefault(image_key, (*source, boundaries))
             fragment_jobs.append((key, memo_key, image_key))
 
         # Fragments are independent recompiler subprocesses; run them on the

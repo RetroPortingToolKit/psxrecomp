@@ -182,6 +182,100 @@ class FragmentBatchTests(unittest.TestCase):
         self.assertEqual(key((OWNED,)), key((OWNED & 0x1FFFFFFF,)))
 
 
+class StaticFragmentTests(unittest.TestCase):
+    """The static isolated path uses the same budget and boundaries."""
+
+    def run_static_fragment(self, island_lines, budget):
+        data = island_image()
+        calls = []
+        real_run, real_budget = CO.subprocess.run, CO.FRAGMENT_LINE_BUDGET
+        real_patch = CO.patch_generated_c_static
+
+        def stop(*_args, **_kw):
+            raise StopFragment()
+
+        def fake_run(cmd, **kw):
+            seeds = Path(cmd[cmd.index('--seeds') + 1]).read_text()
+            calls.append(seeds.splitlines())
+            if len(calls) > 1:
+                return subprocess.CompletedProcess(cmd, 1, '', 'stop')
+            out = Path(cmd[cmd.index('--out-dir') + 1])
+            (out / 'frag_full.c').write_text('x\n' * island_lines)
+            (out / 'frag_full.ranges').write_text('')
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        args = argparse.Namespace(recompiler='recomp.exe', game_toml=__file__,
+                                  project_root=None, cps=False)
+        CO.subprocess.run, CO.FRAGMENT_LINE_BUDGET = fake_run, budget
+        CO.patch_generated_c_static = stop
+        result = ('stopped', 'stopped after generation')
+        try:
+            try:
+                result = CO.generate_interior_fragment_static(
+                    ROOT_PC, data, LOAD, len(data), LOAD & CO.PHYS_MASK,
+                    args, guard_bytes=4,
+                    partition_boundaries=(ROOT_PC, OWNED, OWNED & CO.PHYS_MASK,
+                                          OWNED + 1, LOAD - 4,
+                                          LOAD + len(data) - 4))
+            except StopFragment:
+                pass
+        finally:
+            CO.subprocess.run, CO.FRAGMENT_LINE_BUDGET = real_run, real_budget
+            CO.patch_generated_c_static = real_patch
+        return calls, result
+
+    def test_static_island_at_budget_keeps_its_uncapped_seeds(self):
+        calls, _result = self.run_static_fragment(island_lines=10, budget=10)
+        self.assertEqual(calls, [[f'dispatch_root 0x{ROOT_PC:08X}']])
+
+    def test_static_oversized_island_is_regenerated_capped(self):
+        calls, result = self.run_static_fragment(island_lines=11, budget=10)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result, (None, 'recompiler: exit 1'))
+        # Exclude the requested root, duplicate aliases, unaligned addresses
+        # and the non-analysable guard word, just as the DLL generator does.
+        self.assertEqual(calls[1], [f'partition_boundary 0x{OWNED:08X}',
+                                   f'dispatch_root 0x{ROOT_PC:08X}'])
+
+    def test_static_real_recompiler_caps_the_owned_function(self):
+        if not RECOMPILER:
+            self.skipTest('pass --recompiler (ctest always does)')
+        data = island_image()
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'game.toml'
+            config.write_text('[game]\nid="TEST"\nname="fragment boundary"\n')
+            args = argparse.Namespace(recompiler=RECOMPILER,
+                                      game_toml=str(config),
+                                      project_root=str(ROOT), cps=False)
+            real_budget = CO.FRAGMENT_LINE_BUDGET
+            try:
+                uncapped, reason = CO.generate_interior_fragment_static(
+                    ROOT_PC, data, LOAD, len(data), LOAD & CO.PHYS_MASK,
+                    args, guard_bytes=0, partition_boundaries=(OWNED,))
+                self.assertEqual(reason, 'ok')
+                self.assertIsNotNone(uncapped)
+                self.assertTrue(any(start <= (OWNED & CO.PHYS_MASK) < start + size
+                                    for variant in uncapped['variants']
+                                    for start, size in variant['ranges']))
+                CO.FRAGMENT_LINE_BUDGET = 1
+                with open(os.devnull, 'w') as sink:
+                    stdout, sys.stdout = sys.stdout, sink
+                    try:
+                        capped, reason = CO.generate_interior_fragment_static(
+                            ROOT_PC, data, LOAD, len(data), LOAD & CO.PHYS_MASK,
+                            args, guard_bytes=0, partition_boundaries=(OWNED,))
+                    finally:
+                        sys.stdout = stdout
+                self.assertEqual(reason, 'ok')
+                self.assertIsNotNone(capped)
+                self.assertFalse(any(start <= (OWNED & CO.PHYS_MASK) < start + size
+                                     for variant in capped['variants']
+                                     for start, size in variant['ranges']))
+                self.assertEqual({v['addr'] for v in capped['variants']}, {ROOT_PC})
+            finally:
+                CO.FRAGMENT_LINE_BUDGET = real_budget
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--recompiler')

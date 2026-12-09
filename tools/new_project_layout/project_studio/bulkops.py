@@ -14,7 +14,6 @@ from .gitops import (
     CmdResult,
     commit_all,
     commit_modules,
-    install_and_push_release_ci,
     pull,
     pull_modules,
     pull_psxrecomp,
@@ -205,37 +204,6 @@ def bulk_status(
     return map_repos(repos, one, jobs=jobs, on_repo=on_repo)
 
 
-def bulk_migrate_bundled(
-    repos: list[tuple[str, Path]],
-    *,
-    psxrecomp_ref: str = "origin/master",
-    recomp_ui_ref: str = "origin/master",
-    regenerate: bool = True,
-    push_remote: bool = False,
-    dry_run: bool = False,
-    jobs: int = 1,
-    on_repo: OnRepoResults | None = None,
-) -> list[CmdResult]:
-    """Move each selected game repo onto bundled releases (committed generated/
-    C, compiled-in BIOS backends, bundled release.yml) -- see migrate_bundled.
-
-    Regeneration builds the emitters per repo, so keep ``jobs`` small."""
-    from .migrate_bundled import BundledMigrateOptions, migrate_to_bundled_release
-
-    def one(label: str, root: Path) -> list[CmdResult]:
-        r = migrate_to_bundled_release(
-            root,
-            BundledMigrateOptions(
-                psxrecomp_ref=psxrecomp_ref,
-                recomp_ui_ref=recomp_ui_ref,
-                regenerate=regenerate,
-                push_remote=push_remote,
-                dry_run=dry_run,
-            ),
-        )
-        return [CmdResult(r.ok, f"{label}: {r.message}", r.detail)]
-
-    return map_repos(repos, one, jobs=jobs, on_repo=on_repo)
 
 
 def bulk_pull(
@@ -924,32 +892,6 @@ def bulk_release(
             bump=bump,
             publish=publish,
             reuse_cached_emitters=reuse_cached_emitters,
-            dry_run=dry_run,
-        )
-        return [CmdResult(r.ok, f"{label}: {r.message}", r.detail)]
-
-    return map_repos(repos, one, jobs=jobs, on_repo=on_repo)
-
-
-def bulk_install_ci(
-    repos: list[tuple[str, Path]],
-    *,
-    force: bool = False,
-    push_remote: bool = True,
-    dry_run: bool = False,
-    jobs: int = 1,
-    on_repo: OnRepoResults | None = None,
-) -> list[CmdResult]:
-    """Install/push the bundled ``release.yml`` on each selected game repo."""
-    from fill_tokens import derive_zip_prefix
-
-    def one(label: str, root: Path) -> list[CmdResult]:
-        zip_prefix = derive_zip_prefix(root.name)
-        r = install_and_push_release_ci(
-            root,
-            zip_prefix=zip_prefix,
-            force=force,
-            push_remote=push_remote,
             dry_run=dry_run,
         )
         return [CmdResult(r.ok, f"{label}: {r.message}", r.detail)]

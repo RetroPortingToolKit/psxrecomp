@@ -166,7 +166,8 @@ insert=r'''
     assert(renderer_arguments.at("anisotropic_filtering")=="8" && renderer_arguments.at("accurate_blending")=="1");
     assert(renderer_arguments.at("dithering")=="2" && renderer_arguments.at("pgxp_color_perspective")=="1");
     assert(renderer_arguments.at("pgxp_seam")=="2" && renderer_arguments.at("pgxp_depth_threshold")=="2048.5");
-    assert(renderer_arguments.at("frame_generation_method")=="1");
+    // The retired smooth-motion preference is not exposed or applied.
+    assert(renderer_arguments.at("frame_generation_method")=="0");
     puts("PASS:41 functional controls composed through real startup/clamps/env/session reset;PGXP plugin/netplay/env precedence;no renderer-output claim");
 '''
 if env_declaration:

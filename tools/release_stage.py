@@ -868,18 +868,6 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
             % (copied, dll_src, '' if copied else ' -- assuming a static recompiler'))
 
     shutil.copy2(os.path.join(recomp_tools, 'compile_overlays.py'), toolchain)
-    # The BIOS module builder (docs/BIOS_SELECTION.md, "player-side backend
-    # build"): turns the player's own retail dump into a loadable backend with
-    # the same interpreter and compiler the overlay path uses. It needs the
-    # BIOS emitter, every shipped profile, and the seeds the profiles name.
-    shutil.copy2(os.path.join(recomp_tools, 'bios_module_build.py'), toolchain)
-    bios_emitter = TOOLCHAIN_BIOS_EMITTER[platform_tag]
-    src_bios_emitter = os.path.join(recomp_dir, bios_emitter)
-    if not os.path.isfile(src_bios_emitter):
-        _die('overlay toolchain needs the BIOS emitter at %s; build the '
-             'psxrecomp-bios target first' % src_bios_emitter)
-    shutil.copy2(src_bios_emitter, os.path.join(toolchain, bios_emitter))
-    os.chmod(os.path.join(toolchain, bios_emitter), 0o755)
     tool_inc = _mkdirs(os.path.join(toolchain, 'include'))
     for h in os.listdir(recomp_include):
         if h.endswith(('.h', '.c.inc')):
@@ -917,9 +905,6 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
              % os.path.relpath(probe, toolchain))
     os.chmod(probe, 0o755)
     for required in (os.path.join('include', 'overlay_dispatch_preamble.c.inc'),
-                     os.path.join('include', 'psx_bios_module_glue.c.inc'),
-                     os.path.join('include', 'psx_bios_module.h'),
-                     'bios_module_build.py',
                      os.path.join('bios', 'SCPH1001.toml'),
                      os.path.join('recompiler', 'seeds', 'phase2_ghidra_seeds.json')):
         path = os.path.join(toolchain, required)
@@ -927,7 +912,7 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
             _die('staged overlay_toolchain is missing %s; bundled shard '
                  'autocompile would fail at runtime' % required)
 
-    # The BIOS module builder names the codegen hash from THIS include tree (it
+    # The overlay compiler names the codegen hash from THIS include tree (it
     # no longer trusts each compiler's __has_include probe, which tcc 0.9.27
     # does not implement). A toolchain staged from an unbuilt tree would make
     # every player-side BIOS build fail with "the module would export a hash the
