@@ -1,6 +1,7 @@
 #pragma once
 /* The runtime root is preferred. These paths are a host-only fallback and
  * never alter settings, saves, cards or other persistent runtime locations. */
+#include "psx_launcher_data.h"
 #include <array>
 #include <filesystem>
 #include <stdexcept>
@@ -45,6 +46,20 @@ inline std::string psx_playtest_diagnostic_utf8(const std::filesystem::path& pat
     return std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size());
 }
 
+/* RecompLauncher backs up and syncs <data>/saves, so when the root is its data
+ * folder the recordings go beside saves rather than inside. */
+inline std::filesystem::path psx_playtest_diagnostic_directory(
+    const std::filesystem::path& application) {
+    const auto data=psx_launcher_data_dir();
+    if(!data.empty()) {
+        std::error_code error;
+        bool same=std::filesystem::equivalent(application,data,error);
+        if(error) same=application.lexically_normal()==data.lexically_normal();
+        if(same) return application/"diagnostics";
+    }
+    return application/"saves"/"diagnostics";
+}
+
 inline std::filesystem::path psx_playtest_diagnostic_session_directory(
     const std::filesystem::path& application, const std::string& game,
     const std::string& session) {
@@ -53,7 +68,7 @@ inline std::filesystem::path psx_playtest_diagnostic_session_directory(
     for(char c:game) safe += ((c>='A'&&c<='Z')||(c>='a'&&c<='z')||
                              (c>='0'&&c<='9')||c=='-'||c=='_')?c:'_';
     std::error_code error;
-    auto folder=application/"saves"/"diagnostics"/session;
+    auto folder=psx_playtest_diagnostic_directory(application)/session;
     if(std::filesystem::create_directories(folder,error))return folder;
     folder=std::filesystem::temp_directory_path()/"psxrecomp-diagnostics"/safe/session;
     error.clear();

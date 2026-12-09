@@ -13,7 +13,8 @@
  * Cache key: SHA-256 over the active mod plan fingerprint, the adapter's
  * format id and the complete spec (paths, stock sizes/hashes, policy). Every
  * blob is re-verified when a cache is loaded; a mismatch rebuilds it. Packs
- * live in LOCALAPPDATA (or XDG_CACHE_HOME / ~/.cache)/<title>/seamless, or in
+ * live in LOCALAPPDATA (or XDG_CACHE_HOME / ~/.cache)/<title>/seamless,
+ * in RECOMPLAUNCHER_DATA/cache/<title>/seamless under RecompLauncher, or in
  * PSX_RESIDENT_CACHE when set. Only files named <format>-*.pack are pruned.
  *
  * Call psx_resident_prepare() from an activation callback (it reads the disc

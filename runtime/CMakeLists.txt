@@ -237,6 +237,11 @@ if(BUILD_TESTING)
     target_compile_features(atomic_file_write_test PRIVATE cxx_std_17)
     add_test(NAME atomic_file_write_test COMMAND atomic_file_write_test)
 
+    add_executable(launcher_data_test tests/test_launcher_data.cpp)
+    target_include_directories(launcher_data_test PRIVATE include)
+    target_compile_features(launcher_data_test PRIVATE cxx_std_17)
+    add_test(NAME launcher_data_test COMMAND launcher_data_test)
+
     add_executable(openxr_ready_state_test tests/test_openxr_ready_state.c)
     target_include_directories(openxr_ready_state_test PRIVATE include)
     add_test(NAME openxr_ready_state_test COMMAND openxr_ready_state_test)
