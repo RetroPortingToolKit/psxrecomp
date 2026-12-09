@@ -293,6 +293,16 @@ if(BUILD_TESTING)
     target_include_directories(debug_server_policy_test PRIVATE include)
     target_compile_definitions(debug_server_policy_test PRIVATE PSX_NO_DEBUG_TOOLS=1)
     add_test(NAME debug_server_policy_test COMMAND debug_server_policy_test)
+    # Development/opted-in player (rings=1) and default player (rings=0) builds.
+    foreach(_rings 1 0)
+        add_executable(diagnostic_rings_policy_${_rings}_test tests/test_diagnostic_rings_policy.c
+            src/device_trace.c src/parity_trace.c src/guest_tty.c)
+        target_include_directories(diagnostic_rings_policy_${_rings}_test PRIVATE include)
+        target_compile_definitions(diagnostic_rings_policy_${_rings}_test PRIVATE
+            PSX_HAS_DIAGNOSTIC_RINGS=${_rings})
+        add_test(NAME diagnostic_rings_policy_${_rings}_test
+            COMMAND diagnostic_rings_policy_${_rings}_test)
+    endforeach()
     add_executable(debug_bulk_write_test tests/test_debug_bulk_write.c src/debug_bulk_write.c)
     target_include_directories(debug_bulk_write_test PRIVATE include)
     add_test(NAME debug_bulk_write_test COMMAND debug_bulk_write_test)

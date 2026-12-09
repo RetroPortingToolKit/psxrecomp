@@ -23,6 +23,7 @@ static uint32_t           s_head = 0;
 
 void card_data_writes_arm(uint8_t value, uint16_t mc_state,
                           uint8_t mc_data_idx, uint8_t slot) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     s_armed_value = value;
     s_armed_state = mc_state;
     s_armed_idx   = mc_data_idx;
@@ -31,7 +32,7 @@ void card_data_writes_arm(uint8_t value, uint16_t mc_state,
 }
 
 int card_data_writes_check(uint32_t phys, uint32_t value, uint8_t width) {
-    if (!g_card_data_write_armed) return 0;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !g_card_data_write_armed) return 0;
     /* Match on the byte value zero-extended. For width==1, compare bottom
      * byte. For wider, compare bottom byte of stored value. */
     uint8_t low = (uint8_t)(value & 0xFF);

@@ -114,13 +114,14 @@ static uint32_t gpu_ot_polls_this_walk;
  * buffers and are excluded to keep the ring focused on overlay loads.
  * Surfaced via the cd_read_log TCP command; pairs with overlay_dump to map
  * overlay regions back to disc positions for extract_overlays.py. */
-#define CD_DMA_LOG_CAP 65536
+#define CD_DMA_LOG_CAP PSX_DIAGNOSTIC_RING_CAP(65536)
 typedef struct { int lba; uint32_t dest; uint32_t size; } CdDmaEntry;
 static CdDmaEntry cd_dma_log[CD_DMA_LOG_CAP];
 static uint32_t   cd_dma_log_head  = 0;
 static uint32_t   cd_dma_log_total = 0;
 
 static void cd_dma_log_push(int lba, uint32_t dest, uint32_t size) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     cd_dma_log[cd_dma_log_head % CD_DMA_LOG_CAP].lba  = lba;
     cd_dma_log[cd_dma_log_head % CD_DMA_LOG_CAP].dest = dest;
     cd_dma_log[cd_dma_log_head % CD_DMA_LOG_CAP].size = size;
@@ -207,6 +208,7 @@ static uint32_t dicr_read_value(uint32_t v);
 
 static void trace_dma(uint32_t kind, int ch, uint32_t total_words,
                       uint32_t dicr_before, uint32_t i_stat_before) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { dma_trace_seq++; return; }
     DMATraceEntry *e = &dma_trace[dma_trace_seq % DMA_TRACE_CAP];
     e->seq = dma_trace_seq++;
     e->frame = (uint32_t)s_frame_count;
@@ -231,6 +233,7 @@ static void trace_dma(uint32_t kind, int ch, uint32_t total_words,
 static void trace_dma_reg_write(uint32_t addr, uint32_t val, uint32_t mask,
                                 uint32_t dicr_before,
                                 uint32_t i_stat_before) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { dma_trace_seq++; return; }
     DMATraceEntry *e = &dma_trace[dma_trace_seq % DMA_TRACE_CAP];
     e->seq = dma_trace_seq++;
     e->frame = (uint32_t)s_frame_count;
@@ -357,9 +360,10 @@ static void finish_cdrom_dma_capture(uint32_t final_addr, uint8_t completed) {
         (uint8_t)(s.sector_available ? 1 : 0);
     cdrom_dma_active_entry.completed = completed ? 1 : 0;
 
-    cdrom_dma_history[
-        cdrom_dma_active_entry.seq % DMA_CDROM_HISTORY_CAP] =
-        cdrom_dma_active_entry;
+    if (PSX_HAS_DIAGNOSTIC_RINGS)
+        cdrom_dma_history[
+            cdrom_dma_active_entry.seq % DMA_CDROM_HISTORY_CAP] =
+            cdrom_dma_active_entry;
     cdrom_dma_history_active = 0;
 }
 
@@ -895,7 +899,10 @@ static void record_gpu_hold(uint64_t cyc0, uint64_t host0,
     const uint64_t host_us = (hold_host_ticks() - host0) * 1000000ull /
                              hold_host_ticks_per_sec();
     const int in_exc = psx_get_in_exception() != 0;
-    DMAGpuHoldEntry *e = &s_hold_ring[s_hold_stats.count & (DMA_GPU_HOLD_RING_CAP - 1u)];
+    /* Running totals stay in player builds; the per-kick ring is history. */
+    DMAGpuHoldEntry scratch;
+    DMAGpuHoldEntry *e = PSX_HAS_DIAGNOSTIC_RINGS
+        ? &s_hold_ring[s_hold_stats.count & (DMA_GPU_HOLD_RING_CAP - 1u)] : &scratch;
     e->seq = s_hold_stats.count;
     e->cycle = cyc0;
     e->held_cycles = (uint32_t)(psx_cycle_count - cyc0);

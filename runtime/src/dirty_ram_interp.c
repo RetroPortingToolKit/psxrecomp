@@ -24,6 +24,7 @@
  */
 
 #include "dirty_ram_interp.h"
+#include "psx_diagnostics_policy.h"
 #include "execution_counts.h"
 #include "psx_static_calls.h"
 #include "cpu_state.h"
@@ -1355,7 +1356,7 @@ typedef struct {
     uint32_t stk_max_kb; uint64_t cyc_advanced;
 } XSum;
 
-#define XDET_CAP 16384u
+#define XDET_CAP PSX_DIAGNOSTIC_RING_CAP(16384u)
 #define XSUM_CAP 512u
 static XDetail g_xdet[XDET_CAP];
 static XSum    g_xsum[XSUM_CAP];
@@ -1508,7 +1509,7 @@ static void xprobe_event(uint32_t src_pc, uint8_t op, uint8_t site, uint32_t tar
     uint32_t stk = (uint32_t)(interp_host_stack_used() >> 10);
     if (stk > s_xf_stk_max_kb) s_xf_stk_max_kb = stk;
 
-    if (want_detail || g_xprobe_watch(target)) {
+    if (PSX_HAS_DIAGNOSTIC_RINGS && (want_detail || g_xprobe_watch(target))) {
         XDetail *e = &g_xdet[g_xdet_seq++ & (XDET_CAP - 1u)];
         e->frame = f; e->cycle = psx_cycle_count; e->src_pc = src_pc; e->target = target;
         e->ds_insn = ds_insn; e->sp = sp; e->ra = ra; e->stk_kb = stk;

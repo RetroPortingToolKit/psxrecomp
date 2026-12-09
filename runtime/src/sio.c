@@ -799,8 +799,10 @@ static void txn_close(uint8_t end_reason, uint8_t terminal_state, uint32_t func)
         s_card_handoff_armed = 1;
         card_handoff_push(1, 0x52);
     }
-    sio_txn_buf[sio_txn_idx]   = sio_txn_cur;
-    sio_txn_idx = (sio_txn_idx + 1) % SIO_TXN_CAP;
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
+        sio_txn_buf[sio_txn_idx] = sio_txn_cur;
+        sio_txn_idx = (sio_txn_idx + 1) % SIO_TXN_CAP;
+    }
     sio_txn_seq++;
     sio_txn_open = 0;
 }
@@ -2465,7 +2467,7 @@ static void sio_process_byte(uint8_t tx_byte) {
     }
 
     /* ---- Trace: capture post-state and record entry ---- */
-    {
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
         SioTraceEntry *e = &sio_trace_buf[sio_trace_idx];
         e->seq           = sio_trace_seq;
         e->tx            = tx_byte;
@@ -2488,8 +2490,9 @@ static void sio_process_byte(uint8_t tx_byte) {
         e->slot0_state = (uint8_t)mc_slots[0].state;
         e->slot1_state = (uint8_t)mc_slots[1].state;
         sio_trace_idx = (sio_trace_idx + 1) % SIO_TRACE_CAP;
-        sio_trace_seq++;
     }
+    /* The byte sequence also stamps card transactions and IRQ context. */
+    sio_trace_seq++;
 }
 
 uint32_t sio_read(uint32_t addr) {
@@ -3095,22 +3098,25 @@ static void sio_fire_ack_irq(void) {
             card_handoff_push(5, 0);
     }
 
-    extern uint32_t g_debug_current_func_addr;
-    extern uint8_t psx_read_byte(uint32_t addr);
-    SioIrqEntry *e = &sio_irq_buf[sio_irq_idx];
-    e->seq            = sio_irq_seq;
-    e->byte_seq       = sio_irq_pending_byte_seq;
-    e->i_stat_before  = i_stat_before;
-    e->i_stat_after   = i_stat;
-    e->mc_state       = (uint32_t)sio_irq_pending_mc_state;
-    e->active_device  = (uint32_t)active_device;
-    e->ctrl           = (uint32_t)sio_ctrl;
-    e->func_addr      = g_debug_current_func_addr;
-    e->counter_7514   = (uint32_t)psx_read_byte(0x7514);
-    e->source         = sio_irq_pending_source;
-    e->slot           = sio_irq_pending_slot;
-    e->delay_applied  = sio_irq_pending_delay;
-    sio_irq_idx = (sio_irq_idx + 1) % SIO_IRQ_RING_CAP;
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
+        extern uint32_t g_debug_current_func_addr;
+        extern uint8_t psx_read_byte(uint32_t addr);
+        SioIrqEntry *e = &sio_irq_buf[sio_irq_idx];
+        e->seq            = sio_irq_seq;
+        e->byte_seq       = sio_irq_pending_byte_seq;
+        e->i_stat_before  = i_stat_before;
+        e->i_stat_after   = i_stat;
+        e->mc_state       = (uint32_t)sio_irq_pending_mc_state;
+        e->active_device  = (uint32_t)active_device;
+        e->ctrl           = (uint32_t)sio_ctrl;
+        e->func_addr      = g_debug_current_func_addr;
+        e->counter_7514   = (uint32_t)psx_read_byte(0x7514);
+        e->source         = sio_irq_pending_source;
+        e->slot           = sio_irq_pending_slot;
+        e->delay_applied  = sio_irq_pending_delay;
+        sio_irq_idx = (sio_irq_idx + 1) % SIO_IRQ_RING_CAP;
+    }
+    (void)i_stat_before;
     sio_irq_seq++;
     s_pace_ack_fires++;
     if (!sio_shift_active && !sio_tx_buffered && !sio_pending_ack) {
@@ -3267,22 +3273,25 @@ void sio_tick(int cycles) {
             event_ring_record_aux(EV_DEQ, (uint8_t)SRC_SIO, 1u); /* SIO shift IRQ fired */
 
             /* SIO IRQ ring capture. */
-            extern uint32_t g_debug_current_func_addr;
-            extern uint8_t psx_read_byte(uint32_t addr);
-            SioIrqEntry *e = &sio_irq_buf[sio_irq_idx];
-            e->seq            = sio_irq_seq;
-            e->byte_seq       = sio_irq_pending_byte_seq;
-            e->i_stat_before  = i_stat_before;
-            e->i_stat_after   = i_stat;
-            e->mc_state       = (uint32_t)sio_irq_pending_mc_state;
-            e->active_device  = (uint32_t)active_device;
-            e->ctrl           = (uint32_t)sio_ctrl;
-            e->func_addr      = g_debug_current_func_addr;
-            e->counter_7514   = (uint32_t)psx_read_byte(0x7514);
-            e->source         = sio_irq_pending_source;
-            e->slot           = sio_irq_pending_slot;
-            e->delay_applied  = sio_irq_pending_delay;
-            sio_irq_idx = (sio_irq_idx + 1) % SIO_IRQ_RING_CAP;
+            if (PSX_HAS_DIAGNOSTIC_RINGS) {
+                extern uint32_t g_debug_current_func_addr;
+                extern uint8_t psx_read_byte(uint32_t addr);
+                SioIrqEntry *e = &sio_irq_buf[sio_irq_idx];
+                e->seq            = sio_irq_seq;
+                e->byte_seq       = sio_irq_pending_byte_seq;
+                e->i_stat_before  = i_stat_before;
+                e->i_stat_after   = i_stat;
+                e->mc_state       = (uint32_t)sio_irq_pending_mc_state;
+                e->active_device  = (uint32_t)active_device;
+                e->ctrl           = (uint32_t)sio_ctrl;
+                e->func_addr      = g_debug_current_func_addr;
+                e->counter_7514   = (uint32_t)psx_read_byte(0x7514);
+                e->source         = sio_irq_pending_source;
+                e->slot           = sio_irq_pending_slot;
+                e->delay_applied  = sio_irq_pending_delay;
+                sio_irq_idx = (sio_irq_idx + 1) % SIO_IRQ_RING_CAP;
+            }
+            (void)i_stat_before;
             sio_irq_seq++;
         }
     }

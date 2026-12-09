@@ -10,18 +10,34 @@ Player builds (`PSX_BUILD_MODE=release`) compile out the native TCP listener,
 command registry and debug-server mod. Neither an environment setting nor a
 port option can enable them. A title may explicitly retain the listener with
 `build.release_tcp_debug = true` in `title.toml`; Tomba is the named exception.
-The low-level runtime option is `TCP_DEBUG_RELEASE`.
+The low-level runtime option is `TCP_DEBUG_RELEASE`. Both player-build keys are
+strict booleans and default to false.
 
 Development modes retain TCP, even when compiled with optimized Release flags.
 For development or an opted-in player, enable **TCP Debug Server** under
 **Mods / Advanced**, or use `PSX_DEBUG_SERVER=1`. `PSX_DEBUG_SERVER=0` disables
 the listener. It binds only to `127.0.0.1`; `[runtime] debug_port` or
 `--debug-port` selects the port. `PSX_DEBUG_TOOLS=OFF` separately strips
-development tracing and disassembly. Passive diagnostic histories are enabled in
-development build modes and disabled in player build mode, independently of TCP.
-An opted-in player retains live control, memory/register access, screenshots and
-save-state commands without allocating the diagnostic history rings. History
-queries report that histories are unavailable; replay recording stays separate.
+development tracing and disassembly.
+
+Diagnostic rings (every always-on history: dispatch/write/BIOS-call traces, the
+display and presented-image rings, the GP0 ring, fntrace, audio PCM/event
+history, SIO/CD/DMA/SPU/MDEC traces, host and guest-cycle samplers, frame and
+latency rings, and the `[audiodiag]`, `[vkshutdown]` and `[spu_shadow]` logs)
+are compiled in for development build modes and compiled out of player builds,
+independently of TCP: no storage, no allocation, no recording. A title keeps
+them in its player build with `build.release_diag_rings = true` in
+`title.toml` (low-level runtime option `DIAG_RINGS_RELEASE`); its player build
+then has the full development ring set. The key is separate from
+`release_tcp_debug`, so a title can keep TCP control without rings. Tomba is the
+named exception and sets both. A player build with `PSX_DEBUG_TOOLS=ON` (the
+release recipe's `preserve_diagnostic_rings`) must set the ring key, and the
+packager checks the recipe against what the runtime compiled.
+
+An opted-in player without the ring key retains live control, memory/register
+access, screenshots and save-state commands. Every history query answers
+`"diagnostic histories are unavailable in player builds"`; running totals
+(audio health, CD/DMA counters, headroom totals) and replay recording stay.
 
 For technical player-package startup checks without TCP, use the normal launcher
 with `LNG_SCRIPT=wait-ready;play`, `LNG_TEST_HIDDEN=1`, muted audio, an isolated

@@ -2,9 +2,10 @@
  * See device_trace.h. Self-contained (no runtime internals) so the SAME TU
  * compiles into both psx-runtime and psx-beetle and they emit identical rows. */
 #include "device_trace.h"
+#include "psx_diagnostics_policy.h"
 #include <string.h>
 
-#define DEVTRACE_RING_CAP (1u << 20)  /* 1M events (~24 MB); covers the whole
+#define DEVTRACE_RING_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 20)  /* 1M events (~24 MB); covers the whole
                                        * boot->wedge window so the divergent
                                        * event is in-window, never evicted. */
 
@@ -18,7 +19,7 @@ static uint32_t  s_armed = 0;
 extern uint32_t parity_host_frame(void);
 extern uint64_t parity_host_cycle(void);
 
-void device_trace_arm(int on)     { s_armed = on ? 1u : 0u; }
+void device_trace_arm(int on)     { s_armed = PSX_HAS_DIAGNOSTIC_RINGS && on ? 1u : 0u; }
 void device_trace_reset(void)     { s_seq = 0; memset(s_ring, 0, sizeof(s_ring)); }
 int  device_trace_is_armed(void)  { return (int)s_armed; }
 uint64_t device_trace_total(void) { return s_seq; }
@@ -43,7 +44,7 @@ const char* device_source_str(uint32_t source)
 
 void device_trace_note(uint32_t source, uint32_t detail)
 {
-    if (!s_armed) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !s_armed) return;
     DevEvent* e = &s_ring[s_seq & (DEVTRACE_RING_CAP - 1u)];
     e->seq    = s_seq;
     e->cycle  = parity_host_cycle();

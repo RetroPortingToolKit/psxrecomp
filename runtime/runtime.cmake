@@ -112,6 +112,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel"
 else()
     option(PSX_DEBUG_TOOLS "Build with development diagnostics + per-block recording" ON)
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/psx_diagnostics_policy.cmake")
 
 # A title may opt in only after auditing every trusted media preparer used by
 # its mod commit. Older recomp-ui pins ignore this capability and remain sync.
@@ -1671,7 +1672,7 @@ function(psxrecomp_add_runtime_target target)
     # PGXP_CLONE is internal: set only by the PSX_PGXP_VARIANT auto-clone at the
     # end of this function, to mark the sibling that needs a distinguishing exe
     # name. Callers pass PGXP alone.
-    set(options ORACLE COSIM PGXP PGXP_CLONE TCP_DEBUG_RELEASE)
+    set(options ORACLE COSIM PGXP PGXP_CLONE TCP_DEBUG_RELEASE DIAG_RINGS_RELEASE)
     set(oneValueArgs
         BOARD
         GAME_GENERATED_DISPATCH_C
@@ -1867,14 +1868,18 @@ function(psxrecomp_add_runtime_target target)
     endif()
 
     # A Release compiler configuration may also be used for development QA.
-    # Player build mode owns this policy; a title can retain TCP explicitly.
-    set(_psxrt_diagnostic_rings 1)
-    if(PSX_BUILD_MODE STREQUAL "release")
-        set(_psxrt_diagnostic_rings 0)
+    # Player build mode owns this policy; a title can retain TCP and/or the
+    # diagnostic rings explicitly (psx_diagnostics_policy.cmake).
+    psxrecomp_diagnostics_policy("${PSX_BUILD_MODE}" "${PSXRT_TCP_DEBUG_RELEASE}"
+        "${PSXRT_DIAG_RINGS_RELEASE}" "${PSX_DEBUG_TOOLS}"
+        _psxrt_tcp_debug _psxrt_diagnostic_rings)
+    # Read back by the release packager against the recipe's ring declaration.
+    if(_psxrt_diagnostic_rings)
+        set(PSX_DIAGNOSTIC_RINGS ON CACHE INTERNAL "Runtime compiled with diagnostic rings")
+    else()
+        set(PSX_DIAGNOSTIC_RINGS OFF CACHE INTERNAL "Runtime compiled with diagnostic rings")
     endif()
-    set(_psxrt_tcp_debug 1)
-    if(PSX_BUILD_MODE STREQUAL "release" AND NOT PSXRT_TCP_DEBUG_RELEASE)
-        set(_psxrt_tcp_debug 0)
+    if(NOT _psxrt_tcp_debug)
         list(APPEND PSXRT_EXCLUDE_BUILTIN_MODS psx.integration.debug-server)
         list(REMOVE_DUPLICATES PSXRT_EXCLUDE_BUILTIN_MODS)
     endif()
@@ -2998,7 +3003,8 @@ function(psxrecomp_add_game_runtime target)
     # the compile define does. Parsed here rather than left to the unparsed
     # tail so it cannot be swallowed by a multi-value argument written before
     # it (CODEGEN_SETUP_SOURCES would take it as a source file).
-    set(options ENABLE_NETPLAY_IF_PRESENT ENABLE_SETUP_WIZARD PGXP TCP_DEBUG_RELEASE)
+    set(options ENABLE_NETPLAY_IF_PRESENT ENABLE_SETUP_WIZARD PGXP TCP_DEBUG_RELEASE
+        DIAG_RINGS_RELEASE)
     set(oneValueArgs
         GEN_MARKER
         GEN_FULL_FALLBACK
@@ -3189,6 +3195,9 @@ function(psxrecomp_add_game_runtime target)
     endif()
     if(PSXG_TCP_DEBUG_RELEASE)
         list(APPEND _psxg_forwarded_args TCP_DEBUG_RELEASE)
+    endif()
+    if(PSXG_DIAG_RINGS_RELEASE)
+        list(APPEND _psxg_forwarded_args DIAG_RINGS_RELEASE)
     endif()
     if(NOT "${PSXG_PRELOADED_MODS_DIR}" STREQUAL "")
         list(APPEND _psxg_forwarded_args

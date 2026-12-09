@@ -16,6 +16,7 @@
  * TCP (`segment_misses`, `dispatch_stats`) and in psx_last_run_report.json. */
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,7 +32,7 @@ typedef struct {
     uint32_t kind;   /* PSX_SEGMENT_MISS_GAME or PSX_SEGMENT_MISS_BIOS */
 } PsxSegmentMissEntry;
 
-#define PSX_SEGMENT_MISS_RING_CAP   4096u  /* power of two */
+#define PSX_SEGMENT_MISS_RING_CAP   PSX_DIAGNOSTIC_RING_CAP(4096u)  /* power of two */
 #define PSX_SEGMENT_MISS_UNIQUE_CAP 1024u
 
 /* The other segment's PC with a compiled row at addr's physical word, or 0

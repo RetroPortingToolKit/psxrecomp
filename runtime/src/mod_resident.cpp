@@ -9,6 +9,7 @@
  *   u8 table_sha256[32]  (everything above), payload.
  * Every blob is hashed again on load. Identical bytes share one blob. */
 #include "mod_resident.h"
+#include "psx_diagnostics_policy.h"
 #include "mod_plugins.h"
 #include "mod_runtime.h"
 #include "mod_disc_read_session.h"
@@ -697,13 +698,14 @@ struct Event {
     const char* op;
     uint32_t file, lba, bytes, served;
 };
-constexpr uint32_t kEventCapacity = 8192;
+constexpr uint32_t kEventCapacity = PSX_DIAGNOSTIC_RING_CAP(8192u);
 Event g_events[kEventCapacity];
 uint64_t g_event_total = 0;
 }  // namespace
 
 extern "C" void psx_resident_record(const char* op, uint32_t file, uint32_t lba,
                                     uint32_t bytes, int served) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     Event& e = g_events[g_event_total % kEventCapacity];
     e.seq = g_event_total++;
     e.frame = s_frame_count;

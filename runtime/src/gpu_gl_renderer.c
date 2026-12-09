@@ -74,6 +74,7 @@
  * half-GL hybrid. */
 
 #include "host_overlay.h"
+#include "psx_diagnostics_policy.h"
 #include "gpu.h"
 #include "gpu_render.h"
 #include "gl_scale_limits.h"
@@ -1249,7 +1250,7 @@ static void up_add_transfer(int x, int y, int w, int h) {
  * the event following a FLUSH names the trigger. 16 B * 64 Ki = 1 MB. */
 extern uint64_t s_frame_count;  /* defined in debug_server.c */
 
-#define GL_COH_RING_CAP (1u << 16)
+#define GL_COH_RING_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 16)
 static GlCohEvent s_coh_ring[GL_COH_RING_CAP];
 static uint64_t   s_coh_seq = 0;
 
@@ -1438,12 +1439,15 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
                                 int apply_gamma, int src_scale);
 
 static void coh_record(int kind, int x0, int y0, int x1, int y1) {
-    GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
-    e->frame = (uint32_t)s_frame_count;
-    e->kind  = (uint8_t)kind;
-    e->x0 = (int16_t)x0; e->y0 = (int16_t)y0;
-    e->x1 = (int16_t)x1; e->y1 = (int16_t)y1;
-    s_coh_seq++;
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
+        GlCohEvent *e = &s_coh_ring[s_coh_seq % GL_COH_RING_CAP];
+        e->frame = (uint32_t)s_frame_count;
+        e->kind  = (uint8_t)kind;
+        e->x0 = (int16_t)x0; e->y0 = (int16_t)y0;
+        e->x1 = (int16_t)x1; e->y1 = (int16_t)y1;
+        s_coh_seq++;
+    }
+    /* Present damage tracking is not history; it always runs. */
     if (kind == GL_COH_FLUSH || kind == GL_COH_FILL ||
         kind == GL_COH_COPY || kind == GL_COH_DRAW)
         present_dirty_rect(x0, y0, x1, y1, 1);
@@ -1464,7 +1468,7 @@ int gl_renderer_coh_get(uint64_t seq, GlCohEvent *out) {
  * source + letterbox rects. PSX_GL_PRESENT_PROBE=1 additionally drains
  * glGetError and samples one backbuffer pixel before the swap; that synchronous
  * diagnostic is intentionally opt-in. Observers query a window after the fact. */
-#define GL_PRES_RING_CAP 4096
+#define GL_PRES_RING_CAP PSX_DIAGNOSTIC_RING_CAP(4096)
 static GlPresEvent s_pres_ring[GL_PRES_RING_CAP];
 static uint64_t    s_pres_seq = 0;
 
@@ -1490,6 +1494,8 @@ static void pres_record(int path, int dx, int dy, int w, int h,
         (path==GL_PRES_VRAM || path==GL_PRES_WIDE || path==GL_PRES_CPU || path==GL_PRES_BLANK);
     s_native_surface_rect[0]=lx;s_native_surface_rect[1]=ly;
     s_native_surface_rect[2]=lw;s_native_surface_rect[3]=lh;
+    /* Everything below is the present-history ring. */
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     /* The ring metadata stays always-on, but pixel probing must not: each
      * glReadPixels synchronously drains queued GPU work. Two probes per frame
      * were enough to make Tomba 2 miss its frame budget. */

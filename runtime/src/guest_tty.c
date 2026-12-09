@@ -1,9 +1,10 @@
 #include "guest_tty.h"
+#include "psx_diagnostics_policy.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
 
-#define GUEST_TTY_RING_CAP 65536u
+#define GUEST_TTY_RING_CAP PSX_DIAGNOSTIC_RING_CAP(65536u)
 #define GUEST_TTY_RING_MASK (GUEST_TTY_RING_CAP - 1u)
 
 static _Atomic unsigned char s_guest_tty_ring[GUEST_TTY_RING_CAP];
@@ -13,11 +14,13 @@ static unsigned s_guest_tty_line_len;
 
 void psx_guest_tty_putchar(uint8_t value)
 {
-    uint64_t seq = atomic_load_explicit(&s_guest_tty_total,
-                                        memory_order_relaxed);
-    atomic_store_explicit(&s_guest_tty_ring[seq & GUEST_TTY_RING_MASK], value,
-                          memory_order_relaxed);
-    atomic_store_explicit(&s_guest_tty_total, seq + 1u, memory_order_release);
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
+        uint64_t seq = atomic_load_explicit(&s_guest_tty_total,
+                                            memory_order_relaxed);
+        atomic_store_explicit(&s_guest_tty_ring[seq & GUEST_TTY_RING_MASK], value,
+                              memory_order_relaxed);
+        atomic_store_explicit(&s_guest_tty_total, seq + 1u, memory_order_release);
+    }
 
     /* Preserve the existing human-readable runtime log alongside the
      * structured ring used by automation. */

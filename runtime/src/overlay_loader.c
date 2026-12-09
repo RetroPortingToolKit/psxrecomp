@@ -1,4 +1,5 @@
 #include "execution_counts.h"
+#include "psx_diagnostics_policy.h"
 #include "overlay_loader.h"
 #include "overlay_api.h"
 #include "overlay_path_canon.h"
@@ -258,7 +259,7 @@ static int s_active_depth = 0;
  * interest — never "arm a trace then hope". s_native_inprogress holds the entry
  * currently executing (nonzero at dump => a native fn was entered and never
  * returned: a freeze INSIDE native code, the strongest single suspect). */
-#define NRING_CAP 16384
+#define NRING_CAP PSX_DIAGNOSTIC_RING_CAP(16384)
 typedef struct { uint32_t addr; uint32_t crc; uint32_t frame; uint64_t seq; int returned; } NRingEnt;
 static NRingEnt s_nring[NRING_CAP];
 static uint32_t s_nring_pos = 0;
@@ -4497,11 +4498,13 @@ retry_candidates:
                  * only record that can attribute a wrong-variant native run on
                  * a production binary (Tomba 2 splash reload loop). */
                 uint32_t slot = s_nring_pos++ & (NRING_CAP - 1u);
-                s_nring[slot].addr = addr;
-                s_nring[slot].crc  = c->crc_code;
-                s_nring[slot].frame = (uint32_t)s_frame_count;
-                s_nring[slot].seq  = ++s_nring_seq;
-                s_nring[slot].returned = 0;
+                if (PSX_HAS_DIAGNOSTIC_RINGS) {
+                    s_nring[slot].addr = addr;
+                    s_nring[slot].crc  = c->crc_code;
+                    s_nring[slot].frame = (uint32_t)s_frame_count;
+                    s_nring[slot].seq  = ++s_nring_seq;
+                    s_nring[slot].returned = 0;
+                }
                 uint32_t prev_inprogress = s_native_inprogress;
                 s_native_inprogress = c->addr;
                 s_native_calls_total++;
@@ -4520,7 +4523,7 @@ retry_candidates:
                 }
                 overlay_post_dispatch_irq_pump(cpu);
                 if (s_active_depth > 0) s_active_depth--;
-                s_nring[slot].returned = 1;
+                if (PSX_HAS_DIAGNOSTIC_RINGS) s_nring[slot].returned = 1;
                 s_native_inprogress = prev_inprogress;
                 if (g_native_bad_entry) {  /* foreign interior entry: fail closed to interp */
                     g_native_bad_entry = 0;
@@ -4638,11 +4641,13 @@ retry_candidates:
              * so a freeze inside this fn is visible at dump time. */
             /* Native-call ring: ALWAYS-ON (see the range-chain site). */
             uint32_t slot = s_nring_pos++ & (NRING_CAP - 1u);
-            s_nring[slot].addr = c->addr;
-            s_nring[slot].crc  = c->crc_code;
-            s_nring[slot].frame = (uint32_t)s_frame_count;
-            s_nring[slot].seq  = ++s_nring_seq;
-            s_nring[slot].returned = 0;
+            if (PSX_HAS_DIAGNOSTIC_RINGS) {
+                s_nring[slot].addr = c->addr;
+                s_nring[slot].crc  = c->crc_code;
+                s_nring[slot].frame = (uint32_t)s_frame_count;
+                s_nring[slot].seq  = ++s_nring_seq;
+                s_nring[slot].returned = 0;
+            }
             uint32_t prev_inprogress = s_native_inprogress;
             s_native_inprogress = c->addr;
             s_native_calls_total++;
@@ -4672,7 +4677,7 @@ retry_candidates:
 #endif
             if (s_active_depth > 0) s_active_depth--;
 
-            s_nring[slot].returned = 1;
+            if (PSX_HAS_DIAGNOSTIC_RINGS) s_nring[slot].returned = 1;
             s_native_inprogress = prev_inprogress;   /* restore (nested calls) */
             if (g_native_bad_entry) {  /* foreign interior entry: fail closed to interp */
                 g_native_bad_entry = 0;

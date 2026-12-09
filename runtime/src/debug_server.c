@@ -3495,6 +3495,7 @@ static int parity_same_state(const ParityEntry *a, const ParityEntry *b)
 
 static void handle_parity_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 131072);
     /* transitions=1: emit only state-change rows (collapse identical-state dispatch
      * runs), each with reps=run length. The decisive trim for cross-process diff. */
@@ -3550,6 +3551,7 @@ static void handle_parity_dump(int id, const char *json)
 
 static void handle_parity_ctl(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     if (json_get_int(json, "reset", 0)) parity_trace_reset();
     long armv = json_get_int(json, "arm", -1);
     if (armv == 0 || armv == 1) parity_trace_arm((int)armv);
@@ -3569,6 +3571,7 @@ static void handle_parity_ctl(int id, const char *json)
  *   src             only this I_STAT source bit (0..10); omit/negative = all */
 static void handle_devtrace_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 65536);
     if (count < 1) count = 1;
     if (count > (1 << 20)) count = (1 << 20);
@@ -3606,6 +3609,7 @@ static void handle_devtrace_dump(int id, const char *json)
 
 static void handle_devtrace_ctl(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     if (json_get_int(json, "reset", 0)) device_trace_reset();
     long armv = json_get_int(json, "arm", -1);
     if (armv == 0 || armv == 1) device_trace_arm((int)armv);
@@ -3618,6 +3622,7 @@ static void handle_devtrace_ctl(int id, const char *json)
 
 static void handle_fntrace_arm(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     char buf[32];
     if (!json_get_str(json, "target", buf, sizeof(buf))) {
         send_err(id, "missing target"); return;
@@ -3631,6 +3636,7 @@ static void handle_fntrace_arm(int id, const char *json)
 
 static void handle_fntrace_arm_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     fntrace_arm_clear();
     send_ok(id);
@@ -3638,6 +3644,7 @@ static void handle_fntrace_arm_clear(int id, const char *json)
 
 static void handle_fntrace_armed(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     const size_t BUF_SZ = 2048;
     char *buf = (char *)malloc(BUF_SZ);
@@ -3670,6 +3677,7 @@ static void handle_fntrace_clear(int id, const char *json)
  * given, returns the most recent `count` entries verbatim. */
 static void handle_fntrace_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     char buf[32];
     uint32_t target_lo = 0, target_hi = 0xFFFFFFFFu;
     if (json_get_str(json, "target_lo", buf, sizeof(buf))) target_lo = hex_to_u32(buf);
@@ -3785,6 +3793,7 @@ static void handle_bioscall_dump(int id, const char *json)
  * byte values. The command is observational and never consumes the ring. */
 static void handle_guest_tty_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int requested = json_get_int(json, "tail", 4096);
     if (requested < 0) requested = 0;
     if (requested > 65536) requested = 65536;
@@ -3855,6 +3864,7 @@ static void handle_bios_info(int id, const char *json)
  * Optional filters: "fn":N (t1 index), "route":0|1|2. */
 static void handle_hle_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int  tail       = json_get_int(json, "tail", 0);
     long want_fn    = json_get_int(json, "fn", -1);
     long want_route = json_get_int(json, "route", -1);
@@ -5635,6 +5645,7 @@ static void handle_geom_correction(int id, const char *json)
  * "seq" from one reply as "since" of the next to profile what ran between. */
 static void handle_host_profile(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     enum { MAXB = 4096 };
     static uint64_t rvas[MAXB];
     static uint32_t counts[MAXB];
@@ -5850,6 +5861,7 @@ static void handle_direct_memory_stats(int id, const char *json)
  * endian: rva:u64, frame:u32, in_pass:u32, guest_pc:u32, flags:u32. */
 static void handle_hr_profile_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     char path[512];
     if (!json_get_str(json, "path", path, sizeof path)) { send_err(id, "missing path"); return; }
     const int frame_lo = json_get_int(json, "frame_lo", -1);
@@ -5891,6 +5903,7 @@ static void handle_hr_profile_dump(int id, const char *json)
  * Both read a window that already happened; nothing is armed. */
 static void handle_host_span_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     const uint64_t total = host_span_total();
     const uint64_t oldest = total > HOST_SPAN_RING_CAP ? total - HOST_SPAN_RING_CAP : 0;
     int from_i = json_get_int(json, "from", -1);
@@ -5922,6 +5935,7 @@ static void handle_host_span_ring(int id, const char *json)
 
 static void handle_frame_wall_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     const uint64_t total = host_frame_stamp_total();
     const uint64_t oldest = total > HOST_FRAME_STAMP_CAP ? total - HOST_FRAME_STAMP_CAP : 0;
     int from_i = json_get_int(json, "from", -1);
@@ -5991,6 +6005,7 @@ static void handle_pgxp_shadow(int id, const char *json)
  * mismatch, partial, no_z). Join addr with wtrace_dump to name the writer. */
 static void handle_pgxp_miss_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     static const char *const reasons[] = { "?", "untracked", "mismatch",
                                            "partial", "no_z" };
     const PGXPWordMiss *ring; uint32_t cap;
@@ -6030,6 +6045,7 @@ static void handle_pgxp_miss_ring(int id, const char *json)
  * by word across triangles to find cracks. */
 static void handle_pgxp_tri_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     const PGXPTriRecord *ring; uint32_t cap;
     const uint64_t total = pgxp_tri_ring(&ring, &cap);
     const uint64_t avail = total < cap ? total : cap;
@@ -6091,6 +6107,7 @@ static void handle_pgxp_tri_ring(int id, const char *json)
  * shadow afterwards (flags, 16.16 halves). */
 static void handle_pgxp_store_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     const PGXPStoreRecord *ring; uint32_t cap;
     const uint64_t total = pgxp_store_ring(&ring, &cap);
     if (!cap) { send_err(id, "pgxp store ring not allocated (engine never armed)"); return; }
@@ -6582,6 +6599,7 @@ static void append_hex_bytes(char *buf, size_t bufsz, size_t *pos,
 
 static void handle_cdrom_sector_history(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 64);
     if (count < 1) count = 1;
     if (count > CDROM_SECTOR_HISTORY_CAP) count = CDROM_SECTOR_HISTORY_CAP;
@@ -6643,6 +6661,7 @@ static void handle_cdrom_sector_history(int id, const char *json)
 
 static void handle_cdrom_sector_history_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     cdrom_debug_clear_sector_history();
     send_ok(id);
@@ -6659,6 +6678,7 @@ static const char *cdrom_command_kind_name(uint8_t kind)
 
 static void handle_cdrom_command_history(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 128);
     if (count < 1) count = 1;
     if (count > CDROM_COMMAND_HISTORY_CAP) count = CDROM_COMMAND_HISTORY_CAP;
@@ -6734,6 +6754,7 @@ static void handle_cdrom_command_history(int id, const char *json)
 
 static void handle_cdrom_command_history_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     cdrom_debug_clear_command_history();
     send_ok(id);
@@ -6741,6 +6762,7 @@ static void handle_cdrom_command_history_clear(int id, const char *json)
 
 static void handle_cdrom_trace_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     cdrom_debug_clear_trace();
     send_ok(id);
@@ -6748,6 +6770,7 @@ static void handle_cdrom_trace_clear(int id, const char *json)
 
 static void handle_cdrom_trace_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
     if (count > CDROM_TRACE_CAP) count = CDROM_TRACE_CAP;
@@ -6893,6 +6916,7 @@ static void handle_dma_state(int id, const char *json)
 
 static void handle_dma_trace_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     dma_debug_clear_trace();
     send_ok(id);
@@ -6900,6 +6924,7 @@ static void handle_dma_trace_clear(int id, const char *json)
 
 static void handle_dma_trace_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
     if (count > DMA_TRACE_CAP) count = DMA_TRACE_CAP;
@@ -6956,6 +6981,7 @@ static void append_word_array(char *buf, size_t bufsz, size_t *pos,
 
 static void handle_dma_cdrom_history(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
     if (count > DMA_CDROM_HISTORY_CAP) count = DMA_CDROM_HISTORY_CAP;
@@ -7149,6 +7175,7 @@ static void handle_gpu_opcodes(int id, const char *json)
 
 static void handle_gpu_ring_stats(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     uint32_t oldest = 0, newest = 0;
     gpu_gp0_ring_frame_span(&oldest, &newest);
@@ -7163,6 +7190,7 @@ static void handle_gpu_ring_stats(int id, const char *json)
 
 static void handle_gpu_frame_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int target = json_get_int(json, "frame", -1);
     if (target < 0) { send_err(id, "missing frame"); return; }
     int max_entries = json_get_int(json, "count", 8192);
@@ -7270,6 +7298,7 @@ static void handle_gte_state(int id, const char *json)
  * projections and split game-code input bugs from GTE-math bugs. */
 static void handle_gte_ring_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern unsigned long long gte_rtp_ring_total(void);
     extern int gte_rtp_ring_dump_json(char *out, int outsz, int max_count,
                                       int newest_first, long frame_filter, int offset, int render_filter);
@@ -7300,6 +7329,7 @@ static void handle_gte_ring_dump(int id, const char *json)
  * matching entries after the frame filter, so a whole frame is reachable. */
 static void handle_gte_intpl_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern unsigned long long gte_intpl_ring_total(void);
     extern int gte_intpl_ring_dump_json(char *out, int outsz, int max_count,
                                         int newest_first, long frame_filter,
@@ -7343,6 +7373,7 @@ static void handle_gte_frame_stats(int id, const char *json)
 /* Latched degenerate (saturated-output) GTE projections with full inputs. */
 static void handle_gte_latch_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern unsigned long long gte_latch_total(void);
     extern int gte_latch_dump_json(char *out, int outsz, int max_count);
     int n = json_get_int(json, "count", 64);
@@ -7629,6 +7660,7 @@ static void handle_spu_ram(int id, const char *json)
  * (KEYON / KEYOFF / END_STOP / END_LOOP / IRQ) with frame timestamps. */
 static void handle_spu_events(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
     if (count > 4096) count = 4096;
@@ -7677,6 +7709,7 @@ static void handle_spu_events(int id, const char *json)
 
 static void handle_spu_events_reset(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     spu_event_reset();
     send_fmt("{\"id\":%d,\"ok\":true}\n", id);
@@ -7754,6 +7787,7 @@ static void handle_audio_stats(int id, const char *json)
 
 static void handle_audio_wav(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     char path[512];
     if (!json_get_str(json, "path", path, sizeof(path))) {
         send_fmt("{\"id\":%d,\"ok\":false,\"err\":\"missing path\"}", id);
@@ -7787,6 +7821,7 @@ static void handle_audio_wav(int id, const char *json)
 
 static void handle_audio_events(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
     if (count > 8192) count = 8192;
@@ -7974,6 +8009,7 @@ extern const ImaskTraceEntry *memory_get_imask_trace(int *idx_out, int *count_ou
 
 static void handle_imask_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 64);
     int only_b7c = json_get_int(json, "only_b7c", 0);
     int idx, total;
@@ -8043,6 +8079,7 @@ static void handle_card_handoff(int id, const char *json)
 
 static void handle_sio_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 64);
     if (count < 1) count = 1;
     if (count > SIO_TRACE_CAP) count = SIO_TRACE_CAP;
@@ -8086,6 +8123,7 @@ static void handle_sio_trace(int id, const char *json)
 
 static void handle_sio_trace_window(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int seq = json_get_int(json, "seq", -1);
     int before = json_get_int(json, "before", 8);
     int after = json_get_int(json, "after", 16);
@@ -8311,6 +8349,7 @@ static const char *sio_irq_src_str(int s) {
 
 static void handle_sio_irq_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 64);
     int src_filter = json_get_int(json, "src", -1); /* -1=all, else SioIrqSource value */
     if (count < 1) count = 1;
@@ -8354,6 +8393,7 @@ static void handle_sio_irq_dump(int id, const char *json)
 
 static void handle_sio_irq_window(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int byte_seq = json_get_int(json, "byte_seq", -1);
     int before = json_get_int(json, "before", 8);
     int after = json_get_int(json, "after", 16);
@@ -8400,6 +8440,7 @@ static void handle_sio_irq_window(int id, const char *json)
 
 static void handle_card_txn_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 16);
     int slot  = json_get_int(json, "slot", -1); /* -1 = all */
     if (count < 1) count = 1;
@@ -8443,6 +8484,7 @@ static void handle_card_txn_dump(int id, const char *json)
 
 static void handle_card_read_summary(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     const CardReadSummary *buf = NULL;
     uint32_t n = card_read_summary_get(&buf);
@@ -8487,6 +8529,7 @@ static void handle_card_read_summary_reset(int id, const char *json)
 
 static void handle_card_data_writes(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
     if (count > CARD_DATA_WRITES_CAP) count = CARD_DATA_WRITES_CAP;
@@ -9050,6 +9093,7 @@ static void handle_resident_status(int id, const char *json)
  *    frame lies in [frame_lo, frame_hi] (defaults: everything held). */
 static void handle_resident_events(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern int psx_resident_events_json(char *out, uint32_t capacity,
                                         uint64_t frame_lo, uint64_t frame_hi,
                                         uint32_t max);
@@ -9851,6 +9895,7 @@ static void handle_render_pass_dump(int id, const char *json)
  * newest records returned (default 240). Both formats are JSON objects, so the
  * reply embeds the export verbatim. */
 static void handle_frame_trace(int id, const char *json) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     char format[16] = "json";
     int max = json_get_int(json, "max", 240);
     (void)json_get_str(json, "format", format, sizeof format);
@@ -10298,6 +10343,7 @@ static void handle_ws_dome_probe(int id, const char *json)
 
 static void handle_ws_census(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     char act[16] = {0};
     json_get_str(json, "action", act, sizeof(act));
     if (strcmp(act, "on") == 0)  { gpu_ws_census_set(1); send_fmt("{\"id\":%d,\"ok\":true,\"on\":1,\"seq\":%llu}", id, (unsigned long long)gpu_ws_census_seq()); return; }
@@ -11648,6 +11694,7 @@ static void handle_frame_gen(int id, const char *json)
  *   {"cmd":"present_image_ring_get","frame":N,"path":"x.png"} */
 static void handle_present_image_ring_stats(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     gl_renderer_render_thread_sync("present_image_ring");  /* render thread writes it */
     uint32_t lo = 0, hi = 0, seq_lo = 0, seq_hi = 0; int n = 0;
@@ -11660,6 +11707,7 @@ static void handle_present_image_ring_stats(int id, const char *json)
 }
 static void handle_present_image_ring_get(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     gl_renderer_render_thread_sync("present_image_ring");
     int f = json_get_int(json, "frame", -1);
     int seq = json_get_int(json, "sequence", -1);
@@ -11691,6 +11739,7 @@ static void handle_present_image_ring_get(int id, const char *json)
  * release -> resume continuous capture. */
 static void handle_capture_mark(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     char op[16] = "status";
     (void)json_get_str(json, "op", op, sizeof op);
     if (!strcmp(op, "mark")) debug_server_capture_mark();
@@ -12008,6 +12057,7 @@ static const char *gl_coh_kind_name(int k)
 
 static void handle_gl_coh_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int n = json_get_int(json, "n", 200);
     long frame_min = json_get_int(json, "frame_min", -1);
     if (n < 1) n = 1;
@@ -12046,6 +12096,7 @@ extern uint64_t gl_renderer_pres_total(void);
 
 static void handle_gl_present_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     static const char *path_name[7] = { "vram", "wide", "cpu", "blank", "interp", "stereo", "geometry" };
     int n = json_get_int(json, "n", 300);
     if (n < 1) n = 1;
@@ -12087,6 +12138,7 @@ static void handle_gl_present_ring(int id, const char *json)
  *             ovh_prims, bd_veto] */
 static void handle_present_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     static const char *pres_path_name[4] =
         { "blank", "native43", "wide", "canonical" };
     int n = json_get_int(json, "n", 300);
@@ -12168,6 +12220,7 @@ static void handle_nclip_stats(int id, const char *json)
  * events: [seq, cycle, frame, kind, a, b] */
 static void handle_gpu_timeline(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     uint64_t total = gpu_timeline_total();
     uint64_t oldest = total > GPU_TIMELINE_CAP ? total - GPU_TIMELINE_CAP : 0;
     GpuTimelineEntry last;
@@ -13014,6 +13067,7 @@ static void handle_dma_hold_stats(int id, const char *json)
  * optionally windowed by frame_lo/frame_hi. */
 static void handle_dma_hold_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int count = json_get_int(json, "count", 256);
     int flo = json_get_int(json, "frame_lo", -1);
     int fhi = json_get_int(json, "frame_hi", -1);
@@ -13114,6 +13168,7 @@ static void handle_irqctx_ring(int id, const char *json)
  * provenance record for "who installed this stack pointer". */
 static void handle_sp_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern SpDomainEntry g_spdom_ring[]; extern uint64_t g_spdom_seq;
     int count = json_get_int(json, "count", 64);
     if (count < 1) count = 1;
@@ -13145,6 +13200,7 @@ static void handle_sp_ring(int id, const char *json)
 /* disp_ring — dump the always-on dispatch tail ring (fntrace.c). */
 static void handle_disp_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern DispTailEntry g_disp_tail[]; extern uint64_t g_disp_tail_seq;
     int count = json_get_int(json, "count", 64);
     if (count < 1) count = 1;
@@ -14496,6 +14552,7 @@ static void handle_fmv_state(int id, const char *json)
 
 static void handle_mdec_trace(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     uint64_t total = mdec_debug_get_event_total();
     uint64_t oldest = (total > 4096ull) ? total - 4096ull : 0;
     uint64_t seq_hi = total;
@@ -14596,6 +14653,7 @@ static void handle_dispatch_stats(int id, const char *json)
  * highest count first (at most 200 rows). */
 static void handle_segment_misses(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int tail = json_get_int(json, "tail", 0);
     const uint64_t total = psx_segment_miss_total();
     const size_t BUF_SZ = 512 * 1024;
@@ -14976,6 +15034,7 @@ static void handle_fn_exit_dump(int id, const char *json) {
  */
 static void handle_cd_read_log(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern uint32_t cd_dma_log_get_total(void);
     extern void     cd_dma_log_get_entry(uint32_t idx, int *lba,
                                          uint32_t *dest, uint32_t *size);
@@ -15237,6 +15296,7 @@ static void handle_cdrom_bursts(int id, const char *json)
  * 1025..5000, and >5000 guest cycles. */
 static void handle_cdrom_timing(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     if (json_get_int(json, "reset", 0) == 1) cdrom_timing_reset();
     char stats[2048];
     cdrom_timing_stats_json(stats, (int)sizeof(stats));
@@ -15251,6 +15311,7 @@ static void handle_cdrom_timing(int id, const char *json)
  * whether the guest or the drive was late around it. */
 static void handle_cdrom_timing_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int tail = json_get_int(json, "tail", 1024);
     if (tail < 1) tail = 1;
     if (tail > 4096) tail = 4096;
@@ -15616,6 +15677,7 @@ static void handle_overlay_static_entries(int id, const char *json)
  * the native↔interpreter parity investigation. */
 static void handle_overlay_native_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     extern int overlay_loader_dump_native_ring(char *out, int cap);
     static char rbuf[2 * 1024 * 1024];
@@ -16007,6 +16069,7 @@ static void handle_ra_load_watch(int id, const char *json)
  * "path" param (default event_ring.json in CWD). */
 static void handle_event_ring_dump(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern int event_ring_dump_file(const char *path);
     char path[256];
     if (!json_get_str(json, "path", path, sizeof(path)))
@@ -16020,6 +16083,7 @@ static void handle_event_ring_dump(int id, const char *json)
  * eyeball / first-output validation (default 64). */
 static void handle_event_ring_tail(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern int event_ring_dump_json(char *out, int cap, int max_entries);
     int n = json_get_int(json, "n", 64);
     if (n < 1) n = 1;
@@ -16533,6 +16597,7 @@ static void handle_stack_profile(int id, const char *json)
  * explodes within one. */
 static void handle_xprobe(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     extern int dirty_ram_xprobe_json(char *out, int cap);
     static char buf[1048576];
@@ -16566,6 +16631,7 @@ static void handle_ce_profile(int id, const char *json)
  * is never ambiguous between "not called" and "not watched". */
 static void handle_xprobe_watch(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern void dirty_ram_xprobe_watch_set(const char *spec);
     extern int  dirty_ram_xprobe_watch_get(int index, uint32_t *phys_out);
     extern int  dirty_ram_xprobe_watch_count(void);
@@ -16591,6 +16657,7 @@ static void handle_xprobe_watch(int id, const char *json)
 
 static void handle_xprobe_arm(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     extern void dirty_ram_xprobe_arm(int frame_trip, int stk_kb, int warmup);
     int ft = json_get_int(json, "frame_trip", 0);
     int sk = json_get_int(json, "stk_kb", 0);
@@ -16605,6 +16672,7 @@ static void handle_xprobe_arm(int id, const char *json)
  * include the last `count` raw per-frame records, count default 120). */
 static void handle_latency(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     int window = json_get_int(json, "window", 240);
     int raw    = json_get_int(json, "raw", 0);
     int count  = json_get_int(json, "count", 120);
@@ -16847,6 +16915,7 @@ static void handle_phase_profile(int id, const char *json)
  * shares of guest CPU time, including idle-skipped waits. */
 static void handle_gcp_ring(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     const uint64_t total = guest_cycle_profile_total();
     const uint64_t oldest = guest_cycle_profile_oldest();
     GcpSample first, last;
