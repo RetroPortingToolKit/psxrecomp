@@ -476,10 +476,12 @@ def spec_sources(disc, spec):
         body = disc.read(name)
         offset = 0
         if method == 'psx_exe':
-            require(body[:8] == b'PS-X EXE', f'{name}: missing PS-X EXE header')
-            base = struct.unpack_from('<I', body, 0x18)[0]
+            require(extractor.is_psx_exe(body), f'{name}: missing PS-X EXE header')
+            t_size = struct.unpack_from('<I', body, 0x1C)[0]
+            _, base, body = extractor.psx_exe_text(body)
+            require(t_size and len(body) == t_size,
+                    f'{name}: PS-X EXE t_size 0x{t_size:x} does not fit the file')
             offset = 0x800
-            body = body[offset:]
         elif method == 'fixed_address_files':
             base = number(spec['load_addr'])
         elif method == 'tagged_relocated_files':
