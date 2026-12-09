@@ -103,6 +103,7 @@ Columns: **N** = native, **D** = DuckStation oracle.
 |---|---|---|---|---|
 | `ping` / `frame` | ✓ | ✓ | — | Heartbeat + current frame number |
 | `get_registers` (`regs`) | ✓ | ✓ | — | All 32 GPRs + PC + HI + LO (native also: COP0 SR/Cause/EPC, I_STAT, I_MASK) |
+| `cop0` | ✓ |   | — | All 32 COP0 registers (`cop0` array) plus named fields: `bpc`, `bda`, `jumpdest`, `dcic`, `badvaddr`, `bdam`, `bpcm`, `sr`, `cause`, `epc`, `prid` |
 | `read_ram` | ✓ | ✓ | `addr`, `len` | Read bytes from PS1 address space as hex string — up to the full 2 MB in ONE response line. `dump_ram` is an alias (the old chunked multi-line variant is gone: it broke the one-request/one-response protocol and wedged the server) |
 | `write_ram` | ✓ | ✓ | `addr`, `val` | Write **one byte** to PS1 address space. Note the parameter is `val` (not `hex`), and the write is a single byte per call — this row previously documented both incorrectly |
 | `write_bulk` | ✓ | | `addr`, `hex` | Write 1–1024 bytes to contiguous main RAM in one request (Archipelago compatible). Quoted hex address and hex byte pairs; validates the whole run before any host store. Rejects invalid hex, oversized runs, MMIO/BIOS/scratchpad and spans across the live RAM boundary. |
@@ -618,9 +619,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**413 commands registered** — 400 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**414 commands registered** — 401 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-89 of 413 have prose above; **324 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+90 of 414 have prose above; **324 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -677,6 +678,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `chain_trace` | ✓ |  |  |
 | `clear_input` | ✓ | ✓ | ✓ |
 | `continue` | ✓ |  | ✓ |
+| `cop0` | ✓ |  | ✓ |
 | `cyc_watch` | ✓ | ✓ |  |
 | `cyc_watch_clear` | ✓ | ✓ |  |
 | `cyc_watch_dump` | ✓ | ✓ |  |

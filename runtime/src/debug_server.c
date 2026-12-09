@@ -15196,6 +15196,30 @@ static void handle_ramread_hist(int id, const char *json)
     free(v);
 }
 
+/* cop0: the 32 COP0 registers as the CPU state holds them, plus names for the
+ * ones the R3000A defines (PSX-SPX "COP0 - Register Summary"). */
+static void handle_cop0(int id, const char *json)
+{
+    (void)json;
+    if (!s_cpu) { send_err(id, "no cpu"); return; }
+    static const struct { int r; const char *name; } named[] = {
+        {3, "bpc"}, {5, "bda"}, {6, "jumpdest"}, {7, "dcic"}, {8, "badvaddr"},
+        {9, "bdam"}, {11, "bpcm"}, {12, "sr"}, {13, "cause"}, {14, "epc"}, {15, "prid"},
+    };
+    char out[1024];
+    int pos = snprintf(out, sizeof(out), "{\"id\":%d,\"ok\":true,\"frame\":%llu,\"cop0\":[",
+                       id, (unsigned long long)s_frame_count);
+    for (int r = 0; r < 32; r++)
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "%s\"0x%08X\"",
+                        r ? "," : "", s_cpu->cop0[r]);
+    pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "]");
+    for (size_t k = 0; k < sizeof(named) / sizeof(named[0]); k++)
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos, ",\"%s\":\"0x%08X\"",
+                        named[k].name, s_cpu->cop0[named[k].r]);
+    snprintf(out + pos, sizeof(out) - (size_t)pos, "}");
+    debug_server_send_line(out);
+}
+
 static void handle_fn_stats(int id, const char *json) {
     (void)json;
     send_fmt("{\"id\":%d,\"ok\":true,"
@@ -17891,6 +17915,7 @@ static const CmdEntry s_commands[] = {
     { "ramread_stats",     handle_ramread_stats },
     { "ramread_dump",      handle_ramread_dump },
     { "ramread_hist",      handle_ramread_hist },
+    { "cop0",              handle_cop0 },
     { "fn_entry_dump",     handle_fn_entry_dump },
     { "fn_entry_tail",     handle_fn_entry_tail },
     { "fn_exit_dump",      handle_fn_exit_dump },
