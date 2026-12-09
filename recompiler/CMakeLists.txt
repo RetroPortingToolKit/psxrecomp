@@ -1450,10 +1450,12 @@ if(BUILD_TESTING)
                 apprun_template
                 bpe_container
                 audit_playtest_diagnostics_package
+                audited_region_cache
                 package_title_release
                 package_setup_host_lookup
                 collect_game_misses
                 cursor_writers
+                debug_transport
                 disc_companion
                 duckstation_oracle
                 fp_identity
