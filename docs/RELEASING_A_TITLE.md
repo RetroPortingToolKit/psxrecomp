@@ -113,10 +113,18 @@ No step warns and then continues.
    - for AOT mode `cache`, the original-disc AOT cache with
      `AOT_CACHE_AUDIT.json`
    - the overlay toolchain, if the title ships it
-   - framework, recomp-ui and third-party notices
+   - framework, recomp-ui and third-party notices. Both platforms scan the
+     shipped binaries against `tools/release/licenses/static/SOURCES.json`
+     and copy the notices of the statically compiled code they contain, plus
+     the asset notices; Windows adds its MSYS2/SDK runtime notices under
+     `licenses/windows`, Linux its statically linked SDL licence under
+     `licenses/linux`.
    - the title's files
    - `START_HERE.txt` with `@VERSION@` filled in. A template without the
-     token is an error.
+     token is an error. A Linux package uses `[linux] start_here`, or else
+     the engine's AppImage guide (`tools/release/templates/START_HERE-linux.txt`);
+     a Linux guide that gives Windows instructions or no AppImage
+     instructions is an error.
    - the execution contract
 6. **Gates.** Refuses the package if it contains any of these: disc images,
    retail BIOS images, `.bin` files other than `bios/openbios.bin`, saves,
@@ -180,7 +188,8 @@ cmake_args = ["-DPSX_SDL_BACKEND=SDL3", "-DPSX_PGXP_VARIANT=OFF"]
 # selective_pgo = true                # default for supported native GNU/Ninja
 # pgo_train_frames = 600               # actual guest frames, integer 1..18000
 # pgo_train_headless = true            # software boot work, no SDL window/audio
-# preserve_diagnostic_rings = false   # explicit owner-approved player exception
+# preserve_diagnostic_rings = false   # explicit owner-approved player exception;
+#                                     # also needs build.release_diag_rings in title.toml
 # Legacy pgo_train_seconds maps to seconds * 60 guest frames; it is not a deadline.
 
 [aot]
@@ -211,6 +220,7 @@ icon = "launcher_assets/img/boxart.tga"   # PNG, or converted with ImageMagick
 payload_dir = "jerseydevilrecomp"         # usr/share/<payload_dir>
 env_prefix = "JERSEYDEVIL_RECOMP"
 # prune_unreferenced_libs = true      # drop usr/lib entries the exe does not load
+# start_here = "packaging/linux/START_HERE.txt"   # Linux guide; default: engine AppImage guide
 
 # Optional title steps, run at prepare | post_build | post_stage. Tokens:
 # {python} {root} {framework} {channel} {platform} {version} {build_dir}

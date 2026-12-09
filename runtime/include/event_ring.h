@@ -23,24 +23,24 @@
 #define PSXRECOMP_EVENT_RING_H
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* ALWAYS-ON in every build, production included. The ring records EDGES
- * (IRQ decisions, I_STAT raises, DMA/CD/timer schedule+fire), not per-poll
- * samples, so the hot-path cost is a handful of stores per device event.
- * The TCP debug server is compiled into every build too (production runs
- * opt the listener in via PSX_DEBUG_SERVER=1), so the ring is readable on
- * the exact production binary that exhibits a bug — the Tomba 2 lost
- * CD-completion race was only attributable because of this. */
+/* ALWAYS-ON in development builds and in player builds whose title opts in
+ * (build.release_diag_rings); other player builds compile it out. The ring
+ * records EDGES (IRQ decisions, I_STAT raises, DMA/CD/timer schedule+fire),
+ * not per-poll samples, so the hot-path cost is a handful of stores per
+ * device event. The Tomba 2 lost CD-completion race was only attributable
+ * because an opted-in binary kept it. */
 #ifndef EVENT_RING_ENABLED
-#define EVENT_RING_ENABLED 1
+#define EVENT_RING_ENABLED PSX_HAS_DIAGNOSTIC_RINGS
 #endif
 
 /* 64K entries * 48 bytes ~= 3 MB. Covers many frames of transition activity. */
-#define EVENT_RING_CAP (1u << 16)
+#define EVENT_RING_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 16)
 
 typedef enum {
     EV_NONE        = 0,

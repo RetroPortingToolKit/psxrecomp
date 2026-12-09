@@ -14,6 +14,7 @@
 #define PSXRECOMP_STARVATION_RING_H
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 #ifndef __cplusplus
 #include <stdatomic.h>
 
@@ -34,7 +35,7 @@ extern "C" {
 #endif
 
 #ifndef STARVATION_RING_ENABLED
-#  ifdef PSX_NO_DEBUG_TOOLS
+#  if defined(PSX_NO_DEBUG_TOOLS) || !PSX_HAS_DIAGNOSTIC_RINGS
 #    define STARVATION_RING_ENABLED 0
 #  else
 #    define STARVATION_RING_ENABLED 1

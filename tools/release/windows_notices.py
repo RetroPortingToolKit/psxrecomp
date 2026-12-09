@@ -117,6 +117,45 @@ def _coff_symbols(data):
         return set()
 
 
+def _elf_symbols(data):
+    """Defined symbol names of an ELF64 little-endian image (.symtab and .dynsym;
+    empty when stripped)."""
+    import struct
+    try:
+        if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
+            return set()
+        shoff = struct.unpack_from('<Q', data, 0x28)[0]
+        shentsize, shnum = struct.unpack_from('<HH', data, 0x3A)
+        sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize)
+                    for i in range(shnum)]
+        result = set()
+        for _, kind, _, _, offset, size, link, _, _, entsize in sections:
+            if kind not in (2, 11) or not entsize or link >= len(sections):
+                continue
+            strings = sections[link][4]
+            for index in range(size // entsize):
+                name, _, _, section = struct.unpack_from('<IBBH', data, offset + index * entsize)
+                if name and section:
+                    start = strings + name
+                    result.add(data[start:data.index(b'\0', start)].decode('latin-1'))
+        return result
+    except (IndexError, ValueError, struct.error):
+        return set()
+
+
+# Executable image kinds a notice scan inspects: magic -> symbol reader.
+IMAGE_FORMATS = {'pe': (b'MZ', _coff_symbols), 'elf': (b'\x7fELF', _elf_symbols)}
+
+
+def _image_symbols(data, formats):
+    """Symbols of an image of one of `formats`, or None for other files."""
+    for kind in formats:
+        magic, reader = IMAGE_FORMATS[kind]
+        if data.startswith(magic):
+            return reader(data)
+    return None
+
+
 def _compiler_package(compiler, packages):
     """The installed package that owns the compiler driver itself."""
     wanted = compiler.resolve()
@@ -171,8 +210,8 @@ def _package_notices(package, packages):
     return package, []
 
 
-def static_library_evidence(stage, attributed, sdl_backends=None):
-    """Map each toolchain library found inside a shipped, unattributed PE to its evidence."""
+def static_library_evidence(stage, attributed, sdl_backends=None, formats=('pe',)):
+    """Map each toolchain library found inside a shipped, unattributed image to its evidence."""
     found = {}
     for binary in sorted(stage.rglob('*')):
         relative = binary.relative_to(stage).as_posix()
@@ -180,10 +219,11 @@ def static_library_evidence(stage, attributed, sdl_backends=None):
                 relative.split('/', 1)[0] == 'licenses'):
             continue
         with binary.open('rb') as stream:
-            if stream.read(2) != b'MZ':
-                continue
+            head = stream.read(4)
+        if _image_symbols(head, formats) is None:
+            continue
         data = binary.read_bytes()
-        symbols = _coff_symbols(data)
+        symbols = _image_symbols(data, formats)
         for library, _, _, markers, pattern in STATIC_LIBRARIES:
             evidence = [marker.decode('latin-1') for marker in markers if marker in data]
             evidence += sorted(s for s in symbols if re.search(pattern, s))[:3]
@@ -201,8 +241,8 @@ def static_library_evidence(stage, attributed, sdl_backends=None):
     return found
 
 
-def static_third_party(stage, attributed):
-    """Committed upstream notices for third-party code found in shipped PEs.
+def static_third_party(stage, attributed, formats=('pe',)):
+    """Committed upstream notices for third-party code found in shipped images.
 
     The catalog pins the exact version by binary evidence. Code that is
     recognised but at an unreviewed version stops packaging.
@@ -216,10 +256,11 @@ def static_third_party(stage, attributed):
                 relative.split('/', 1)[0] == 'licenses'):
             continue
         with binary.open('rb') as stream:
-            if stream.read(2) != b'MZ':
-                continue
+            head = stream.read(4)
+        if _image_symbols(head, formats) is None:
+            continue
         data = binary.read_bytes()
-        symbols = _coff_symbols(data)
+        symbols = _image_symbols(data, formats)
         for name, entry in catalog.items():
             byte_match = any(re.search(marker.encode('latin-1'), data) for marker in entry['markers'])
             symbol_match = any(re.search(entry.get('symbols', r'(?!)'), name) for name in symbols)

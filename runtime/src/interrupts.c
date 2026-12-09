@@ -1,4 +1,5 @@
 #include "psx_board_clock.h"
+#include "psx_diagnostics_policy.h"
 /*
  * interrupts.c — v4 interrupt delivery for recompiled BIOS.
  *
@@ -63,7 +64,9 @@ extern int g_dirty_interp_active;
 extern uint32_t g_dirty_safe_resume_pc;
 
 /* IRQ-delivery context ring (MMX6 VSync-vs-CD-DMA hunt; dumped via `irqctx_ring`). */
-#define IRQCTX_RING_CAP 4096u
+/* Without rings one slot remains: the live delivery record that feeds the
+ * exception-cycle totals. */
+#define IRQCTX_RING_CAP PSX_DIAGNOSTIC_RING_CAP(4096u)
 typedef struct {
     uint64_t seq, cycle;
     uint32_t frame, istat, imask, sr, d44, cdrom_active, is_vblank;

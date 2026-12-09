@@ -246,7 +246,7 @@ extern "C" void pgxp_invalidate_all(void) {
 
 extern "C" void pgxp_set_enabled(int enabled) {
     int resized = 0;
-    if (enabled && !s_store_ring)
+    if (PSX_HAS_DIAGNOSTIC_RINGS && enabled && !s_store_ring)
         s_store_ring = (PGXPStoreRecord *)std::calloc(PGXP_STORE_RING_CAP,
                                                       sizeof(PGXPStoreRecord));
     if (enabled && !s_ram) {
@@ -381,6 +381,7 @@ static uint64_t      s_tri_seq = 0;
 static int ck_in_pass(void);                  /* render-pass checkpoint open */
 
 extern "C" void pgxp_note_triangle_detail(const PGXPTriRecord *rec) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     PGXPTriRecord *r = &s_tri_ring[s_tri_seq % PGXP_TRI_RING_CAP];
     *r = *rec;
     r->seq = s_tri_seq++;
@@ -2578,6 +2579,7 @@ static uint64_t     s_miss_seq = 0;
 
 static void note_word_miss(uint32_t addr, uint32_t packed, const PGXPValue *pv,
                            uint8_t reason) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     PGXPWordMiss *m = &s_miss_ring[s_miss_seq % PGXP_MISS_RING_CAP];
     m->seq = s_miss_seq++;
     m->addr = addr;

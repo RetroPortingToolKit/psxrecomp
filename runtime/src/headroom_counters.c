@@ -1,4 +1,5 @@
 #include "headroom_counters.h"
+#include "psx_diagnostics_policy.h"
 #include "psx_bss.h"
 #include "psx_cycles.h"
 #include "psx_direct_memory.h"
@@ -92,7 +93,8 @@ void psx_headroom_totals(PsxHeadroomFrame *out) {
     memcpy(v+PSX_HR_MEM_CALLBACK_LOAD_U8,psx_hr_bus_callbacks,sizeof psx_hr_bus_callbacks);
 }
 
-#if !defined(PSX_DISABLE_HEADROOM_COUNTERS) || !PSX_DISABLE_HEADROOM_COUNTERS
+/* The per-frame history is a diagnostic ring; the running totals stay. */
+#if (!defined(PSX_DISABLE_HEADROOM_COUNTERS) || !PSX_DISABLE_HEADROOM_COUNTERS) && PSX_HAS_DIAGNOSTIC_RINGS
 static PSX_BSS PsxHeadroomFrame s_ring[PSX_HEADROOM_CAP];
 static uint64_t s_previous[PSX_HR_COUNT],s_sequence;
 void psx_headroom_record_frame(void) {

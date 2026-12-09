@@ -17,6 +17,7 @@
  */
 
 #include "spu.h"
+#include "psx_diagnostics_policy.h"
 #include "spu_gauss.h"
 #include "spu_shadow.h"
 #include "audio_trace.h"
@@ -141,7 +142,7 @@ extern uint64_t s_frame_count;
 /* 1M entries × ~32B = 32 MB. Power of 2 so wrap is a mask. Beetle peaks at
  * a few hundred audible-voice events per chime second; recomp at <1k total
  * per chime. 1M gives ~minutes of headroom for game-scene capture too. */
-#define SPU_EVENT_CAP (1u << 20)
+#define SPU_EVENT_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 20)
 static SpuEvent  s_events[SPU_EVENT_CAP];
 static uint32_t  s_event_idx = 0;
 static uint64_t  s_event_seq = 0;
@@ -200,6 +201,7 @@ int spu_bind_next_voice_bank(unsigned voice,uint32_t bank) {
 }
 
 static void spu_event_record(uint8_t kind, int voice, uint32_t addr) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     SpuEvent *e = &s_events[s_event_idx & (SPU_EVENT_CAP - 1u)];
     e->seq      = s_event_seq++;
     e->frame    = (uint32_t)s_frame_count;
@@ -885,7 +887,7 @@ typedef struct {
 } SpuShadowFrameTap;
 
 /* Sized to the largest spu_render block (main.cpp caps at 2048 frames). */
-#define SPU_SHADOW_TAP_FRAMES 2048
+#define SPU_SHADOW_TAP_FRAMES PSX_DIAGNOSTIC_RING_CAP(2048)
 static SpuShadowFrameTap s_shadow_tap[SPU_SHADOW_TAP_FRAMES];
 static int               s_shadow_tap_on = 0;   /* set by spu_render when enabled */
 static int               s_shadow_tap_frame = 0;
@@ -1242,7 +1244,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
     /* Shadow tap: arm recording for this block if the float SPU shadow is on.
      * Off by default => s_shadow_tap_on stays 0 and the mix loop is unchanged
      * and byte-identical to upstream. */
-    s_shadow_tap_on = spu_shadow_enabled() ? 1 : 0;
+    s_shadow_tap_on = PSX_HAS_DIAGNOSTIC_RINGS && spu_shadow_enabled() ? 1 : 0;
     s_shadow_tap_frame = 0;
     if (s_shadow_tap_on) {
         int cap = frames < SPU_SHADOW_TAP_FRAMES ? frames : SPU_SHADOW_TAP_FRAMES;
@@ -2007,7 +2009,7 @@ void spu_get_global_state(SpuGlobalState* out) {
 uint64_t spu_event_total(void) { return s_event_seq; }
 
 uint32_t spu_event_get(SpuEvent* out, uint32_t max_count) {
-    if (!out || max_count == 0) return 0;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !out || max_count == 0) return 0;
     uint64_t avail = s_event_seq < (uint64_t)SPU_EVENT_CAP
                      ? s_event_seq : (uint64_t)SPU_EVENT_CAP;
     if ((uint64_t)max_count > avail) max_count = (uint32_t)avail;

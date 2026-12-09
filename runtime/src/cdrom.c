@@ -239,7 +239,7 @@ static uint8_t s_resident_read_held;
  * One record per physical sector deadline. It separates drive scheduling
  * lateness (buffer_cycle - due_cycle) from guest/controller backpressure
  * (IRQ arm/presentation after the buffer already exists). */
-#define CD_TIMING_CAP 4096u
+#define CD_TIMING_CAP PSX_DIAGNOSTIC_RING_CAP(4096u)
 #define CDT_DATA      0x01u
 #define CDT_DMA       0x02u
 #define CDT_PENDED    0x04u
@@ -802,7 +802,10 @@ static void update_last_valid_subq(uint32_t lba) {
 static CDROMTraceEntry cdrom_trace[CDROM_TRACE_CAP];
 static uint64_t cdrom_trace_seq;
 
+/* The three CD histories are diagnostic rings; their sequence numbers keep
+ * counting for cdrom_debug_snapshot without them. */
 static void trace_cdrom(uint8_t kind, uint32_t addr, uint32_t val, uint8_t width) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { cdrom_trace_seq++; return; }
     CDROMTraceEntry *e = &cdrom_trace[cdrom_trace_seq % CDROM_TRACE_CAP];
     e->seq = cdrom_trace_seq++;
     e->kind = kind;
@@ -835,6 +838,7 @@ static void trace_cdrom(uint8_t kind, uint32_t addr, uint32_t val, uint8_t width
 
 static void record_command_history(uint8_t kind, uint8_t cmd,
                                    const uint8_t* params, int count) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { command_history_seq++; return; }
     CDROMCommandHistoryEntry *e =
         &command_history[command_history_seq % CDROM_COMMAND_HISTORY_CAP];
     memset(e, 0, sizeof(*e));
@@ -903,6 +907,7 @@ static CDROMSectorDelivery classify_raw_sector(const uint8_t *raw_data, int have
 static void record_sector_history(int lba, int size, uint8_t mode, int have_raw,
                                   const uint8_t *bytes,
                                   const CDROMSectorDelivery *delivery) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { sector_history_seq++; return; }
     CDROMSectorHistoryEntry *e =
         &sector_history[sector_history_seq % CDROM_SECTOR_HISTORY_CAP];
     e->seq = sector_history_seq++;
@@ -1059,6 +1064,7 @@ static int msf_to_lba(int m, int s, int f) {
 }
 
 static CdTimingRecord *cd_timing_lookup(uint64_t seq) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return NULL;
     if (seq == UINT64_MAX || seq >= s_cd_timing_total ||
         s_cd_timing_total - seq > CD_TIMING_CAP) return NULL;
     CdTimingRecord *r = &s_cd_timing[seq & (CD_TIMING_CAP - 1u)];
@@ -1067,6 +1073,7 @@ static CdTimingRecord *cd_timing_lookup(uint64_t seq) {
 
 static uint64_t cd_timing_begin_sector(int lba) {
     uint64_t seq = s_cd_timing_total++;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { (void)lba; return seq; }
     CdTimingRecord *r = &s_cd_timing[seq & (CD_TIMING_CAP - 1u)];
     memset(r, 0, sizeof(*r));
     r->seq = seq;

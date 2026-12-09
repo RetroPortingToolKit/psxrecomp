@@ -2,6 +2,7 @@
 #define PSXRECOMP_PRESENT_IMAGE_RING_H
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,7 +18,7 @@ extern "C" {
  *
  * Entries are RGB565, PRESENT_IMAGE_RING_H rows tall, width following the
  * window aspect (capped at PRESENT_IMAGE_RING_MAX_W). */
-#define PRESENT_IMAGE_RING_CAP   600
+#define PRESENT_IMAGE_RING_CAP   PSX_DIAGNOSTIC_RING_CAP(600)
 #define PRESENT_IMAGE_RING_H     120
 #define PRESENT_IMAGE_RING_MAX_W 720
 

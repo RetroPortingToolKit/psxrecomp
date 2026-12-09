@@ -1,0 +1,13 @@
+@APP_NAME@ - @VERSION@ - Linux x86_64 AppImage
+
+Make the AppImage executable, then run it:
+  chmod +x @ARTIFACT@
+  ./@ARTIFACT@
+(or allow executing it as a program in its file properties and open it).
+Choose your original disc, then press Play. The original disc remains unchanged.
+The AppImage is self-contained: OpenBIOS is included and no compiler or system
+Python is needed to play.
+Settings, memory cards and installed mods are kept outside the AppImage in
+~/.local/share/@DATA_NAME@ (or $XDG_DATA_HOME/@DATA_NAME@); set
+@ENV_PREFIX@_DATA_DIR to use another folder. Replacing the AppImage with a
+newer version keeps them.
