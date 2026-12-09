@@ -1829,6 +1829,13 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
     uint32_t imm  = imm16_field(insn);
 
     *next_pc_out = pc + 4;
+#ifndef PSX_NO_DEBUG_TOOLS
+    /* ramread (debug_server.c): name this load in the main-RAM read hook. */
+    if (g_ram_read_watch_active && ((opc >= 0x20u && opc <= 0x26u) || opc == 0x32u)) {
+        extern uint32_t g_debug_interp_load_pc;
+        g_debug_interp_load_pc = pc;
+    }
+#endif
 
     /* MFC0/CFC0 observe COP0 as it stood when the instruction began. The fetch
      * and cycle charges below can reach a device deadline and run its event,

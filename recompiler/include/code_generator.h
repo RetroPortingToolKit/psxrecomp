@@ -529,6 +529,8 @@ private:
                                       PgxpPlainSpan* precision_span = nullptr);
     std::string translate_instruction_core(uint32_t addr, uint32_t instr,
         const std::string& memory_addr = "", uint32_t original_instruction = 0);
+    std::string translate_instruction_core_body(uint32_t addr, uint32_t instr,
+        const std::string& memory_addr, uint32_t original_instruction);
     // The [[draw_distance.clamp]] statement for (addr, instr), or "".
     std::string draw_distance_clamp_prefix(uint32_t addr, uint32_t instr) const;
     std::string mod_instruction_call(uint32_t addr, uint32_t instr) const;

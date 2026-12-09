@@ -42,7 +42,7 @@ def main():
         # read watch is recorded by the fixture itself.
         stubs = (work / "stubs.c").read_text(encoding="utf-8")
         stubs = remove_function(stubs, "render_pass_store_to")
-        stubs = remove_function(stubs, "debug_server_trace_ram_read_watch")
+        stubs = remove_function(stubs, "debug_server_trace_ram_read")
         (work / "stubs.c").write_text(stubs, encoding="utf-8")
         sanitize = sanitizer_flags(cc, work)
         print("AddressSanitizer:", "on" if sanitize else "not available", flush=True)

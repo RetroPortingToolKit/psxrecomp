@@ -519,6 +519,53 @@ later mismatch names the first op whose output changed.
 `tests/gen_gr_random.py` generates seeded recordings that cover every op
 (`gr_replay_random_test`).
 
+## `ramread_*`: who reads a RAM address (native only)
+
+`wtrace` records writes only. `ramread` records guest loads, so it answers
+"is this variable ever read, and by which instruction". It covers loads from
+generated code, from code that the dirty-RAM interpreter runs, and from DMA.
+
+- `ramread_arm lo="0x.." hi="0x.."` adds a watched range. The bounds are
+  physical addresses (`0x8006AF6C` and `0x0006AF6C` are the same), and `hi`
+  is exclusive. Without `hi`, the range is the 4 bytes at `lo`. Up to 8
+  ranges. A load counts when any of its bytes falls in a range. Arming
+  starts recording and does not clear earlier results.
+- `ramread_disarm` removes every range; `ramread_disarm slot=N` removes one
+  (the later slots move down). The results stay readable.
+- `ramread_clear` drops the recorded loads and the histogram.
+- `ramread_stats` returns `active`, `total` (loads recorded since the last
+  clear), the ring and histogram sizes, `hist_dropped` and the ranges.
+- `ramread_dump` returns loads, oldest first, from a ring of the last
+  65536. Without `since`, it returns the newest `count` (default 256, max
+  4096) loads that pass the optional `lo`/`hi` filter; the filter is applied
+  over the whole ring first. With `since`, it returns the first `count`
+  matching loads from that sequence number on.
+  Each entry has `seq`, `addr` (physical), `size`, `val`, `pc`, `src`,
+  `ra` and `frame` (host vblank count). `ra` is `$ra` at the load: the
+  reader's caller, unless the reader has already made a call itself. `next_seq` in the reply is the `since` for the next call.
+- `ramread_hist` returns one row per (`pc`, `addr`, `src`), most loads
+  first: `n`, `size`, `first_frame`, `last_frame`, `last_val` and
+  `last_ra`.
+  It keeps counting after the ring wraps (16K rows; `dropped` counts loads
+  that found the table full). Optional `lo`/`hi`, `min` (minimum `n`) and
+  `count` (default 512, max 4096).
+
+`src` names where the PC comes from:
+
+| `src` | Load | `pc` |
+|---|---|---|
+| `native` | Generated code | The load instruction. The emitter writes `PSX_DEBUG_LOAD_PC(pc)` before every load. |
+| `interp` | The dirty-RAM interpreter | The load instruction. |
+| `dma` | A DMA transfer reading RAM | The PC that started the DMA. |
+| `other` | No PC was published: the recompiled BIOS, or a host helper reading through `psx_read_*` | `0` |
+
+Cost: while no range is armed, a generated load pays one test of
+`g_ram_read_watch_active`. `PSX_DEBUG_LOAD_PC` compiles to nothing when
+`PSX_NO_DEBUG_TOOLS` is defined, so release builds are unchanged. While a
+range is armed, every load leaves the inline RAM fast path and goes through
+`psx_read_*`, which is slower. `PSX_READ_WATCH` (the access recorder's read
+watch) uses the same hook and now records the load PC too.
+
 ## Rule when the server can't answer your question
 
 If an inspection need isn't covered by the existing commands, **do not fall back to printf or log files**. Instead:
@@ -571,9 +618,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**402 commands registered** — 389 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**413 commands registered** — 400 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-89 of 402 have prose above; **313 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+89 of 413 have prose above; **324 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -818,6 +865,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `overlay_static_entries` | ✓ |  | ✓ |
 | `overlay_status` | ✓ |  | ✓ |
 | `pace_state` | ✓ |  |  |
+| `pacer_stats` | ✓ |  |  |
 | `pad_status` | ✓ | ✓ |  |
 | `parity_ctl` | ✓ | ✓ |  |
 | `parity_dump` | ✓ | ✓ |  |
@@ -839,14 +887,23 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `post_shader` | ✓ |  |  |
 | `present_image_ring_get` | ✓ |  |  |
 | `present_image_ring_stats` | ✓ |  |  |
+| `present_latency` | ✓ |  |  |
 | `present_ring` | ✓ |  |  |
+| `present_seq` | ✓ |  |  |
 | `present_shot` | ✓ |  | ✓ |
 | `present_shot_seq` | ✓ |  | ✓ |
+| `presentation_peek` | ✓ |  |  |
 | `press` | ✓ | ✓ | ✓ |
 | `probe_clear` | ✓ |  |  |
 | `probe_trace` | ✓ |  |  |
 | `quit` | ✓ |  | ✓ |
 | `ra_load_watch` | ✓ |  |  |
+| `ramread_arm` | ✓ |  |  |
+| `ramread_clear` | ✓ |  |  |
+| `ramread_disarm` | ✓ |  |  |
+| `ramread_dump` | ✓ |  |  |
+| `ramread_hist` | ✓ |  |  |
+| `ramread_stats` | ✓ |  |  |
 | `read_frame_ram` | ✓ | ✓ | ✓ |
 | `read_ram` | ✓ | ✓ | ✓ |
 | `record_frame` | ✓ |  |  |
@@ -928,6 +985,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `turbo_state` | ✓ |  | ✓ |
 | `unknown_dispatch_log` | ✓ |  |  |
 | `unwatch` | ✓ |  | ✓ |
+| `vblank_lock` | ✓ |  |  |
 | `vblank_rate` | ✓ |  |  |
 | `video_info` | ✓ |  | ✓ |
 | `video_set` | ✓ |  |  |

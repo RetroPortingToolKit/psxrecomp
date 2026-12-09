@@ -58,11 +58,13 @@ void psx_devices_service_to_now(void) { abort(); }
 
 /* The targeted RAM read watch, recorded. */
 static unsigned s_watch_hits;
-static uint32_t s_watch_phys, s_watch_value;
-void debug_server_trace_ram_read_watch(uint32_t phys, uint32_t val) {
+static uint32_t s_watch_addr, s_watch_value;
+static uint8_t s_watch_width;
+void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width) {
     s_watch_hits++;
-    s_watch_phys = phys;
+    s_watch_addr = addr;
     s_watch_value = val;
+    s_watch_width = width;
 }
 
 #define BIOS_BYTES (512u * 1024u)
@@ -186,8 +188,8 @@ static void expanded_ram_end(void) {
           "8 MB RAM: inline loads past the RAM window read the aperture");
 }
 
-/* PSX_READ_WATCH: a split word read still reports once, with the RAM offset
- * of its first byte and the composed value, as before the split. */
+/* Main-RAM read watch: a split word read still reports once, with the
+ * address of its first byte, the composed value and the access width. */
 static void misaligned_read_watch(void) {
     uint8_t *ram = memory_get_ram_ptr();
     ram[0x1001u] = 0x11u; ram[0x1002u] = 0x22u; ram[0x1003u] = 0x33u; ram[0x1004u] = 0x44u;
@@ -195,7 +197,8 @@ static void misaligned_read_watch(void) {
     g_ram_read_watch_active = 1;
     check(psx_read_word(0x80001001u) == 0x44332211u, "read watch: misaligned word value");
     g_ram_read_watch_active = 0;
-    check(s_watch_hits == 1u && s_watch_phys == 0x1001u && s_watch_value == 0x44332211u,
+    check(s_watch_hits == 1u && s_watch_addr == 0x80001001u && s_watch_value == 0x44332211u &&
+              s_watch_width == 4u,
           "read watch: a misaligned word read is reported once");
 }
 

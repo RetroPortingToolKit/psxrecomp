@@ -401,6 +401,34 @@ static inline void debug_server_log_call_entry(uint32_t func_addr) {
 #endif
 #endif
 
+/* ramread (debug_server.c, TCP ramread_*): the emitter puts
+ * PSX_DEBUG_LOAD_PC(pc) before every guest load so the main-RAM read hook in
+ * memory.c can name the load instruction. While nothing is armed it costs one
+ * load and branch of g_ram_read_watch_active per load (the native-span load
+ * path tests the same flag); nothing in release builds. The hook consumes the
+ * PC, so a later load that did not publish one is never misattributed. */
+#ifndef PSX_NO_DEBUG_TOOLS
+#ifdef __cplusplus
+extern "C" {
+#endif
+void debug_server_ramread_note_pc(uint32_t pc);
+#ifdef PSX_OVERLAY_DLL_BUILD
+#define PSX_DEBUG_LOAD_PC(pc) \
+    do { if (g_psx_overlay_memory_view && *g_psx_overlay_memory_view->g_ram_read_watch_active) \
+             debug_server_ramread_note_pc(pc); } while (0)
+#else
+extern int g_ram_read_watch_active;
+extern uint32_t g_debug_last_load_pc;
+#define PSX_DEBUG_LOAD_PC(pc) \
+    do { if (g_ram_read_watch_active) g_debug_last_load_pc = (pc); } while (0)
+#endif
+#ifdef __cplusplus
+}
+#endif
+#else
+#define PSX_DEBUG_LOAD_PC(pc) ((void)0)
+#endif
+
 /* Generated debug block leaders always publish the current physical PC for
  * late guest-PC profiling. Only real observer owners enter the maintained
  * callback. Ownership is published by watch/lockstep transitions on the emulation

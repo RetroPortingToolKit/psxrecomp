@@ -89,7 +89,7 @@ uint32_t spu_read(uint32_t addr);
 void spu_write(uint32_t addr, uint32_t val);
 void debug_server_trace_mmio_write(uint32_t addr, uint32_t val, uint8_t width);
 void debug_server_trace_mmio_read(uint32_t addr, uint32_t val, uint8_t width);
-void debug_server_trace_ram_read_watch(uint32_t phys, uint32_t val);
+void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width);
 void debug_server_trace_entryint_write(uint32_t phys, uint32_t old_val,
                                        uint32_t new_val, uint8_t width);
 void parity_trace_note_write(uint32_t addr, uint32_t width, uint32_t writer_pc);
@@ -206,8 +206,8 @@ void debug_server_trace_mmio_write(uint32_t addr, uint32_t val, uint8_t width) {
 void debug_server_trace_mmio_read(uint32_t addr, uint32_t val, uint8_t width) {
     (void)addr; (void)val; (void)width;
 }
-void debug_server_trace_ram_read_watch(uint32_t phys, uint32_t val) {
-    (void)phys; (void)val;
+void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width) {
+    (void)addr; (void)val; (void)width;
 }
 void debug_server_trace_entryint_write(uint32_t phys, uint32_t old_val,
                                        uint32_t new_val, uint8_t width) {
