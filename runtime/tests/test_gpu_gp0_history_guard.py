@@ -433,11 +433,11 @@ void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t color)
 { (void)x; (void)y; (void)w; (void)h; (void)color; }
 void gr_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t c)
 { (void)x0;(void)y0;(void)x1;(void)y1;(void)x2;(void)y2;(void)c; }
-void gr_draw_gouraud_triangle(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1,int x2,int y2,uint16_t c2)
+void gr_draw_gouraud_triangle(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int x2,int y2,uint32_t c2)
 { (void)x0;(void)y0;(void)c0;(void)x1;(void)y1;(void)c1;(void)x2;(void)y2;(void)c2; }
 void gr_draw_line(int x0,int y0,int x1,int y1,uint16_t c)
 { (void)x0;(void)y0;(void)x1;(void)y1;(void)c; }
-void gr_draw_shaded_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1)
+void gr_draw_shaded_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1)
 { (void)x0;(void)y0;(void)c0;(void)x1;(void)y1;(void)c1; }
 void gr_draw_textured_rect(int x,int y,int w,int h,int u,int v,uint16_t clut_x,uint16_t clut_y,uint16_t texpage)
 { (void)x;(void)y;(void)w;(void)h;(void)u;(void)v;(void)clut_x;(void)clut_y;(void)texpage; }

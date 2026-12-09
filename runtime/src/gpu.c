@@ -4579,6 +4579,14 @@ static uint16_t rgb888_to_rgb555(uint32_t color24) {
     return (uint16_t)((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10));
 }
 
+/* A 15-bit colour as the 24-bit 0x00BBGGRR word the Gouraud entry points take
+ * (each channel k*8). Shaded polylines keep 15-bit colours in their
+ * savestate fields, so they go through this. */
+static uint32_t rgb555_to_rgb888(uint16_t c) {
+    return ((uint32_t)(c & 0x1F) << 3) | ((uint32_t)((c >> 5) & 0x1F) << 11) |
+           ((uint32_t)((c >> 10) & 0x1F) << 19);
+}
+
 /* i_stat extern declared earlier in this file (above gpu_read_gpustat). */
 
 /* Netplay: present/finish_frame deferred from mid-psx_cyc_step to the next
@@ -5760,10 +5768,10 @@ static void gp0_exec_mono_quad(void) {
 static void gp0_exec_shaded_tri(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     int32_t vx[3], vy[3];
-    uint16_t c[3];
+    uint32_t c[3];   /* 24-bit: the GPU interpolates 8-bit channels */
     /* Layout: C0, V0, C1, V1, C2, V2 */
     for (int i = 0; i < 3; i++) {
-        c[i] = rgb888_to_rgb555(gp0_cmd_buf[i * 2] & 0xFFFFFFu);
+        c[i] = gp0_cmd_buf[i * 2] & 0xFFFFFFu;
         parse_vertex(gp0_cmd_buf[1 + i * 2], &vx[i], &vy[i]);
     }
     if (gpu_triangle_rejected(vx, vy, 0, 1, 2)) return;
@@ -5793,10 +5801,10 @@ int  gpu_get_shaded_quad_capture(const GpuSqCapEntry** out) {
 static void gp0_exec_shaded_quad(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     int32_t vx[4], vy[4];
-    uint16_t c[4];
+    uint32_t c[4];   /* 24-bit: the GPU interpolates 8-bit channels */
     /* Layout: C0, V0, C1, V1, C2, V2, C3, V3 */
     for (int i = 0; i < 4; i++) {
-        c[i] = rgb888_to_rgb555(gp0_cmd_buf[i * 2] & 0xFFFFFFu);
+        c[i] = gp0_cmd_buf[i * 2] & 0xFFFFFFu;
         parse_vertex(gp0_cmd_buf[1 + i * 2], &vx[i], &vy[i]);
     }
     int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
@@ -6262,8 +6270,8 @@ static void gp0_exec_mono_line(void) {
 /* Execute shaded line (GP0 0x50-0x57) */
 static void gp0_exec_shaded_line(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
-    uint16_t c0 = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
-    uint16_t c1 = rgb888_to_rgb555(gp0_cmd_buf[2] & 0xFFFFFFu);
+    uint32_t c0 = gp0_cmd_buf[0] & 0xFFFFFFu;   /* 24-bit, as triangles */
+    uint32_t c1 = gp0_cmd_buf[2] & 0xFFFFFFu;
     int32_t x0, y0, x1, y1;
     parse_vertex(gp0_cmd_buf[1], &x0, &y0);
     parse_vertex(gp0_cmd_buf[3], &x1, &y1);
@@ -8332,7 +8340,8 @@ static void gpu_write_gp0_body(uint32_t val) {
             x += draw_offset_x; y += draw_offset_y;
             if (!psx_gpu_line_oversize(polyline_prev_x, polyline_prev_y, x, y))
                 gr_draw_shaded_line(polyline_prev_x, polyline_prev_y,
-                                    polyline_prev_c, x, y, polyline_color);
+                                    rgb555_to_rgb888(polyline_prev_c), x, y,
+                                    rgb555_to_rgb888(polyline_color));
             polyline_prev_x = x; polyline_prev_y = y;
             polyline_prev_c = polyline_color;
             polyline_has_prev = 3;

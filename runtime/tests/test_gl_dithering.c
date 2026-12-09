@@ -66,13 +66,13 @@ static void scene(int bit, int depth) {
     gr_set_dither(bit);
     /* Gouraud gradient, black to white, reaching into the left wide margin. */
     if (depth) gr_set_depth_triangle(1, 900.0f, 900.0f, 900.0f);
-    gr_draw_gouraud_triangle(-40, 0, 0x0000, 160, 0, 0x7fff, -40, 40, 0x0000);
+    gr_draw_gouraud_triangle(-40, 0, 0x000000, 160, 0, 0xf8f8f8, -40, 40, 0x000000);
     if (depth) gr_set_depth_triangle(1, 900.0f, 900.0f, 900.0f);
-    gr_draw_gouraud_triangle(160, 0, 0x7fff, 160, 40, 0x7fff, -40, 40, 0x0000);
+    gr_draw_gouraud_triangle(160, 0, 0xf8f8f8, 160, 40, 0xf8f8f8, -40, 40, 0x000000);
     /* Gouraud with three equal 5-bit-exact colours. */
-    gr_draw_gouraud_triangle(170, 0, 0x4210, 230, 0, 0x4210, 170, 40, 0x4210);
-    gr_draw_gouraud_triangle(230, 0, 0x4210, 230, 40, 0x4210, 170, 40, 0x4210);
-    for (int i = 0; i < 40; i += 2) gr_draw_shaded_line(240, i, 0x0421, 309, i, 0x5ef7);
+    gr_draw_gouraud_triangle(170, 0, 0x808080, 230, 0, 0x808080, 170, 40, 0x808080);
+    gr_draw_gouraud_triangle(230, 0, 0x808080, 230, 40, 0x808080, 170, 40, 0x808080);
+    for (int i = 0; i < 40; i += 2) gr_draw_shaded_line(240, i, 0x080808, 309, i, 0xb8b8b8);
     gr_set_color_modulation(128, 128, 128, 0);
     tquad(0, 50, 70, 60, 0x6080a0, 0);
     tquad(80, 50, 70, 60, 0x808080, 0);

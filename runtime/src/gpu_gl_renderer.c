@@ -59,8 +59,9 @@
  *     edges; lines use GL_LINES at 1x and, above 1x, a quad one native pixel
  *     thick that covers both endpoints (line_to_quad) instead of Bresenham.
  *   - No dithering (the software path doesn't dither either).
- *   - Gouraud interpolation happens at 8-bit precision instead of 5-bit
- *     (smoother gradients; readback re-quantizes to 5-bit).
+ *   - Both interpolate Gouraud colours from the 8-bit vertex colours, but
+ *     undithered Gouraud pixels keep 8 bits here (smoother gradients;
+ *     readback re-quantizes to 5-bit) where software truncates to 5 bits.
  *   - VRAM-wrapping draws are clamped, except GP0(02h) fills which split
  *     into wrapped segments. Wrapping copies/draws are unused by real SDKs.
  *
@@ -4751,8 +4752,22 @@ static void seam_sz(const float B[3][3], float z[3]) {
     for (int k = 0; k < 3; k++) z[k] = o[k];
 }
 
+/* Untextured vertex colour: cs is 24-bit 0x00BBGGRR. Gouraud primitives pass
+ * the command's 8-bit channels, so the shader interpolates them before it
+ * dithers or the readback truncates to 5 bits, as the GPU does; flat
+ * primitives pass rgb555_to_888(), the 5-bit value on the k*8 grid. */
+static void geo_color(uint32_t c, float *rgb) {
+    rgb[0] = (float)(c & 0xFF) / 255.0f;
+    rgb[1] = (float)((c >> 8) & 0xFF) / 255.0f;
+    rgb[2] = (float)((c >> 16) & 0xFF) / 255.0f;
+}
+static uint32_t rgb555_to_888(uint16_t c) {
+    return ((uint32_t)(c & 0x1F) << 3) | ((uint32_t)((c >> 5) & 0x1F) << 11) |
+           ((uint32_t)((c >> 10) & 0x1F) << 19);
+}
+
 static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
-                         const uint16_t *cs, int n, int semi) {
+                         const uint32_t *cs, int n, int semi) {
     flush_tex_batch();   /* flat prim: drain textured draws first (order + program) */
     flush_cpu_upload();  /* also drains flat batch if an upload was pending */
     mark_prim_dirty(xs, ys, n, 0 /* flat */);
@@ -4790,9 +4805,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
             float *v = &s_fb[s_fb_n * 6];
             v[0] = (float)xs[i];
             v[1] = (float)ys[i];
-            v[2] = ((cs[i] & 0x1F) << 3) / 255.0f;
-            v[3] = (((cs[i] >> 5) & 0x1F) << 3) / 255.0f;
-            v[4] = (((cs[i] >> 10) & 0x1F) << 3) / 255.0f;
+            geo_color(cs[i], &v[2]);
             v[5] = mask_a;
             s_fb_n++;
         }
@@ -4816,9 +4829,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
         for (int i = 0; i < 2; i++) {
             lv[i*6+0] = (float)xs[i];
             lv[i*6+1] = (float)ys[i];
-            lv[i*6+2] = ((cs[i] & 0x1F) << 3) / 255.0f;
-            lv[i*6+3] = (((cs[i] >> 5) & 0x1F) << 3) / 255.0f;
-            lv[i*6+4] = (((cs[i] >> 10) & 0x1F) << 3) / 255.0f;
+            geo_color(cs[i], &lv[i*6+2]);
             lv[i*6+5] = mask_a;
         }
         line_to_quad(lv, quad);
@@ -4852,9 +4863,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
         for (int i = 0; i < n; i++) {
             verts[i*6+0] = precise ? s_pc_x[i] : (float)xs[i];
             verts[i*6+1] = precise ? s_pc_y[i] : (float)ys[i];
-            verts[i*6+2] = ((cs[i] & 0x1F) << 3) / 255.0f;
-            verts[i*6+3] = (((cs[i] >> 5) & 0x1F) << 3) / 255.0f;
-            verts[i*6+4] = (((cs[i] >> 10) & 0x1F) << 3) / 255.0f;
+            geo_color(cs[i], &verts[i*6+2]);
             verts[i*6+5] = mask_a;
         }
         /* S > 1: a line becomes a one-native-pixel quad (see line_to_quad);
@@ -4939,9 +4948,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
         float *v = &s_fb[s_fb_n * 6];
         v[0] = precise ? s_pc_x[i] : (float)xs[i];
         v[1] = precise ? s_pc_y[i] : (float)ys[i];
-        v[2] = ((cs[i] & 0x1F) << 3) / 255.0f;
-        v[3] = (((cs[i] >> 5) & 0x1F) << 3) / 255.0f;
-        v[4] = (((cs[i] >> 10) & 0x1F) << 3) / 255.0f;
+        geo_color(cs[i], &v[2]);
         v[5] = mask_a;
         s_fb_n++;
     }
@@ -4978,16 +4985,17 @@ static void flush_line_batch(void) {
     if (s_fb_n > 0 && s_fb_mode == GL_LINES) flush_flat_batch();
 }
 
-static void gpu_triangle(int x0,int y0,uint16_t c0, int x1,int y1,uint16_t c1,
-                         int x2,int y2,uint16_t c2, int semi) {
+/* Colours: 24-bit 0x00BBGGRR (geo_color). */
+static void gpu_triangle(int x0,int y0,uint32_t c0, int x1,int y1,uint32_t c1,
+                         int x2,int y2,uint32_t c2, int semi) {
     int xs[3] = {x0, x1, x2}, ys[3] = {y0, y1, y2};
-    uint16_t cs[3] = {c0, c1, c2};
+    uint32_t cs[3] = {c0, c1, c2};
     gpu_geometry(GL_TRIANGLES, xs, ys, cs, 3, semi);
 }
 
-static void gpu_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1,int semi) {
+static void gpu_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int semi) {
     int xs[2] = {x0, x1}, ys[2] = {y0, y1};
-    uint16_t cs[2] = {c0, c1};
+    uint32_t cs[2] = {c0, c1};
     gpu_geometry(GL_LINES, xs, ys, cs, 2, semi);
 }
 
@@ -5197,8 +5205,9 @@ static void wide_flat_rect_direct(int wx, int y, int ww, int h, uint16_t c, int 
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
 }
 
-static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c,int semi) {
+static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c555,int semi) {
     if (w <= 0 || h <= 0) return;
+    const uint32_t c = rgb555_to_888(c555);
     /* Full-screen 2D overlay (pause gray-filter / load fade): a flat rect
      * spanning the whole 4:3 framebuffer must cover the whole wide surface too,
      * else the revealed 16:9 margins are left undimmed/unfaded. Same detection
@@ -5238,7 +5247,7 @@ static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c,int semi) {
             if (!s_mask_check) wst_add(wide_index(g_wide_cur), 0, y, g_wide_w, y + h);
             hr_begin(0);
             gl_perf_mirror_begin();
-            wide_flat_rect_direct(0, y, g_wide_w, h, c, semi);
+            wide_flat_rect_direct(0, y, g_wide_w, h, c555, semi);
             gl_perf_mirror_end();
             hr_end();
         }
@@ -5612,10 +5621,11 @@ static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uin
         native_draw_end(faithful);
     }
     if (!s_raster_ok) return;
-    gpu_triangle(x0,y0,col, x1,y1,col, x2,y2,col, s_semi_en?s_semi_mode:-1);
+    const uint32_t c = rgb555_to_888(col);
+    gpu_triangle(x0,y0,c, x1,y1,c, x2,y2,c, s_semi_en?s_semi_mode:-1);
     precise_consumed();
 }
-static void glb_draw_gouraud_triangle(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1,int x2,int y2,uint16_t c2) {
+static void glb_draw_gouraud_triangle(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int x2,int y2,uint32_t c2) {
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
         sw_draw_gouraud_triangle(x0,y0,c0,x1,y1,c1,x2,y2,c2);
@@ -5722,9 +5732,9 @@ static void glb_draw_line(int x0,int y0,int x1,int y1,uint16_t c){
         native_draw_end(faithful);
     }
     if (!s_raster_ok) return;
-    gpu_line(x0,y0,c, x1,y1,c, s_semi_en?s_semi_mode:-1);
+    gpu_line(x0,y0,rgb555_to_888(c), x1,y1,rgb555_to_888(c), s_semi_en?s_semi_mode:-1);
 }
-static void glb_draw_shaded_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1){
+static void glb_draw_shaded_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1){
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
         sw_draw_shaded_line(x0,y0,c0,x1,y1,c1);
@@ -11695,9 +11705,10 @@ static void rtb_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y
     RTH_DIRECT_OR(RTH_REC(RTH_FLAT_TRI, rth_prim_flags(), x0, y0, x1, y1, x2, y2, c));
     glb_draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
 }
-static void rtb_draw_gouraud_triangle(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1,
-                                      int x2, int y2, uint16_t c2) {
-    RTH_DIRECT_OR(RTH_REC(RTH_GOURAUD_TRI, rth_prim_flags(), x0, y0, c0, x1, y1, c1, x2, y2, c2));
+static void rtb_draw_gouraud_triangle(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1,
+                                      int x2, int y2, uint32_t c2) {
+    RTH_DIRECT_OR(RTH_REC(RTH_GOURAUD_TRI, rth_prim_flags(), x0, y0, (int32_t)c0, x1, y1,
+                          (int32_t)c1, x2, y2, (int32_t)c2));
     glb_draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
 }
 static void rtb_draw_textured_triangle(int x0, int y0, int u0, int v0, int x1, int y1, int u1, int v1,
@@ -11736,8 +11747,9 @@ static void rtb_draw_line(int x0, int y0, int x1, int y1, uint16_t c) {
     RTH_DIRECT_OR(RTH_REC(RTH_LINE, rth_prim_flags(), x0, y0, x1, y1, c));
     glb_draw_line(x0, y0, x1, y1, c);
 }
-static void rtb_draw_shaded_line(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1) {
-    RTH_DIRECT_OR(RTH_REC(RTH_SHADED_LINE, rth_prim_flags(), x0, y0, c0, x1, y1, c1));
+static void rtb_draw_shaded_line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1) {
+    RTH_DIRECT_OR(RTH_REC(RTH_SHADED_LINE, rth_prim_flags(), x0, y0, (int32_t)c0, x1, y1,
+                          (int32_t)c1));
     glb_draw_shaded_line(x0, y0, c0, x1, y1, c1);
 }
 static int rtb_render_display(uint32_t *o, int p, int dx, int dy, int dw, int dh) {
@@ -11986,8 +11998,8 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
     case RTH_COPY:      glb_copy_rect(v[0], v[1], v[2], v[3], v[4], v[5]); break;
     case RTH_FLAT_TRI:  glb_draw_flat_triangle(v[0], v[1], v[2], v[3], v[4], v[5], (uint16_t)v[6]); break;
     case RTH_GOURAUD_TRI:
-        glb_draw_gouraud_triangle(v[0], v[1], (uint16_t)v[2], v[3], v[4], (uint16_t)v[5],
-                                  v[6], v[7], (uint16_t)v[8]);
+        glb_draw_gouraud_triangle(v[0], v[1], (uint32_t)v[2], v[3], v[4], (uint32_t)v[5],
+                                  v[6], v[7], (uint32_t)v[8]);
         break;
     case RTH_TEX_TRI:
         glb_draw_textured_triangle(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7],
@@ -12011,7 +12023,7 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
         break;
     case RTH_LINE:      glb_draw_line(v[0], v[1], v[2], v[3], (uint16_t)v[4]); break;
     case RTH_SHADED_LINE:
-        glb_draw_shaded_line(v[0], v[1], (uint16_t)v[2], v[3], v[4], (uint16_t)v[5]);
+        glb_draw_shaded_line(v[0], v[1], (uint32_t)v[2], v[3], v[4], (uint32_t)v[5]);
         break;
     case RTH_VRAM_WRITE: glb_vram_write(v[0], v[1], (uint16_t)v[2]); break;
     case RTH_XFER_IN:   glb_vram_transfer_in(v[0], v[1], v[2], v[3], (const uint16_t *)(v + 4)); break;

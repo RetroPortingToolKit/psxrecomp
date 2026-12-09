@@ -4574,14 +4574,14 @@ static void vkb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uin
     tri3(PCX(0,x0),PCY(0,y0),col, PCX(1,x1),PCY(1,y1),col, PCX(2,x2),PCY(2,y2),col);
     precise_consumed();
 }
-static void vkb_draw_gouraud_triangle(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1,int x2,int y2,uint16_t c2){
+static void vkb_draw_gouraud_triangle(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int x2,int y2,uint32_t c2){
     int native_previous = depth24_cpu_draw_begin();
     if (native_previous >= 0) {
         sw_draw_gouraud_triangle(x0,y0,c0,x1,y1,c1,x2,y2,c2);
         depth24_cpu_draw_end(native_previous);
     }
     geo_prim_begin();
-    float a[3],b[3],cc[3]; col555(c0,a); col555(c1,b); col555(c2,cc);
+    float a[3],b[3],cc[3]; col888(c0,a); col888(c1,b); col888(c2,cc);
     tri3(PCX(0,x0),PCY(0,y0),a, PCX(1,x1),PCY(1,y1),b, PCX(2,x2),PCY(2,y2),cc);
     precise_consumed();
 }
@@ -4663,14 +4663,14 @@ static void vkb_draw_line(int x0,int y0,int x1,int y1,uint16_t c){
     geo_prim_begin();
     float col[3]; col555(c, col); line_quad(x0,y0,x1,y1,col,col);
 }
-static void vkb_draw_shaded_line(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1){
+static void vkb_draw_shaded_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1){
     int native_previous = depth24_cpu_draw_begin();
     if (native_previous >= 0) {
         sw_draw_shaded_line(x0,y0,c0,x1,y1,c1);
         depth24_cpu_draw_end(native_previous);
     }
     geo_prim_begin();
-    float a[3],b[3]; col555(c0,a); col555(c1,b); line_quad(x0,y0,x1,y1,a,b);
+    float a[3],b[3]; col888(c0,a); col888(c1,b); line_quad(x0,y0,x1,y1,a,b);
 }
 
 /* ---- textured primitives + VRAM->VRAM copy (Phase 3) ------------------- */

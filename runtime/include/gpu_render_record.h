@@ -19,13 +19,13 @@
  *   SET_PRECISE on x0 y0 x1 y1 x2 y2 | SET_PERSPECTIVE on q0 q1 q2 (float)
  *   FILL x y w h color | COPY sx sy dx dy w h
  *   FLAT_TRI x0 y0 x1 y1 x2 y2 color
- *   GOURAUD_TRI x0 y0 c0 x1 y1 c1 x2 y2 c2
+ *   GOURAUD_TRI x0 y0 c0 x1 y1 c1 x2 y2 c2 (c: 24-bit 0x00BBGGRR)
  *   TEX_TRI x0 y0 u0 v0 x1 y1 u1 v1 x2 y2 u2 v2 clut_x clut_y texpage
  *   SHADED_TEX_TRI x0 y0 u0 v0 color0 x1 y1 u1 v1 color1 x2 y2 u2 v2 color2
  *                  clut_x clut_y texpage raw
  *   FLAT_RECT x y w h color | TEX_RECT x y w h u v clut_x clut_y texpage
  *   TEX_RECT_SCALED x y w h u0 v0 u1 v1 clut_x clut_y texpage
- *   LINE x0 y0 x1 y1 color | SHADED_LINE x0 y0 c0 x1 y1 c1
+ *   LINE x0 y0 x1 y1 color | SHADED_LINE x0 y0 c0 x1 y1 c1 (c: 24-bit)
  *   RENDER_DISPLAY, RENDER_DISPLAY_HIRES pitch dx dy dw dh result
  *   VRAM_WRITE x y pixel | VRAM_READ x y result
  *   TRANSFER_IN, TRANSFER_OUT x y w h, then w*h uint16 pixels (out: result)
@@ -37,7 +37,9 @@
  * The wide view and target setters run every frame even when widescreen is
  * off. Wide surfaces are outside the snapshot, so drawing into them, and
  * renderer re-initialization, are recorded as UNSUPPORTED and replay tools
- * reject the recording. */
+ * reject the recording.
+ * Version 2: GOURAUD_TRI and SHADED_LINE colours are 24-bit 0x00BBGGRR
+ * (version 1 held 15-bit colours). Replay tools reject other versions. */
 
 #include <stdint.h>
 
@@ -57,7 +59,7 @@ enum {
 };
 
 #define GRR_MAGIC "PSXGRR1"
-#define GRR_VERSION 1u
+#define GRR_VERSION 2u
 
 /* Starts recording the software backend to path. Returns 0 when another
  * backend is active, the wide compositor is configured, a recording is
