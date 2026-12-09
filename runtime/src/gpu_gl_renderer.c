@@ -5214,8 +5214,7 @@ static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c,int semi) {
     int overlay = 0;
     if (g_wide_cur) {
         int native_w = g_wide_w - 2 * g_wide_off;
-        int lx = x - g_wide_cur_base, rx = x + w - g_wide_cur_base;
-        overlay = (native_w > 0 && lx <= 0 && rx >= native_w);
+        overlay = psx_presentation_wide_flat_cover(x, w, g_wide_cur_base, native_w);
     }
     if (overlay) {
         flush_line_batch();  /* queued lines mirror as they arrived */
