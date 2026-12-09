@@ -9162,11 +9162,10 @@ extern "C" int present_ring_get(uint64_t seq, PresRingEntry* out) {
  * software wide-fallback (the only post-decision mutation) can amend it. */
 static PresRingEntry* present_ring_commit(uint8_t path, uint16_t disp_w,
                                           uint16_t disp_h, uint16_t present_w) {
-    /* Without rings the caller's amendment lands in a scratch entry. */
+    /* Without rings the caller's amendment lands in the single inert slot. */
     if (!PSX_HAS_DIAGNOSTIC_RINGS) {
-        static PresRingEntry scratch;
         (void)path; (void)disp_w; (void)disp_h; (void)present_w;
-        return &scratch;
+        return &s_pres_ring[0];
     }
     GpuWsDebug ws;
     gpu_ws_get_debug(&ws);

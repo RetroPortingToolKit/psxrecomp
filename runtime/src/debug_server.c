@@ -3664,6 +3664,7 @@ static void handle_fntrace_armed(int id, const char *json)
 
 static void handle_fntrace_clear(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     fntrace_clear();
     send_ok(id);
@@ -4567,6 +4568,7 @@ static void handle_thread_trace_clear(int id, const char *json)
 
 static void handle_sreg_trace_stats(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     uint64_t total = s_sreg_trace_seq;
     uint64_t avail = (total < SREG_TRACE_CAP) ? total : SREG_TRACE_CAP;
@@ -5748,7 +5750,9 @@ static void handle_hr_counters(int id,const char *json)
     PsxHeadroomFrame current,row;
     psx_headroom_totals(&current);
     const uint64_t seq=psx_headroom_sequence();
-    const uint64_t oldest=seq>PSX_HEADROOM_CAP?seq-PSX_HEADROOM_CAP:0;
+    /* Without diagnostic rings only the running totals exist: no history. */
+    const unsigned history_cap=psx_headroom_enabled()?PSX_HEADROOM_CAP:0u;
+    const uint64_t oldest=seq>history_cap?seq-history_cap:0;
     int count=json_get_int(json,"n",0),frames=json_get_int(json,"frames",0);
     int requested=json_get_int(json,"from",-1);
     uint64_t from=requested>=0?(uint64_t)requested:oldest;
@@ -5763,7 +5767,7 @@ static void handle_hr_counters(int id,const char *json)
         "\"history_from\":%llu,\"history_next\":%llu,\"history_limit\":128,",
         id,psx_headroom_enabled()?"true":"false",(unsigned long long)current.frame,
         (unsigned long long)current.cycles,(unsigned long long)seq,(unsigned long long)oldest,
-        PSX_HEADROOM_CAP,(unsigned long long)from,(unsigned long long)(from+count));
+        history_cap,(unsigned long long)from,(unsigned long long)(from+count));
     for(unsigned i=0;i<PSX_HR_COUNT;++i)
         n+=(size_t)snprintf(out+n,cap-n,"\"%s\":%llu,",psx_headroom_field_names[i],
             (unsigned long long)current.values[i]);
@@ -8522,6 +8526,7 @@ static void handle_card_read_summary(int id, const char *json)
 
 static void handle_card_read_summary_reset(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     card_read_summary_reset();
     send_fmt("{\"id\":%d,\"ok\":true}\n", id);
@@ -8571,6 +8576,7 @@ static void handle_card_data_writes(int id, const char *json)
 
 static void handle_card_data_writes_reset(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     card_data_writes_reset();
     send_fmt("{\"id\":%d,\"ok\":true}\n", id);
@@ -13474,6 +13480,7 @@ static void handle_freeze_check(int id, const char *json)
 
 static void handle_wtrace_stats(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     uint64_t oldest = (s_wtrace_seq <= WRITE_TRACE_CAP) ? 0 : s_wtrace_seq - WRITE_TRACE_CAP;
     send_fmt("{\"id\":%d,\"ok\":true,\"total\":%llu,\"capacity\":%d,"
@@ -13496,6 +13503,7 @@ static void handle_wtrace_clear(int id, const char *json)
 
 static void handle_wtrace_boot_stats(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     uint64_t newest = (s_wtrace_boot_total > 0) ? s_wtrace_boot_total - 1 : 0;
     send_fmt("{\"id\":%d,\"ok\":true,\"total\":%llu,\"stored\":%u,"
@@ -13763,6 +13771,7 @@ static void handle_wtrace_boot_summary(int id, const char *json)
 
 static void handle_wtrace_all_stats(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     uint64_t total = s_wtrace_all_seq;
     uint64_t oldest = (total <= WRITE_TRACE_ALL_CAP) ? 0 : total - WRITE_TRACE_ALL_CAP;
@@ -13847,6 +13856,7 @@ static void handle_wtrace_all_dump(int id, const char *json)
 
 static void handle_wtrace_trans_stats(int id, const char *json)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, PSX_DIAGNOSTICS_UNAVAILABLE); return; }
     (void)json;
     uint64_t total = s_wtrace_trans_seq;
     uint64_t oldest = (total <= WRITE_TRACE_TRANS_CAP) ? 0 : total - WRITE_TRACE_TRANS_CAP;
