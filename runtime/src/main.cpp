@@ -201,6 +201,11 @@ static constexpr bool kLauncherNativeGuncon=true, kLauncherNegconMode=true;
 #else
 static constexpr bool kLauncherNativeGuncon=false, kLauncherNegconMode=false;
 #endif
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+static constexpr bool kLauncherAnalogHoldMode = true;
+#else
+static constexpr bool kLauncherAnalogHoldMode = false;
+#endif
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
 static constexpr bool kLauncherNativeMouse = true;
 #else
@@ -6825,7 +6830,8 @@ static void update_controller_rumble(void) {
 /* Initial wire mode at boot/hotplug. Configuration capability is selected
  * separately, so a DualShock can start digital without becoming a plain pad. */
 static int pad_mode_boot_analog(int mode) {
-    return mode == PSXRecompV4::PAD_MODE_ANALOG ? 1 : 0;
+    return (mode == PSXRecompV4::PAD_MODE_ANALOG ||
+            mode == PSXRecompV4::PAD_MODE_ANALOG_HOLD) ? 1 : 0;
 }
 
 static int pad_type_boot(const PlayerInput& p, int mode) {
@@ -6845,7 +6851,10 @@ static int pad_type_boot_for_slot(int s, const PlayerInput& p, int mode) {
  * mode, including analog-only title locks; multitap policy belongs to the
  * SIO seat below and applies equally to keyboards and physical controllers. */
 static int effective_player_mode(const PlayerInput& p) {
-    return p.mode;
+    /* A held-analog seat presents an analog DualShock like an analog-locked
+     * title; live_pad_mode keeps the Analog button and auto mode off for it. */
+    return p.mode == PSXRecompV4::PAD_MODE_ANALOG_HOLD
+        ? (int)PSXRecompV4::PAD_MODE_ANALOG : p.mode;
 }
 
 /* Local DualShock mode changes are owned by the controller. Explicit title
@@ -6856,7 +6865,8 @@ static bool live_pad_mode(int s) {
 #ifndef PSX_NO_DEBUG_TOOLS
     if (debug_server_get_pad_type_override() >= 0) return false;
 #endif
-    return !g_controller_mode_locked && p.mode != PSXRecompV4::PAD_MODE_NEGCON && !p.steering_wheel &&
+    return !g_controller_mode_locked && p.mode != PSXRecompV4::PAD_MODE_NEGCON &&
+        p.mode != PSXRecompV4::PAD_MODE_ANALOG_HOLD && !p.steering_wheel &&
         !g_mod_controller_policy[s].callback &&
         g_mod_controller_mode_override[s] < 0 &&
         !mod_controller_source_present((uint32_t)s) &&
@@ -7650,7 +7660,7 @@ static void apply_input_override_to_sio(int override_word) {
     if (game_owned_type)              mode = sampled_pad_mode(0);
     else if (p.kind != 0)             mode = effective_player_mode(p);
     else if (dev_any_input_enabled()) mode = (int)PSXRecompV4::PAD_MODE_ANALOG;
-    else                              mode = p.mode;
+    else                              mode = effective_player_mode(p);
 
     const int effective_mode = controller_policy_resolve_override_mode(
         0, 1, mode, w, st, stick_live, dpad_live);
@@ -8168,7 +8178,7 @@ static void capture_override_pad(int override_word, PsxNetPad* out) {
     int mode;
     if (p.kind != 0)                  mode = effective_player_mode(p);
     else if (dev_any_input_enabled()) mode = (int)PSXRecompV4::PAD_MODE_ANALOG;
-    else                              mode = p.mode;
+    else                              mode = effective_player_mode(p);
 
     const int effective_mode = controller_policy_resolve_override_mode(
         0, 1, mode, w, st, stick_live, dpad_live);
@@ -18926,6 +18936,9 @@ namespace {
         gi->has_native_mouse = 1;
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
         gi->has_native_guncon=1; gi->has_native_negcon=1;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+        gi->has_analog_hold_mode=1;
+#endif
 #endif
 #endif
         psx_launcher_hide_mod_owned_rows(gi);
@@ -19418,6 +19431,9 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
     gi.has_native_mouse = 1;
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
         gi.has_native_guncon=1; gi.has_native_negcon=1;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+        gi.has_analog_hold_mode=1;
+#endif
 #endif
 #endif
     psx_launcher_hide_mod_owned_rows(&gi);
@@ -22057,7 +22073,7 @@ int main(int argc, char** argv) {
                      * and the launcher then handed the lie back for us to
                      * persist. The keyboard's runtime behaviour does not
                      * depend on this value (effective_player_mode). */
-                    ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode);
+                    ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode);
                     ls.player_gamepad_guid[i][0] = '\0';
                     if (ls.player_src[i] == 2 && !d.empty() && d != "auto" &&
                         d != "gamepad" && d != "controller") {
@@ -22206,6 +22222,9 @@ int main(int argc, char** argv) {
         gi.has_native_mouse = 1;
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
         gi.has_native_guncon=1; gi.has_native_negcon=1;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+        gi.has_analog_hold_mode=1;
+#endif
 #endif
 #endif
             ae_fill_psx_launcher_game_info(
@@ -22416,7 +22435,7 @@ int main(int argc, char** argv) {
                          * depend on that to boot the declared pad type. */
                         player_mode[i] =
                             PSXRecompV4::resolve_player_mode_after_launcher(
-                                PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode), ctrl_lock_mode,
+                                PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode), ctrl_lock_mode,
                                 ctrl_locked_mode[i],
                                 g_mod_controller_mode_override[i]);
                         player_deadzone[i] = ls.deadzone[i] * 32767 / 100;
@@ -25085,7 +25104,7 @@ soft_return_lobby:
                 ls.deadzone[i] =
                     (player_deadzone[i] * 100 + 32767 / 2) / 32767;
                 /* Verbatim, as in the first launcher entry above. */
-                ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode);
+                ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode);
                 ls.player_gamepad_guid[i][0] = '\0';
                 if (ls.player_src[i] == 2 && !d.empty() && d != "auto" &&
                     d != "gamepad" && d != "controller") {
@@ -25122,6 +25141,9 @@ soft_return_lobby:
         gi.has_native_mouse = 1;
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
         gi.has_native_guncon=1; gi.has_native_negcon=1;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+        gi.has_analog_hold_mode=1;
+#endif
 #endif
 #endif
         ae_fill_psx_launcher_game_info(
@@ -25291,7 +25313,7 @@ soft_return_lobby:
                      * and applies the new session's override over this. */
                     player_mode[i] =
                         PSXRecompV4::resolve_player_mode_after_launcher(
-                            PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode), ctrl_lock_mode,
+                            PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode), ctrl_lock_mode,
                             ctrl_locked_mode[i],
                             g_mod_controller_mode_override[i]);
                     player_deadzone[i] = ls.deadzone[i] * 32767 / 100;

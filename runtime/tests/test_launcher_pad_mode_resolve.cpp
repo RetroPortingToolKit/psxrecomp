@@ -101,6 +101,22 @@ int main() {
     assert(resolve(kDigital, false, kAnalog, -1) == kDigital);
     assert(resolve(kDigital, true, kAnalog, kHybrid) == kHybrid);
 
+    // ---- held-analog DualShock (mode 4) -------------------------------------
+    constexpr int kHold = 4;      // PAD_MODE_ANALOG_HOLD
+    using PSXRecompV4::launcher_pad_mode_to_launcher;
+    using PSXRecompV4::launcher_pad_mode_from_launcher;
+    assert(resolve(kHold, false, kAnalog, kNoOverride) == kHold);
+    assert(resolve(kHold, true, kDigital, kNoOverride) == kDigital);  // title lock wins
+    assert(launcher_pad_mode_to_launcher(kHold, true, true) == kHold);
+    assert(launcher_pad_mode_from_launcher(kHold, kAnalog, true, true) == kHold);
+    // A launcher without the mode shows Auto and an unchanged Auto keeps it.
+    assert(launcher_pad_mode_to_launcher(kHold, true, false) == kAnalog);
+    assert(launcher_pad_mode_from_launcher(kAnalog, kHold, true, false) == kHold);
+    assert(launcher_pad_mode_from_launcher(kAnalog, kHold, true, true) == kAnalog);
+    // Old values keep their meaning.
+    assert(launcher_pad_mode_to_launcher(kAnalog, true, true) == kAnalog);
+    assert(launcher_pad_mode_to_launcher(kDigital, true, true) == kDigital);
+
     std::puts("launcher pad-mode resolution guard passed");
     return 0;
 }

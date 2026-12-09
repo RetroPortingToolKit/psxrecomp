@@ -331,6 +331,7 @@ int pad_mode_from_settings_string(const std::string& s, int fallback) {
     l.reserve(s.size());
     for (char c : s) l.push_back((char)std::tolower((unsigned char)c));
     if (l == "negcon")  return PAD_MODE_NEGCON;
+    if (l == "analog_hold") return PAD_MODE_ANALOG_HOLD;
     if (l == "hybrid")  return PAD_MODE_ANALOG;
     if (l == "analog")  return PAD_MODE_ANALOG;
     if (l == "digital") return PAD_MODE_DIGITAL;
@@ -342,6 +343,7 @@ const char* pad_mode_to_string(int mode) {
      * persisted as a user preference. */
     switch (mode) {
         case PAD_MODE_NEGCON: return "negcon";
+        case PAD_MODE_ANALOG_HOLD: return "analog_hold";
         case PAD_MODE_DIGITAL: return "digital";
         default:               return "analog";
     }
