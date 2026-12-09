@@ -242,8 +242,14 @@ class StaticFragmentTests(unittest.TestCase):
             self.skipTest('pass --recompiler (ctest always does)')
         data = island_image()
         with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'fixture.psx'
+            image.write_bytes(CO.make_psxexe(LOAD, ROOT_PC, data, guard_bytes=0))
+            seeds = Path(tmp) / 'fixture-seeds.txt'
+            seeds.write_text(f'dispatch_root 0x{ROOT_PC:08X}\n')
             config = Path(tmp) / 'game.toml'
-            config.write_text('[game]\nid="TEST"\nname="fragment boundary"\n')
+            config.write_text('[game]\nid="TEST"\nname="fragment boundary"\n'
+                              f'exe="{image.as_posix()}"\n'
+                              f'[recompiler]\nseeds="{seeds.as_posix()}"\n')
             args = argparse.Namespace(recompiler=RECOMPILER,
                                       game_toml=str(config),
                                       project_root=str(ROOT), cps=False)
@@ -254,7 +260,7 @@ class StaticFragmentTests(unittest.TestCase):
                     args, guard_bytes=0, partition_boundaries=(OWNED,))
                 self.assertEqual(reason, 'ok')
                 self.assertIsNotNone(uncapped)
-                self.assertTrue(any(start <= (OWNED & CO.PHYS_MASK) < start + size
+                self.assertTrue(any(start <= OWNED < start + size
                                     for variant in uncapped['variants']
                                     for start, size in variant['ranges']))
                 CO.FRAGMENT_LINE_BUDGET = 1
@@ -268,7 +274,7 @@ class StaticFragmentTests(unittest.TestCase):
                         sys.stdout = stdout
                 self.assertEqual(reason, 'ok')
                 self.assertIsNotNone(capped)
-                self.assertFalse(any(start <= (OWNED & CO.PHYS_MASK) < start + size
+                self.assertFalse(any(start <= OWNED < start + size
                                      for variant in capped['variants']
                                      for start, size in variant['ranges']))
                 self.assertEqual({v['addr'] for v in capped['variants']}, {ROOT_PC})
