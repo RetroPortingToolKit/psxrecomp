@@ -24,6 +24,30 @@ int psx_presentation_extra_slot(uint64_t midpoint, uint64_t native,
     return 1;
 }
 
+int psx_presentation_grid_slot(uint64_t midpoint, uint64_t native,
+    uint64_t display_interval, unsigned index, PsxPresentationSlot *slot) {
+    if (!slot || native <= midpoint || display_interval < 4 || !index) return 0;
+    const uint64_t span = native - midpoint;
+    if (span <= display_interval) return 0;
+    const uint64_t reserve = display_interval / 2;
+    const uint64_t start = midpoint + reserve;
+    const uint64_t limit = native - reserve;
+    uint64_t first = start;
+    const uint64_t remainder = first % display_interval;
+    if (remainder) {
+        const uint64_t advance = display_interval - remainder;
+        if (advance >= limit - first) return 0;
+        first += advance;
+    }
+    if (first >= limit || (uint64_t)(index - 1) > (limit - first - 1) / display_interval)
+        return 0;
+    const uint64_t target = first + (uint64_t)(index - 1) * display_interval;
+    slot->target_ns = target;
+    slot->expires_ns = target + reserve / 2;
+    slot->alpha = 0.5 + 0.5 * ((double)(target - midpoint) / (double)span);
+    return 1;
+}
+
 typedef struct Resource { size_t offset, size; } Resource;
 typedef struct Object { PsxPresentationObject data; uint32_t first; } Object;
 struct PsxPresentationScene {

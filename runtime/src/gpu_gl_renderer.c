@@ -542,6 +542,7 @@ static int s_hd_authority_pending = 0;
 static int  rth_record_mode(void);
 static int presentation_gpu_source(int x,int y,int w,int h,int repeated,int crop[4],
     GLuint *fbo,GLuint *texture,int *scale);
+static int presentation_gpu_wide_source(int x,int y,int w,int h,int repeated);
 static void presentation_gpu_capture_record(const void *payload);
 static uint64_t presentation_display_tick(void *user, uint64_t now);
 static void presentation_display_cancel(void);
@@ -549,6 +550,7 @@ static void seq_grab(GLuint fbo, int x, int y, int w, int h, int scale, int kind
 static void presentation_display_arm(int w, int h, int linear, int force_4_3,
                                      const int crop[4]);
 static int presentation_native_display_rate(void);
+static int presentation_wide_display_rate(void);
 
 typedef struct GeometryTiming {
     uint64_t midpoint_ns, native_ns, interval_ns, epoch;
@@ -1059,7 +1061,7 @@ static int wide_split_layout(NativeWideSplit *out) {
 static inline int wide_dx(void) {
     NativeWideSplit split;
     return wide_split_layout(&split) ? split.shift + view_shift
-         : g_wide_off + view_shift - g_wide_cur_base;
+         : psx_presentation_wide_translation(g_wide_off, view_shift, g_wide_cur_base);
 }
 
 /* Wide-surface mask stencil: the rect (wide-local native px, [x0,x1) x
@@ -10304,6 +10306,12 @@ static float present_alloc_extent(int units, int scale) {
     return (float)units * (float)as / (float)scale;
 }
 
+static int presentation_display_unobstructed(void) {
+    return !postfx_active() && !psx_host_ui_capture_active() &&
+        !ov_needs_present() && !s_rth_ov.px[0] && !s_rth_ov.px[1] &&
+        !s_rth_ov.px[2] && !s_rth_ov.px[3];
+}
+
 static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
                               int force_4_3) {
     /* The crop a pass applies (transaction_begin), taken on the emulation
@@ -10416,10 +10424,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     /* A full-rate title's native present arms the same extras; its crop is
      * the native display rectangle (presentation_gpu.h). */
     const int native_crop[4] = { disp_x, disp_y, w, h };
-    if ((geometry || presentation_native_display_rate()) && !postfx_active() &&
-        !psx_host_ui_capture_active() &&
-        !ov_needs_present() && !s_rth_ov.px[0] && !s_rth_ov.px[1] &&
-        !s_rth_ov.px[2] && !s_rth_ov.px[3])
+    if ((geometry || presentation_native_display_rate()) && presentation_display_unobstructed())
         presentation_display_arm(w, h, linear, force_4_3,
                                  geometry ? geometry_crop : native_crop);
 }
@@ -10538,6 +10543,20 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
      * sidecar here would duplicate one flat view and discard that pair. */
     if (s_stereo_mode == 2 && stereo_present(gpu_ws_display_width(), disp_h))
         return 1;
+    const int wide_eligible = presentation_wide_display_rate() &&
+        g_wide_w <= VRAM_W && presentation_display_unobstructed();
+    int wide_extras = 0;
+    if (wide_eligible) {
+        /* Pair latching has the same native boundary as the wide image. The
+         * opted-in provider sees the real extent, so resized/stale canonical
+         * records cannot arm a partial-width in-between. Keep the ordinary
+         * wide image itself exactly as rendered. */
+        const int repeated = s_last_present_path == GL_PRES_WIDE &&
+            s_last_dx == disp_x && s_last_dy == disp_y &&
+            s_last_dw == g_wide_w && s_last_dh == disp_h;
+        wide_extras = presentation_gpu_wide_source(disp_x, disp_y, g_wide_w,
+                                                    disp_h, repeated);
+    }
     if (!s_native_surface_enabled && s_force_present_remaining <= 0 &&
         s_last_present_path == GL_PRES_WIDE &&
         s_last_dx == disp_x && s_last_dy == disp_y &&
@@ -10590,6 +10609,10 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
     s_last_present_path = GL_PRES_WIDE;
     s_last_dx = disp_x; s_last_dy = disp_y; s_last_dw = g_wide_w; s_last_dh = disp_h;
     coh_record(GL_COH_PRESENT, 0, disp_y, g_wide_w - 1, disp_y + disp_h - 1);
+    if (wide_extras && presentation_display_unobstructed()) {
+        const int crop[4] = {0, disp_y, g_wide_w, disp_h};
+        presentation_display_arm(g_wide_w, disp_h, linear, 0, crop);
+    }
     return 1;
 }
 

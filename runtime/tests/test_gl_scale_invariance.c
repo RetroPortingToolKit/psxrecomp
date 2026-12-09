@@ -97,7 +97,7 @@ uint64_t latency_ring_current_frame(void){return 0;}
 void latency_ring_replay_frame(uint64_t frame){(void)frame;}
 uint64_t psx_get_cycle_count(void){return 0;}
 /* presentation_scene.c: no optional extra sample is planned. */
-int psx_presentation_extra_slot(uint64_t midpoint_ns,uint64_t native_ns,uint64_t display_interval_ns,
+int psx_presentation_grid_slot(uint64_t midpoint_ns,uint64_t native_ns,uint64_t display_interval_ns,
     unsigned slot_index,PsxPresentationSlot *slot){
     (void)midpoint_ns;(void)native_ns;(void)display_interval_ns;(void)slot_index;(void)slot;return 0;}
 uint32_t psx_mod_read_word(uint32_t a){(void)a;return 0;}

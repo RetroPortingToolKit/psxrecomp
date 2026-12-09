@@ -11906,22 +11906,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         }
         if (g_gl_active && g_gl_fbo_present && !di.depth24 &&
             (!local_viewport_crop || local_viewport_wide) && !game_view) {
-            if (wide_present) {
-                /* GPU-direct native-wide present: blit the displayed buffer's
-                 * wide FBO straight to the window (GPU-side, like the canonical
-                 * present_vram). This avoids the glFinish + glReadPixels CPU
-                 * round-trip the old path did EVERY frame — that readback was the
-                 * GL-only slowdown (SW's wide path is pure CPU, no GPU sync, so
-                 * SW stayed smooth). Falls through to the CPU readout path only if
-                 * the wide surface for this buffer doesn't exist yet. */
-                const int wide_base = local_viewport_wide
-                    ? gpu_ws_netplay_local_viewport_base_x() : (int)di.display_x;
-                if (gl_renderer_present_wide_fbo(wide_base, (int)di.display_y,
-                                                 (int)h, g_video_aa ? 1 : 0)) {
-                    netplay_note_present();
-                    return ep;
-                }
-            } else {
+            if (!wide_present || psx_presentation_gpu_wide_display_rate_requested()) {
                 /* The guest deadline this frame was paced to: the render
                  * thread shows the native image on that schedule
                  * (gl_present_swap), not whenever its replay finishes. */
@@ -11944,12 +11929,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                     const char *value = std::getenv("PSX_GEOMETRY_DISPLAY_RATE");
                     return value && std::strcmp(value, "1") == 0;
                 }();
+                const int target_fps = psx_presentation_gpu_target_fps();
+                const double presentation_hz = target_fps > 0
+                    ? (double)target_fps : g_host_refresh_hz;
+                /* Nominal 60 Hz keeps an NTSC 59.94 Hz title's native images;
+                 * that rounding difference must not create rare extra slots. */
                 if ((display_rate || psx_presentation_gpu_display_rate_requested()) &&
                     g_render_thread && g_present_thread && !manual_turbo_active &&
                     !turbo_load_paced && !fmv_frame && !psx_netplay_active() &&
                     !psx_selfcheck_resim_active() && present_should_wall_pace() &&
-                    g_frame_period_ms > 0.0 && g_host_refresh_hz > 0.0 &&
-                    g_host_refresh_hz * g_frame_period_ms > 1000.0) {
+                    g_frame_period_ms > 0.0 && std::isfinite(presentation_hz) &&
+                    presentation_hz > 1000.0 / g_frame_period_ms + 0.5) {
                     const uint64_t counter = SDL_GetPerformanceCounter();
                     const uint64_t frequency = SDL_GetPerformanceFrequency();
                     const uint64_t next = s_frame_pacer.next_deadline;
@@ -11959,9 +11949,26 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                         const uint64_t now = rt_now_ns();
                         if (remaining <= period_ns && now >= period_ns)
                             gl_renderer_set_display_rate_timing(now + remaining - period_ns,
-                                now + remaining, (uint64_t)(1e9 / g_host_refresh_hz));
+                                now + remaining, (uint64_t)(1e9 / presentation_hz));
                     }
                 }
+            }
+            if (wide_present) {
+                /* GPU-direct native-wide present: blit the displayed buffer's
+                 * wide FBO straight to the window (GPU-side, like the canonical
+                 * present_vram). This avoids the glFinish + glReadPixels CPU
+                 * round-trip the old path did EVERY frame — that readback was the
+                 * GL-only slowdown (SW's wide path is pure CPU, no GPU sync, so
+                 * SW stayed smooth). Falls through to the CPU readout path only if
+                 * the wide surface for this buffer doesn't exist yet. */
+                const int wide_base = local_viewport_wide
+                    ? gpu_ws_netplay_local_viewport_base_x() : (int)di.display_x;
+                if (gl_renderer_present_wide_fbo(wide_base, (int)di.display_y,
+                                                 (int)h, g_video_aa ? 1 : 0)) {
+                    netplay_note_present();
+                    return ep;
+                }
+            } else {
                 gl_renderer_present_vram((int)di.display_x, (int)di.display_y,
                                          (int)present_w, (int)h, g_video_aa ? 1 : 0,
                                          (fmv_frame || nw_pin) ? 1 : 0);

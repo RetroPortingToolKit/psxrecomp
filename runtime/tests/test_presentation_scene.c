@@ -109,6 +109,37 @@ int main(void) {
     assert(psx_presentation_extra_slot(1000000,17666667,4166667,2,&slot));
     assert(!psx_presentation_extra_slot(1000000,17666667,1,0,&slot));
     assert(!psx_presentation_extra_slot(17666667,1000000,8333333,1,&slot));
+    assert(!psx_presentation_grid_slot(1000,1000,10,1,&slot));
+    assert(!psx_presentation_grid_slot(0,1000,0,1,&slot));
+    assert(!psx_presentation_grid_slot(0,1000,10,0,&slot));
+    assert(!psx_presentation_grid_slot(0,1000,10,1,NULL));
+    /* Non-divisor targets keep one grid across native windows. Restarting
+     * the interval per window instead would turn 144 into 120 and 165 into
+     * 180. Count the analytically scheduled optional images, not wall time. */
+    const unsigned rates[] = {60,120,144,165,180,240,360};
+    for (unsigned rate = 0; rate < sizeof(rates)/sizeof(rates[0]); ++rate) {
+        const uint64_t interval = UINT64_C(1000000000) / rates[rate];
+        unsigned optional = 0;
+        uint64_t previous = 0;
+        for (unsigned frame = 0; frame < 60; ++frame) {
+            const uint64_t midpoint = (uint64_t)frame * UINT64_C(1000000000) / 60;
+            const uint64_t native = (uint64_t)(frame + 1) * UINT64_C(1000000000) / 60;
+            for (unsigned index = 1;
+                 psx_presentation_grid_slot(midpoint,native,interval,index,&slot); ++index) {
+                assert(slot.target_ns >= midpoint + interval/2);
+                assert(slot.target_ns < native - interval/2);
+                assert(slot.target_ns % interval == 0);
+                assert(slot.target_ns > previous && slot.expires_ns < native);
+                assert(slot.alpha > .5 && slot.alpha < 1.0);
+                previous = slot.target_ns;
+                ++optional;
+            }
+        }
+        assert(optional == rates[rate] - 60);
+    }
+    assert(psx_presentation_grid_slot(UINT64_MAX-40,UINT64_MAX,10,1,&slot));
+    assert(slot.target_ns == UINT64_MAX-35 && slot.expires_ns < UINT64_MAX);
+    assert(!psx_presentation_grid_slot(UINT64_MAX-40,UINT64_MAX,10,4,&slot));
     close_to(phase,.5);
     PsxPresentationCamera c=camera(),sample_camera;
     PsxPresentationCamera empty_camera=c;empty_camera.pose.position[0]=20;
