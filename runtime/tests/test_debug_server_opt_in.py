@@ -1,7 +1,7 @@
 """Engineering-only check for a build with the TCP listener compiled in.
 
 No disc, user settings or native saves are used. Each case boots bundled
-OpenBIOS headlessly with dummy audio and a finite frame exit. This is not the
+OpenBIOS in a hidden window with dummy audio and a finite frame exit. This is not the
 normal-Play player package check; use it only for development or an explicit
 per-title release exception.
 """
@@ -53,7 +53,8 @@ def run(name, env_choice, mod_choice, expected):
             'format_version = 2\n[[package]]\nid = "psx.integration.debug-server"\nversion = "1.0.0"\n'
             '[[feature]]\npackage_id = "psx.integration.debug-server"\nid = "debug-server"\n'
             f'enabled = {str(mod_choice).lower()}\n')
-    env = dict(os.environ, SDL_AUDIODRIVER='dummy', PSX_VOLUME='0', TEMP=str(folder), TMP=str(folder))
+    env = dict(os.environ, SDL_AUDIODRIVER='dummy', SDL_AUDIO_DRIVER='dummy',
+               PSX_VOLUME='0', TEMP=str(folder), TMP=str(folder))
     env.pop('PSX_DEBUG_SERVER', None)
     if env_choice is not None:
         env['PSX_DEBUG_SERVER'] = env_choice
@@ -61,7 +62,9 @@ def run(name, env_choice, mod_choice, expected):
         reserve.bind(('127.0.0.1', 0))
         port = reserve.getsockname()[1]
     with (folder / 'stdout.log').open('wb') as out, (folder / 'stderr.log').open('wb') as err:
-        proc = subprocess.Popen([str(exe), '--headless', '--bios', str(BIOS), '--debug-port', str(port),
+        # Presented-frame exits are armed by the windowed frontend. Keep its
+        # window hidden while retaining the finite workload for listener-off cases.
+        proc = subprocess.Popen([str(exe), '--hidden-window', '--bios', str(BIOS), '--debug-port', str(port),
                                  '--exit-at-frame', '600', '--memcard-dir', str(folder / 'saves')], cwd=folder, env=env,
                                 stdout=out, stderr=err, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:

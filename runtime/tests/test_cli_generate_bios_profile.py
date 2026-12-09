@@ -49,7 +49,10 @@ def make_project(root: Path, bios_config: str) -> Path:
 def run_generate(root: Path, dump: Path, expected_error: str | None = None):
     """Run cmd_generate up to the emitter lookup; return the regenerated profiles."""
     args = cli.build_parser().parse_args(
-        ["generate", "--config", str(root / "game.toml"), "--bios", str(dump)])
+        # Since eaa67a54 the runtime configure generates the profile; explicit
+        # regeneration (the profile choice under test) is --force-bios.
+        ["generate", "--config", str(root / "game.toml"), "--bios", str(dump),
+         "--force-bios", "--runtime-build", str(root / "build")])
     regen = Mock()
     progress = Mock()
     with patch.object(cli, "activate_embedded_toolchain", Mock()), \

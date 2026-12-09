@@ -1443,8 +1443,6 @@ if(BUILD_TESTING)
         # directories too, so a new one fails configure until it is listed.
         # test_psx_chd skips its decode cases unless a shared libchdr is found
         # (PSXRECOMP_LIBCHDR); its container/selection cases always run.
-        # test_bundled_release_layout pins the bundled-release contract (CI
-        # template, scaffold, check_generated.sh, Project Studio audit/ops).
         # test_apprun_template runs the scaffold's rendered AppImage entry
         # point against a fake AppDir (skipped on Windows).
         foreach(_t IN ITEMS
@@ -1454,7 +1452,6 @@ if(BUILD_TESTING)
                 audit_playtest_diagnostics_package
                 package_title_release
                 package_setup_host_lookup
-                bundled_release_layout
                 collect_game_misses
                 cursor_writers
                 disc_companion
@@ -1468,6 +1465,7 @@ if(BUILD_TESTING)
                 pad_delivery
                 pad_trace
                 psx_chd
+                release_stage_archive
                 sbi_registry
                 static_fragment_variant_keys)
             add_test(

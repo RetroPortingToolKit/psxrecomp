@@ -52,7 +52,7 @@ def main():
     hook = re.search(r'if \(clean_game_text_miss && !forced\)\s*\(void\)psx_segment_miss_note\(addr, '
                      r'psx_game_is_function_entry,\s*cpu->gpr\[31\], cpu->gpr\[29\],', block)
     assert hook, 'dirty_ram_dispatch_inner no longer notes segment misses on a clean-text miss'
-    assert block.index('psx_dispatch_game_compiled(cpu, addr)') < hook.start(), \
+    assert block.index('run_compiled_game_entry(cpu, addr)') < hook.start(), \
         'the segment-miss note must follow the compiled-dispatch attempt'
 
     # TCP: the command, and the counters on dispatch_stats and ping.

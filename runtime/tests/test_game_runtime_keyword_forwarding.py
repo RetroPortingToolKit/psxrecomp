@@ -10,13 +10,13 @@ would actually receive. The wrapper parses some list keywords itself and
 forwards the rest; cmake_parse_arguments keeps collecting a list until it meets
 one of the wrapper's own keywords, so a forwarded keyword written after a list
 used to be swallowed into it. For PSX_RECOMP_UI OFF and ON, on the full runtime
-and the setup host, and with forwarded keywords (APP_ICON, MAX_PLAYERS) written
-after each of the wrapper's lists, checks that:
+(setup hosts were retired in 17d33b4a), and with forwarded keywords (APP_ICON,
+MAX_PLAYERS) written after each of the wrapper's lists, checks that:
 
   1. the title's EXTRAS_SOURCES are compiled once, wherever they are written
      (after CODEGEN_SETUP_SOURCES they were dropped with recomp-ui off);
-  2. the codegen setup sources, host included, are compiled only with
-     recomp-ui, and are never pushed out of the call by a forwarded keyword;
+  2. the codegen setup sources, host included, are never compiled (accepted
+     only so old title declarations still configure, 17d33b4a);
   3. every forwarded keyword keeps its value and nothing is left unparsed;
   4. each list keeps exactly its own values.
 """
@@ -34,7 +34,6 @@ PARTITION_CMAKE = REPO / "runtime" / "psx_partition_game_runtime_args.cmake"
 
 TITLE_SOURCES = ["title/plugin.c", "title/plugin_hooks.c"]
 CODEGEN_SETUP = "codegen_setup.c"
-CODEGEN_HOST = "psxrecomp/host/psxrecomp_codegen_host.c"
 FULL_C = "generated/GAME_full.c"
 WAIT_SITE = "0x80010000"
 EXCLUDED = "psx.presentation.bezel"
@@ -159,9 +158,8 @@ def main() -> int:
     for layout, pieces in LAYOUTS.items():
         call = "psxrecomp_add_game_runtime(psx-runtime\n    %s)" % "\n    ".join(pieces)
         for ui in ("OFF", "ON"):
-            for game_c in (True, False):
-                what = "%s, PSX_RECOMP_UI %s, %s" % (
-                    layout, ui, "full runtime" if game_c else "setup host")
+            for game_c in (True,):
+                what = "%s, PSX_RECOMP_UI %s, full runtime" % (layout, ui)
                 got, out = run_case(args.cmake, functions, call, ui, game_c)
                 check(got is not None, what + ": configure runs", out)
                 if got is None:
@@ -169,9 +167,8 @@ def main() -> int:
                 for src in TITLE_SOURCES:
                     check(got["EXTRAS_SOURCES"].count(src) == 1 and got["ALL"].count(src) == 1,
                           "%s: %s is compiled once" % (what, src), out)
-                setup = [CODEGEN_SETUP, CODEGEN_HOST] if ui == "ON" else []
-                check([s for s in got["EXTRAS_SOURCES"] if s not in TITLE_SOURCES] == setup,
-                      "%s: codegen setup sources, host included, only with recomp-ui" % what, out)
+                check([s for s in got["EXTRAS_SOURCES"] if s not in TITLE_SOURCES] == [],
+                      "%s: codegen setup sources, host included, are not compiled" % what, out)
                 check(got["APP_ICON"] == ["icon.ico"] and got["MAX_PLAYERS"] == ["2"],
                       "%s: forwarded keywords keep their values" % what, out)
                 check(got["UNPARSED_ARGUMENTS"] == [],

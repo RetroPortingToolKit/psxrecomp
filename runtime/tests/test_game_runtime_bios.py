@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise BIOS discovery/registry and the real high-level setup policy.
+"""Exercise BIOS discovery/registry and the real high-level full-runtime policy.
 
 Like test_game_runtime_pgxp.py, isolate the production CMake bodies from SDL
 and renderer dependencies. The small target actually links and executes the
 generated registry, including a synthetic custom retail backend.
+Setup-host (no game C) scenarios were removed with setup hosts (17d33b4a).
 """
 import os
 from pathlib import Path
@@ -28,6 +29,18 @@ class GameRuntimeBiosTest(unittest.TestCase):
         self.build = self.project / "build"
         (self.project / "generated").mkdir()
         (self.project / "framework/generated").mkdir(parents=True)
+        # Configure-time BIOS generation (cmake/GenerateOpenBios.cmake) runs the
+        # emitter; here a developer-side generation already left its sources.
+        (self.project / "framework/cmake").mkdir(parents=True)
+        (self.project / "framework/cmake/GenerateOpenBios.cmake").write_text('''
+function(psxrecomp_generate_bios stem out_dir)
+    if(EXISTS "${out_dir}/${stem}_dispatch.c")
+        set(PSXRECOMP_BIOS_AVAILABLE_${stem} ON PARENT_SCOPE)
+    else()
+        set(PSXRECOMP_BIOS_AVAILABLE_${stem} OFF PARENT_SCOPE)
+    endif()
+endfunction()
+''', encoding="utf-8")
         registry = SOURCE[SOURCE.index("# Which recompiled BIOSes"):SOURCE.index(
             "# --- BIOS generated/ staleness check")]
         helper = re.search(r"^function\(psxrecomp_add_game_runtime\b.*?^endfunction\(\)",
@@ -37,6 +50,7 @@ cmake_minimum_required(VERSION 3.20)
 project(GameRuntimeBiosProbe C)
 set(PSXRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/framework")
 set(PSXRECOMP_BIOS_STEMS FixtureRetail CACHE STRING "")
+set(PSXRECOMP_BIOS_GENERATED_DIR "${PSXRECOMP_ROOT}/generated" CACHE PATH "")
 set(PSX_RECOMP_UI OFF)
 include("''' + (ROOT / "runtime/psx_partition_game_runtime_args.cmake").as_posix() + '''")
 ''' + registry + '''
@@ -47,7 +61,7 @@ function(psxrecomp_add_runtime_target target)
             (ROOT / "runtime/include").as_posix() + '''")
 endfunction()
 ''' + helper + '''
-psxrecomp_add_game_runtime(probe ENABLE_SETUP_WIZARD
+psxrecomp_add_game_runtime(probe
     GEN_MARKER generated/GAME_dispatch.c
     GEN_FULL_GLOB generated/GAME_full.c)
 ''', encoding="utf-8")
@@ -91,22 +105,7 @@ int main(void) {
         for name in ("GAME_dispatch.c", "GAME_full.c"):
             (self.project / "generated" / name).write_text("/* synthetic game */\n")
 
-    def test_clean_setup_links_empty_registry_without_caching_allowance(self):
-        code, output = self.configure()
-        self.assertEqual(code, 0, output)
-        self.assertIn("PSXRECOMP_ALLOW_NO_BIOS:BOOL=OFF",
-                      (self.build / "CMakeCache.txt").read_text())
-        self.build_and_run()
-
     def test_full_runtime_without_backend_fails(self):
-        self.game_c()
-        code, output = self.configure()
-        self.assertNotEqual(code, 0, output)
-        self.assertIn("No recompiled BIOS backend available", output)
-
-    def test_setup_to_full_reconfigure_is_strict(self):
-        code, output = self.configure()
-        self.assertEqual(code, 0, output)
         self.game_c()
         code, output = self.configure()
         self.assertNotEqual(code, 0, output)

@@ -82,7 +82,6 @@ def main():
             # The actual descriptor and edge bodies are extracted unchanged.
             'static int s_in_shadow, s_suppress_irq, s_irq_suppress_cdrom_only, s_irq_defer_cdrom;\n'
             'static uint32_t s_irq_budget_cycles, s_irq_ratelimit;\n'
-            'static void (*g_overlay_flush_pending_cycles)(void);\n'
             'static int overlay_unit_irq_defer_enabled(void) { return 0; }\n'+
             # Delivery remains the existing fixture's observation seam. This
             # counter only establishes that fallback returns to that boundary.

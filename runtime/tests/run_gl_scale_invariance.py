@@ -123,7 +123,9 @@ def main():
         (dest / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return r
 
-    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src"]
+    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src",
+                # header-only frame pacing (frame_pacing.h)
+                "-I", framework / "external/shared-cores/recomp-presentation-core/include"]
     for d in sdl_includes:
         includes += ["-I", d]
     # The fixture #includes gpu_gl_renderer.c; these are the other runtime

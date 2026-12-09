@@ -189,7 +189,9 @@ int main(void) {
     assert(!fixture_pgxp_enabled && !fixture_pgxp_cpu_mode);
     psx_mod_set_render_projective(0);
     /* The retail CPU clipper uses -1023, with an explicit full projection
-     * supplied by its verified producer. It must reach normal host clipping. */
+     * supplied by its verified producer. It must reach normal host clipping.
+     * The VR block above left 4:3; this is the native-wide 16:9 path. */
+    configure_native_wide_16_9();
     fixture_projective_draws=0;gp0_cmd_source_addr=0x10004u;
     for(unsigned i=0;i<4;++i) {
         unsigned k=1+3*i;

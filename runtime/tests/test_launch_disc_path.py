@@ -46,9 +46,10 @@ int main(int argc, char** argv) {
         env = os.environ.copy()
         compiler = shutil.which(args.compiler) or args.compiler
         env['PATH'] = str(Path(compiler).parent) + os.pathsep + env.get('PATH', '')
+        image = root.parent/'external/shared-cores/recomp-image-core'  # owns the CUE parser
         subprocess.run([compiler, '-std=c++17', '-O2', '-I' + str(root/'include'),
-                        '-I' + str(root.parent/'recompiler/include'), str(source),
-                        str(root/'src/disc_path.cpp'), str(root/'src/cue_sheet.cpp'), '-o', str(program)],
+                        '-I' + str(root.parent/'recompiler/include'), '-I' + str(image/'include'), str(source),
+                        str(root/'src/disc_path.cpp'), str(image/'src/cue_sheet.cpp'), '-o', str(program)],
                        check=True, env=env)
         for stem, tracks in [('disc', 12), ('album', 8)]:
             (work/(stem+'.bin')).write_bytes(bytes(2352*40))

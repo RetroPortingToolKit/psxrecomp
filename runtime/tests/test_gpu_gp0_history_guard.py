@@ -340,10 +340,15 @@ void event_ring_record_aux(uint16_t kind, uint8_t detail, uint32_t aux)
 int psx_get_in_exception(void) { return 0; }
 int psx_netplay_active(void) { return 0; }
 int sio_hold_present_for_card(void) { return 0; }
-uint32_t psx_compiled_irq_resume_pc = 0;
-uint32_t psx_last_irq_check_pc = 0;
+uint32_t psx_compiled_irq_resume_pc(void) { return 0; }
+uint32_t psx_last_irq_check_pc(void) { return 0; }
 uint32_t psx_netplay_rb_sticky_bb_pc = 0;
 void mod_runtime_on_vblank(void) {}
+/* GPUSTAT raster timing (interrupts.c) and the renderer's display-mode
+ * notification (gpu_gl_renderer.c); timing is not under test here. */
+uint32_t g_psx_vblank_cycles = 564480u;
+uint32_t interrupts_get_cycles_since_vblank(void) { return 0; }
+void gr_display_mode_changed(void) {}
 void sio_ape_card_unstick_pump(void) {}
 void psx_write_half(uint32_t addr, uint16_t val) { (void)addr; (void)val; }
 int mdec_recently_active(uint32_t within_frames) { (void)within_frames; return 0; }

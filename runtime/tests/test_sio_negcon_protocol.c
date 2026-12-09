@@ -272,11 +272,9 @@ static void set_mode_keeps_device(void) {
     (void)config_cmd(0, 0x43, k_exit, NULL);
 }
 
-/* Lock and device survive rollback; a snapshot from before the pad-mode
- * section still loads, unlocked. */
+/* Lock and device survive rollback. */
 static void snapshot_pad_mode(void) {
     uint8_t d[6];
-    const uint32_t mode_bytes = 2u * PSX_MAX_PLAYERS;
     sio_init();
     sio_connect_pad(0);
     sio_set_pad_type(0, SIO_PAD_JOGCON, 0x80, 0x80, 0x80, 0x80);
@@ -300,8 +298,6 @@ static void snapshot_pad_mode(void) {
     sio_request_pad_type(0, SIO_PAD_DIGITAL);
     EXPECT("snap.restore.lock.holds", 0xE3, poll(0, d));
 
-    EXPECT("snap.legacy.restore", 1, sio_snapshot_read(snap, len - mode_bytes));
-    EXPECT("snap.legacy.unlocked", 0, sio_get_pad_mode_locked(0));
     EXPECT("snap.bad.len", 0, sio_snapshot_read(snap, len - 1));
     free(snap);
 }

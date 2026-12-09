@@ -111,10 +111,14 @@ set_source_files_properties("${{CMAKE_CURRENT_SOURCE_DIR}}/lle.c" PROPERTIES
     GENERATED TRUE COMPILE_DEFINITIONS LLE_SOURCE_FLAG=1)
 set_source_files_properties("${{CMAKE_CURRENT_SOURCE_DIR}}/common.c" PROPERTIES
     GENERATED TRUE COMPILE_DEFINITIONS COMMON_SOURCE_FLAG=1)
+# psx_sha256.c delegates to the shared portable hash primitive.
+include("{root.as_posix()}/external/shared-cores/recomp-mod-core/cmake/RecompModHash.cmake")
 add_executable(fixture main.c common.c "{root.as_posix()}/runtime/src/psx_sha256.c")
 target_include_directories(fixture PRIVATE "{root.as_posix()}/runtime/include")
+target_link_libraries(fixture PRIVATE recomp-mod-core::hash)
 add_executable(fixture-pgxp main.c common.c "{root.as_posix()}/runtime/src/psx_sha256.c")
 target_include_directories(fixture-pgxp PRIVATE "{root.as_posix()}/runtime/include")
+target_link_libraries(fixture-pgxp PRIVATE recomp-mod-core::hash)
 psxrecomp_execution_profile(fixture CONTRACT_FILES shared.h)
 psxrecomp_execution_profile(fixture-pgxp CONTRACT_FILES shared.h)
 psxrecomp_add_implementation(fixture NAME triple CONTRACT integer-v1

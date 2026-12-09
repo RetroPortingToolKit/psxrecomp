@@ -79,6 +79,7 @@ def check_observer_dispatch(root, work, cc):
 
     preamble = r'''
 #include "cpu_state.h"
+#include "psx_diagnostics_policy.h"
 #include "psx_memory.h"
 #include <assert.h>
 #include <stdint.h>
@@ -370,6 +371,7 @@ def check_history_retention(root, work, cc):
         "#define GP1_TRACE_CAP ", "#define FP_RING_CAP ")))
     preamble = r"""
 #include "cpu_state.h"
+#include "psx_diagnostics_policy.h"
 #include "psx_memory.h"
 #include "frame_fingerprint.h"
 #include <assert.h>

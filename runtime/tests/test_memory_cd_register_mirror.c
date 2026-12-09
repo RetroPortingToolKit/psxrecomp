@@ -47,6 +47,17 @@ void sio_write(uint32_t a, uint32_t v) { (void)a; (void)v; abort(); }
 void gpu_write_gp0(uint32_t v) { (void)v; abort(); }
 void gpu_write_gp1(uint32_t v) { (void)v; abort(); }
 void gpu_set_gp0_source(uint32_t a) { (void)a; abort(); }
+/* RAM-store observers and code-invalidation state (memory.c write path); this
+ * fixture only exercises the CD register block, never guest RAM stores. */
+uint32_t g_dirty_ram_exec_pc_bitmap[DIRTY_RAM_EXEC_BITMAP_WORDS];
+uint32_t g_dirty_ram_exec_page_bitmap[DIRTY_RAM_EXEC_PAGE_BITMAP_WORDS];
+uint32_t g_dirty_ram_dispatch_pc_bitmap[DIRTY_RAM_EXEC_BITMAP_WORDS];
+uint32_t g_dirty_ram_dispatch_seg_bitmap[PSX_CODE_SEGMENT_COUNT][DIRTY_RAM_EXEC_BITMAP_WORDS];
+void parity_trace_note_write(uint32_t a, uint32_t w, uint32_t pc) { (void)a; (void)w; (void)pc; abort(); }
+int card_data_writes_check(uint32_t p, uint32_t v, uint8_t w) { (void)p; (void)v; (void)w; abort(); }
+void debug_server_trace_write_check(uint32_t p, uint32_t o, uint32_t n, uint8_t w) {
+    (void)p; (void)o; (void)n; (void)w; abort();
+}
 
 /* Word reads of the mirrors in the authored programs: each returns the
  * status register (18h here) that 1F801800 returns. */

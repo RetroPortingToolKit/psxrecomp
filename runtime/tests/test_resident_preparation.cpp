@@ -4,9 +4,16 @@
 #include "../src/mod_resident.cpp"
 #include <iostream>
 
-/* The stub read service below never creates an ISOReader. Its lifetime symbol
- * is required by the real preparation-scoped shared-reader holder. */
-namespace PS1 { struct CHDState {}; ISOReader::~ISOReader() = default; }
+/* The stub read service below never creates an ISOReader. Its lifetime symbol,
+ * required by the real preparation-scoped shared-reader holder, comes from the
+ * linked recomp-image-core (PS1::ISOReader is recomp_image::ImageReader). */
+/* Guest-RAM state read by the bulk RAM-guard path. This fixture has no guest
+ * RAM, so guards keep the original callback path. */
+extern "C" {
+int g_ls_mode, g_ls_replay_active, g_ram_read_watch_active;
+volatile int g_ds_recording;
+uint8_t* memory_get_ram_ptr(void) { return nullptr; }
+}
 
 static std::string fingerprint = "resident-whole-fixture-v1";
 static std::vector<Bytes> inputs;

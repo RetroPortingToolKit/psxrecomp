@@ -86,8 +86,10 @@ uint32_t psx_mod_gpu_dma_resolve_address(uint32_t a) {
     return psx_mod_gpu_dma_resolve_address_for(a,sizeof mod_ot);
 }
 int psx_mod_host_output_scope(void) { return 0; }
+/* Like memory.c, any KSEG view and the DMA's 24-bit tag both resolve. */
 int psx_mod_gpu_dma_memory_contains(uint32_t a,uint32_t n) {
-    return a>=0x80800000u && a<=0x80801000u && n<=0x80801000u-a;
+    a&=0x1FFFFFFFu;
+    return a>=0x00800000u && a<=0x00801000u && n<=0x00801000u-a;
 }
 const uint8_t *psx_mod_gpu_dma_read_view(uint32_t a,uint32_t n) {
     return psx_mod_gpu_dma_memory_contains(a,n)?mod_ot+(a&0xFFFFu):NULL;
