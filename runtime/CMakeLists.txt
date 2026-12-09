@@ -2978,6 +2978,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME sw_bilinear_page_edge_test COMMAND sw_bilinear_page_edge_test)
 
+    # Texture colour modulation uses the full 8-bit vertex colour.
+    add_executable(sw_texture_modulation_test tests/test_sw_texture_modulation.c)
+    target_include_directories(sw_texture_modulation_test PRIVATE include src)
+    if(NOT WIN32)
+        target_link_libraries(sw_texture_modulation_test PRIVATE m)
+    endif()
+    add_test(NAME sw_texture_modulation_test COMMAND sw_texture_modulation_test)
+
     add_executable(gpu_vk_upload_alignment_test
         tests/test_gpu_vk_upload_alignment.c)
     target_include_directories(gpu_vk_upload_alignment_test PRIVATE src)
