@@ -14,7 +14,7 @@ static uint64_t        s_seq   = 0;
 void card_read_summary_record(uint8_t slot, uint8_t cmd, uint16_t sector,
                               uint8_t checksum, uint8_t data_idx,
                               const uint8_t *data128) {
-    if (s_count >= CARD_READ_SUMMARY_CAP) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || s_count >= CARD_READ_SUMMARY_CAP) return;
     CardReadSummary *e = &s_ring[s_count];
     memset(e, 0, sizeof(*e));
     e->seq             = s_seq++;

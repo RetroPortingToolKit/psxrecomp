@@ -102,7 +102,7 @@ uint64_t host_clock_us(void) {
 uint64_t host_span_begin(void) { return host_clock_us(); }
 
 void host_span_record(HostSpanKind kind, uint64_t t0_us, uint64_t dur_us, uint32_t arg) {
-    if (dur_us < HOST_SPAN_MIN_US) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || dur_us < HOST_SPAN_MIN_US) return;
     uint64_t n = atomic_fetch_add_explicit(&s_span_seq, 1, memory_order_relaxed);
     SpanSlot *slot = &s_spans[n % HOST_SPAN_RING_CAP];
     if (!slot_acquire(&slot->busy)) return;
@@ -147,6 +147,7 @@ const char *host_span_kind_name(unsigned kind) {
 }
 
 void host_frame_stamp(uint32_t frame, uint32_t interp_insns, uint32_t static_checks) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     atomic_store_explicit(&s_emu_tid, this_thread_id(), memory_order_relaxed);
     atomic_store_explicit(&s_cur_frame, frame, memory_order_relaxed);
     uint64_t n = atomic_fetch_add_explicit(&s_frame_seq, 1, memory_order_relaxed);

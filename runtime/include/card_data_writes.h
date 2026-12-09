@@ -23,12 +23,13 @@
 #define PSXRECOMP_CARD_DATA_WRITES_H
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define CARD_DATA_WRITES_CAP 4096
+#define CARD_DATA_WRITES_CAP PSX_DIAGNOSTIC_RING_CAP(4096)
 
 typedef struct {
     uint64_t seq;                 /* monotonic across all entries */

@@ -1,5 +1,6 @@
 #include <cmath>
 #include "gte.h"
+#include "psx_diagnostics_policy.h"
 #include "gte_presentation.h"
 #include "gte_projection_publication.hpp"
 #include "gte_view.h"
@@ -2503,7 +2504,7 @@ static void gte_execute_impl(CPUState* cpu, uint32_t cmd, bool charge_latency) {
     gte_run_command(&gte, cmd);
     pgxp_gte_op_end(func);               /* IR / MAC scalars the op overwrote */
 
-#ifndef PSX_NO_DEBUG_TOOLS
+#if !defined(PSX_NO_DEBUG_TOOLS) && PSX_HAS_DIAGNOSTIC_RINGS
     if (func == 0x01 || func == 0x30) gte_rtp_record(&gte, cmd);
     if (func == 0x11) gte_intpl_record(&gte, intpl_pre_ir, intpl_pre_fc);
 #endif

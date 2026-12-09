@@ -203,7 +203,7 @@ class Config:
         'diagnostics': {'game_id', 'package_id', 'replay_helper', 'allow_hd_textures'},
         'payload': {'start_here', 'files', 'build_files', 'build_trees', 'game_options'},
         'linux': {'app_run', 'desktop_file', 'icon', 'payload_dir', 'env_prefix',
-                  'prune_unreferenced_libs'},
+                  'prune_unreferenced_libs', 'start_here'},
         'hooks': {'prepare', 'post_build', 'post_stage'},
     }
 
@@ -337,7 +337,8 @@ class Config:
                               payload_dir=self._name(linux, 'payload_dir'),
                               env_prefix=self._str(linux, 'env_prefix',
                                                    'PSX_' + re.sub(r'[^A-Za-z0-9_]', '_', self.name).upper()),
-                              prune_libs=self._bool(linux, 'prune_unreferenced_libs', False))
+                              prune_libs=self._bool(linux, 'prune_unreferenced_libs', False),
+                              start_here=self._file(linux, 'start_here'))
             if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', self.linux['env_prefix']):
                 fail('%s: linux.env_prefix must be an environment variable prefix' % self.path)
 
@@ -899,6 +900,24 @@ def build_selective_pgo(ctx, args, cache):
                                    for name, row in used['profiles'].items()}
 
 
+def check_diagnostic_rings(ctx, cache):
+    """The recipe's preserved-ring declaration must match what the runtime
+    compiled. Engines from before the ring policy do not record it (they
+    compiled the rings into every build); that is logged, not guessed."""
+    built = cache.get('PSX_DIAGNOSTIC_RINGS')
+    if built is None:
+        log('Runtime predates the diagnostic-ring policy; ring state not recorded by its build')
+        return None
+    built = cmake_bool(built)
+    if built != ctx.config.preserve_diagnostic_rings:
+        if ctx.config.preserve_diagnostic_rings:
+            fail('the recipe preserves diagnostic rings but the runtime compiled them out; '
+                 'set build.release_diag_rings = true in title.toml')
+        fail('the runtime compiled diagnostic rings into a player build the recipe does not '
+             'declare; remove build.release_diag_rings or set preserve_diagnostic_rings')
+    return built
+
+
 def configure_and_build(ctx):
     owned = {
         'CMAKE_BUILD_TYPE': 'Release',
@@ -957,6 +976,7 @@ def configure_and_build(ctx):
                  % (key, want, got))
     if cache.get('PSX_RECOMP_UI', 'ON').upper() == 'OFF':
         fail('PSX_RECOMP_UI=OFF: a player release needs the recomp-ui launcher')
+    check_diagnostic_rings(ctx, cache)
     if not ctx.config.selective_pgo:
         ctx.runtime_pgo = dict(status='disabled-explicit', requested=False)
     elif (cache.get('CMAKE_GENERATOR') == 'Ninja' and
@@ -1160,6 +1180,42 @@ def retained_packaging_metadata(root, recipe_path, saved, wanted):
         return None
 
 
+LINUX_START_HERE = Path(__file__).resolve().parent / 'release/templates/START_HERE-linux.txt'
+
+
+def linux_guide_problem(text):
+    """Why a START_HERE text cannot be the guide of a Linux AppImage, or None."""
+    if re.search(r'\.exe\b|\bWindows\b', text, re.IGNORECASE):
+        return 'the Linux package guide gives Windows instructions'
+    if 'AppImage' not in text:
+        return 'the Linux package guide does not say how to run the AppImage'
+    return None
+
+
+def platform_start_here(ctx):
+    """START_HERE.txt for the package being staged. A Linux package uses the
+    title's [linux] start_here, or else the engine's AppImage guide; it never
+    reuses the Windows guide."""
+    config = ctx.config
+    if ctx.platform != 'linux':
+        return stamp_start_here(read_text(config.start_here), ctx.version, config.start_here)
+    if not config.linux:
+        fail('%s has no [linux] table (AppRun, desktop file, icon, payload_dir)' % config.path)
+    source = config.linux['start_here']
+    if source:
+        text = stamp_start_here(read_text(source), ctx.version, source)
+    else:
+        source = LINUX_START_HERE
+        text = render_template(source, dict(
+            APP_NAME=config.display_name, VERSION=ctx.version,
+            ARTIFACT=artifact_name(config, ctx.version, ctx.channel, 'linux'),
+            DATA_NAME=config.name, ENV_PREFIX=config.linux['env_prefix']))
+    problem = linux_guide_problem(text)
+    if problem:
+        fail('%s: %s' % (source, problem))
+    return text
+
+
 def stamp_start_here(text, version, source):
     if '@VERSION@' in text:
         return text.replace('@VERSION@', version)
@@ -1283,7 +1339,7 @@ def stage_payload(ctx):
 
     for source, rel in config.files:
         copy(source, stage / rel)
-    start_here = stamp_start_here(read_text(config.start_here), ctx.version, config.start_here)
+    start_here = platform_start_here(ctx)
     (stage / 'START_HERE.txt').write_text(start_here, encoding='utf-8', newline='\n')
     run_hooks(ctx, 'post_stage', stage=str(stage))
 
@@ -1376,6 +1432,7 @@ def package_existing(args):
     ctx.cache = cmake_cache(ctx.runtime_build)
     if cmake_bool(ctx.cache.get('PSX_DEBUG_TOOLS', 'ON')) != ctx.config.preserve_diagnostic_rings:
         fail('debug-tools build does not match the recipe preserved-ring declaration')
+    check_diagnostic_rings(ctx, ctx.cache)
     if (ctx.config.preserve_diagnostic_rings and
             ctx.cache.get('PSX_RELEASE_CHANNEL') != ctx.channel):
         fail('preserved diagnostic rings require a build from the matching release channel')
@@ -1628,6 +1685,8 @@ def write_manifest(ctx, extra):
         recomp_ui_commit=ctx.prov['recomp_ui_commit'],
         packager_commit=ctx.prov.get('packager_commit', ctx.prov['framework_commit']),
         debug_tools=cmake_bool(ctx.cache.get('PSX_DEBUG_TOOLS', 'OFF')),
+        diagnostic_rings=(cmake_bool(ctx.cache['PSX_DIAGNOSTIC_RINGS'])
+                          if 'PSX_DIAGNOSTIC_RINGS' in ctx.cache else None),
         bios_backends=ctx.bios_backends, setup_wizard=cmake_bool(ctx.cache.get('PSX_SETUP_WIZARD', 'OFF')),
         playtest_diagnostics_default_enabled=True if ctx.config.diagnostics else None,
         mod_packages=ctx.mod_packages, aot_mode=ctx.config.aot_mode,
@@ -1739,6 +1798,17 @@ def package_linux(ctx):
     linux = ctx.config.linux
     if not linux:
         fail('%s has no [linux] table (AppRun, desktop file, icon, payload_dir)' % ctx.config.path)
+    from release.linux_notices import collect_linux_notices
+    from release.psx_notices import collect_assets
+    sdl_backends = {ctx.exe_name: ctx.cache.get('PSX_SDL_BACKEND')}
+    for child in getattr(ctx, 'backend_contexts', []):
+        relative = (child.stage / child.exe_name).relative_to(ctx.stage).as_posix()
+        sdl_backends[relative] = child.cache.get('PSX_SDL_BACKEND')
+    collect_linux_notices(ctx.stage, ctx.runtime_build, ctx.cache, sdl_backends=sdl_backends)
+    collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json',
+                   launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name,
+                   launcher_covers=[(child.config.launcher_boxart, child.config.display_name)
+                                    for child in getattr(ctx, 'backend_contexts', [])])
     payload_gates(ctx.stage, 'linux', ctx.exe_name)
     diagnostics_audit(ctx, ctx.stage)
     bind_execution(ctx, ctx.stage / ctx.exe_name, ctx.stage / (ctx.exe_name + '.execution.json'))
@@ -1814,11 +1884,17 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
         problems.append('manifest version %r != %s' % (manifest.get('version'), version))
     if manifest.get('debug_tools') is not config.preserve_diagnostic_rings:
         problems.append('manifest debug_tools does not match the recipe preserved-ring declaration')
+    if manifest.get('diagnostic_rings') not in (None, config.preserve_diagnostic_rings):
+        problems.append('manifest diagnostic_rings does not match the recipe preserved-ring declaration')
     if read_text(payload / 'psx_game_version.txt').strip() != version:
         problems.append('psx_game_version.txt does not say %s' % version)
     start = read_text(payload / 'START_HERE.txt')
     if version not in start or '@VERSION@' in start:
         problems.append('START_HERE.txt is not stamped with %s' % version)
+    if plat == 'linux' and linux_guide_problem(start):
+        problems.append('START_HERE.txt: ' + linux_guide_problem(start))
+    if plat == 'linux' and not (payload / 'licenses/linux/static-libraries.tsv').is_file():
+        problems.append('licenses/linux notices are missing')
     staged = staged_mod_ids(payload)
     check_public_mod_packages(payload, [*staged, *manifest.get('mod_packages', [])])
     if staged != manifest.get('mod_packages'):
@@ -2098,6 +2174,7 @@ def stage_compiled_payload(ctx, args, *, shared_emitters=None):
                            ('PSX_DEBUG_TOOLS', 'ON' if ctx.config.preserve_diagnostic_rings else 'OFF')):
             if ctx.cache.get(key) != value:
                 fail('retained release requires %s=%s' % (key, value))
+        check_diagnostic_rings(ctx, ctx.cache)
         if sha256(locate_executable(ctx)) != saved['executable_sha256']:
             fail('retained release executable changed since its build')
         ctx.runtime_pgo = saved['runtime_pgo']

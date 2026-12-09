@@ -95,6 +95,7 @@ static uint64_t        s_ring_seq = 0;
 static void hle_record(uint32_t vector, uint32_t fn, const CPUState* cpu,
                        uint32_t v0, uint8_t route)
 {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     /* Thread attribution: current TCB via the kernel's process block chain
      * (0x108 -> PCB, PCB[0] -> running TCB; SCPH1001 layout, stable across
      * kernel versions). Distinguishes which guest thread issued each call —

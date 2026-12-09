@@ -1,6 +1,7 @@
 /* latency_ring.c — always-on input->photon latency ring.  See latency_ring.h. */
 
 #include "latency_ring.h"
+#include "psx_diagnostics_policy.h"
 #ifndef PSX_LATENCY_RING_TEST
 #include "psx_sdl.h"
 #endif
@@ -9,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define LAT_RING_SIZE 4096   /* power of two; ~68s at 60Hz */
+#define LAT_RING_SIZE PSX_DIAGNOSTIC_RING_CAP(4096)   /* power of two; ~68s at 60Hz */
 
 typedef struct {
     _Atomic uint64_t ts[LAT_STAGE_COUNT];
@@ -35,6 +36,8 @@ static double   qpc_freq(void) {
 #endif
 
 void latency_ring_frame_begin(void) {
+    /* Frame numbering continues without rings; only the stamps are history. */
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { s_head++; return; }
     uint64_t idx = s_head % LAT_RING_SIZE;
     LatSlot *s = &s_ring[idx];
     s->frame=UINT64_MAX;
@@ -53,6 +56,7 @@ uint64_t latency_ring_current_frame(void) {
 void latency_ring_replay_frame(uint64_t frame) {s_replay_frame=frame;}
 int latency_ring_mark_frame(uint64_t frame,LatencyStage stage) {
     const uint64_t head=s_head;
+    if(!PSX_HAS_DIAGNOSTIC_RINGS)return 0;
     if(stage<=LAT_INPUT || stage>=LAT_STAGE_COUNT || frame>=head || head-frame>LAT_RING_SIZE)return 0;
     LatSlot *s=&s_ring[frame%LAT_RING_SIZE];
     if(s->frame!=frame)return 0;
@@ -61,7 +65,7 @@ int latency_ring_mark_frame(uint64_t frame,LatencyStage stage) {
 }
 
 void latency_ring_restamp_input(void) {
-    if (s_head == 0) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || s_head == 0) return;
     s_ring[(s_head - 1) % LAT_RING_SIZE].ts[LAT_INPUT] = qpc();
 }
 

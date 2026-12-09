@@ -7,10 +7,17 @@
  * recording nor export requires a client to have been attached.
  */
 #include "audio_trace.h"
+#include "psx_diagnostics_policy.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+
+/* Player builds keep the health counters but compile out PCM/event history. */
+#if !PSX_HAS_DIAGNOSTIC_RINGS
+#undef PSX_DISABLE_AUDIO_PCM_HISTORY
+#define PSX_DISABLE_AUDIO_PCM_HISTORY 1
+#endif
 
 /* 2^22 frames @ 44100 ~= 95 s per tap. Power of two so wrap is a mask. */
 #if !defined(PSX_DISABLE_AUDIO_PCM_HISTORY) || !PSX_DISABLE_AUDIO_PCM_HISTORY
@@ -18,7 +25,7 @@
 #define PCM_RING_MASK   (PCM_RING_FRAMES - 1u)
 #endif
 
-#define EV_RING_CAP  (1u << 19)
+#define EV_RING_CAP  PSX_DIAGNOSTIC_RING_CAP(1u << 19)
 #define EV_RING_MASK (EV_RING_CAP - 1u)
 
 /* Audibility threshold shared with snesrecomp's dropped_audible metric:
@@ -120,15 +127,18 @@ void audio_trace_pcm(int tap, const int16_t *stereo, int frames)
 void audio_trace_event(uint16_t kind, uint32_t a, uint32_t b)
 {
     uint64_t seq = atomic_load_explicit(&s_event_head, memory_order_relaxed);
-    AudioTraceEvent *e = &s_events[(uint32_t)(seq & EV_RING_MASK)];
-    e->seq        = seq;
-    e->sample_idx = atomic_load_explicit(&s_taps[AUDIO_TAP_SPU_OUT].head,
-                                         memory_order_relaxed);
-    e->frame      = atomic_load_explicit(&s_noted_frame, memory_order_relaxed);
-    e->kind       = kind;
-    e->reserved   = 0;
-    e->a          = a;
-    e->b          = b;
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
+        AudioTraceEvent *e = &s_events[(uint32_t)(seq & EV_RING_MASK)];
+        e->seq        = seq;
+        e->sample_idx = atomic_load_explicit(&s_taps[AUDIO_TAP_SPU_OUT].head,
+                                             memory_order_relaxed);
+        e->frame      = atomic_load_explicit(&s_noted_frame, memory_order_relaxed);
+        e->kind       = kind;
+        e->reserved   = 0;
+        e->a          = a;
+        e->b          = b;
+    }
+    /* The head also counts events for audio_trace_get_stats. */
     atomic_store_explicit(&s_event_head, seq + 1, memory_order_release);
 
     switch (kind) {
@@ -180,7 +190,7 @@ uint64_t audio_trace_events_total(void)
 
 uint32_t audio_trace_events_get(AudioTraceEvent *out, uint32_t max)
 {
-    if (!out || max == 0) return 0;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !out || max == 0) return 0;
     uint64_t total = atomic_load_explicit(&s_event_head, memory_order_acquire);
     uint64_t avail = total < (uint64_t)EV_RING_CAP ? total : (uint64_t)EV_RING_CAP;
     if ((uint64_t)max > avail) max = (uint32_t)avail;

@@ -71,7 +71,7 @@ def _quote(value) -> str:
 
 
 def write_cmake(data: dict, output: Path) -> None:
-    protected = re.compile(r'\b(?:PSX_HAS_TCP_DEBUG|PSX_QA_STOP_ON_MISS|PSX_HAS_SETUP_WIZARD|PSX_HAS_CODEGEN_SETUP_HOST|PSX_SETUP_WIZARD|PSXRECOMP_FORCE_SETUP_HOST)\b')
+    protected = re.compile(r'\b(?:PSX_HAS_TCP_DEBUG|PSX_HAS_DIAGNOSTIC_RINGS|PSX_QA_STOP_ON_MISS|PSX_HAS_SETUP_WIZARD|PSX_HAS_CODEGEN_SETUP_HOST|PSX_SETUP_WIZARD|PSXRECOMP_FORCE_SETUP_HOST)\b')
     def check_definitions(value, definition=False):
         if isinstance(value, dict):
             for key, child in value.items():
@@ -82,9 +82,11 @@ def write_cmake(data: dict, output: Path) -> None:
         elif definition and protected.search(str(value)):
             raise ValueError('QA and setup-wizard defines are owned by the engine build mode')
     check_definitions(data['build'])
-    if 'release_tcp_debug' in data['build'] and type(data['build']['release_tcp_debug']) is not bool:
-        raise ValueError('build.release_tcp_debug must be a boolean')
-    data['build'].setdefault('release_tcp_debug', False)
+    # Player-build exceptions: TCP control and diagnostic rings are separate.
+    for key in ('release_tcp_debug', 'release_diag_rings'):
+        if key in data['build'] and type(data['build'][key]) is not bool:
+            raise ValueError('build.%s must be a boolean' % key)
+        data['build'].setdefault(key, False)
     rows = []
     for section in ("title", "build"):
         for key, value in data[section].items():

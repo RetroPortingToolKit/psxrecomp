@@ -11,6 +11,7 @@
  */
 
 #include "gpu.h"
+#include "psx_diagnostics_policy.h"
 #include "native_wide_split.h"
 #include "gpu_gl_renderer.h"
 #include "mod_texture_banks.h"
@@ -7673,7 +7674,7 @@ static void gp0_capture_builder_chain(uint32_t out[6]) {
     }
 }
 
-#define GP0_RING_CAP        (1u << 20)  /* 1 048 576 entries */
+#define GP0_RING_CAP        PSX_DIAGNOSTIC_RING_CAP(1u << 20)  /* 1 048 576 entries */
 /* GpuGp0RingEntry + GPU_GP0_RING_MAX_WORDS are public types in gpu.h. */
 
 static GpuGp0RingEntry *gp0_ring = NULL;  /* lazy-alloc on first record */
@@ -7686,7 +7687,7 @@ static int gp0_ring_frozen = 0;
 void gpu_gp0_ring_set_frozen(int frozen) { gp0_ring_frozen = frozen ? 1 : 0; }
 
 static void gp0_ring_record(const uint32_t *words, int n) {
-    if (gp0_ring_frozen) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || gp0_ring_frozen) return;
     if (!gp0_ring) {
         gp0_ring = (GpuGp0RingEntry *)calloc(GP0_RING_CAP, sizeof(*gp0_ring));
         if (!gp0_ring) return;  /* OOM — capture disabled, no other effect */
@@ -7781,7 +7782,7 @@ void gpu_set_gp0_source(uint32_t addr) {
  * effective (4:3-sized) despawn margin, which the 16:9 view exceeds. A prim
  * present in the census but absent on screen would instead indict the renderer
  * gate. Query via TCP `ws_census` → CSV file (large dumps mustn't ride TCP). */
-#define WS_CENSUS_CAP (1u << 21)            /* 2,097,152 entries * 24B = 48 MiB */
+#define WS_CENSUS_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 21)  /* 2,097,152 entries * 24B = 48 MiB */
 typedef struct {
     uint32_t frame;
     uint32_t src_addr;
@@ -7881,7 +7882,7 @@ static void ws_note_backdrop(uint8_t op) {
 }
 
 static void ws_census_record(uint8_t opcode, int32_t x, int32_t y) {
-    if (!ws_census_on) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !ws_census_on) return;
     if (!ws_census) {
         ws_census = (WsCensusEntry *)calloc(WS_CENSUS_CAP, sizeof(WsCensusEntry));
         if (!ws_census) { ws_census_on = 0; return; }

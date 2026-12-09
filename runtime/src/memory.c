@@ -9,6 +9,7 @@
  */
 
 #include "cpu_state.h"
+#include "psx_diagnostics_policy.h"
 #include "cdrom.h"
 #include "crash_trace.h"
 #include "dma.h"
@@ -1296,7 +1297,7 @@ uint32_t g_guest_last_store_addr = 0xFFFFFFFFu;
 uint32_t g_guest_last_store_val = 0;
 
 /* ---- Card protocol trace: tracks I_MASK bit 7 transitions ---- */
-#define IMASK_TRACE_CAP 4096
+#define IMASK_TRACE_CAP PSX_DIAGNOSTIC_RING_CAP(4096)
 typedef struct {
     uint32_t old_mask;
     uint32_t new_mask;
@@ -1317,19 +1318,22 @@ static void imask_trace_record(uint32_t old_val, uint32_t new_val, uint8_t width
     extern uint32_t g_debug_current_func_addr;
     extern uint32_t g_debug_last_store_pc;
     extern int psx_get_in_exception(void);
+    const int bit7_set = (!(old_val & 0x80) && (new_val & 0x80)) ? 1 : 0;
+    const int bit7_clear = ((old_val & 0x80) && !(new_val & 0x80)) ? 1 : 0;
+    if (bit7_set) imask_bit7_set_count++;
+    if (bit7_clear) imask_bit7_clear_count++;
+    imask_trace_count++;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     ImaskTraceEntry *e = &imask_trace[imask_trace_idx];
     e->old_mask   = old_val;
     e->new_mask   = new_val;
     e->caller     = g_debug_current_func_addr;
     e->store_pc   = g_debug_last_store_pc;
     e->width      = width;
-    e->bit7_set   = (!(old_val & 0x80) && (new_val & 0x80)) ? 1 : 0;
-    e->bit7_clear = ((old_val & 0x80) && !(new_val & 0x80)) ? 1 : 0;
+    e->bit7_set   = (uint8_t)bit7_set;
+    e->bit7_clear = (uint8_t)bit7_clear;
     e->in_exc     = (uint8_t)psx_get_in_exception();
-    if (e->bit7_set) imask_bit7_set_count++;
-    if (e->bit7_clear) imask_bit7_clear_count++;
     imask_trace_idx = (imask_trace_idx + 1) % IMASK_TRACE_CAP;
-    imask_trace_count++;
 }
 
 /* VBLANK-ack telemetry (Tomba 2 exception-reentry-storm diagnosis): counts how

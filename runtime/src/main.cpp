@@ -9146,7 +9146,7 @@ extern "C" int stack_profile_json(char *out, int cap) {
  * A native-wide present that silently falls back to the canonical width is
  * indistinguishable on screen from a deliberate stretch, so the decision
  * has to live in a queryable ring rather than be re-derived after the fact. */
-#define PRES_RING_CAP 4096u   /* power of two; ~68 s at 60 Hz */
+#define PRES_RING_CAP PSX_DIAGNOSTIC_RING_CAP(4096u)   /* power of two; ~68 s at 60 Hz */
 static PresRingEntry s_pres_ring[PRES_RING_CAP];
 static uint64_t      s_pres_ring_total = 0;
 
@@ -9162,6 +9162,11 @@ extern "C" int present_ring_get(uint64_t seq, PresRingEntry* out) {
  * software wide-fallback (the only post-decision mutation) can amend it. */
 static PresRingEntry* present_ring_commit(uint8_t path, uint16_t disp_w,
                                           uint16_t disp_h, uint16_t present_w) {
+    /* Without rings the caller's amendment lands in the single inert slot. */
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) {
+        (void)path; (void)disp_w; (void)disp_h; (void)present_w;
+        return &s_pres_ring[0];
+    }
     GpuWsDebug ws;
     gpu_ws_get_debug(&ws);
     PresRingEntry* e = &s_pres_ring[s_pres_ring_total & (PRES_RING_CAP - 1u)];
@@ -23728,7 +23733,7 @@ session_reboot:
          * suspenders; save-on-change already persists them live). No-op if not yet
          * armed, so it can't overwrite the saved file with boot defaults. */
         std::atexit(game_options_save_now);
-        host_sampler_start();   /* always-on history, including Release */
+        host_sampler_start();   /* diagnostic history; a no-op without rings */
 #ifdef PSX_COSIM
         cosim_init();  /* first-divergence oracle server */
 #endif

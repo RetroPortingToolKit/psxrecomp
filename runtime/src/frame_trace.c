@@ -5,6 +5,7 @@
  */
 
 #include "frame_trace.h"
+#include "psx_diagnostics_policy.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -14,7 +15,7 @@
 /* Compile-time ring bound. The live capacity is a power of two <= this, chosen
  * by PSX_FRAME_TRACE_CAP (default 2048, ~34 s of 60 Hz or ~68 s of 30 Hz pairs).
  * Static, so enabling the trace never adds an allocation to the frame path. */
-#define PSX_FRAME_TRACE_MAX 4096
+#define PSX_FRAME_TRACE_MAX PSX_DIAGNOSTIC_RING_CAP(4096)
 #define PSX_FRAME_TRACE_DEFAULT 2048
 
 static PSXFrameTraceRecord s_ring[PSX_FRAME_TRACE_MAX];
@@ -90,7 +91,7 @@ static uint32_t next_pow2(uint32_t v) {
 
 static void configure_from_env(void) {
     const char *e = getenv("PSX_FRAME_TRACE");
-    s_enabled = (e && e[0] && e[0] != '0') ? 1 : 0;
+    s_enabled = PSX_HAS_DIAGNOSTIC_RINGS && (e && e[0] && e[0] != '0') ? 1 : 0;
     e = getenv("PSX_FRAME_TRACE_CAP");
     if (e && e[0]) {
         long v = strtol(e, NULL, 0);
@@ -114,7 +115,7 @@ void psx_frame_trace_set_clock(PSXFrameTraceClock fn) { s_clock = fn; }
 
 void psx_frame_trace_set_enabled(int on) {
     ensure_configured();
-    s_enabled = on ? 1 : 0;
+    s_enabled = PSX_HAS_DIAGNOSTIC_RINGS && on ? 1 : 0;
 }
 
 int psx_frame_trace_enabled(void) {

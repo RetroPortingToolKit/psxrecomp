@@ -150,16 +150,17 @@ void fntrace_record(CPUState* cpu, uint32_t target)
     /* The BIOS has completed the PS-X EXE load by the time it dispatches the
      * entry point. Apply the validated plan before the first guest instruction. */
     mod_runtime_on_dispatch(target);
-    {
+    /* The tail sequence also counts dispatch iterations for static_call_stats. */
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
         extern uint64_t psx_get_cycle_count(void);
         DispTailEntry *t = &g_disp_tail[g_disp_tail_seq % DISP_TAIL_CAP];
         t->target = target;
         t->ra     = cpu->gpr[31];
         t->sp     = cpu->gpr[29];
         t->cycle  = psx_get_cycle_count();
-        g_disp_tail_seq++;
     }
-    {
+    g_disp_tail_seq++;
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
         uint32_t sp_now = cpu->gpr[29];
         if (((sp_now ^ s_spdom_prev_sp) & 0xFFFF0000u) != 0u) {
             if (s_spdom_prev_sp != 0u) {
@@ -249,7 +250,7 @@ void fntrace_record(CPUState* cpu, uint32_t target)
      * ring preserves the window that led here (this culprit entry, with its
      * ra, still records; the wedge storm after it does not). */
     if ((target & 0x1FFFFFFFu) < 0x40u) g_insn_log_frozen = 1;
-    if (!armed_match(target)) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !armed_match(target)) return;
     if (was_frozen) return;
     uint64_t idx = g_fntrace_seq++ & (FNTRACE_RING_CAP - 1);
     FntraceEntry* e = &g_fntrace_ring[idx];
