@@ -2,7 +2,7 @@
  *
  * ARCHITECTURE (v2 — GPU-authoritative VRAM)
  * -------------------------------------------
- * The FBO color texture (`s_hr_tex`, RGBA8, 1024*S x 512*S where S is the
+ * The FBO color texture (`s_hr_tex`, RGBA8, VRAM_W*S x VRAM_H*S where S is the
  * internal-resolution scale from [video] supersampling) is the single
  * authoritative copy of VRAM during normal 15-bit rendering. Every mutation
  * goes through the GPU; depth24 scanout additionally keeps the CPU mirror
@@ -1893,7 +1893,7 @@ static const char *GEO_VS =
     "    float l = u_xcenter - h, r = u_xcenter + h;\n"
     "    if (xb < l) xb = l + (xb-l)*s; else if (xb > r) xb = r + (xb-r)*s;\n"
     "  } else xb = (xb - u_xcenter)*u_xscale + u_xcenter;\n"
-    "  gl_Position = vec4(((xb+u_shift+u_xoff)/u_xhalf - 1.0) * w, ((a_pos.y+u_shift)/256.0 - 1.0) * w, zn * w, w); }\n";
+    "  gl_Position = vec4(((xb+u_shift+u_xoff)/u_xhalf - 1.0) * w, ((a_pos.y+u_shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0) * w, zn * w, w); }\n";
 static const char *GEO_FS =
     "#version 330\n"
     "noperspective in vec4 v_col; smooth in vec3 v_col_p; flat in int v_cp; out vec4 frag;\n"
@@ -1986,7 +1986,7 @@ static const char *TEX_VS =
     "  if (a_col.a > 1.5) { uint bits = floatBitsToUint(a_col.a); cp = float((bits >> 1u) & 1u); sz = uintBitsToFloat(bits & 0xfffffff8u) - 2.0; }\n"
     "  if (sz > 0.5) { zn = 1.0 - 512.0 / (max(sz * (1.0 - u_zbias) - (u_zbias > 0.0 ? 48.0 : 0.0), 1.0) + 256.0); if (a_q <= 0.0 && cp > 0.5) w = sz / 1024.0; }\n"
     "  v_cp = int(cp); v_b3d = sz > 0.5 ? 1.0 : 0.0;\n"
-    "  vec2 ndc = vec2((xb+u_shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+u_shift)/256.0 - 1.0);\n"
+    "  vec2 ndc = vec2((xb+u_shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+u_shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0);\n"
     "  gl_Position = vec4(ndc * w, zn * w, w); }\n";
 static const char *TEX_FS =
     "#version 330\n"
@@ -2017,12 +2017,12 @@ static const char *TEX_FS =
     "uniform int u_aniso;     /* [video] anisotropic_filtering, 1..16 */\n"
     "uniform float u_shift;\n"
     "int vram_at(int x, int y){\n"
-    "  ivec2 p = ivec2(x & 1023, y & 511);\n"
+    "  ivec2 p = ivec2(x & 1023, y & " PSX_GPU_VRAM_Y_MASK_GLSL ");\n"
     "  if (any(greaterThanEqual(p, textureSize(u_vram, 0)))) return 0;\n"
     "  return int(texelFetch(u_vram, p, 0).r);\n"
     "}\n"
     "int palette_at(int x, int y){\n"
-    "  ivec2 p = ivec2(x & 1023, y & 511);\n"
+    "  ivec2 p = ivec2(x & 1023, y & " PSX_GPU_VRAM_Y_MASK_GLSL ");\n"
     "  if (any(greaterThanEqual(p, textureSize(u_palette, 0)))) return 0;\n"
     "  return int(texelFetch(u_palette, p, 0).r);\n"
     "}\n"
@@ -2300,7 +2300,7 @@ static const char *BLIT_VS =
     "layout(location=0) in vec2 a_pos;   /* native VRAM px */\n"
     "uniform float u_shift;\n"
     "void main(){\n"
-    "  gl_Position = vec4((a_pos.x+u_shift)/512.0 - 1.0, (a_pos.y+u_shift)/256.0 - 1.0, 0.0, 1.0); }\n";
+    "  gl_Position = vec4((a_pos.x+u_shift)/512.0 - 1.0, (a_pos.y+u_shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0, 0.0, 1.0); }\n";
 /* The same blit into the windowed high-resolution surface: its viewport is the
  * window (W*S px), so x is translated by u_xoff and clipped at u_xhalf like
  * the native-wide passes. A separate program keeps BLIT_VS (the canonical
@@ -2312,7 +2312,7 @@ static const char *BLIT_VS_HI =
     "uniform float u_xoff;\n"
     "uniform float u_xhalf;\n"
     "void main(){\n"
-    "  gl_Position = vec4((a_pos.x+u_shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+u_shift)/256.0 - 1.0, 0.0, 1.0); }\n";
+    "  gl_Position = vec4((a_pos.x+u_shift+u_xoff)/u_xhalf - 1.0, (a_pos.y+u_shift)/(" PSX_GPU_VRAM_HEIGHT_GLSL ".0 * 0.5) - 1.0, 0.0, 1.0); }\n";
 static const char *BLIT_FS =
     "#version 330\n"
     "out vec4 frag;\n"
@@ -5784,7 +5784,7 @@ static int depth24_is_fb_transfer(int x, int y, int w, int h) {
     /* Must target the CRTC scanout band (halfword coords). */
     {
         int dx = (int)(di.display_x & 1023u);
-        int dy = (int)(di.display_y & 511u);
+        int dy = (int)(di.display_y & PSX_GPU_VRAM_Y_MASK);
         int x0 = x & (VRAM_W - 1), y0 = y & (VRAM_H - 1);
         if (x0 + w <= dx || x0 >= dx + fb_w || y0 + h <= dy || y0 >= dy + fb_h)
             return 0;
@@ -5809,7 +5809,7 @@ static void depth24_mark_scanout_band(void) {
     if (fb_w < 8) fb_w = 8;
     if (fb_h < 1) fb_h = 1;
     x0 = (int)(di.display_x & 1023u);
-    y0 = (int)(di.display_y & 511u);
+    y0 = (int)(di.display_y & PSX_GPU_VRAM_Y_MASK);
     x1 = x0 + fb_w - 1;
     y1 = y0 + fb_h - 1;
     if (x1 > VRAM_W - 1) x1 = VRAM_W - 1;
@@ -7506,7 +7506,7 @@ static const char *FB_FS =
     "uniform int u_accurate;    /* the surfaces' colour basis, as TEX_FS */\n"
     "void main(){\n"
     "  vec2 n = gl_FragCoord.xy / u_dst_scale + u_src_delta;\n"
-    "  float ss = float(textureSize(u_src, 0).y) / 512.0;\n"
+    "  float ss = float(textureSize(u_src, 0).y) / " PSX_GPU_VRAM_HEIGHT_GLSL ".0;\n"
     "  vec4 c = texelFetch(u_src, ivec2(n * ss), 0);\n"
     "  if (c.a < 0.5 && c.rgb == vec3(0.0)) discard;   /* texel 0x0000 */\n"
     "  /* The centre samples packed 5-bit VRAM (PACK_FS); truncating the same\n"
@@ -11821,7 +11821,7 @@ static void rtb_vram_transfer_out(int x, int y, int w, int h, uint16_t *d) {
         for (int j = 0; j < h; ++j)
             for (int i = 0; i < w; ++i)
                 d[(size_t)j * w + i] =
-                    s_rth_vram_pub[((y + j) & 511) * VRAM_W + ((x + i) & 1023)];
+                    s_rth_vram_pub[((y + j) & PSX_GPU_VRAM_Y_MASK) * VRAM_W + ((x + i) & 1023)];
         return;
     }
     GL_RT_SYNC("vram_transfer_out"); glb_vram_transfer_out(x, y, w, h, d); }
@@ -12239,8 +12239,8 @@ static void rth_ring_capture_now(const int32_t *a) {
     }
     if (wide) {
         int w = 0, h = 0;
-        if (glb_wide_dump_full(buf, (int)cap, &w, &h, base_x) > 0 && h >= 512) {
-            const int sc = h / 512, y0 = disp_y * sc, rows = disp_h * sc;
+        if (glb_wide_dump_full(buf, (int)cap, &w, &h, base_x) > 0 && h >= VRAM_H) {
+            const int sc = h / VRAM_H, y0 = disp_y * sc, rows = disp_h * sc;
             if (y0 + rows <= h) {
                 present_image_ring_push_argb(frame, buf + (size_t)y0 * w, w, rows, w);
                 return;
