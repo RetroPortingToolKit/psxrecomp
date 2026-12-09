@@ -17,7 +17,11 @@ For development or an opted-in player, enable **TCP Debug Server** under
 **Mods / Advanced**, or use `PSX_DEBUG_SERVER=1`. `PSX_DEBUG_SERVER=0` disables
 the listener. It binds only to `127.0.0.1`; `[runtime] debug_port` or
 `--debug-port` selects the port. `PSX_DEBUG_TOOLS=OFF` separately strips
-development tracing and disassembly. Passive frame/history APIs remain available.
+development tracing and disassembly. Passive diagnostic histories are enabled in
+development build modes and disabled in player build mode, independently of TCP.
+An opted-in player retains live control, memory/register access, screenshots and
+save-state commands without allocating the diagnostic history rings. History
+queries report that histories are unavailable; replay recording stays separate.
 
 For technical player-package startup checks without TCP, use the normal launcher
 with `LNG_SCRIPT=wait-ready;play`, `LNG_TEST_HIDDEN=1`, muted audio, an isolated

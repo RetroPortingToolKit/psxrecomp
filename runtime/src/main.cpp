@@ -149,7 +149,6 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
  * consumes on its own crystal; with no resampling/DRC the queue slowly drifts
  * to underrun (silence gaps). The bridge resamples ~1:1 with a <=+/-0.5% ratio
  * trim to hold the ring near target -- no gaps. See recomp_audio_drc.h. */
-#define RECOMP_AUDIO_DRC_IMPL
 #include "recomp_audio_drc.h"
 #include "memcard.h"
 #include "debug_server.h"
@@ -2832,6 +2831,82 @@ static int16_t       sdl_audio_buf[2048 * 2];
  * SDL_LockAudioDevice; consumer (sdl_drc_callback) runs on the SDL audio
  * thread. */
 static rab_bridge s_drc;
+#if PSX_HAS_DIAGNOSTIC_RINGS
+/* Per-bridge consumer diagnostics. Overflow state is producer-owned; request,
+ * underrun and resume state is consumer-owned. Each event kind logs at most
+ * four times per second, without changing the shared bridge's audio behavior. */
+struct AudioBridgeDiagnostics {
+    double last_pull_ms = 0.0;
+    double last_log_ms[4] = {};
+    double underrun_start_ms = 0.0;
+    double underrun_fill_ms = 0.0;
+    uint64_t pending_drops = 0;
+    uint64_t pending_pushes = 0;
+    unsigned suppressed_gaps = 0;
+    bool in_underrun = false;
+};
+static AudioBridgeDiagnostics s_drc_diagnostics;
+
+static void audio_bridge_diagnostic(void *user, const rap_bridge *bridge,
+                                    const rap_diagnostic_event *event) {
+    auto& d = *static_cast<AudioBridgeDiagnostics *>(user);
+    const double now = static_cast<double>(SDL_GetPerformanceCounter()) * 1000.0 /
+                       static_cast<double>(SDL_GetPerformanceFrequency());
+    const double t = SDL_GetTicks() / 1000.0;
+    double gap = 0.0, silence = 0.0;
+    if (event->kind == RAP_DIAGNOSTIC_PULL) {
+        gap = d.last_pull_ms > 0.0 ? now - d.last_pull_ms : 0.0;
+        d.last_pull_ms = now;
+        const double period = event->frames * 1000.0 / bridge->cfg.host_rate;
+        if (gap <= 30.0 || gap <= 1.5 * period) return;
+        if (now - d.last_log_ms[event->kind] < 250.0) {
+            ++d.suppressed_gaps;
+            return;
+        }
+    } else if (event->kind == RAP_DIAGNOSTIC_OVERFLOW) {
+        d.pending_drops += event->dropped_frames;
+        ++d.pending_pushes;
+    } else if (event->kind == RAP_DIAGNOSTIC_UNDERRUN) {
+        d.in_underrun = true;
+        d.underrun_start_ms = now;
+        d.underrun_fill_ms = event->fill_before_ms;
+    } else if (event->kind == RAP_DIAGNOSTIC_RESUME) {
+        if (!d.in_underrun) return;
+        silence = now - d.underrun_start_ms;
+        d.in_underrun = false;
+    }
+    if (now - d.last_log_ms[event->kind] < 250.0) return;
+    d.last_log_ms[event->kind] = now;
+    switch (event->kind) {
+    case RAP_DIAGNOSTIC_PULL:
+        PSX_DIAGNOSTIC_LOG("[audiodiag] t=%.3fs device request gap=%.1f ms "
+            "fill=%.1f ms request=%d frames primed=%d suppressed_since_last=%u\n",
+            t, gap, event->fill_before_ms, event->frames, bridge->primed,
+            d.suppressed_gaps);
+        d.suppressed_gaps = 0;
+        break;
+    case RAP_DIAGNOSTIC_OVERFLOW:
+        PSX_DIAGNOSTIC_LOG("[audiodiag] t=%.3fs overflow dropped=%llu frames "
+            "in %llu push(es); fill before=%.1f ms after=%.1f ms\n", t,
+            static_cast<unsigned long long>(d.pending_drops),
+            static_cast<unsigned long long>(d.pending_pushes),
+            event->fill_before_ms, event->fill_after_ms);
+        d.pending_drops = d.pending_pushes = 0;
+        break;
+    case RAP_DIAGNOSTIC_UNDERRUN:
+        PSX_DIAGNOSTIC_LOG("[audiodiag] t=%.3fs underrun BEGIN: ring ran dry "
+            "during a %d-frame request; fill at request=%.1f ms\n", t,
+            event->frames, event->fill_before_ms);
+        break;
+    case RAP_DIAGNOSTIC_RESUME:
+        PSX_DIAGNOSTIC_LOG("[audiodiag] t=%.3fs playback resumed after underrun: "
+            "silence=%.1f ms fill at start=%.1f ms fill now=%.1f ms\n", t,
+            silence, d.underrun_fill_ms, event->fill_after_ms);
+        break;
+    }
+    PSX_DIAGNOSTIC_FLUSH();
+}
+#endif
 static bool       s_drc_ready = false;
 
 /* Observability + A/B. PSXRECOMP_AUDIO_LEGACY=1 keeps the historical push model
@@ -23814,15 +23889,15 @@ session_reboot:
                 cfg.source_rate = 44100.0;            /* SPU render rate */
                 cfg.host_rate   = (double)have.freq;  /* actual device rate */
                 cfg.target_ms   = (double)resolved_audio_buffer_ms;
-                /* Test-build [audiodiag] clocks: "t=" matches the other logs
-                 * (SDL ticks); gaps use the high-resolution counter. Log only. */
-                rab_diag_clock_s  = []() -> double { return SDL_GetTicks() / 1000.0; };
-                spu_shadow_clock_s = rab_diag_clock_s;
-                rab_diag_clock_ms = []() -> double {
-                    return (double)SDL_GetPerformanceCounter() * 1000.0 /
-                           (double)SDL_GetPerformanceFrequency(); };
-                fprintf(stderr, "[audiodiag] bridge init: device %d Hz, %d frames/request, target %.0f ms\n",
-                        have.freq, (int)have.samples, cfg.target_ms);
+#if PSX_HAS_DIAGNOSTIC_RINGS
+                s_drc_diagnostics = {};
+                for (double& last : s_drc_diagnostics.last_log_ms) last = -1.0e9;
+                cfg.diagnostic = audio_bridge_diagnostic;
+                cfg.diagnostic_user = &s_drc_diagnostics;
+                spu_shadow_clock_s = []() -> double { return SDL_GetTicks() / 1000.0; };
+                PSX_DIAGNOSTIC_LOG("[audiodiag] bridge init: device %d Hz, %d frames/request, target %.0f ms\n",
+                                   have.freq, (int)have.samples, cfg.target_ms);
+#endif
                 {
                     const char *fr = getenv("PSX_X_AUDIO_FAST_RESUME");
                     double ms = 0.0;

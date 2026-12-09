@@ -86,19 +86,18 @@ function(psxrecomp_generate_bios stem out_dir)
         -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Release
         -DBUILD_TESTING=OFF -DPSXRECOMP_ENABLE_CHD=OFF
         "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
-        "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
+        "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DRECOMP_SHARED_CORE_ROOT=${RECOMP_SHARED_CORE_ROOT}")
     if(CMAKE_MAKE_PROGRAM)
         list(APPEND _args "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}")
     endif()
     if(CMAKE_TOOLCHAIN_FILE)
         list(APPEND _args "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
     endif()
-    if(NOT EXISTS "${_build}/CMakeCache.txt")
-        execute_process(COMMAND "${CMAKE_COMMAND}" ${_args}
-            RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
-        if(NOT _result EQUAL 0)
-            message(FATAL_ERROR "${stem} emitter configure failed:\n${_output}\n${_error}")
-        endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" ${_args}
+        RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
+    if(NOT _result EQUAL 0)
+        message(FATAL_ERROR "${stem} emitter configure failed:\n${_output}\n${_error}")
     endif()
     execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_build}"
         --config Release --target psxrecomp-bios

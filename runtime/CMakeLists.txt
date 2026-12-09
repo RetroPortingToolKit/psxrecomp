@@ -322,6 +322,7 @@ if(BUILD_TESTING)
     add_executable(disasm_test tests/test_disasm.cpp src/disasm_shim.cpp
         ../recompiler/src/mips_decoder.cpp)
     target_include_directories(disasm_test PRIVATE include ../recompiler/include)
+    target_link_libraries(disasm_test PRIVATE mips-recomp-core::core)
     add_test(NAME disasm_test COMMAND disasm_test)
     add_executable(local_mouse_policy_test
         tests/test_local_mouse_policy.cpp src/local_mouse_policy.cpp)

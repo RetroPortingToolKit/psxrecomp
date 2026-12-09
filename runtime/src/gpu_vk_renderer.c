@@ -1,3 +1,4 @@
+#include "psx_diagnostics_policy.h"
 /* gpu_vk_renderer.c — hardware Vulkan renderer backend.  See gpu_vk_renderer.h.
  *
  * GPU-authoritative VRAM (mirrors the GL backend's model): the canonical copy of
@@ -441,7 +442,7 @@ static void perf_log_window(const VkPerf *f) {
         (double)subs / n, (double)syncs / n, (double)blits / n, (double)copies / n, (double)geo / n,
         (double)tex / n, (double)wide / n, (double)allocs / n, (double)oneshots / n, (double)uploads / n,
         worst_ms, worst_wait, worst_syncs, worst_copies, worst_tex);
-    fflush(stderr);
+    PSX_DIAGNOSTIC_FLUSH();
     win_start = now; n = slow = 0; wait = acq = pres = subs = syncs = blits = copies = geo = tex = wide = allocs = oneshots = uploads = 0;
     worst_ms = worst_wait = worst_syncs = worst_copies = worst_tex = 0;
 }
@@ -506,7 +507,7 @@ static void perf_tex_burst_report(const VkPerf *f) {
             if (s_tex_site_other) fprintf(stderr, " other=%u", s_tex_site_other);
             fprintf(stderr, " | semi new_batch=%u joined=%u", s_semi_isolated, s_semi_joined);
             fputc('\n', stderr);
-            fflush(stderr);
+            PSX_DIAGNOSTIC_FLUSH();
         }
     }
     s_tex_site_n = 0; s_tex_site_other = 0;
@@ -551,7 +552,7 @@ static void perf_cadence_present(void) {
     for (int k = 1; k <= VK_CAD_K; k++)
         if (hist[k]) { fprintf(stderr, "%sk%d:%u", first ? "" : ",", k, hist[k]); first = 0; }
     fprintf(stderr, "%s off=%u max=%.1fms\n", first ? "none" : "", off, max_ms);
-    fflush(stderr);
+    PSX_DIAGNOSTIC_FLUSH();
     memset(hist, 0, sizeof hist); off = n = 0; max_ms = 0.0; win_start_ms = now_ms;
 }
 
@@ -604,7 +605,7 @@ static void perf_tex_sites_window(void) {
             (double)s_why[3] / presents, (double)s_why[4] / presents, (double)s_why[5] / presents);
     memset(s_why, 0, sizeof s_why);
     fputc('\n', stderr);
-    fflush(stderr);
+    PSX_DIAGNOSTIC_FLUSH();
     win_n = 0; presents = mix_kept = mix_forced = mix_merged = 0; win_start = now;
 }
 
@@ -960,7 +961,7 @@ static int cbr_on(void) {
         fprintf(stderr, "[x] PSX_X_VK_CB_REUSE=%s\n", s_cbr_state > 0
                 ? "ON (work command buffers reused, pool memory kept)"
                 : "OFF (fresh work command buffer per sync, pool memory released)");
-        fflush(stderr);
+        PSX_DIAGNOSTIC_FLUSH();
     }
     return s_cbr_state > 0;
 }
@@ -1418,7 +1419,7 @@ static void dp_log_state(const char *why) {
                         "%.1f Hz -> floor %d refreshes)\n", s_dp_floor_ms > 0.0 ? "ON" : "OFF", s_dp_floor_ms,
                 s_vk_refresh_hz, present_lag_floor_from_ms(s_dp_floor_ms, rms, s_dp_floor, 3));
     }
-    fflush(stderr);
+    PSX_DIAGNOSTIC_FLUSH();
 }
 
 static int dp_thread_main(void *user) {
@@ -1608,7 +1609,7 @@ static void dp_report(void) {
                 dp_pct(s_dp_late[k], n, 1.0));
     }
     fputc('\n', stderr);
-    fflush(stderr);
+    PSX_DIAGNOSTIC_FLUSH();
     s_dp_late_n[0] = s_dp_late_n[1] = s_dp_late_n[2] = 0;
     s_dp_presents = s_dp_queued = s_dp_qmax = s_dp_lag_up = s_dp_lag_down = 0;
     s_dp_t_miss = 0; s_dp_t_late_max = 0.0;
@@ -2373,10 +2374,10 @@ void vk_renderer_shutdown(void) {
     dp_stop();   /* PSX_X_VK_PRESENT_THREAD: issue queued presents, end the thread */
     /* Test-build shutdown trace: a GPU timeout follows some closes by ~6 s. */
     const uint64_t sd_t0 = SDL_GetPerformanceCounter();
-    fprintf(stderr, "[vkshutdown] t=%.3fs enter work_pending=%d pending_staging=%d open_cb=%d\n",
+    PSX_DIAGNOSTIC_LOG("[vkshutdown] t=%.3fs enter work_pending=%d pending_staging=%d open_cb=%d\n",
             SDL_GetTicks() / 1000.0, (int)s_work_pending, (int)s_pending_n,
             s_work_cb != VK_NULL_HANDLE);
-    fflush(stderr);
+    PSX_DIAGNOSTIC_FLUSH();
     /* Submit and drain the still-open work command buffer BEFORE anything is
      * destroyed. It used to be submitted only after vk_geometry_shutdown() had
      * freed images/framebuffer it may reference (snapshot copy, geometry pass):
@@ -2384,21 +2385,21 @@ void vk_renderer_shutdown(void) {
     {
         const uint64_t sd_sync0 = SDL_GetPerformanceCounter();
         vk_gpu_sync_internal();
-        fprintf(stderr, "[vkshutdown] early sync (submit open cb + QueueWaitIdle) after %ums\n",
+        PSX_DIAGNOSTIC_LOG("[vkshutdown] early sync (submit open cb + QueueWaitIdle) after %ums\n",
                 perf_elapsed_us(sd_sync0) / 1000u);
-        fflush(stderr);
+        PSX_DIAGNOSTIC_FLUSH();
     }
     const VkResult sd_idle = p_vkDeviceWaitIdle(s_dev);
-    fprintf(stderr, "[vkshutdown] vkDeviceWaitIdle=%d after %ums\n", (int)sd_idle,
+    PSX_DIAGNOSTIC_LOG("[vkshutdown] vkDeviceWaitIdle=%d after %ums\n", (int)sd_idle,
             perf_elapsed_us(sd_t0) / 1000u);
-    fflush(stderr);
+    PSX_DIAGNOSTIC_FLUSH();
     vk_geometry_shutdown();
     ut_destroy();
     fp_destroy();
     {
         const uint64_t sd_pc0 = SDL_GetPerformanceCounter();
         destroy_driver_pipeline_cache(s_ctx_ok);
-        fprintf(stderr, "[vkshutdown] pipeline cache save+destroy %ums\n",
+        PSX_DIAGNOSTIC_LOG("[vkshutdown] pipeline cache save+destroy %ums\n",
                 perf_elapsed_us(sd_pc0) / 1000u);
     }
     pp_destroy_all();
@@ -2408,9 +2409,9 @@ void vk_renderer_shutdown(void) {
         const int late_open = s_work_cb != VK_NULL_HANDLE, late_pending = (int)s_work_pending;
         const uint64_t sd_ls0 = SDL_GetPerformanceCounter();
         vk_gpu_sync_internal();   /* reclaim deferred staging before tearing down */
-        fprintf(stderr, "[vkshutdown] late sync open_cb=%d work_pending=%d %ums\n",
+        PSX_DIAGNOSTIC_LOG("[vkshutdown] late sync open_cb=%d work_pending=%d %ums\n",
                 late_open, late_pending, perf_elapsed_us(sd_ls0) / 1000u);
-        fflush(stderr);
+        PSX_DIAGNOSTIC_FLUSH();
     }
     cpres_cache_free();       /* FMV CPU-present cached image + staging */
     osd_staging_free();       /* host toast OSD staging */
@@ -2472,8 +2473,8 @@ void vk_renderer_shutdown(void) {
     if (s_surface) p_vkDestroySurfaceKHR(s_instance, s_surface, NULL);
     if (s_instance) p_vkDestroyInstance(s_instance, NULL);
     s_ctx_ok = 0;
-    fprintf(stderr, "[vkshutdown] done after %ums\n", perf_elapsed_us(sd_t0) / 1000u);
-    fflush(stderr);
+    PSX_DIAGNOSTIC_LOG("[vkshutdown] done after %ums\n", perf_elapsed_us(sd_t0) / 1000u);
+    PSX_DIAGNOSTIC_FLUSH();
 }
 
 void vk_renderer_set_present_mode(int mode) { s_present_mode_req = mode; }
