@@ -1875,6 +1875,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(ws_reveal_edge_test tests/test_ws_reveal_edge.c)
     target_include_directories(ws_reveal_edge_test PRIVATE include)
     add_test(NAME ws_reveal_edge_test COMMAND ws_reveal_edge_test)
+    # Native-wide side-shutter geometry (pure integer maths).
+    add_executable(ws_shutter_test tests/test_ws_shutter.c)
+    target_include_directories(ws_shutter_test PRIVATE include)
+    add_test(NAME ws_shutter_test COMMAND ws_shutter_test)
     # Reveal-edge quads through the real GP0 flat/textured quad handlers.
     add_executable(ws_reveal_edge_exec_test
         tests/test_ws_reveal_edge_exec.c

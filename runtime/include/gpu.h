@@ -213,6 +213,19 @@ void gpu_ws_set_full_2d(int on);
 void gpu_ws_set_view_anchor(uint32_t camera, uint32_t min, uint32_t max, uint32_t active);
 /* Explicit frame-local origin for titles without bg2d camera sampling hooks. */
 void gpu_ws_set_manual_view_anchor(int enabled, int shift);
+/* Presentation-only side shutters over a native-wide present (Q16: 65536 =
+ * fully open, 0 = only the centred native area visible). Atomic, host-only;
+ * never part of guest state, digests or savestates. Reset to 65536 on session
+ * init and mod plan activation. See ws_shutter.h. */
+void gpu_ws_set_shutter_open(uint32_t open_q16);
+uint32_t gpu_ws_shutter_open(void);
+/* Opt-in fixed frame: 4:3 presents reuse the wide present's scale (see
+ * ws_shutter.h). geometry() returns 1 and the reveal/total source columns of
+ * the wide present when enabled and a native-wide aspect is configured, else 0.
+ * note_wide_present() records the geometry of the latest wide present. */
+void gpu_ws_set_fixed_frame(int enabled);
+int gpu_ws_fixed_frame_geometry(int *reveal_src, int *total_src);
+void gpu_ws_note_wide_present(int reveal_src, int total_src);
 /* Optional authored scene bounds when native camera locks do not delimit
  * visible geometry. Set before layer setup; disable when leaving the scene.
  * Changes presentation only, and has no effect without view anchoring. */

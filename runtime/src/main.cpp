@@ -86,6 +86,7 @@ extern "C" int g_psx_track_last_store;
 extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "overlay_backend.h"
 #include "gpu.h"
+#include "ws_shutter.h"
 #include "draw_distance.h"
 #include "mod_immediate.h"
 #include "display_scanout.h"
@@ -11767,6 +11768,11 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     bool local_viewport_crop_applied = false;
     bool game_view_applied = false;
     uint32_t gv_x = 0, gv_y = 0, gv_w = 0, gv_h = 0;
+    /* Native-wide side shutters (psx_mod_set_widescreen_shutter), sampled once
+     * per present so every path below shows the same value. Only a plain wide
+     * present uses it; 4:3/pillarboxed, netplay split and Vulkan are untouched. */
+    uint32_t shutter_open = WS_SHUTTER_OPEN_FULL;
+    int fixed_frame_reveal = 0, fixed_frame_total = 0;  /* 0 = fixed frame off */
     if (s_force_present_after_load && g_gl_active)
         gl_renderer_flush_cpu_uploads();
     {
@@ -11849,6 +11855,16 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 : (w + (uint32_t)ws_nw_extra());
         }
 
+        /* Fixed frame (psx_mod_set_widescreen_fixed_frame): remember the wide
+         * present's reveal geometry, then give the renderers the geometry that
+         * pinned 4:3 presents scale by. Pushed before any present below. */
+        if (wide_present && !local_viewport_wide)
+            gpu_ws_note_wide_present(ws_nw_extra() / 2, (int)present_w);
+        if (!gpu_ws_fixed_frame_geometry(&fixed_frame_reveal, &fixed_frame_total))
+            fixed_frame_reveal = fixed_frame_total = 0;
+        if (g_gl_active)
+            gl_renderer_set_fixed_frame(fixed_frame_reveal, fixed_frame_total);
+
         /* The software wide readback can exceed the canonical 640px staging
          * width, especially on high-resolution and resized adaptive frames. */
         const int staging_scale = std::max(1, std::min(
@@ -11904,6 +11920,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             netplay_note_present();
             return ep;
         }
+        if (wide_present && !local_viewport_wide)
+            shutter_open = gpu_ws_shutter_open();
         if (g_gl_active && g_gl_fbo_present && !di.depth24 &&
             (!local_viewport_crop || local_viewport_wide) && !game_view) {
             if (wide_present) {
@@ -11916,8 +11934,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                  * the wide surface for this buffer doesn't exist yet. */
                 const int wide_base = local_viewport_wide
                     ? gpu_ws_netplay_local_viewport_base_x() : (int)di.display_x;
-                if (gl_renderer_present_wide_fbo(wide_base, (int)di.display_y,
-                                                 (int)h, g_video_aa ? 1 : 0)) {
+                if (gl_renderer_present_wide_fbo_shutter(wide_base, (int)di.display_y,
+                                                         (int)h, g_video_aa ? 1 : 0,
+                                                         shutter_open)) {
                     netplay_note_present();
                     return ep;
                 }
@@ -12039,6 +12058,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             } else {
                 wide_present = false;
                 local_viewport_wide = false;
+                shutter_open = WS_SHUTTER_OPEN_FULL;
                 present_w = w;
                 pres_entry->path          = PRES_PATH_CANONICAL;
                 pres_entry->wide_fellback = 1;
@@ -12119,6 +12139,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * Set video AA off to get nearest back. */
         gl_renderer_set_fmv_filter(g_video_fmv_filter);
         gl_renderer_note_present_depth24(depth24_frame ? 1 : 0);
+        if (shutter_open < WS_SHUTTER_OPEN_FULL && !pin_43 && !game_view_applied)
+            gl_renderer_set_cpu_wide_shutter(shutter_open, ws_nw_extra() / 2, (int)present_w);
         gl_renderer_present(sdl_pixel_buf, src_w, src_h,
                             g_video_aa ? 1 : 0,
                             pin_43 ? 1 : 0, 0 /* full width */,
@@ -12169,6 +12191,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     int dst_w = pin_43 ? 640 * tex_scale : g_logical_w;
     int dst_h = 480 * tex_scale;
     SDL_Rect dst = { (g_logical_w - dst_w) / 2, 0, dst_w, dst_h };
+    if (pin_43 && fixed_frame_reveal > 0 && g_logical_w * 3 > dst_h * 4) {
+        /* Fixed frame: the rect a closed shutter leaves on the wide rect. */
+        const WsRect r = ws_shutter_closed_rect(WsRect{0, 0, g_logical_w, dst_h},
+                                                fixed_frame_reveal, fixed_frame_total);
+        dst = { r.x, r.y, r.w, r.h };
+    }
     /* Match GL: short display bands letterbox inside the 4:3 rect. */
     if (pin_43 && present_h > 0 && present_h < 240) {
         int content_h = (dst_h * (int)present_h) / 240;
@@ -12194,6 +12222,19 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
     SDL_RenderClear(sdl_renderer);
     SDL_RenderCopy(sdl_renderer, sdl_texture, &src, &dst);
+    if (shutter_open < WS_SHUTTER_OPEN_FULL && !pin_43 && !game_view_applied) {
+        /* Side shutters: black over the outer part of each reveal band of the
+         * wide image just copied; position and scale of the picture unchanged. */
+        const WsShutterBars bars =
+            ws_shutter_bars(shutter_open, dst.w, ws_nw_extra() / 2, (int)present_w);
+        if (bars.bar_l > 0) {
+            SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
+            const SDL_Rect left = { dst.x, dst.y, bars.bar_l, dst.h };
+            const SDL_Rect right = { dst.x + dst.w - bars.bar_r, dst.y, bars.bar_r, dst.h };
+            SDL_RenderFillRect(sdl_renderer, &left);
+            SDL_RenderFillRect(sdl_renderer, &right);
+        }
+    }
     host_osd_draw_sdl(sdl_renderer);
     /* §33: remember active rect for resim hold-last (not full 640x512). */
     s_sw_hold_src = src;
