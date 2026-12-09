@@ -9,6 +9,7 @@
 
 #include "func_override.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "cpu_state.h"
@@ -38,6 +39,7 @@ typedef struct {
     FuncOverrideInvoker invoke;
     const void *context;
     uint64_t       calls;
+    uint64_t       handled;      /* consults the body reported as handled */
     uint64_t       guard_misses;
     uint32_t       guard[FO_MAX_GUARD_WORDS];
     int            n_guard;      /* 0 = unguarded */
@@ -46,8 +48,23 @@ typedef struct {
                                     FO_CREDIT_SELF = body self-charges */
 } Entry;
 
-static Entry s_entries[FO_MAX_OVERRIDES];
-static int   s_count = 0;
+/* Entries in registration order (the inventory order). Grown by doubling up
+ * to FO_MAX_OVERRIDES, so a title that registers a few overrides pays for a
+ * few. Nothing outside this file keeps a pointer into it: the hook copies
+ * what it needs before calling a body, because a body may register another
+ * override and move the array. */
+static Entry *s_entries = NULL;
+static int    s_count = 0;
+static int    s_cap = 0;
+
+/* Address index: open addressing over entry indices, keyed by phys, kept at
+ * most half full. The hook runs on every dispatch and almost every dispatch
+ * hits no override, so the miss must cost one or two probes whatever the
+ * count. -1 marks an empty slot. Rebuilt on growth and after
+ * func_override_reset_package_armed compacts the entries. */
+static int32_t *s_index = NULL;
+static uint32_t s_index_mask = 0;     /* capacity - 1; 0 = no index yet */
+static int      s_index_bits = 0;
 
 /* call_original support: the address whose hook is currently executing
  * (for redial) and a one-shot bypass armed by func_override_call_original.
@@ -59,12 +76,74 @@ static uint32_t s_bypass_phys = 0;
 
 static uint32_t normalise(uint32_t addr) { return addr & 0x1FFFFFFFu; }
 
+static uint32_t slot_of(uint32_t phys)
+{
+    /* Guest code is word aligned: drop the two zero bits, then a
+     * multiplicative hash spreads neighbouring functions across the table. */
+    return ((phys >> 2) * 0x9E3779B1u) >> (32 - s_index_bits);
+}
+
+static int find_index(uint32_t phys)
+{
+    if (!s_index_mask) return -1;
+    for (uint32_t s = slot_of(phys);; s = (s + 1) & s_index_mask) {
+        const int32_t i = s_index[s];
+        if (i < 0) return -1;
+        if (s_entries[i].phys == phys) return i;
+    }
+}
+
 static Entry *find(uint32_t phys)
 {
-    for (int i = 0; i < s_count; i++)
-        if (s_entries[i].phys == phys)
-            return &s_entries[i];
-    return NULL;
+    const int i = find_index(phys);
+    return i < 0 ? NULL : &s_entries[i];
+}
+
+static void index_insert(int i)
+{
+    uint32_t s = slot_of(s_entries[i].phys);
+    while (s_index[s] >= 0) s = (s + 1) & s_index_mask;
+    s_index[s] = (int32_t)i;
+}
+
+/* (Re)build the index for at least `entries` entries. Returns 0 when a
+ * larger index cannot be allocated; the old one then stays in place, still
+ * valid for the current entries. */
+static int index_rebuild(int entries)
+{
+    /* Never shrink: a rebuild at the current size then needs no allocation,
+     * which func_override_reset_package_armed relies on. */
+    int bits = s_index_bits > 6 ? s_index_bits : 6;   /* 64 slots minimum */
+    while ((1 << bits) < entries * 2) bits++;
+    const uint32_t cap = 1u << bits;
+    if (cap - 1 != s_index_mask) {
+        int32_t *fresh = (int32_t *)malloc(cap * sizeof(*fresh));
+        if (!fresh) return 0;
+        free(s_index);
+        s_index = fresh;
+        s_index_mask = cap - 1;
+        s_index_bits = bits;
+    }
+    memset(s_index, 0xFF, cap * sizeof(*s_index));   /* all -1 */
+    for (int i = 0; i < s_count; i++) index_insert(i);
+    return 1;
+}
+
+/* Room for one more entry, in the array and in the index. */
+static int reserve_one(void)
+{
+    if (s_count >= FO_MAX_OVERRIDES) return 0;
+    if (s_count == s_cap) {
+        int cap = s_cap ? s_cap * 2 : 32;
+        if (cap > FO_MAX_OVERRIDES) cap = FO_MAX_OVERRIDES;
+        Entry *grown = (Entry *)realloc(s_entries, (size_t)cap * sizeof(*grown));
+        if (!grown) return 0;
+        s_entries = grown;
+        s_cap = cap;
+    }
+    if ((uint32_t)(s_count + 1) * 2 > s_index_mask + 1)
+        return index_rebuild(s_count + 1);
+    return 1;
 }
 
 static int add_common(const char *id, uint32_t addr, FuncOverrideFn fn,
@@ -78,7 +157,6 @@ static int add_common(const char *id, uint32_t addr, FuncOverrideFn fn,
      * ACCOUNTING): a fixed per-call charge, or FO_CREDIT_SELF. Any other
      * negative value is a typo, not a policy. */
     if (credit < FO_CREDIT_SELF)     return FO_ERR_ARGS;
-    if (s_count >= FO_MAX_OVERRIDES) return FO_ERR_FULL;
 
     const uint32_t phys = normalise(addr);
     /* phys 0 is the "not inside an override" sentinel for s_active_phys and
@@ -89,6 +167,8 @@ static int add_common(const char *id, uint32_t addr, FuncOverrideFn fn,
     /* Two overrides on one address is always a mistake, and a silent
      * last-wins would be untraceable. Refuse it. */
     if (find(phys)) return FO_ERR_DUPLICATE;
+    /* FO_MAX_OVERRIDES reached, or the host is out of memory. */
+    if (!reserve_one()) return FO_ERR_FULL;
 
     Entry *e = &s_entries[s_count];
     memset(e, 0, sizeof(*e));
@@ -102,6 +182,7 @@ static int add_common(const char *id, uint32_t addr, FuncOverrideFn fn,
     e->n_guard = n_guard;
     e->package = package ? 1 : 0;
     e->credit  = credit;
+    index_insert(s_count);
     s_count++;
     return FO_OK;
 }
@@ -146,60 +227,63 @@ int func_override_add_package_scoped(const char *id, uint32_t addr, FuncOverride
 int func_override_active(void) { return s_active_phys != 0; }
 
 /* The hook. Runs on EVERY dispatch, so the common path — nothing registered
- * for this address — must stay cheap. A linear scan over a handful of
- * entries beats a hash for realistic counts and keeps the code honest;
- * revisit if a game ever registers hundreds. */
+ * for this address — must stay cheap: one hashed probe that lands on an
+ * empty slot, whatever the number of overrides. */
 static int hook(CPUState *cpu, uint32_t phys)
 {
-    for (int i = 0; i < s_count; i++) {
-        Entry *e = &s_entries[i];
-        if (e->phys != phys) continue;
-        /* One-shot bypass: func_override_call_original re-dispatched this
-         * address; let the original backend take it exactly once. */
-        if (s_bypass_phys == phys) {
-            s_bypass_phys = 0;
-            return 0;
-        }
-        /* Residency guard: wrong bytes at the address (overlay swapped,
-         * page reused) means the function this override targets is not
-         * resident — decline, never corrupt. */
-        if (e->n_guard) {
-            const uint32_t base = 0x80000000u | phys;
-            int miss = 0;
-            for (int w = 0; w < e->n_guard; w++)
-                if (psx_peek_word_untraced(base + (uint32_t)(w * 4)) !=
-                    e->guard[w]) {
-                    miss = 1;
-                    break;
-                }
-            if (miss) {
+    const int idx = find_index(phys);
+    if (idx < 0) return 0;
+    Entry *e = &s_entries[idx];
+    /* One-shot bypass: func_override_call_original re-dispatched this
+     * address; let the original backend take it exactly once. */
+    if (s_bypass_phys == phys) {
+        s_bypass_phys = 0;
+        return 0;
+    }
+    /* Residency guard: wrong bytes at the address (overlay swapped,
+     * page reused) means the function this override targets is not
+     * resident — decline, never corrupt. */
+    if (e->n_guard) {
+        const uint32_t base = 0x80000000u | phys;
+        for (int w = 0; w < e->n_guard; w++)
+            if (psx_peek_word_untraced(base + (uint32_t)(w * 4)) !=
+                e->guard[w]) {
                 e->guard_misses++;
                 return 0;
             }
-        }
-        /* Count the CONSULT, not just the handled case: an override that
-         * declines still proves the address was reached through a hooked
-         * path, which is exactly what a diagnostic probe needs (calls == 0
-         * means "this call never crosses a hook", the bypass class of bug
-         * that hid the interp local-chain gap). */
-        e->calls++;
-        {
-            const uint32_t saved_active = s_active_phys;
-            s_active_phys = phys;
-            const int handled = (e->invoke ? e->invoke(cpu,e->fn,e->context) : e->fn(cpu)) ? 1 : 0;
-            s_active_phys = saved_active;
-            /* Charge the declared credit only when HANDLED: a decline runs
-             * the original, which accrues its exact cycles by executing.
-             * FO_CREDIT_SELF (< 0) and 0 charge nothing here — SELF bodies
-             * called psx_advance_cycles themselves, and guest work the body
-             * ran via func_override_guest_call / call_original has already
-             * self-charged through the normal backends. */
-            if (handled && e->credit > 0)
-                psx_advance_cycles((uint32_t)e->credit);
-            return handled;
-        }
     }
-    return 0;
+    /* Count the CONSULT, not just the handled case: an override that
+     * declines still proves the address was reached through a hooked
+     * path, which is exactly what a diagnostic probe needs (calls == 0
+     * means "this call never crosses a hook", the bypass class of bug
+     * that hid the interp local-chain gap). `handled` below counts the
+     * calls the body actually took over. */
+    e->calls++;
+    /* Copy what the call needs: the body may register another override
+     * (growing, so moving, the table) or a plan reset may compact it. */
+    const FuncOverrideFn fn = e->fn;
+    const FuncOverrideInvoker invoke = e->invoke;
+    const void *const context = e->context;
+    const int32_t credit = e->credit;
+    e = NULL;
+
+    const uint32_t saved_active = s_active_phys;
+    s_active_phys = phys;
+    const int handled = (invoke ? invoke(cpu, fn, context) : fn(cpu)) ? 1 : 0;
+    s_active_phys = saved_active;
+    if (handled) {
+        Entry *after = find(phys);   /* gone if a reset dropped it meanwhile */
+        if (after) after->handled++;
+    }
+    /* Charge the declared credit only when HANDLED: a decline runs
+     * the original, which accrues its exact cycles by executing.
+     * FO_CREDIT_SELF (< 0) and 0 charge nothing here — SELF bodies
+     * called psx_advance_cycles themselves, and guest work the body
+     * ran via func_override_guest_call / call_original has already
+     * self-charged through the normal backends. */
+    if (handled && credit > 0)
+        psx_advance_cycles((uint32_t)credit);
+    return handled;
 }
 
 void func_override_guest_call(CPUState *cpu, uint32_t target, uint32_t site_ra)
@@ -258,6 +342,9 @@ int func_override_reset_package_armed(void)
     }
     s_count = w;
     if (removed) {
+        /* Indices moved. A rebuild at the current size cannot need a new
+         * allocation, so it cannot fail here. */
+        (void)index_rebuild(s_count);
         s_active_phys = 0;
         s_bypass_phys = 0;
         func_override_install();   /* follows s_count back to NULL if empty */
@@ -292,5 +379,21 @@ int func_override_get_ex(int index, char *id_out, size_t id_cap,
     if (guard_misses_out) *guard_misses_out = e->guard_misses;
     if (guarded_out)      *guarded_out      = e->n_guard;
     if (credit_out)       *credit_out       = e->credit;
+    return 1;
+}
+
+int func_override_get_info(int index, FuncOverrideInfo *out)
+{
+    if (!out || index < 0 || index >= s_count) return 0;
+    const Entry *e = &s_entries[index];
+    memset(out, 0, sizeof(*out));
+    memcpy(out->id, e->id, sizeof(out->id));
+    out->addr         = e->phys;
+    out->calls        = e->calls;
+    out->handled      = e->handled;
+    out->guard_misses = e->guard_misses;
+    out->guarded      = e->n_guard;
+    out->package      = e->package;
+    out->credit       = e->credit;
     return 1;
 }
