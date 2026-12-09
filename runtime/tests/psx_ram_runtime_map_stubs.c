@@ -52,7 +52,7 @@ uint32_t g_dirty_ram_exec_page_bitmap[((0x00800000u / 4096u) + 31u) / 32u];
 
 /* ---- hooks the RAM paths notify (no behaviour under test) ------------------ */
 void debug_server_trace_mmio_write(uint32_t a, uint32_t v, uint8_t w) { (void)a; (void)v; (void)w; }
-void debug_server_trace_ram_read_watch(uint32_t p, uint32_t v) { (void)p; (void)v; }
+void debug_server_trace_ram_read(uint32_t a, uint32_t v, uint8_t w) { (void)a; (void)v; (void)w; }
 void debug_server_trace_write_check(uint32_t p, uint32_t o, uint32_t n, int w) { (void)p; (void)o; (void)n; (void)w; }
 int  card_data_writes_check(uint32_t p, uint32_t v, uint8_t w) { (void)p; (void)v; (void)w; return 0; }
 void ds_note_dma_write(void) {}

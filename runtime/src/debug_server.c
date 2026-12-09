@@ -304,10 +304,10 @@ static inline void rec_event(uint8_t kind, uint32_t addr, uint32_t val,
     { extern uint64_t psx_get_cycle_count(void); e->cyc = psx_get_cycle_count(); }
 }
 
-void debug_server_trace_ram_read_watch(uint32_t phys, uint32_t val)
+static void ram_read_watch_record(uint32_t phys, uint32_t val, uint32_t pc, uint32_t ra)
 {
     if (phys >= s_rwatch_lo && phys < s_rwatch_hi)
-        rec_event(REC_KIND_RAM_R, phys, val, 0, 0);
+        rec_event(REC_KIND_RAM_R, phys, val, pc, ra);
 }
 
 /* ---- CPU state pointer (set at init) ---- */
@@ -14851,6 +14851,375 @@ static void handle_fn_clear(int id, const char *json) {
     send_ok(id);
 }
 
+/* ── ramread: who reads a main-RAM address (compiled AND interpreted) ───────
+ *
+ * The read-side counterpart of wtrace. Arm up to RAMREAD_MAX_RANGES physical
+ * ranges; every guest load that overlaps one is recorded twice:
+ *   - in a ring (last RAMREAD_RING_CAP loads, in order: pc, address, size,
+ *     value, frame, $ra), and
+ *   - in a per-(pc, address) histogram that keeps counting after the ring
+ *     wraps, so a long run still answers "which instructions read this".
+ *
+ * Where the PC comes from (field "src"):
+ *   native — generated code: the emitter puts PSX_DEBUG_LOAD_PC(pc) before
+ *            each load (cpu_state.h).
+ *   interp — the dirty-RAM interpreter publishes the PC of its load.
+ *   dma    — a DMA transfer read RAM; pc is the PC that started the DMA.
+ *   other  — a load that published no PC: the recompiled BIOS, or a host
+ *            helper reading guest memory through psx_read_*. pc is 0.
+ * The hook consumes the published PC, so a stale one is never reused.
+ *
+ * Cost: memory.c calls the hook only while g_ram_read_watch_active is set;
+ * that flag also sends native-span and inlined loads to psx_read_*, where the
+ * hook lives. Disarmed, each generated load pays one load and branch of the
+ * flag; release builds compile PSX_DEBUG_LOAD_PC away.
+ *
+ * The game thread is the only writer; a clear requested by the TCP thread is
+ * applied by the writer on its next record (as call_hist does). */
+#define RAMREAD_MAX_RANGES 8
+#define RAMREAD_RING_CAP   65536u          /* power of two */
+#define RAMREAD_HIST_CAP   16384u          /* power of two */
+enum { RAMREAD_SRC_OTHER = 0, RAMREAD_SRC_NATIVE = 1, RAMREAD_SRC_INTERP = 2,
+       RAMREAD_SRC_DMA = 3 };
+static const char *const s_ramread_src_name[4] = { "other", "native", "interp", "dma" };
+typedef struct {
+    uint64_t seq;
+    uint32_t addr;        /* physical */
+    uint32_t val;
+    uint32_t pc;
+    uint32_t ra;          /* $ra at the load: the caller, until the reader calls */
+    uint32_t frame;
+    uint8_t  width;
+    uint8_t  src;
+    uint8_t  pad[2];
+} RamReadEntry;
+typedef struct {
+    uint32_t pc;          /* key with addr and src; 0 + src for unknown PCs */
+    uint32_t addr;        /* physical; key valid while n != 0 */
+    uint32_t n;
+    uint32_t first_frame, last_frame;
+    uint32_t last_val;
+    uint32_t last_ra;
+    uint8_t  src;
+    uint8_t  width;       /* last access size */
+    uint8_t  pad[2];
+} RamReadHistEntry;
+
+uint32_t g_debug_last_load_pc;      /* PSX_DEBUG_LOAD_PC (generated code) */
+uint32_t g_debug_interp_load_pc;    /* dirty_ram_interp.c */
+static struct { uint32_t lo, hi; } s_rr_ranges[RAMREAD_MAX_RANGES];
+static volatile int     s_rr_range_count;
+static volatile int     s_rr_clear_req;
+static RamReadEntry    *s_rr_ring;
+static RamReadHistEntry *s_rr_hist;
+static uint64_t         s_rr_seq;           /* loads recorded since clear */
+static uint32_t         s_rr_hist_used;
+static uint64_t         s_rr_hist_dropped;
+static uint64_t         s_rr_since_frame;
+
+static void ramread_refresh_flag(void)
+{
+    g_ram_read_watch_active = (s_rr_range_count > 0) || (s_rwatch_hi > s_rwatch_lo);
+}
+
+void debug_server_ramread_note_pc(uint32_t pc) { g_debug_last_load_pc = pc; }
+
+static void ramread_hist_note(const RamReadEntry *r)
+{
+    uint32_t h = (r->pc * 2654435761u) ^ (r->addr * 40503u) ^ r->src;
+    uint32_t i = (h ^ (h >> 15)) & (RAMREAD_HIST_CAP - 1u);
+    for (uint32_t probe = 0; probe < RAMREAD_HIST_CAP; probe++) {
+        RamReadHistEntry *e = &s_rr_hist[i];
+        if (e->n == 0) {
+            if (s_rr_hist_used >= RAMREAD_HIST_CAP - RAMREAD_HIST_CAP / 8u) break;
+            e->pc = r->pc; e->addr = r->addr; e->src = r->src;
+            e->first_frame = r->frame;
+            s_rr_hist_used++;
+        }
+        if (e->pc == r->pc && e->addr == r->addr && e->src == r->src) {
+            e->n++;
+            e->last_frame = r->frame;
+            e->last_val = r->val;
+            e->last_ra = r->ra;
+            e->width = r->width;
+            return;
+        }
+        i = (i + 1u) & (RAMREAD_HIST_CAP - 1u);
+    }
+    s_rr_hist_dropped++;
+}
+
+/* memory.c: psx_read_word/half/byte, while g_ram_read_watch_active. */
+void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width)
+{
+    extern int      g_dma_exec_depth;
+    extern uint32_t g_dma_initiator_pc;
+    const uint32_t native_pc = g_debug_last_load_pc;
+    const uint32_t interp_pc = g_debug_interp_load_pc;
+    g_debug_last_load_pc = 0;
+    g_debug_interp_load_pc = 0;
+    uint32_t phys = addr & 0x1FFFFFFFu;
+    if (phys < 0x00800000u) phys &= g_psx_ram_mask;   /* fold RAM mirrors */
+    uint8_t src = RAMREAD_SRC_OTHER;
+    uint32_t pc = 0;
+    if (g_dma_exec_depth > 0)  { src = RAMREAD_SRC_DMA;    pc = g_dma_initiator_pc; }
+    else if (interp_pc)        { src = RAMREAD_SRC_INTERP; pc = interp_pc; }
+    else if (native_pc)        { src = RAMREAD_SRC_NATIVE; pc = native_pc; }
+    const uint32_t ra = debug_cpu_ptr ? debug_cpu_ptr->gpr[31] : 0;
+
+    if (s_rwatch_hi > s_rwatch_lo && phys < 0x00800000u)   /* PSX_READ_WATCH */
+        ram_read_watch_record(phys, val, pc, ra);
+
+    const int nr = s_rr_range_count;
+    int hit = 0;
+    for (int k = 0; k < nr; k++)
+        if (phys < s_rr_ranges[k].hi && phys + width > s_rr_ranges[k].lo) { hit = 1; break; }
+    if (!hit) return;
+    if (!s_rr_ring) {
+        s_rr_ring = (RamReadEntry *)calloc(RAMREAD_RING_CAP, sizeof(RamReadEntry));
+        s_rr_hist = (RamReadHistEntry *)calloc(RAMREAD_HIST_CAP, sizeof(RamReadHistEntry));
+        if (!s_rr_ring || !s_rr_hist) {
+            free(s_rr_ring); free(s_rr_hist); s_rr_ring = NULL; s_rr_hist = NULL;
+            s_rr_range_count = 0; ramread_refresh_flag();
+            return;
+        }
+    }
+    if (s_rr_clear_req) {
+        memset(s_rr_hist, 0, (size_t)RAMREAD_HIST_CAP * sizeof(RamReadHistEntry));
+        s_rr_seq = 0; s_rr_hist_used = 0; s_rr_hist_dropped = 0;
+        s_rr_since_frame = s_frame_count;
+        s_rr_clear_req = 0;
+    }
+    RamReadEntry *e = &s_rr_ring[s_rr_seq & (RAMREAD_RING_CAP - 1u)];
+    e->seq = s_rr_seq;
+    e->addr = phys; e->val = val; e->pc = pc; e->ra = ra;
+    e->frame = (uint32_t)s_frame_count;
+    e->width = width; e->src = src;
+    s_rr_seq++;
+    ramread_hist_note(e);
+}
+
+static int ramread_parse_range(const char *json, uint32_t *lo, uint32_t *hi)
+{
+    char buf[32];
+    if (!json_get_str(json, "lo", buf, sizeof(buf))) return 0;
+    *lo = hex_to_u32(buf) & 0x1FFFFFFFu;
+    *hi = *lo + 4u;
+    if (json_get_str(json, "hi", buf, sizeof(buf))) *hi = hex_to_u32(buf) & 0x1FFFFFFFu;
+    return *hi > *lo;
+}
+
+static void handle_ramread_arm(int id, const char *json)
+{
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) { send_err(id, "diagnostic histories are unavailable in player builds"); return; }
+    uint32_t lo, hi;
+    if (!ramread_parse_range(json, &lo, &hi)) {
+        send_err(id, "need lo (and optional hi > lo; physical, half-open, default lo+4)");
+        return;
+    }
+    if (s_rr_range_count >= RAMREAD_MAX_RANGES) { send_err(id, "max ranges reached"); return; }
+    if (s_rr_range_count == 0 && s_rr_seq == 0) s_rr_since_frame = s_frame_count;
+    int slot = s_rr_range_count;
+    s_rr_ranges[slot].lo = lo;
+    s_rr_ranges[slot].hi = hi;
+    s_rr_range_count = slot + 1;
+    ramread_refresh_flag();
+    send_fmt("{\"id\":%d,\"ok\":true,\"slot\":%d,\"lo\":\"0x%08X\",\"hi\":\"0x%08X\","
+             "\"ranges\":%d,\"ring_capacity\":%u,\"hist_capacity\":%u}\n",
+             id, slot, lo, hi, s_rr_range_count, RAMREAD_RING_CAP, RAMREAD_HIST_CAP);
+}
+
+/* slot=N removes one range (later slots move down); without slot, all. The
+ * recorded loads stay readable; ramread_clear drops them. */
+static void handle_ramread_disarm(int id, const char *json)
+{
+    int slot = json_get_int(json, "slot", -1);
+    if (slot < 0) {
+        s_rr_range_count = 0;
+    } else {
+        if (slot >= s_rr_range_count) { send_err(id, "no such slot"); return; }
+        int n = s_rr_range_count;
+        s_rr_range_count = slot;   /* stop matching the moving tail first */
+        for (int k = slot; k + 1 < n; k++) s_rr_ranges[k] = s_rr_ranges[k + 1];
+        s_rr_range_count = n - 1;
+    }
+    ramread_refresh_flag();
+    send_fmt("{\"id\":%d,\"ok\":true,\"ranges\":%d}\n", id, s_rr_range_count);
+}
+
+static void handle_ramread_clear(int id, const char *json)
+{
+    (void)json;
+    if (s_rr_ring) s_rr_clear_req = 1;
+    else s_rr_since_frame = s_frame_count;
+    send_ok(id);
+}
+
+static void handle_ramread_stats(int id, const char *json)
+{
+    (void)json;
+    char out[1024];
+    const uint64_t total = s_rr_clear_req ? 0 : s_rr_seq;
+    const uint64_t oldest = total > RAMREAD_RING_CAP ? total - RAMREAD_RING_CAP : 0;
+    int pos = snprintf(out, sizeof(out),
+        "{\"id\":%d,\"ok\":true,\"active\":%d,\"total\":%llu,\"ring_capacity\":%u,"
+        "\"oldest_seq\":%llu,\"hist_entries\":%u,\"hist_capacity\":%u,\"hist_dropped\":%llu,"
+        "\"since_frame\":%llu,\"frame\":%llu,\"clear_pending\":%d,\"ranges\":[",
+        id, g_ram_read_watch_active, (unsigned long long)total, RAMREAD_RING_CAP,
+        (unsigned long long)oldest, s_rr_clear_req ? 0u : s_rr_hist_used, RAMREAD_HIST_CAP,
+        (unsigned long long)(s_rr_clear_req ? 0 : s_rr_hist_dropped),
+        (unsigned long long)s_rr_since_frame, (unsigned long long)s_frame_count,
+        (int)s_rr_clear_req);
+    for (int k = 0; k < s_rr_range_count && pos < (int)sizeof(out) - 64; k++)
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos,
+                        "%s{\"slot\":%d,\"lo\":\"0x%08X\",\"hi\":\"0x%08X\"}",
+                        k ? "," : "", k, s_rr_ranges[k].lo, s_rr_ranges[k].hi);
+    snprintf(out + pos, sizeof(out) - (size_t)pos, "]}");
+    debug_server_send_line(out);
+}
+
+static int ramread_match(uint32_t addr, uint8_t width, uint32_t lo, uint32_t hi)
+{
+    return addr < hi && addr + width > lo;
+}
+
+/* ramread_dump: ring entries, oldest first. Without `since`, the newest
+ * `count` loads (default 256, max 4096) that pass the optional lo/hi filter,
+ * searched over the whole ring; with `since`, the first `count` matching
+ * loads from that sequence number on. */
+static void handle_ramread_dump(int id, const char *json)
+{
+    char buf[32];
+    uint32_t lo = 0, hi = 0x1FFFFFFFu;
+    if (json_get_str(json, "lo", buf, sizeof(buf))) lo = hex_to_u32(buf) & 0x1FFFFFFFu;
+    if (json_get_str(json, "hi", buf, sizeof(buf))) hi = hex_to_u32(buf) & 0x1FFFFFFFu;
+    int max_count = json_get_int(json, "count", 256);
+    if (max_count < 1) max_count = 1;
+    if (max_count > 4096) max_count = 4096;
+    const uint64_t total = (s_rr_ring && !s_rr_clear_req) ? s_rr_seq : 0;
+    const uint64_t oldest = total > RAMREAD_RING_CAP ? total - RAMREAD_RING_CAP : 0;
+    const int since = json_get_int(json, "since", -1);
+    uint64_t start = oldest;
+    if (since >= 0 && (uint64_t)since > oldest) start = (uint64_t)since;
+    if (since < 0) {
+        /* Walk back from the newest load to find the first of the last
+         * max_count matches, so a filter is applied before the cap. */
+        int found = 0;
+        for (uint64_t q = total; q > oldest && found < max_count; q--) {
+            const RamReadEntry *e = &s_rr_ring[(q - 1) & (RAMREAD_RING_CAP - 1u)];
+            if (ramread_match(e->addr, e->width, lo, hi)) { found++; start = q - 1; }
+        }
+    }
+    size_t cap = 512u + (size_t)max_count * 200u;
+    char *out = (char *)malloc(cap);
+    if (!out) { send_err(id, "oom"); return; }
+    size_t pos = (size_t)snprintf(out, cap,
+        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"oldest_seq\":%llu,\"entries\":[",
+        id, (unsigned long long)total, (unsigned long long)oldest);
+    int emitted = 0;
+    uint64_t next = start;
+    for (uint64_t q = start; q < total && emitted < max_count; q++) {
+        const RamReadEntry *e = &s_rr_ring[q & (RAMREAD_RING_CAP - 1u)];
+        next = q + 1;
+        if (e->seq != q) continue;   /* overwritten while we read */
+        if (!ramread_match(e->addr, e->width, lo, hi)) continue;
+        pos += (size_t)snprintf(out + pos, cap - pos,
+            "%s{\"seq\":%llu,\"addr\":\"0x%08X\",\"size\":%u,\"val\":\"0x%0*X\","
+            "\"pc\":\"0x%08X\",\"src\":\"%s\",\"ra\":\"0x%08X\",\"frame\":%u}",
+            emitted ? "," : "", (unsigned long long)e->seq, e->addr, e->width,
+            e->width * 2, e->val, e->pc, s_ramread_src_name[e->src & 3u], e->ra, e->frame);
+        emitted++;
+    }
+    snprintf(out + pos, cap - pos, "],\"count\":%d,\"next_seq\":%llu}", emitted,
+             (unsigned long long)next);
+    debug_server_send_line(out);
+    free(out);
+}
+
+static int ramread_hist_cmp_desc(const void *a, const void *b)
+{
+    const RamReadHistEntry *x = *(const RamReadHistEntry *const *)a;
+    const RamReadHistEntry *y = *(const RamReadHistEntry *const *)b;
+    if (x->n != y->n) return x->n < y->n ? 1 : -1;
+    if (x->pc != y->pc) return x->pc < y->pc ? -1 : 1;
+    return x->addr < y->addr ? -1 : (x->addr > y->addr);
+}
+
+/* ramread_hist: one row per (pc, address, src), most loads first. Optional
+ * lo/hi (address filter), min (minimum count), count (default 512, max 4096). */
+static void handle_ramread_hist(int id, const char *json)
+{
+    char buf[32];
+    uint32_t lo = 0, hi = 0x1FFFFFFFu;
+    if (json_get_str(json, "lo", buf, sizeof(buf))) lo = hex_to_u32(buf) & 0x1FFFFFFFu;
+    if (json_get_str(json, "hi", buf, sizeof(buf))) hi = hex_to_u32(buf) & 0x1FFFFFFFu;
+    int min_n = json_get_int(json, "min", 1);
+    int max_count = json_get_int(json, "count", 512);
+    if (max_count < 1) max_count = 1;
+    if (max_count > 4096) max_count = 4096;
+    const int clear_pending = s_rr_clear_req;
+    RamReadHistEntry **v = NULL;
+    uint32_t n = 0;
+    if (s_rr_hist && !clear_pending) {
+        v = (RamReadHistEntry **)malloc((size_t)RAMREAD_HIST_CAP * sizeof(*v));
+        if (!v) { send_err(id, "oom"); return; }
+        for (uint32_t i = 0; i < RAMREAD_HIST_CAP; i++) {
+            RamReadHistEntry *e = &s_rr_hist[i];
+            if (!e->n || e->n < (uint32_t)(min_n < 1 ? 1 : min_n)) continue;
+            if (!ramread_match(e->addr, e->width, lo, hi)) continue;
+            v[n++] = e;
+        }
+        qsort(v, n, sizeof(*v), ramread_hist_cmp_desc);
+    }
+    uint32_t emit = n < (uint32_t)max_count ? n : (uint32_t)max_count;
+    size_t cap = 512u + (size_t)emit * 220u;
+    char *out = (char *)malloc(cap);
+    if (!out) { free(v); send_err(id, "oom"); return; }
+    size_t pos = (size_t)snprintf(out, cap,
+        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"rows\":%u,\"matched\":%u,"
+        "\"dropped\":%llu,\"since_frame\":%llu,\"frame\":%llu,\"clear_pending\":%d,\"entries\":[",
+        id, (unsigned long long)(clear_pending ? 0 : s_rr_seq),
+        clear_pending ? 0u : s_rr_hist_used, n,
+        (unsigned long long)(clear_pending ? 0 : s_rr_hist_dropped),
+        (unsigned long long)s_rr_since_frame, (unsigned long long)s_frame_count, clear_pending);
+    for (uint32_t k = 0; k < emit; k++) {
+        const RamReadHistEntry *e = v[k];
+        pos += (size_t)snprintf(out + pos, cap - pos,
+            "%s{\"pc\":\"0x%08X\",\"addr\":\"0x%08X\",\"size\":%u,\"src\":\"%s\",\"n\":%u,"
+            "\"first_frame\":%u,\"last_frame\":%u,\"last_val\":\"0x%0*X\",\"last_ra\":\"0x%08X\"}",
+            k ? "," : "", e->pc, e->addr, e->width, s_ramread_src_name[e->src & 3u], e->n,
+            e->first_frame, e->last_frame, e->width * 2, e->last_val, e->last_ra);
+    }
+    snprintf(out + pos, cap - pos, "],\"emitted\":%u}", emit);
+    debug_server_send_line(out);
+    free(out);
+    free(v);
+}
+
+/* cop0: the 32 COP0 registers as the CPU state holds them, plus names for the
+ * ones the R3000A defines (PSX-SPX "COP0 - Register Summary"). */
+static void handle_cop0(int id, const char *json)
+{
+    (void)json;
+    if (!s_cpu) { send_err(id, "no cpu"); return; }
+    static const struct { int r; const char *name; } named[] = {
+        {3, "bpc"}, {5, "bda"}, {6, "jumpdest"}, {7, "dcic"}, {8, "badvaddr"},
+        {9, "bdam"}, {11, "bpcm"}, {12, "sr"}, {13, "cause"}, {14, "epc"}, {15, "prid"},
+    };
+    char out[1024];
+    int pos = snprintf(out, sizeof(out), "{\"id\":%d,\"ok\":true,\"frame\":%llu,\"cop0\":[",
+                       id, (unsigned long long)s_frame_count);
+    for (int r = 0; r < 32; r++)
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "%s\"0x%08X\"",
+                        r ? "," : "", s_cpu->cop0[r]);
+    pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "]");
+    for (size_t k = 0; k < sizeof(named) / sizeof(named[0]); k++)
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos, ",\"%s\":\"0x%08X\"",
+                        named[k].name, s_cpu->cop0[named[k].r]);
+    snprintf(out + pos, sizeof(out) - (size_t)pos, "}");
+    debug_server_send_line(out);
+}
+
 static void handle_fn_stats(int id, const char *json) {
     (void)json;
     send_fmt("{\"id\":%d,\"ok\":true,"
@@ -17540,6 +17909,13 @@ static const CmdEntry s_commands[] = {
     { "fn_disable",        handle_fn_disable },
     { "fn_clear",          handle_fn_clear },
     { "fn_stats",          handle_fn_stats },
+    { "ramread_arm",       handle_ramread_arm },
+    { "ramread_disarm",    handle_ramread_disarm },
+    { "ramread_clear",     handle_ramread_clear },
+    { "ramread_stats",     handle_ramread_stats },
+    { "ramread_dump",      handle_ramread_dump },
+    { "ramread_hist",      handle_ramread_hist },
+    { "cop0",              handle_cop0 },
     { "fn_entry_dump",     handle_fn_entry_dump },
     { "fn_entry_tail",     handle_fn_entry_tail },
     { "fn_exit_dump",      handle_fn_exit_dump },

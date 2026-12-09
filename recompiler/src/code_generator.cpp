@@ -1371,7 +1371,26 @@ std::string CodeGenerator::translate_instruction(uint32_t addr, uint32_t instr,
     return hook + config_.indent + clamp + "\n" + body;
 }
 
+// ramread (debug_server.c) names the instruction behind a main-RAM read: every
+// guest load (LB/LH/LWL/LW/LBU/LHU/LWR/LWC2) publishes its PC first. The macro
+// is ((void)0) in release builds and one flag test otherwise (cpu_state.h).
+// A [[mod_instruction]] memory site recurses with its rewritten address; the
+// outer call (memory_addr empty) already published the PC.
 std::string CodeGenerator::translate_instruction_core(uint32_t addr, uint32_t instr,
+    const std::string& memory_addr, uint32_t original_instruction) {
+    std::string body = translate_instruction_core_body(addr, instr, memory_addr,
+                                                       original_instruction);
+    const uint32_t opcode = (instr >> 26) & 0x3Fu;
+    const bool load = (opcode >= 0x20u && opcode <= 0x26u) || opcode == 0x32u;
+    if (!load || !memory_addr.empty()) return body;
+    const std::string mark = fmt::format("PSX_DEBUG_LOAD_PC(0x{:08X}u); ", runtime_pc(addr));
+    const size_t at = body.compare(0, config_.indent.size(), config_.indent) == 0
+        ? config_.indent.size() : 0u;
+    body.insert(at, mark);
+    return body;
+}
+
+std::string CodeGenerator::translate_instruction_core_body(uint32_t addr, uint32_t instr,
     const std::string& memory_addr, uint32_t original_instruction) {
     uint32_t opcode = (instr >> 26) & 0x3F;
     uint32_t funct = instr & 0x3F;
