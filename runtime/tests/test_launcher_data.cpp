@@ -48,24 +48,32 @@ int main() {
         set_data(value);
         EXPECT(psx_launcher_data_dir(), fs::path());
         EXPECT(psx_launcher_cache_dir(), fs::path());
-        EXPECT(psx_playtest_diagnostic_directory(data), data / "saves" / "diagnostics");
+        EXPECT(psx_playtest_diagnostic_directory(data, true), data / "saves" / "diagnostics");
+        EXPECT(psx_playtest_diagnostic_directory(other, true), other / "saves" / "diagnostics");
+        EXPECT(psx_playtest_diagnostic_directory(other, false), other / "saves" / "diagnostics");
     }
 
-    // Under the launcher: caches in <data>/cache, recordings beside saves.
+    // Under the launcher: caches in <data>/cache. The runtime's own root
+    // records to <data>/diagnostics, beside saves: the data folder on Linux,
+    // the game's own folder (`other` here) on Windows.
     set_data(data.c_str());
     EXPECT(psx_launcher_data_dir(), data);
     EXPECT(psx_launcher_cache_dir(), data / "cache");
-    EXPECT(psx_playtest_diagnostic_directory(data), data / "diagnostics");
-    EXPECT(psx_playtest_diagnostic_directory(other), other / "saves" / "diagnostics");
-    EXPECT(psx_playtest_diagnostic_session_directory(data, "SLUS-00001", "session-1"),
+    EXPECT(psx_playtest_diagnostic_directory(data, true), data / "diagnostics");
+    EXPECT(psx_playtest_diagnostic_directory(other, true), data / "diagnostics");
+    EXPECT(psx_playtest_diagnostic_session_directory(other, "SLUS-00001", "session-1", true),
            data / "diagnostics" / "session-1");
-    EXPECT(psx_playtest_diagnostic_session_directory(other, "SLUS-00001", "session-1"),
-           other / "saves" / "diagnostics" / "session-1");
-
-    // The same folder written with a trailing separator is still that folder.
-    const auto trailing = (data / "").native();
-    set_data(trailing.c_str());
-    EXPECT(psx_playtest_diagnostic_directory(data), data / "diagnostics");
+    // A root a test or tool names keeps <root>/saves/diagnostics.
+    EXPECT(psx_playtest_diagnostic_directory(data, false), data / "saves" / "diagnostics");
+    EXPECT(psx_playtest_diagnostic_directory(other, false), other / "saves" / "diagnostics");
+    EXPECT(psx_playtest_diagnostic_session_directory(other, "SLUS-00001", "session-2"),
+           other / "saves" / "diagnostics" / "session-2");
+#if defined(_WIN32)
+    // Windows: the runtime's default root is the exe folder.
+    const fs::path exe_folder = psx_playtest_diagnostic_application_directory();
+    EXPECT(psx_playtest_diagnostic_directory(exe_folder, true), data / "diagnostics");
+    EXPECT(psx_playtest_diagnostic_directory(exe_folder, false), exe_folder / "saves" / "diagnostics");
+#endif
 
     set_data(nullptr);
     std::error_code error;

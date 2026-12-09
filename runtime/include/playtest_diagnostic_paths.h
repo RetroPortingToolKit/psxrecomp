@@ -46,29 +46,27 @@ inline std::string psx_playtest_diagnostic_utf8(const std::filesystem::path& pat
     return std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size());
 }
 
-/* RecompLauncher backs up and syncs <data>/saves, so when the root is its data
- * folder the recordings go beside saves rather than inside. */
+/* RecompLauncher backs up and syncs the game's saves (<data>/saves on Linux,
+ * <install>/saves on Windows). Under it, the runtime's own root (the data
+ * folder on Linux, the exe folder on Windows) records to <data>/diagnostics,
+ * beside saves rather than inside. A root a test or tool names keeps
+ * <root>/saves/diagnostics. */
 inline std::filesystem::path psx_playtest_diagnostic_directory(
-    const std::filesystem::path& application) {
+    const std::filesystem::path& application, bool runtime_root) {
     const auto data=psx_launcher_data_dir();
-    if(!data.empty()) {
-        std::error_code error;
-        bool same=std::filesystem::equivalent(application,data,error);
-        if(error) same=application.lexically_normal()==data.lexically_normal();
-        if(same) return application/"diagnostics";
-    }
+    if(runtime_root && !data.empty()) return data/"diagnostics";
     return application/"saves"/"diagnostics";
 }
 
 inline std::filesystem::path psx_playtest_diagnostic_session_directory(
     const std::filesystem::path& application, const std::string& game,
-    const std::string& session) {
+    const std::string& session, bool runtime_root=false) {
     // GAME_ID is validated by CMake; keep direct consumers inside the temp root.
     std::string safe;
     for(char c:game) safe += ((c>='A'&&c<='Z')||(c>='a'&&c<='z')||
                              (c>='0'&&c<='9')||c=='-'||c=='_')?c:'_';
     std::error_code error;
-    auto folder=psx_playtest_diagnostic_directory(application)/session;
+    auto folder=psx_playtest_diagnostic_directory(application,runtime_root)/session;
     if(std::filesystem::create_directories(folder,error))return folder;
     folder=std::filesystem::temp_directory_path()/"psxrecomp-diagnostics"/safe/session;
     error.clear();
