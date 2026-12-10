@@ -413,6 +413,11 @@ struct RuntimeConfig {
     // the detector anchors on) where the store-counter extension may skip.
     // Unlisted sites are never skipped; an empty list disables the extension.
     std::vector<uint32_t> idle_skip_store_counter_sites;
+    // idle_skip_poll_sites: with idle_skip, the audited anchor PCs of frame
+    // waits that poll a RAM word only an interrupt changes, through code that
+    // also spills invariant registers and reads side-effect-free MMIO -- the
+    // caller loop around PsyQ's VSync(-1). Unlisted sites never skip that shape.
+    std::vector<uint32_t> idle_skip_poll_sites;
 
     // overlay_autocompile_cmd: variant-capture automation (step 2.8). A
     // shell command (run via cmd.exe /C, cwd = project root) that compiles

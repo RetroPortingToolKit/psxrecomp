@@ -87,6 +87,12 @@ uint64_t g_psx_bail_first, g_psx_bail_resolved;
 uint64_t s_frame_count;
 int g_shadow_mmio_watch;
 uint64_t g_shadow_mmio_hits;
+/* Idle-skip hooks overlay_loader.c calls for audited poll sites (psx_cycles.c,
+ * psx_idle_skip.h). Idle skip stays off here, so none of them is reached. */
+int g_idle_skip_enabled;
+int psx_idle_skip_watches(uint32_t pc) { (void)pc; return 0; }
+void psx_idle_note_check(struct CPUState *cpu, uint32_t check_pc) { (void)cpu; (void)check_pc; }
+void overlay_flush_cycles(void) {}
 
 uint8_t *memory_get_ram_ptr(void) { return s_ram; }
 uint8_t *memory_get_scratchpad_ptr(void) { return s_scratch; }

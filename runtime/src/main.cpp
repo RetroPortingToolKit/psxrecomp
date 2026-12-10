@@ -43,6 +43,7 @@
 #include "psx_bios_known_images.h"
 #include "psx_bios_backend.h"
 #include "psx_cycles.h"
+#include "psx_idle_skip.h"
 #include "starvation_ring.h"
 #include "load_accel.h"
 #include "savestate.h"
@@ -20552,6 +20553,13 @@ int main(int argc, char** argv) {
                 psx_idle_skip_set_store_counter_sites(
                     gc.runtime.idle_skip_store_counter_sites.data(),
                     (int)gc.runtime.idle_skip_store_counter_sites.size());
+                {
+                    extern uint64_t g_mmio_pure_read_count;   /* memory.c */
+                    psx_idle_skip_set_pure_mmio_read_counter(&g_mmio_pure_read_count);
+                }
+                psx_idle_skip_set_poll_sites(
+                    gc.runtime.idle_skip_poll_sites.data(),
+                    (int)gc.runtime.idle_skip_poll_sites.size());
                 const int build_wait_sites = psx_build_idle_wait_configure();
                 std::fprintf(stdout, "psxrecomp: idle_skip %s%s\n",
                              g_idle_skip_enabled ? "enabled" : "disabled",
@@ -20566,6 +20574,10 @@ int main(int argc, char** argv) {
                                  build_wait_sites == 0 || (build_wait_sites < 0 &&
                                      gc.runtime.idle_skip_store_counter_sites.empty())
                                      ? " -- none listed, so nothing is skipped" : "");
+                if (g_idle_skip_enabled && !gc.runtime.idle_skip_poll_sites.empty())
+                    std::fprintf(stdout, "psxrecomp: idle_skip poll waits on, "
+                                 "%zu audited site(s)\n",
+                                 gc.runtime.idle_skip_poll_sites.size());
                 psx_precise_slice_init_from_env();
             }
             for (uint32_t site : gc.vsync_event_horizon_sites)
