@@ -449,14 +449,6 @@ def main() -> int:
         and text.find(forwarded_args) < text.find(wrapper_extras),
         "psxrecomp_add_game_runtime forwards target args before EXTRAS_SOURCES",
     )
-    setup_guard = "if(PSX_RECOMP_UI AND PSXG_CODEGEN_SETUP_SOURCES)"
-    setup_host = '"${PSXRECOMP_ROOT}/host/psxrecomp_codegen_host.c"'
-    check(
-        text.find(setup_guard) != -1
-        and text.find(setup_host) != -1
-        and text.find(setup_guard) < text.find(setup_host),
-        "psxrecomp_add_game_runtime only adds setup host sources when requested",
-    )
     check(
         "defined(PSX_HAS_GAME_CODEGEN)\nextern \"C\" void psx_game_codegen_setup_apply"
         not in main_text

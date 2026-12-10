@@ -1,6 +1,7 @@
 #include "psx_path_utf8.h"
 #include "mod_packages.h"
 #include "host_launch_timing.h"
+#include "archive_input.h"
 
 #include "crc32.h"
 #include "mod_plugins.h"
@@ -30,7 +31,7 @@ namespace PSXRecompV4 {
 namespace {
 
 constexpr uint32_t kMinFormatVersion = 1;
-constexpr uint32_t kMaxFormatVersion = 14;
+constexpr uint32_t kMaxFormatVersion = 15;
 
 /* A mod may only point the launcher at a file inside the game folder. */
 static fs::path relative_status_file(const std::string& text) {
@@ -614,6 +615,42 @@ bool inflate_deflate(const uint8_t* data, size_t size, size_t expected,
     return out.size() == expected;
 }
 
+bool zip_input_bytes(const std::vector<uint8_t>& bytes, const ZipEntry& e,
+                     std::vector<uint8_t>& output, std::string* error) {
+    if ((uint64_t)e.local_offset + 30 > bytes.size() ||
+        le32(bytes.data() + e.local_offset) != 0x04034b50u) {
+        set_error(error, "ZIP local entry is invalid");
+        return false;
+    }
+    const uint16_t name_len = le16(bytes.data() + e.local_offset + 26);
+    const uint16_t extra_len = le16(bytes.data() + e.local_offset + 28);
+    const uint64_t data_at = (uint64_t)e.local_offset + 30 + name_len + extra_len;
+    if (data_at + e.compressed_size > bytes.size()) {
+        set_error(error, "ZIP entry payload is invalid");
+        return false;
+    }
+    const uint8_t* compressed = bytes.data() + data_at;
+    const uint8_t* data = compressed;
+    if (e.method == 0) {
+        if (e.compressed_size != e.size) {
+        set_error(error, "stored ZIP entry has inconsistent size");
+        return false;
+        }
+    } else {
+        if (!inflate_deflate(compressed, e.compressed_size, e.size, output)) {
+        set_error(error, "cannot inflate ZIP entry: " + e.name);
+        return false;
+        }
+        data = output.data();
+    }
+    if (crc32_compute(data, e.size) != e.crc) {
+        set_error(error, "ZIP entry checksum failed: " + e.name);
+        return false;
+    }
+    if (e.method==0) output.assign(data,data+e.size);
+    return true;
+}
+
 bool extract_zip(const std::vector<uint8_t>& bytes,
                  const std::vector<ZipEntry>& entries,
                  const fs::path& target, std::string* error) {
@@ -633,37 +670,9 @@ bool extract_zip(const std::vector<uint8_t>& bytes,
             }
             continue;
         }
-        if ((uint64_t)e.local_offset + 30 > bytes.size() ||
-            le32(bytes.data() + e.local_offset) != 0x04034b50u) {
-            set_error(error, "ZIP local entry is invalid");
-            return false;
-        }
-        const uint16_t name_len = le16(bytes.data() + e.local_offset + 26);
-        const uint16_t extra_len = le16(bytes.data() + e.local_offset + 28);
-        const uint64_t data_at = (uint64_t)e.local_offset + 30 + name_len + extra_len;
-        if (data_at + e.compressed_size > bytes.size()) {
-            set_error(error, "ZIP entry payload is invalid");
-            return false;
-        }
-        const uint8_t* compressed = bytes.data() + data_at;
         std::vector<uint8_t> expanded;
-        const uint8_t* data = compressed;
-        if (e.method == 0) {
-            if (e.compressed_size != e.size) {
-                set_error(error, "stored ZIP entry has inconsistent size");
-                return false;
-            }
-        } else {
-            if (!inflate_deflate(compressed, e.compressed_size, e.size, expanded)) {
-                set_error(error, "cannot inflate ZIP entry: " + e.name);
-                return false;
-            }
-            data = expanded.data();
-        }
-        if (crc32_compute(data, e.size) != e.crc) {
-            set_error(error, "ZIP entry checksum failed: " + e.name);
-            return false;
-        }
+        if (!zip_input_bytes(bytes,e,expanded,error)) return false;
+        const uint8_t* data=expanded.data();
         fs::create_directories(out.parent_path(), ec);
         if (ec) {
             set_error(error, "cannot create archive parent directory: " + ec.message());
@@ -694,7 +703,9 @@ const ModPackage* find_selected(
 }
 
 bool target_matches(const ModPackage& package, const std::string& game,
-                    const std::string& exe, const std::string& disc) {
+                    const std::string& exe, const std::string& disc,
+                    const std::map<std::string, std::string>& disc_files,
+                    std::string& reason) {
     if (package.targets.empty()) return false;
     for (const ModTarget& target : package.targets) {
         /* "*" targets every game. Framework-owned mods (loading speed, and
@@ -705,6 +716,17 @@ bool target_matches(const ModPackage& package, const std::string& game,
         if (target.game_id != "*" && target.game_id != game) continue;
         if (!target.exe_sha256.empty() && target.exe_sha256 != exe) continue;
         if (!target.disc_sha256.empty() && target.disc_sha256 != disc) continue;
+        bool files_match = true;
+        for (const auto& [path, expected] : target.disc_files) {
+            const auto found = disc_files.find(path);
+            if (found != disc_files.end() && found->second == expected) continue;
+            files_match = false;
+            if (reason.empty()) reason = path + " differs; expected SHA-256 " + expected +
+                "; found " + (found == disc_files.end() || found->second.empty()
+                    ? "missing or unreadable file" : found->second);
+            break;
+        }
+        if (!files_match) continue;
         return true;
     }
     return false;
@@ -1531,6 +1553,40 @@ std::string fingerprint_text(const std::string& text) {
 
 } // namespace
 
+bool read_zip_inputs(const fs::path& archive,
+                     const std::map<std::string,uint32_t>& required,
+                     std::map<std::string,std::vector<uint8_t>>& output,
+                     std::string* error) {
+    if (required.empty() || required.size()>256u) {
+        set_error(error,"invalid required archive member count"); return false;
+    }
+    std::vector<uint8_t> bytes;
+    std::vector<ZipEntry> entries;
+    if (!read_file(archive,bytes,error) || !parse_zip(bytes,entries,error)) return false;
+    std::map<std::string,std::vector<uint8_t>> candidate;
+    for (const auto& request:required) {
+        if (request.first.empty() || request.first.find_first_of("/\\")!=std::string::npos ||
+            !request.second || request.second>kMaxArchiveBytes) {
+            set_error(error,"invalid required archive member"); return false;
+        }
+        const ZipEntry* selected=nullptr;
+        for (const auto& entry:entries) {
+            const auto slash=entry.name.find_last_of('/');
+            const auto basename=entry.name.substr(slash==std::string::npos?0:slash+1);
+            if (!entry.directory && basename==request.first) {
+                if (selected) {set_error(error,"duplicate archive member: "+request.first);return false;}
+                selected=&entry;
+            }
+        }
+        if (!selected || selected->size!=request.second) {
+            set_error(error,"missing or wrong-sized archive member: "+request.first);return false;
+        }
+        if (!zip_input_bytes(bytes,*selected,candidate[request.first],error)) return false;
+    }
+    output.swap(candidate);
+    return true;
+}
+
 bool mod_register_media_preparer(const std::string& id, ModMediaPreparer callback, ModMediaPreparer cache_probe) {
     return valid_id(id) && callback && media_preparers().emplace(id, MediaPreparer{std::move(callback), std::move(cache_probe)}).second;
 }
@@ -1896,6 +1952,20 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
                     v.contains("exe_sha256") ? toml::find<std::string>(v, "exe_sha256") : "";
                 target.disc_sha256 =
                     v.contains("disc_sha256") ? toml::find<std::string>(v, "disc_sha256") : "";
+                if (v.contains("disc_files")) {
+                    if (out.format_version < 15)
+                        throw std::runtime_error("target disc_files requires format_version 15");
+                    for (const auto& [path, value] : toml::find(v, "disc_files").as_table()) {
+                        auto hash = toml::get<std::string>(value);
+                        if (relative_status_file(path).empty() || !valid_sha256(hash))
+                            throw std::runtime_error("target disc_files requires safe relative ISO paths and SHA-256 values");
+                        std::transform(hash.begin(), hash.end(), hash.begin(),
+                            [](unsigned char c) { return char(std::tolower(c)); });
+                        target.disc_files.emplace(path, std::move(hash));
+                    }
+                    if (target.disc_files.empty())
+                        throw std::runtime_error("target disc_files must not be empty");
+                }
                 if (target.game_id.empty()) throw std::runtime_error("target game_id is empty");
                 out.targets.push_back(std::move(target));
             }
@@ -3841,7 +3911,8 @@ bool ModPackageManager::prepare_resources(const std::string& game_id,
 ModResolution ModPackageManager::resolve(const std::string& game_id,
                                          const std::string& exe_sha256,
                                          const std::string& disc_sha256,
-                                         bool defer_prepared_resources) const {
+                                         bool defer_prepared_resources,
+                                         const std::map<std::string, std::string>& disc_files) const {
     ModResolution result;
     /* Everything below reads the EFFECTIVE selection: the player's state plus
      * the features active [[requirement]]s derive. selections itself is never
@@ -3864,8 +3935,10 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
             continue;
         }
         if (!has_enabled_feature(*package, selection)) continue;
-        if (!target_matches(*package, game_id, exe_sha256, disc_sha256)) {
-            result.errors.push_back("package does not target this game/image: " + id);
+        std::string target_reason;
+        if (!target_matches(*package, game_id, exe_sha256, disc_sha256, disc_files, target_reason)) {
+            result.errors.push_back("package does not target this game/image: " + id +
+                (target_reason.empty() ? "" : " (" + target_reason + ")"));
             continue;
         }
         active[id] = package;

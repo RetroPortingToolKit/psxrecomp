@@ -2,6 +2,7 @@
 #define PSXRECOMP_GPU_TIMELINE_H
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,7 +14,7 @@ extern "C" {
  * skipped). The GP0, display and presented-image rings are all tagged by
  * frame number only, which cannot order a present against a draw inside the
  * same frame; this ring can. Frozen by the capture mark. */
-#define GPU_TIMELINE_CAP 32768u  /* power of two; ~40 s at typical rates */
+#define GPU_TIMELINE_CAP PSX_DIAGNOSTIC_RING_CAP(32768u)  /* power of two; ~40 s at typical rates */
 
 typedef enum {
     GTL_VBLANK        = 1,  /* a = lcf after toggle */

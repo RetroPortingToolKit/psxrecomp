@@ -12,6 +12,15 @@ function(psx_shared_core component)
   set(RECOMP_AUDIO_BUILD_TESTS OFF)
   set(RECOMP_INPUT_BUILD_TESTS OFF)
   set(SEGA_PSG_BUILD_TESTS OFF)
+  # recomp-persistence-core runs find_package(ZLIB) before runtime.cmake applies
+  # PSX_STATIC_RUNTIME, and the cached result wins later. On MinGW Release
+  # (where PSX_STATIC_RUNTIME defaults ON) look for the static libz.a first, so
+  # the exe does not import libz-1.dll. Function scope: nothing else changes.
+  if(MINGW AND CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$"
+     AND (NOT DEFINED PSX_STATIC_RUNTIME OR PSX_STATIC_RUNTIME))
+    set(ZLIB_USE_STATIC_LIBS ON)
+    set(CMAKE_FIND_LIBRARY_SUFFIXES ".a")
+  endif()
   add_subdirectory("${RECOMP_SHARED_CORE_ROOT}/${component}"
     "${CMAKE_BINARY_DIR}/shared-cores/${component}" EXCLUDE_FROM_ALL)
   if(component STREQUAL "mips-recomp-core"

@@ -1,4 +1,5 @@
 #include "mdec.h"
+#include "psx_diagnostics_policy.h"
 #include "psx_align.h"
 #include "pst_wire.h"
 #include "psx_cycles.h"
@@ -116,7 +117,7 @@ typedef struct MDECState {
 
 static MDECState mdec;
 
-#define MDEC_TRACE_CAP 4096u
+#define MDEC_TRACE_CAP PSX_DIAGNOSTIC_RING_CAP(4096u)
 static MDECDebugEvent mdec_trace[MDEC_TRACE_CAP];
 static uint64_t mdec_trace_seq;
 static uint32_t mdec_trace_head;
@@ -128,7 +129,7 @@ static void trace_event(uint32_t kind, uint32_t value) {
     return;
 #else
     extern int debug_server_fmv_quiet(void);
-    if (debug_server_fmv_quiet()) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || debug_server_fmv_quiet()) return;
     MDECDebugEvent *e = &mdec_trace[mdec_trace_head];
     e->seq = mdec_trace_seq++;
     e->frame = (uint32_t)s_frame_count;

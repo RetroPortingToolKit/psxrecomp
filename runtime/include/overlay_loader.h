@@ -53,8 +53,8 @@ const struct OverlayCallbacks *overlay_loader_callbacks(void);
  * ("<os>-<arch>": win|linux|macos + x64|arm64|x86). It is this build's own
  * architecture -- the running slice of a universal macOS binary -- and the
  * runtime exports it as PSX_OVERLAY_ARCH_ABI to every compile it spawns
- * (autocompile.c) and passes it to bios_module_build.py, so shards and BIOS
- * modules are compiled for the architecture that loads them, not for the
+ * (autocompile.c), so shards are compiled for the architecture that loads
+ * them, not for the
  * architecture of the Python or the compiler binary. */
 #if defined(_WIN32)
 #  define PSX_OVERLAY_ARCH_OS_ "win"

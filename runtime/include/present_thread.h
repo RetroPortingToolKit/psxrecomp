@@ -68,11 +68,19 @@ int  pt_optional_room(void);
  * if none); *wait_ns the time spent blocked. Returns the new current slot, or
  * -1 when not running. */
 int  pt_submit(void *ready, void **next_done, uint64_t *wait_ns);
+/* pt_submit for a timed image: the present thread holds it until at_ns
+ * (present-thread clock: QueryPerformanceCounter / CLOCK_MONOTONIC in ns).
+ * With expire_ns != 0 it is optional: dropped, unpresented, if anything is
+ * queued behind it by then or once expire_ns has passed (its ready token then
+ * goes to dispose and its slot returns with no done token). With expire_ns 0
+ * it is always presented, at at_ns or later. */
+int  pt_submit_at(void *ready, void **next_done, uint64_t *wait_ns,
+                  uint64_t at_ns, uint64_t expire_ns);
 /* Producer: wait until nothing is queued or presenting. */
 void pt_drain(void);
 
 typedef struct PtStats {
-    uint64_t submits, presents, waits, wait_ns, present_ns, present_max_ns;
+    uint64_t submits, presents, waits, wait_ns, present_ns, present_max_ns, skipped;
     int      slots, queued_high;
 } PtStats;
 void pt_get_stats(PtStats *out);

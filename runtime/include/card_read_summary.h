@@ -16,12 +16,13 @@
 #define PSXRECOMP_CARD_READ_SUMMARY_H
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define CARD_READ_SUMMARY_CAP   32
+#define CARD_READ_SUMMARY_CAP   PSX_DIAGNOSTIC_RING_CAP(32)
 #define CARD_READ_SUMMARY_PEEK  16   /* bytes captured from start of buffer */
 
 typedef struct {

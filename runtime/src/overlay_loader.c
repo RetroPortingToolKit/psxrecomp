@@ -1,3 +1,5 @@
+#include "execution_counts.h"
+#include "psx_diagnostics_policy.h"
 #include "overlay_loader.h"
 #include "overlay_api.h"
 #include "overlay_path_canon.h"
@@ -32,6 +34,7 @@ static void overlay_cpu_charge(uint32_t cycles) {
 #include "lockstep.h"
 #include "overlay_posix.h"
 #include "psx_memory.h"
+#include "psx_board.h"
 #include "psx_direct_memory.h"
 #include <stdint.h>
 #include <stdlib.h>
@@ -256,7 +259,7 @@ static int s_active_depth = 0;
  * interest — never "arm a trace then hope". s_native_inprogress holds the entry
  * currently executing (nonzero at dump => a native fn was entered and never
  * returned: a freeze INSIDE native code, the strongest single suspect). */
-#define NRING_CAP 16384
+#define NRING_CAP PSX_DIAGNOSTIC_RING_CAP(16384)
 typedef struct { uint32_t addr; uint32_t crc; uint32_t frame; uint64_t seq; int returned; } NRingEnt;
 static NRingEnt s_nring[NRING_CAP];
 static uint32_t s_nring_pos = 0;
@@ -704,6 +707,39 @@ static uint64_t s_static_match_rehashes = 0;
 static uint64_t s_static_match_crc_misses = 0;
 static uint64_t s_static_match_gen_fastpath = 0;
 
+#if PSX_BOARD_EXTERNAL
+/* ROM banks and loaded-image patches do not advance RAM page generations.
+ * Read their current side-effect-free image views on every entry; never cache
+ * a ROM match using the RAM-only generation sum. Mixed ranges are also valid.
+ * A range can cross adjacent image apertures, but never an unmapped hole. */
+static int static_board_code_matches(const uint32_t *pairs, uint32_t count,
+                                     uint32_t expected, const uint8_t *ram) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t at = pairs[i * 2u] & 0x1FFFFFFFu;
+        uint32_t left = pairs[i * 2u + 1u];
+        if (!left || left > 0x20000000u - at) return 0;
+        while (left) {
+            uint32_t off;
+            size_t available;
+            const uint8_t *bytes;
+            if (psx_ram_resolve(at, left, &off)) {
+                bytes = ram + off;
+                available = left;
+            } else {
+                bytes = psx_board_image(at, &available);
+            }
+            if (!bytes || !available) return 0;
+            const uint32_t n = available < left ? (uint32_t)available : left;
+            crc = crc32_update(crc, bytes, n);
+            at += n;
+            left -= n;
+        }
+    }
+    return (crc ^ 0xFFFFFFFFu) == expected;
+}
+#endif
+
 int psx_overlay_static_code_matches(const uint32_t *lo_len_pairs,
                                     uint32_t count,
                                     uint32_t expected_crc) {
@@ -718,8 +754,15 @@ int psx_overlay_static_code_matches(const uint32_t *lo_len_pairs,
         uint32_t off = 0;
         uint32_t len = lo_len_pairs[i * 2u + 1u];
         if (!static_range_offset(lo_len_pairs[i * 2u], len, &off)) {
+#if PSX_BOARD_EXTERNAL
+            const int matches = static_board_code_matches(lo_len_pairs, count, expected_crc, ram);
+            s_static_match_rehashes++;
+            if (!matches) s_static_match_crc_misses++;
+            return matches;
+#else
             s_static_match_crc_misses++;
             return 0;
+#endif
         }
         gen_sum += overlay_watch_pagegen_sum(off, len);
     }
@@ -2673,6 +2716,11 @@ static void init_callbacks(void) {
 #else
     s_callbacks.bus_callback_widths=psx_hr_bus_callbacks;
 #endif
+#ifdef PSX_EXECUTION_COUNTS
+    s_callbacks.native_instruction_count_add = psx_native_instruction_count_add;
+#else
+    s_callbacks.native_instruction_count_add = NULL;
+#endif
     s_callbacks.psx_syscall          = psx_syscall;
     s_callbacks.psx_native_bad_entry = psx_native_bad_entry;
     s_callbacks.psx_unknown_dispatch = psx_unknown_dispatch;
@@ -4450,11 +4498,13 @@ retry_candidates:
                  * only record that can attribute a wrong-variant native run on
                  * a production binary (Tomba 2 splash reload loop). */
                 uint32_t slot = s_nring_pos++ & (NRING_CAP - 1u);
-                s_nring[slot].addr = addr;
-                s_nring[slot].crc  = c->crc_code;
-                s_nring[slot].frame = (uint32_t)s_frame_count;
-                s_nring[slot].seq  = ++s_nring_seq;
-                s_nring[slot].returned = 0;
+                if (PSX_HAS_DIAGNOSTIC_RINGS) {
+                    s_nring[slot].addr = addr;
+                    s_nring[slot].crc  = c->crc_code;
+                    s_nring[slot].frame = (uint32_t)s_frame_count;
+                    s_nring[slot].seq  = ++s_nring_seq;
+                    s_nring[slot].returned = 0;
+                }
                 uint32_t prev_inprogress = s_native_inprogress;
                 s_native_inprogress = c->addr;
                 s_native_calls_total++;
@@ -4473,7 +4523,7 @@ retry_candidates:
                 }
                 overlay_post_dispatch_irq_pump(cpu);
                 if (s_active_depth > 0) s_active_depth--;
-                s_nring[slot].returned = 1;
+                if (PSX_HAS_DIAGNOSTIC_RINGS) s_nring[slot].returned = 1;
                 s_native_inprogress = prev_inprogress;
                 if (g_native_bad_entry) {  /* foreign interior entry: fail closed to interp */
                     g_native_bad_entry = 0;
@@ -4591,11 +4641,13 @@ retry_candidates:
              * so a freeze inside this fn is visible at dump time. */
             /* Native-call ring: ALWAYS-ON (see the range-chain site). */
             uint32_t slot = s_nring_pos++ & (NRING_CAP - 1u);
-            s_nring[slot].addr = c->addr;
-            s_nring[slot].crc  = c->crc_code;
-            s_nring[slot].frame = (uint32_t)s_frame_count;
-            s_nring[slot].seq  = ++s_nring_seq;
-            s_nring[slot].returned = 0;
+            if (PSX_HAS_DIAGNOSTIC_RINGS) {
+                s_nring[slot].addr = c->addr;
+                s_nring[slot].crc  = c->crc_code;
+                s_nring[slot].frame = (uint32_t)s_frame_count;
+                s_nring[slot].seq  = ++s_nring_seq;
+                s_nring[slot].returned = 0;
+            }
             uint32_t prev_inprogress = s_native_inprogress;
             s_native_inprogress = c->addr;
             s_native_calls_total++;
@@ -4625,7 +4677,7 @@ retry_candidates:
 #endif
             if (s_active_depth > 0) s_active_depth--;
 
-            s_nring[slot].returned = 1;
+            if (PSX_HAS_DIAGNOSTIC_RINGS) s_nring[slot].returned = 1;
             s_native_inprogress = prev_inprogress;   /* restore (nested calls) */
             if (g_native_bad_entry) {  /* foreign interior entry: fail closed to interp */
                 g_native_bad_entry = 0;

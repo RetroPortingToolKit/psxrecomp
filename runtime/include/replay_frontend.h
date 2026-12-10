@@ -10,6 +10,9 @@ typedef struct ReplayFrontendConfig {
     const char *play_path, *verdict_path, *record_path;
     int record_boot, exit_at_end, fast_play;
     int64_t record_at, record_frames;
+    /* A system with native NVRAM in its snapshot uses an initial anchor,
+     * preserving that storage without inventing PS1 memory cards. */
+    int record_boot_anchor;
 } ReplayFrontendConfig;
 
 /* Cold-session policy. Shutdown (disc swap/exit) does not start another boot

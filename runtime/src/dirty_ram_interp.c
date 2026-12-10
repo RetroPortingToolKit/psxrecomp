@@ -24,15 +24,33 @@
  */
 
 #include "dirty_ram_interp.h"
+#include "psx_diagnostics_policy.h"
+#include "execution_counts.h"
 #include "psx_static_calls.h"
 #include "cpu_state.h"
 #include "debug_server.h"
 #include "interrupts.h"
 #include "psx_cycles.h"
+#include "crash_trace.h"
 #include "psx_cycle_freeze.h"
 #include "psx_icache.h"
 #include "psx_instr_cost.h"  /* psx_instr_base_cycles — single-source cycle cost */
 #include "psx_memory.h"
+#include "mod_runtime.h"
+#include <stdio.h>
+#if PSX_BOARD_EXTERNAL && defined(PSX_QA_STOP_ON_MISS)
+static void board_native_required(CPUState *cpu, uint32_t pc) {
+    if (mod_runtime_interpreted_pc_is_mod(pc)) return;
+    static char reason[128];
+    extern void psx_fatal_halt(const char *);
+    cpu->pc = pc;
+    snprintf(reason, sizeof reason, "board_native_code_required_at_%08X", pc);
+    psx_fatal_halt(reason);
+}
+#define BOARD_NATIVE_REQUIRED(cpu, pc) board_native_required((cpu), (pc))
+#else
+#define BOARD_NATIVE_REQUIRED(cpu, pc) ((void)0)
+#endif
 #include "gpu.h"   /* psx_ws_is_backdrop_site / psx_ws_backdrop_x (interp hook) */
 #include "ws_backdrop_detect.h"  /* shared backdrop-window detector (auto_backdrop) */
 #include "lockstep.h"
@@ -1338,7 +1356,7 @@ typedef struct {
     uint32_t stk_max_kb; uint64_t cyc_advanced;
 } XSum;
 
-#define XDET_CAP 16384u
+#define XDET_CAP PSX_DIAGNOSTIC_RING_CAP(16384u)
 #define XSUM_CAP 512u
 static XDetail g_xdet[XDET_CAP];
 static XSum    g_xsum[XSUM_CAP];
@@ -1491,7 +1509,7 @@ static void xprobe_event(uint32_t src_pc, uint8_t op, uint8_t site, uint32_t tar
     uint32_t stk = (uint32_t)(interp_host_stack_used() >> 10);
     if (stk > s_xf_stk_max_kb) s_xf_stk_max_kb = stk;
 
-    if (want_detail || g_xprobe_watch(target)) {
+    if (PSX_HAS_DIAGNOSTIC_RINGS && (want_detail || g_xprobe_watch(target))) {
         XDetail *e = &g_xdet[g_xdet_seq++ & (XDET_CAP - 1u)];
         e->frame = f; e->cycle = psx_cycle_count; e->src_pc = src_pc; e->target = target;
         e->ds_insn = ds_insn; e->sp = sp; e->ra = ra; e->stk_kb = stk;
@@ -1700,6 +1718,8 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
 
 static int exec_one_fetched(CPUState *cpu, uint32_t pc, uint32_t insn,
                             uint32_t *next_pc_out) {
+    BOARD_NATIVE_REQUIRED(cpu, pc);
+    psx_interpreted_instruction_check(pc);
     const uint32_t ld_step = ++s_ld_step;
     const int ld_in_slot = s_ld_in_delay_slot;
     s_ld_in_delay_slot = 0;
@@ -2999,6 +3019,7 @@ void dirty_ram_span_last_failure(DirtyRamSpanFailure *out) {
 
 int dirty_ram_run_span(CPUState* cpu, uint32_t start_pc, uint32_t stop_pc,
                        uint64_t max_insns) {
+    BOARD_NATIVE_REQUIRED(cpu, start_pc);
     const uint32_t lo = start_pc & 0x1FFFFFFFu, hi = stop_pc & 0x1FFFFFFFu;
     DirtyRamSpanFailure f = {0u, start_pc, start_pc, stop_pc, 0u, 0u, 0u};
     if (!cpu || s_span_hi || ((start_pc | stop_pc) & 3u) || lo >= hi ||
@@ -3101,6 +3122,7 @@ static int precise_pc_dispatchable(uint32_t pc) {
  * `bcyc` = originating block's cycle budget; `deadline_entry` = entered because an
  * event is due within bcyc (vs a side-effect-only block, which runs one block). */
 static void psx_run_precise(CPUState *cpu, uint32_t bcyc, int deadline_entry) {
+    BOARD_NATIVE_REQUIRED(cpu, cpu->pc);
     int prev_precise = g_precise_mode;
     int prev_active  = g_dirty_interp_active;
     int prev_phase   = g_exec_phase;
@@ -3627,6 +3649,9 @@ static int dirty_ram_dispatch_inner(CPUState* cpu, uint32_t addr, uint32_t stop_
         if (!forced && psx_mod_try_function_replacement(cpu, addr)) OV_FPLOG_RET1();
     }
 
+    /* Native static/dynamic modules above remain available to board targets.
+     * An unhandled executable byte variant must not enter the RAM interpreter. */
+    BOARD_NATIVE_REQUIRED(cpu, addr);
     /* Per-PC entry counter (visible via dirty_ram_stats). */
     DirtyRamPcEntry *pc_entry = forced ? NULL : pc_table_get_or_insert(phys);
     if (pc_entry) pc_entry->hits++;

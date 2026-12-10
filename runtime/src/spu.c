@@ -17,11 +17,13 @@
  */
 
 #include "spu.h"
+#include "psx_diagnostics_policy.h"
 #include "spu_gauss.h"
 #include "spu_shadow.h"
 #include "audio_trace.h"
 #include "crc32.h"
 #include "psx_cycles.h"
+#include "psx_board.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +70,7 @@ static uint32_t kon_latch;
 static uint32_t koff_latch;
 
 /* Guest-clocked SPU state (see spu_catch_up). */
+#include "psx_board_clock.h"
 #define SPU_CYCLES_PER_SAMPLE 768u
 #define SPU_OUT_FRAMES        16384u
 static int16_t  s_out[SPU_OUT_FRAMES * 2u];
@@ -139,7 +142,7 @@ extern uint64_t s_frame_count;
 /* 1M entries × ~32B = 32 MB. Power of 2 so wrap is a mask. Beetle peaks at
  * a few hundred audible-voice events per chime second; recomp at <1k total
  * per chime. 1M gives ~minutes of headroom for game-scene capture too. */
-#define SPU_EVENT_CAP (1u << 20)
+#define SPU_EVENT_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 20)
 static SpuEvent  s_events[SPU_EVENT_CAP];
 static uint32_t  s_event_idx = 0;
 static uint64_t  s_event_seq = 0;
@@ -198,6 +201,7 @@ int spu_bind_next_voice_bank(unsigned voice,uint32_t bank) {
 }
 
 static void spu_event_record(uint8_t kind, int voice, uint32_t addr) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
     SpuEvent *e = &s_events[s_event_idx & (SPU_EVENT_CAP - 1u)];
     e->seq      = s_event_seq++;
     e->frame    = (uint32_t)s_frame_count;
@@ -883,7 +887,7 @@ typedef struct {
 } SpuShadowFrameTap;
 
 /* Sized to the largest spu_render block (main.cpp caps at 2048 frames). */
-#define SPU_SHADOW_TAP_FRAMES 2048
+#define SPU_SHADOW_TAP_FRAMES PSX_DIAGNOSTIC_RING_CAP(2048)
 static SpuShadowFrameTap s_shadow_tap[SPU_SHADOW_TAP_FRAMES];
 static int               s_shadow_tap_on = 0;   /* set by spu_render when enabled */
 static int               s_shadow_tap_frame = 0;
@@ -1240,7 +1244,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
     /* Shadow tap: arm recording for this block if the float SPU shadow is on.
      * Off by default => s_shadow_tap_on stays 0 and the mix loop is unchanged
      * and byte-identical to upstream. */
-    s_shadow_tap_on = spu_shadow_enabled() ? 1 : 0;
+    s_shadow_tap_on = PSX_HAS_DIAGNOSTIC_RINGS && spu_shadow_enabled() ? 1 : 0;
     s_shadow_tap_frame = 0;
     if (s_shadow_tap_on) {
         int cap = frames < SPU_SHADOW_TAP_FRAMES ? frames : SPU_SHADOW_TAP_FRAMES;
@@ -1353,6 +1357,9 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
         last_peak = block_peak;
         if (block_peak > peak) peak = block_peak;
         spu_shadow_process(out_stereo, frames);
+#if PSX_BOARD_EXTERNAL
+        psx_board_mix_audio(out_stereo, (uint32_t)frames);
+#endif
         if (pcm_overlay) pcm_overlay(out_stereo, (uint32_t)frames);
         audio_trace_pcm(AUDIO_TAP_SPU_OUT, out_stereo, frames);
         return;
@@ -1549,6 +1556,9 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
      * while proven. No-op (byte-identical) when disabled. The canon mix above
      * stays the authoritative output AND the verify oracle. */
     spu_shadow_process(out_stereo, frames);
+#if PSX_BOARD_EXTERNAL
+    psx_board_mix_audio(out_stereo, (uint32_t)frames);
+#endif
     if (pcm_overlay) pcm_overlay(out_stereo, (uint32_t)frames);
 
     /* T1 tap: the SPU's final output block as handed to the host layer
@@ -1591,10 +1601,18 @@ void spu_catch_up(void) {
         s_clock_valid = 1;
     }
     if (now < s_clock) { s_clock = now; return; }   /* guest clock rewound */
+#if PSX_BOARD_EXTERNAL
+    uint64_t frames = psx_clock_samples_at(now) - psx_clock_samples_at(s_clock);
+#else
     uint64_t frames = (now - s_clock) / SPU_CYCLES_PER_SAMPLE;
+#endif
     if (!frames || s_catching_up) return;
     s_catching_up = 1;
+#if PSX_BOARD_EXTERNAL
+    s_clock = psx_clock_cycle_at_sample(psx_clock_samples_at(now));
+#else
     s_clock += frames * SPU_CYCLES_PER_SAMPLE;
+#endif
     const int keep = !(s_output_suppressed && s_output_suppressed());
     static int16_t block[2048 * 2];
     while (frames) {
@@ -1892,7 +1910,7 @@ const uint8_t* spu_get_ram(void) {
 static void spu_get_mix_voice_state(int idx, SpuVoiceState* out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    if (idx < 0 || idx >= SPU_MIX_VOICES) return;
+    if (idx < 0 || (unsigned)idx >= SPU_MIX_VOICES) return;
     SpuVoice *v = &voices[idx];
     out->active      = v->active;
     out->vol_ctrl_l  = voice_reg(idx, 0);
@@ -1991,7 +2009,7 @@ void spu_get_global_state(SpuGlobalState* out) {
 uint64_t spu_event_total(void) { return s_event_seq; }
 
 uint32_t spu_event_get(SpuEvent* out, uint32_t max_count) {
-    if (!out || max_count == 0) return 0;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !out || max_count == 0) return 0;
     uint64_t avail = s_event_seq < (uint64_t)SPU_EVENT_CAP
                      ? s_event_seq : (uint64_t)SPU_EVENT_CAP;
     if ((uint64_t)max_count > avail) max_count = (uint32_t)avail;
@@ -2179,7 +2197,13 @@ int spu_snapshot_read(const uint8_t *p, uint32_t len) {
 #define PSX_SPU_RESTORE_CYCLE_COUNT() psx_get_cycle_count()
 #endif
         const uint64_t now = PSX_SPU_RESTORE_CYCLE_COUNT();
+#if PSX_BOARD_EXTERNAL
+        const uint32_t max_phase = (PSX_BOARD_CPU_HZ + 44099u) / 44100u;
+        if (phase >= max_phase) return 0;
+        const uint32_t carry = phase;
+#else
         const uint32_t carry = phase % SPU_CYCLES_PER_SAMPLE;
+#endif
         s_clock = now >= carry ? now - carry : now;
         s_clock_carry = 0;
         s_clock_valid = 1;

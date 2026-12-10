@@ -51,6 +51,7 @@
 #define PSXRECOMP_BIOS_HLE_H
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -111,7 +112,7 @@ typedef struct PsxHleCallEntry {
     uint8_t  in_exc;     /* recorded inside guest exception context */
 } PsxHleCallEntry;
 
-#define PSX_HLE_RING_CAP 16384  /* power of two */
+#define PSX_HLE_RING_CAP PSX_DIAGNOSTIC_RING_CAP(16384)  /* power of two */
 
 /* Snapshot accessors: seq is the total number of records ever written; entry
  * i (seq-CAP .. seq-1 valid window) returns the ring slot for that sequence. */

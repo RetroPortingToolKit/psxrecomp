@@ -27,6 +27,7 @@
 #if defined(PSX_HAS_RECOMP_NET)
 #include "netplay_state_digest.h"
 #endif
+#include "input_replay.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -934,11 +935,10 @@ static int request_load_inner(int slot) {
         return 0;
     }
     if (slot < 0 || slot > SAVESTATE_QUICK_SLOT) return 0;
-    if (!psx_hle_scheduler_enabled()) {
+    if (!psx_scheduler_state_restore_allowed()) {
         /* LLE (host-fiber) mode: the restore longjmp target lives on the
          * scheduler fiber; cross-fiber unwind is unsafe. HLE is the default. */
-        fprintf(stderr, "savestate: load requires the HLE scheduler (default); "
-                        "PSX_HLE_SCHEDULER=0 run cannot load states.\n");
+        fprintf(stderr, "savestate: this scheduler has live host-fiber contexts; load is unavailable\n");
         psx_frontend_on_savestate_refused(1, slot,
             "Cannot load: this run uses the legacy thread scheduler");
         return 0;
@@ -985,8 +985,8 @@ int savestate_request_load_blob_protocol(const void* data, size_t size) {
     }
     if (!data || size == 0 || size > 64u * 1024u * 1024u)
         return 0;
-    if (!psx_hle_scheduler_enabled()) {
-        fprintf(stderr, "savestate: load_blob requires the HLE scheduler\n");
+    if (!psx_scheduler_state_restore_allowed()) {
+        fprintf(stderr, "savestate: load_blob requires a safe scheduler restore stack\n");
         return 0;
     }
     copy = (uint8_t*)malloc(size);
@@ -1034,7 +1034,7 @@ int savestate_pending(void) {
 }
 
 int savestate_request_anchor(void) {
-    if (netplay_user_blocked() || !psx_hle_scheduler_enabled()) return 0;
+    if (netplay_user_blocked() || !psx_scheduler_state_restore_allowed()) return 0;
     if (s_anchor_pending || s_anchor_wait_load || savestate_pending()) return 0;
     if (!request_save_inner(0)) return 0;
     free(s_anchor_blob);
@@ -1276,6 +1276,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                 fprintf(stderr, "savestate: %s slot %d @ pc=0x%08X -> %s\n",
                         ok ? "SAVED" : "SAVE FAILED", slot, (unsigned)pc, path);
                 psx_frontend_on_savestate_notify(0, slot, ok);
+                if (ok && g_input_replay_on) input_replay_on_state_saved(slot, path);
             } else {
                 s_last_save_pc = 0;
                 s_save_failed = 1;
@@ -1448,6 +1449,8 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                     t_after_frontend - t_load0,
                     path[0] ? "" : " [blob]");
             if (!quiet) psx_frontend_on_savestate_notify(1, slot, 1);
+            /* Input record/replay: a load starts a segment (input_replay.h). */
+            if (g_input_replay_on) input_replay_on_state_loaded(slot, path);
 #if defined(PSX_HAS_RECOMP_NET)
             savestate_load_trace("before_resume", load_trace_generation, slot,
                                  load_trace_source, cpu);

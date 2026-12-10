@@ -1,0 +1,132 @@
+# Generate compiled BIOS backends from original images in the developer build.
+# Retail images are build inputs only and are never copied to player output.
+function(psxrecomp_generate_bios stem out_dir)
+    set(PSXRECOMP_BIOS_AVAILABLE_${stem} OFF PARENT_SCOPE)
+    set(_profile "${PSXRECOMP_ROOT}/bios/${stem}.toml")
+    # Optional board consumers own their primary firmware profile outside the
+    # framework. Additional declared backends retain their own stem profiles.
+    if("${stem}" STREQUAL "${PSXRECOMP_BIOS_STEM_PRIMARY}"
+            AND PSXRECOMP_BIOS_PROFILE)
+        set(_profile "${PSXRECOMP_BIOS_PROFILE}")
+    endif()
+    if(stem STREQUAL "OpenBIOS")
+        set(_image "${PSXRECOMP_ROOT}/bios/openbios.bin")
+    else()
+        set(_image_option "PSXRECOMP_BIOS_${stem}_IMAGE")
+        set(${_image_option} "${PSXRECOMP_ROOT}/bios/${stem}.BIN" CACHE FILEPATH
+            "Original ${stem} image for developer-side BIOS compilation")
+        set(_image "${${_image_option}}")
+        if(NOT EXISTS "${_image}")
+            if(PSX_BUILD_MODE STREQUAL "release")
+                message(FATAL_ERROR "Release requires declared BIOS backend ${stem}. Developer image missing: ${_image}. Set ${_image_option}; retail images are never packaged.")
+            endif()
+            message(WARNING "SKIPPING declared BIOS backend ${stem}: developer image missing: ${_image}. Set ${_image_option} to compile it. OpenBIOS remains available; release mode will refuse this incomplete backend list.")
+            return()
+        endif()
+    endif()
+    set(PSXRECOMP_BIOS_AVAILABLE_${stem} ON PARENT_SCOPE)
+    set(_fingerprint "${PSXRECOMP_ROOT}/tools/bios_emitter_fingerprint.cmake")
+    # The fingerprint uses the profile's image pin. Verify the actual bundled
+    # image even on a cache hit, before reusing its compiled backend.
+    file(STRINGS "${_profile}" _image_pin REGEX "^[ \t]*sha256[ \t]*=")
+    list(LENGTH _image_pin _pin_count)
+    if(NOT _pin_count EQUAL 1)
+        message(FATAL_ERROR "${stem} profile must declare one image SHA-256 pin")
+    endif()
+    string(REGEX REPLACE "^[ \t]*sha256[ \t]*=[ \t]*\"([0-9a-fA-F]+)\".*$" "\\1" _expected "${_image_pin}")
+    file(SHA256 "${_image}" _actual)
+    if(NOT _actual STREQUAL _expected)
+        message(FATAL_ERROR "${stem} image does not match its profile pin")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${PSXRECOMP_ROOT}"
+        "-DPROFILE=${_profile}" "-DRECOMP_SHARED_CORE_ROOT=${RECOMP_SHARED_CORE_ROOT}"
+        -P "${_fingerprint}"
+        OUTPUT_VARIABLE _current OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _result ERROR_VARIABLE _error)
+    if(NOT _result EQUAL 0 OR NOT _current)
+        message(FATAL_ERROR "Cannot fingerprint the ${stem} emitter: ${_error}")
+    endif()
+    set(_saved "")
+    if(EXISTS "${out_dir}/${stem}.emitter.sha")
+        file(READ "${out_dir}/${stem}.emitter.sha" _saved)
+        string(STRIP "${_saved}" _saved)
+    endif()
+    # Use the fingerprint's own inventory, including shared decoder and runtime
+    # cycle headers, so no second hand-maintained input list can drift.
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${PSXRECOMP_ROOT}"
+        "-DPROFILE=${_profile}" "-DRECOMP_SHARED_CORE_ROOT=${RECOMP_SHARED_CORE_ROOT}"
+        -DFP_LIST=ON -P "${_fingerprint}"
+        OUTPUT_VARIABLE _inventory RESULT_VARIABLE _result ERROR_VARIABLE _error)
+    if(NOT _result EQUAL 0)
+        message(FATAL_ERROR "Cannot list ${stem} emitter inputs: ${_error}")
+    endif()
+    string(REPLACE "\r" "" _inventory "${_inventory}")
+    string(REPLACE "\n" ";" _inventory "${_inventory}")
+    set(_inputs "")
+    foreach(_line IN LISTS _inventory)
+        if(_line MATCHES "^[^\t]+\t[^\t]+\t(.+)$")
+            get_filename_component(_input "${CMAKE_MATCH_1}" ABSOLUTE BASE_DIR "${PSXRECOMP_ROOT}")
+            list(APPEND _inputs "${_input}")
+        endif()
+    endforeach()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${_inputs} "${_profile}" "${_fingerprint}"
+        "${PSXRECOMP_ROOT}/recompiler/CMakeLists.txt"
+        "${_image}")
+    if(_saved STREQUAL _current AND EXISTS "${out_dir}/${stem}_full.c"
+            AND EXISTS "${out_dir}/${stem}_dispatch.c")
+        return()
+    endif()
+
+    set(PSXRECOMP_BIOS_EMITTER_BUILD_DIR "${CMAKE_BINARY_DIR}/bios-emitter" CACHE PATH
+        "Build tree for the BIOS emitter (shared with local disc generation)")
+    set(_build "${PSXRECOMP_BIOS_EMITTER_BUILD_DIR}")
+    message(STATUS "Generating ${stem} in ${out_dir}")
+    set(_args -S "${PSXRECOMP_ROOT}/recompiler" -B "${_build}"
+        -G "${CMAKE_GENERATOR}" -DCMAKE_BUILD_TYPE=Release
+        -DBUILD_TESTING=OFF -DPSXRECOMP_ENABLE_CHD=OFF
+        "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+        "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DRECOMP_SHARED_CORE_ROOT=${RECOMP_SHARED_CORE_ROOT}")
+    if(CMAKE_MAKE_PROGRAM)
+        list(APPEND _args "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}")
+    endif()
+    if(CMAKE_TOOLCHAIN_FILE)
+        list(APPEND _args "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" ${_args}
+        RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
+    if(NOT _result EQUAL 0)
+        message(FATAL_ERROR "${stem} emitter configure failed:\n${_output}\n${_error}")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_build}"
+        --config Release --target psxrecomp-bios
+        RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
+    if(NOT _result EQUAL 0)
+        message(FATAL_ERROR "${stem} emitter build failed:\n${_output}\n${_error}")
+    endif()
+    set(_emitter "${_build}/psxrecomp-bios${CMAKE_EXECUTABLE_SUFFIX}")
+    if(NOT EXISTS "${_emitter}")
+        set(_emitter "${_build}/Release/psxrecomp-bios${CMAKE_EXECUTABLE_SUFFIX}")
+    endif()
+    file(MAKE_DIRECTORY "${out_dir}")
+    execute_process(COMMAND "${_emitter}" --config "${_profile}" --rom "${_image}" --out-dir "${out_dir}"
+        WORKING_DIRECTORY "${PSXRECOMP_ROOT}"
+        RESULT_VARIABLE _result OUTPUT_VARIABLE _output ERROR_VARIABLE _error)
+    if(NOT _result EQUAL 0)
+        message(FATAL_ERROR "${stem} generation failed:\n${_output}\n${_error}")
+    endif()
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DROOT=${PSXRECOMP_ROOT}"
+        "-DPROFILE=${_profile}" "-DRECOMP_SHARED_CORE_ROOT=${RECOMP_SHARED_CORE_ROOT}"
+        -P "${_fingerprint}"
+        OUTPUT_VARIABLE _after OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _result)
+    if(NOT _result EQUAL 0 OR NOT _after STREQUAL _current)
+        message(FATAL_ERROR "${stem} inputs changed during generation; rebuild before using it")
+    endif()
+    file(WRITE "${out_dir}/${stem}.emitter.sha" "${_current}\n")
+endfunction()
+
+function(psxrecomp_generate_openbios out_dir)
+    psxrecomp_generate_bios(OpenBIOS "${out_dir}")
+endfunction()

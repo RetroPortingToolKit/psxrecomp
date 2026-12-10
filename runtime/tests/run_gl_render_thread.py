@@ -78,7 +78,9 @@ def main():
         (dest / "receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
         return r
 
-    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src"]
+    includes = ["-I", framework / "runtime/include", "-I", framework / "runtime/src",
+                # header-only frame pacing (frame_pacing.h)
+                "-I", framework / "external/shared-cores/recomp-presentation-core/include"]
     for d in sdl_includes:
         includes += ["-I", d]
     src = framework / "runtime/src"
@@ -87,7 +89,11 @@ def main():
     sources = [("probe", fixture), ("sw", src / "gpu_sw_renderer.c"),
                ("rp", src / "render_pass_plan.c"),
                ("xr", src / "psx_openxr.c"), ("rth", src / "render_thread.c"), ("pth", src / "present_thread.c"),
-               ("facade", src / "gpu_render.c"), ("fg", src / "frame_gen.c")]
+               ("facade", src / "gpu_render.c")]
+    for name in ("frame_gen", "frame_interpolation", "presentation_scene"):
+        source = src / (name + ".c")
+        if source.exists():
+            sources.append((name, source))
     sections = [] if platform.system() == "Darwin" else ["-ffunction-sections", "-fdata-sections"]
     # MinGW's PE linker reports undefined references from sections it later
     # collects, so there LTO drops them first (as run_gl_scale_invariance.py).

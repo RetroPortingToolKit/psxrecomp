@@ -24,6 +24,30 @@ int psx_presentation_extra_slot(uint64_t midpoint, uint64_t native,
     return 1;
 }
 
+int psx_presentation_grid_slot(uint64_t midpoint, uint64_t native,
+    uint64_t display_interval, unsigned index, PsxPresentationSlot *slot) {
+    if (!slot || native <= midpoint || display_interval < 4 || !index) return 0;
+    const uint64_t span = native - midpoint;
+    if (span <= display_interval) return 0;
+    const uint64_t reserve = display_interval / 2;
+    const uint64_t start = midpoint + reserve;
+    const uint64_t limit = native - reserve;
+    uint64_t first = start;
+    const uint64_t remainder = first % display_interval;
+    if (remainder) {
+        const uint64_t advance = display_interval - remainder;
+        if (advance >= limit - first) return 0;
+        first += advance;
+    }
+    if (first >= limit || (uint64_t)(index - 1) > (limit - first - 1) / display_interval)
+        return 0;
+    const uint64_t target = first + (uint64_t)(index - 1) * display_interval;
+    slot->target_ns = target;
+    slot->expires_ns = target + reserve / 2;
+    slot->alpha = 0.5 + 0.5 * ((double)(target - midpoint) / (double)span);
+    return 1;
+}
+
 typedef struct Resource { size_t offset, size; } Resource;
 typedef struct Object { PsxPresentationObject data; uint32_t first; } Object;
 struct PsxPresentationScene {
@@ -246,6 +270,19 @@ int psx_presentation_pose_point(const PsxPresentationPose *source,
     }
     return finite_array(result,3);
 }
+static volatile int s_scene_zoom;   /* PSX_X_INTERP_ZOOM, see presentation_scene.h */
+void psx_presentation_scene_set_zoom(int on) { s_scene_zoom = on != 0; }
+int psx_presentation_scene_zoom(void) { return s_scene_zoom; }
+static int zoom_small(const PsxPresentationCamera *a, const PsxPresentationCamera *b) {
+    const double fx = fabs(a->focal_x - b->focal_x), fy = fabs(a->focal_y - b->focal_y);
+    const double mx = fmax(fabs(a->focal_x), fabs(b->focal_x)), my = fmax(fabs(a->focal_y), fabs(b->focal_y));
+    return isfinite(fx) && isfinite(fy) && fx <= 0.10 * mx && fy <= 0.10 * my &&
+        fabs(a->center_x - b->center_x) <= 4.0 && fabs(a->center_y - b->center_y) <= 4.0 &&
+        fabs(a->near_z - b->near_z) <= 0.10 * fmax(fabs(a->near_z), fabs(b->near_z)) + 1.0;
+}
+static double zoom_mix(double x, double y, double alpha) {
+    return alpha == 0 ? x : alpha == 1 ? y : x * (1 - alpha) + y * alpha;
+}
 int psx_presentation_scene_sample(const PsxPresentationScene *a,
     const PsxPresentationScene *b,double alpha,PsxPresentationCamera *camera,
     PsxPresentationSample *out,uint32_t capacity) {
@@ -258,7 +295,13 @@ int psx_presentation_scene_sample(const PsxPresentationScene *a,
     if(pair && (a->camera.focal_x!=b->camera.focal_x ||
         a->camera.focal_y!=b->camera.focal_y || a->camera.center_x!=b->camera.center_x ||
         a->camera.center_y!=b->camera.center_y || a->camera.near_z!=b->camera.near_z)) {
-        pair=0;*camera=b->camera;
+        if(s_scene_zoom && zoom_small(&a->camera,&b->camera)) {
+            camera->focal_x=zoom_mix(a->camera.focal_x,b->camera.focal_x,alpha);
+            camera->focal_y=zoom_mix(a->camera.focal_y,b->camera.focal_y,alpha);
+            camera->center_x=zoom_mix(a->camera.center_x,b->camera.center_x,alpha);
+            camera->center_y=zoom_mix(a->camera.center_y,b->camera.center_y,alpha);
+            camera->near_z=zoom_mix(a->camera.near_z,b->camera.near_z,alpha);
+        } else {pair=0;*camera=b->camera;}
     }
     if(pair)for(unsigned i=0;i<9;++i)
         camera->view_linear[i]=alpha==0?a->camera.view_linear[i]:alpha==1?b->camera.view_linear[i]:

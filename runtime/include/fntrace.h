@@ -22,6 +22,7 @@
 
 #include <stdint.h>
 #include "cpu_state.h"
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,7 +33,7 @@ extern "C" {
  * window retrospectives without per-second eviction.
  * Definition uses PSX_BSS so the zeros stay out of the PE image (MinGW+LTO
  * otherwise stuffed this into .rdata and bloated Windows .exe by ~144MiB). */
-#define FNTRACE_RING_CAP (1u << 22)
+#define FNTRACE_RING_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 22)
 
 typedef struct {
     uint32_t frame;     /* s_frame_count at dispatch */
@@ -55,7 +56,7 @@ extern uint64_t     g_fntrace_seq;     /* monotonic; index into ring = seq % CAP
  * switches (green-thread/coroutine restores, longjmp, kernel ChangeThread,
  * crt0 stack init) — the provenance record for "who installed this SP".
  * Dumped via the `sp_ring` TCP command. */
-#define SPDOM_RING_CAP 512u
+#define SPDOM_RING_CAP PSX_DIAGNOSTIC_RING_CAP(512u)
 typedef struct {
     uint64_t seq;
     uint64_t cycle;     /* guest cycle at the recording dispatch */
@@ -72,7 +73,7 @@ extern uint64_t      g_spdom_seq;
 /* Always-on dispatch tail ring: last N dispatches (target/ra/sp/cycle),
  * recorded unconditionally so the final control-flow sequence before a death
  * is always reconstructable. Dumped via `disp_ring`. */
-#define DISP_TAIL_CAP 128u
+#define DISP_TAIL_CAP PSX_DIAGNOSTIC_RING_CAP(128u)
 typedef struct {
     uint64_t cycle;
     uint32_t target;

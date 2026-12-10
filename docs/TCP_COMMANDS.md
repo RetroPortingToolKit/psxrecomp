@@ -6,12 +6,46 @@ Protocol: **JSON over newline**, one object per line, responses on same connecti
 - Success: `{"id": N, "ok": true, ...data}`
 - Failure: `{"id": N, "ok": false, "error": "<msg>"}`
 
-Production builds include the native server but leave its listener **off by
-default**. Enable **TCP Debug Server** under **Mods / Advanced** in a title
-that ships the builtin package, or set `PSX_DEBUG_SERVER=1` for a scripted
-launch. `PSX_DEBUG_SERVER=0` forces the listener off. The listener binds only
-to `127.0.0.1`; `[runtime] debug_port` or `--debug-port` selects its port without
-enabling it. `PSX_DEBUG_TOOLS=OFF` still strips development tracing and disassembly.
+Player builds (`PSX_BUILD_MODE=release`) compile out the native TCP listener,
+command registry and debug-server mod. Neither an environment setting nor a
+port option can enable them. A title may explicitly retain the listener with
+`build.release_tcp_debug = true` in `title.toml`; Tomba is the named exception.
+The low-level runtime option is `TCP_DEBUG_RELEASE`. Both player-build keys are
+strict booleans and default to false.
+
+Development modes retain TCP, even when compiled with optimized Release flags.
+For development or an opted-in player, enable **TCP Debug Server** under
+**Mods / Advanced**, or use `PSX_DEBUG_SERVER=1`. `PSX_DEBUG_SERVER=0` disables
+the listener. It binds only to `127.0.0.1`; `[runtime] debug_port` or
+`--debug-port` selects the port. `PSX_DEBUG_TOOLS=OFF` separately strips
+development tracing and disassembly.
+
+Diagnostic rings (every always-on history: dispatch/write/BIOS-call traces, the
+display and presented-image rings, the GP0 ring, fntrace, audio PCM/event
+history, SIO/CD/DMA/SPU/MDEC traces, host and guest-cycle samplers, frame and
+latency rings, and the `[audiodiag]`, `[vkshutdown]` and `[spu_shadow]` logs)
+are compiled in for development build modes and compiled out of player builds,
+independently of TCP: no storage, no allocation, no recording. A title keeps
+them in its player build with `build.release_diag_rings = true` in
+`title.toml` (low-level runtime option `DIAG_RINGS_RELEASE`); its player build
+then has the full development ring set. The key is separate from
+`release_tcp_debug`, so a title can keep TCP control without rings. Tomba is the
+named exception and sets both. A player build with `PSX_DEBUG_TOOLS=ON` (the
+release recipe's `preserve_diagnostic_rings`) must set the ring key, and the
+packager checks the recipe against what the runtime compiled.
+
+An opted-in player without the ring key retains live control, memory/register
+access, screenshots and save-state commands. Every history query answers
+`"diagnostic histories are unavailable in player builds"`; running totals
+(audio health, CD/DMA counters, headroom totals) and replay recording stay.
+
+For technical player-package startup checks without TCP, use the normal launcher
+with `LNG_SCRIPT=wait-ready;play`, `LNG_TEST_HIDDEN=1`, muted audio, an isolated
+profile and the original disc path. Supply `--capture-out`, a known finite
+`--capture-from`/`--capture-to` scene range and `--exit-at-frame`. Inspect the
+captured picture, normal Play log and process exit. Use a development build for
+interactive RAM/controller debugging. Do not rebuild an accepted player solely
+to obtain TCP, or treat a startup picture as new gameplay acceptance.
 
 There are **two live** servers, both implementing this protocol with overlapping command sets:
 
@@ -537,9 +571,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**402 commands registered** — 389 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**407 commands registered** — 394 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-89 of 402 have prose above; **313 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+89 of 407 have prose above; **318 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -784,6 +818,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `overlay_static_entries` | ✓ |  | ✓ |
 | `overlay_status` | ✓ |  | ✓ |
 | `pace_state` | ✓ |  |  |
+| `pacer_stats` | ✓ |  |  |
 | `pad_status` | ✓ | ✓ |  |
 | `parity_ctl` | ✓ | ✓ |  |
 | `parity_dump` | ✓ | ✓ |  |
@@ -805,9 +840,12 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `post_shader` | ✓ |  |  |
 | `present_image_ring_get` | ✓ |  |  |
 | `present_image_ring_stats` | ✓ |  |  |
+| `present_latency` | ✓ |  |  |
 | `present_ring` | ✓ |  |  |
+| `present_seq` | ✓ |  |  |
 | `present_shot` | ✓ |  | ✓ |
 | `present_shot_seq` | ✓ |  | ✓ |
+| `presentation_peek` | ✓ |  |  |
 | `press` | ✓ | ✓ | ✓ |
 | `probe_clear` | ✓ |  |  |
 | `probe_trace` | ✓ |  |  |
@@ -894,6 +932,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `turbo_state` | ✓ |  | ✓ |
 | `unknown_dispatch_log` | ✓ |  |  |
 | `unwatch` | ✓ |  | ✓ |
+| `vblank_lock` | ✓ |  |  |
 | `vblank_rate` | ✓ |  |  |
 | `video_info` | ✓ |  | ✓ |
 | `video_set` | ✓ |  |  |

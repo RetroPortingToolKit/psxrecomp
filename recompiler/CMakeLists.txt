@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(PSXRecomp C CXX)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/PsxSourcePaths.cmake")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(CTest)
@@ -1151,6 +1152,16 @@ if(BUILD_TESTING)
                     --recompiler $<TARGET_FILE:psxrecomp-game>
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
+        # A fragment island stops at functions its region already serves
+        # (partition_boundary), but only when it exceeds the compile-unit
+        # budget; smaller islands keep their exact output.
+        add_test(
+            NAME fragment_partition_boundaries
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_fragment_partition_boundaries.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+
         # Cross-image call evidence (main EXE, other captured images) roots
         # an overlay function only where the overlay's own bytes prove the
         # boundary (beads-eio.3.191, category a).
@@ -1242,6 +1253,11 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_aot_overlay_pipeline.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         add_test(
+            NAME flagged_lz_archive
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_flagged_lz_archive.py
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        add_test(
             NAME counted_relocation_discovery
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_counted_relocation_discovery.py
@@ -1283,7 +1299,7 @@ if(BUILD_TESTING)
                     "--recompiler=$<TARGET_FILE:psxrecomp-game>"
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         if(Python3_VERSION VERSION_LESS "3.11")
-            set_tests_properties(aot_overlay_methods cli_generate_aot_static
+            set_tests_properties(aot_overlay_methods flagged_lz_archive cli_generate_aot_static
                                  overlay_static_sources_cmake PROPERTIES DISABLED TRUE)
         endif()
         # --static must walk the whole of compile_overlays.main() and exit 0:
@@ -1427,8 +1443,6 @@ if(BUILD_TESTING)
         # directories too, so a new one fails configure until it is listed.
         # test_psx_chd skips its decode cases unless a shared libchdr is found
         # (PSXRECOMP_LIBCHDR); its container/selection cases always run.
-        # test_bundled_release_layout pins the bundled-release contract (CI
-        # template, scaffold, check_generated.sh, Project Studio audit/ops).
         # test_apprun_template runs the scaffold's rendered AppImage entry
         # point against a fake AppDir (skipped on Windows).
         foreach(_t IN ITEMS
@@ -1438,7 +1452,6 @@ if(BUILD_TESTING)
                 audit_playtest_diagnostics_package
                 package_title_release
                 package_setup_host_lookup
-                bundled_release_layout
                 collect_game_misses
                 cursor_writers
                 disc_companion
@@ -1452,6 +1465,7 @@ if(BUILD_TESTING)
                 pad_delivery
                 pad_trace
                 psx_chd
+                release_stage_archive
                 sbi_registry
                 static_fragment_variant_keys)
             add_test(
@@ -1540,6 +1554,12 @@ if(BUILD_TESTING)
             NAME aot_overlay_discovery
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_aot_overlay_discovery.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        add_test(
+            NAME raw_module_input
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_raw_module_input.py
                     --recompiler $<TARGET_FILE:psxrecomp-game>
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         # Original-disc extraction's normal-mode discovery resolves its BIOS
@@ -1816,6 +1836,12 @@ endforeach()
 # project from whichever one is being configured. Placed before the collision
 # guard, which must stay last because it needs every target declared; this one
 # inspects files on disk and has no such ordering requirement.
+if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    add_test(NAME debug_transport COMMAND ${Python3_EXECUTABLE} -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_debug_transport.py")
+    add_test(NAME audited_region_cache COMMAND ${Python3_EXECUTABLE} -I
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_audited_region_cache.py")
+endif()
 include(${CMAKE_CURRENT_SOURCE_DIR}/../runtime/check_test_registration.cmake)
 psxrecomp_check_all_tests_registered()
 

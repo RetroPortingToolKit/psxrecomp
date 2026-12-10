@@ -11,6 +11,8 @@
  */
 
 #include "gpu.h"
+#include "psx_diagnostics_policy.h"
+#include "native_wide_split.h"
 #include "gpu_gl_renderer.h"
 #include "mod_texture_banks.h"
 #include "display_scanout.h"
@@ -69,7 +71,7 @@ extern uint8_t  psx_read_byte(uint32_t addr);
 extern uint32_t psx_read_word(uint32_t addr);
 
 /* ---- VRAM ---- */
-static uint16_t vram[1024 * 512];
+static uint16_t vram[PSX_GPU_VRAM_WORDS];
 
 /* ---- GP0 state machine ---- */
 
@@ -126,6 +128,7 @@ static int ws_local_viewport_cfg = 0;
  * title's own scene classification. */
 static int ws_local_viewport_native = 0;
 static int ws_vertical_split_active(void);
+static int ws_local_split_layout_active(void);
 static int ws_local_native_split(void) {
     return ws_local_viewport_cfg && ws_local_viewport_native && ws_vertical_split_active();
 }
@@ -597,8 +600,11 @@ static int ws_native_wide_configured(void) {
 
 
 static int ws_local_viewport_slot = 0;
+static int ws_local_split_native;
+static uint32_t ws_local_split_state_addr, ws_local_split_state_value;
 static int ws_local_viewport_draw_target(int *base_x);
 static int ws_vertical_split_active(void);
+static int ws_local_split_draw_layout(NativeWideSplit *out);
 #define WS_LOCAL_WIDTH_SITES_MAX 16
 static uint32_t ws_local_width_sites[WS_LOCAL_WIDTH_SITES_MAX];
 static int ws_local_width_count;
@@ -619,6 +625,12 @@ int32_t psx_ws_local_viewport_width(int32_t vanilla) {
 }
 void gpu_ws_set_local_viewport_native_wide(int enabled) {
     ws_local_viewport_native = enabled ? 1 : 0;
+}
+void gpu_ws_set_local_split_native_wide(int enabled, uint32_t layout_addr,
+                                       uint32_t layout_value) {
+    ws_local_split_native = enabled != 0;
+    ws_local_split_state_addr = enabled ? layout_addr : 0;
+    ws_local_split_state_value = layout_value;
 }
 void gpu_ws_set_netplay_local_viewport(int enabled, int slot) {
     ws_local_viewport_cfg = enabled ? 1 : 0;
@@ -659,6 +671,15 @@ static int ws_local_viewport_layout(int *base_x, int *source_w,
     return final_w > src_w && off > 0;
 }
 
+int gpu_ws_local_split_source_width(void) {
+    GpuDisplayInfo di;
+    if (!ws_local_split_native || ws_local_viewport_cfg ||
+        !ws_native_wide_configured() || !ws_local_split_layout_active()) return 0;
+    gpu_get_display_info(&di);
+    return !di.disabled && !di.depth24 && di.width >= 4 &&
+           !(di.width & 1u) && di.width <= 1024u ? (int)di.width / 2 : 0;
+}
+
 static int ws_nw_configured_offset(void) {
     if (!ws_native_wide_configured()) return 0;
     int local_offset = 0;
@@ -666,8 +687,11 @@ static int ws_nw_configured_offset(void) {
         return local_offset;
     int64_t numr = (int64_t)3 * ws_cfg_num - (int64_t)4 * ws_cfg_den;
     int w = (int)ws_disp_w();
-    return (int)((w * numr + (int64_t)4 * ws_cfg_den) /
-                 ((int64_t)8 * ws_cfg_den));
+    int offset = (int)((w * numr + (int64_t)4 * ws_cfg_den) /
+                       ((int64_t)8 * ws_cfg_den));
+    /* Keep each camera's two margins integral and symmetric. One-pixel
+     * quantization per camera follows the ordinary native-wide policy. */
+    return gpu_ws_local_split_source_width() ? offset & ~1 : offset;
 }
 static int ws_nw_offset(void) {
     if (!ws_native_wide_active()) return 0;
@@ -1065,6 +1089,7 @@ int psx_ws_masked_reject_site(uint32_t pc, uint32_t instr,
 
 static WsMaskedRejectSite ws_nclip_sites[WS_EXPLICIT_CULL_SITES_MAX];
 static uint8_t ws_nclip_previous[WS_EXPLICIT_CULL_SITES_MAX];
+static uint8_t ws_nclip_negated[WS_EXPLICIT_CULL_SITES_MAX];
 static int ws_nclip_site_count;
 static WsMaskedRejectSite ws_nclip_zero_sites[WS_EXPLICIT_CULL_SITES_MAX];
 static int ws_nclip_zero_site_count;
@@ -1094,6 +1119,7 @@ void psx_mod_set_native_wide_nclip_sites(const uint32_t* addresses,
         ws_nclip_sites[i].address = addresses[i] & 0x1FFFFFFFu;
         ws_nclip_sites[i].expected = expected[i];
         ws_nclip_previous[i] = 0;
+        ws_nclip_negated[i] = 0;
     }
     ws_nclip_site_count = count;
     ws_nclip_rescues = 0;
@@ -1103,6 +1129,17 @@ void psx_mod_set_native_wide_nclip_previous_site(uint32_t address, uint32_t expe
         if (ws_nclip_sites[i].address == (address & 0x1FFFFFFFu) &&
             ws_nclip_sites[i].expected == expected) {
             ws_nclip_previous[i] = 1;
+            return;
+        }
+    }
+    abort();
+}
+void psx_mod_set_native_wide_nclip_negated_site(uint32_t address, uint32_t expected,
+                                               int negated) {
+    for (int i = 0; i < ws_nclip_site_count; ++i) {
+        if (ws_nclip_sites[i].address == (address & 0x1FFFFFFFu) &&
+            ws_nclip_sites[i].expected == expected) {
+            ws_nclip_negated[i] = negated != 0;
             return;
         }
     }
@@ -1125,10 +1162,15 @@ int psx_ws_nclip_branch(uint32_t pc, uint32_t instr, int32_t mac0, int vanilla) 
         if (ws_nclip_sites[i].address != (pc & 0x1FFFFFFFu) ||
             ws_nclip_sites[i].expected != instr) continue;
         int sign;
+        /* Undo only a title-proven negation to check the architectural MAC0.
+         * Unsigned arithmetic retains MIPS wraparound for INT32_MIN. */
+        const int32_t raw = ws_nclip_negated[i] ?
+            (int32_t)(0u - (uint32_t)mac0) : mac0;
         const int valid = ws_nclip_previous[i] ?
-            gte_nclip_native_wide_previous_sign(mac0, &sign) :
-            gte_nclip_native_wide_sign(mac0, &sign);
+            gte_nclip_native_wide_previous_sign(raw, &sign) :
+            gte_nclip_native_wide_sign(raw, &sign);
         if (!valid) return vanilla;
+        if (ws_nclip_negated[i]) sign = -sign;
         const uint32_t op = instr >> 26;
         const int result = op == 6 ? sign <= 0 : op == 7 ? sign > 0 :
             ((instr >> 16) & 1) ? sign >= 0 : sign < 0;
@@ -3211,10 +3253,10 @@ void ws_bg_phase_note(uint32_t op) {
     uint32_t f = (uint32_t)s_frame_count;
     if (f != s_bg_phase_frame) { s_bg_phase_frame = f; s_bg_phase_over = 0; }
     if (op >= 0x30u && op <= 0x3Fu) {
-        s_bg_phase_over = 1;   /* shaded = 3D world (within-frame draw order) */
         ws_last_3d_stamp = f;  /* diagnostic only — see ws_2d_only_scene() for
                                   why shaded prims are NOT the scene classifier */
     }
+    psx_presentation_wide_phase_note(&s_bg_phase_over, op);
 }
 static int ws_bg_phase_over(void) {
     uint32_t f = (uint32_t)s_frame_count;
@@ -3235,19 +3277,19 @@ int psx_ws_prim_in_backdrop(void) {
     if (g_dbg_mode != 0) return dbg_gate_match();   /* correlation override */
     /* Explicit title provenance outranks the legacy draw-order heuristic.
      * Early-sorted world sprites must not be stretched into the reveal. */
-    if (ws_tagged_world_primitive()) return 0;
-    if (ws_nw_textured_edges) {
-        uint32_t op = (gp0_cmd_buf[0] >> 24) & 0xFFu;
-        if (op >= 0x20u && op <= 0x3Fu && (op & 0x04u))
-            return 2; /* GL gate: expand only vertices beyond canonical edges */
-    }
-    if (ws_nw_phase_backdrop && !ws_bg_phase_over()) return 1;
     /* Real gate: stretch the 2D backdrop = sprite-tagged prims drawn in the
      * background phase (before the 3D world). Fills the native-wide void for both
      * the flower grid and the sky band; HUD/characters (tagged but post-3D) and the
      * GTE world (untagged) are excluded. */
-    if (ws_bg_phase_over()) return 0;
-    return psx_ws_prim_is_tagged();
+    PsxPresentationWideLayout view = {0};
+    PsxPresentationWidePrimitive primitive = {0};
+    view.active = 1;
+    view.phase_backdrop = ws_nw_phase_backdrop;
+    view.textured_edges = ws_nw_textured_edges;
+    primitive.world = (unsigned char)ws_tagged_world_primitive();
+    primitive.tagged = (unsigned char)psx_ws_prim_is_tagged();
+    return psx_presentation_wide_backdrop(&view, &primitive, ws_bg_phase_over(),
+                                         (gp0_cmd_buf[0] >> 24) & 0xFFu);
 }
 
 int psx_ws_prim_is_tagged(void) {
@@ -3686,13 +3728,16 @@ static int ws_nw_left_hud_packet(void) {
 }
 static int32_t ws_nw_hud_shift(int32_t x, int32_t w) {
     if (!ws_native_wide_active()) return 0;
+    /* Local split HUD translation belongs only to the wide mirror. Keep the
+     * same packet's canonical VRAM coordinates intact. */
+    if (ws_local_split_draw_layout(NULL)) return 0;
     if (g_bg2d_host_size && ws_tagged_world_primitive()) return 0;
     int32_t off = ws_nw_offset();
     if (off <= 0) return 0;
     int hud_edge = ws_tagged_hud_edge();
     /* The compositor's anchor shifts the world origin too. Cancel that part
      * for producer-owned HUD so both edges stay attached to the viewport. */
-    if (hud_edge) return hud_edge * off - ws_view_current().shift;
+    if (hud_edge) return psx_presentation_wide_hud_shift(off, ws_view_current().shift, hud_edge);
     int32_t explicit_delta = 0;
     if (ws_nw_explicit_hud_delta(&explicit_delta)) return explicit_delta;
     if (!ws_nw_left_hud_packet() && !ws_nw_hud_corners) return 0;
@@ -3735,6 +3780,149 @@ static void ws_nw_hud_shift_vertices(int32_t *vx, int count) {
     }
     int32_t d = ws_nw_hud_shift(lo, hi - lo);
     if (d) for (int i = 0; i < count; i++) vx[i] += d;
+}
+
+/* Snapshot the same packet provenance the native renderer consumes. Unlike
+ * its hot-path helpers this takes explicit captured words, never borrows the
+ * mutable GP0 decoder or advances the native backdrop phase. */
+static int ws_presentation_tagged(uint32_t source) {
+    const uint32_t now = (uint32_t)s_frame_count;
+    for (unsigned variant = 0; variant < 2; ++variant) {
+        const uint32_t key = GPU_RAM_KEY(source - (variant ? 0u : 4u));
+        const uint32_t slot = (key >> 2) & (WS_TAG_BUCKETS - 1u);
+        for (unsigned i = 0; i < WS_TAG_PROBES; ++i) {
+            const WsTag *tag = &ws_tags[(slot + i) & (WS_TAG_BUCKETS - 1u)];
+            if (key && tag->key == key && now - tag->stamp <= 2u && !tag->screen_space)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+void gpu_ws_presentation_layout(int native_x, int native_width,
+                               PsxPresentationWideLayout *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->native_x = native_x;
+    out->native_width = native_width;
+    if (!ws_native_wide_active() || native_width <= 0 ||
+        gpu_ws_local_split_source_width() || gpu_ws_netplay_local_viewport_width()) return;
+    const int offset = ws_nw_offset();
+    const int width = native_width + 2 * offset;
+    /* The immutable private target is 1024 columns. Unsupported layouts keep
+     * the ordinary wide frame, never a clipped or stretched partial image. */
+    if (offset <= 0 || width <= native_width || width > 1024) return;
+    const WsViewAnchor view = ws_view_current();
+    out->active = 1;
+    out->width = width;
+    out->offset = offset;
+    out->view_shift = view.shift;
+    out->pad_left = view.pad_left;
+    out->pad_right = view.pad_right;
+    out->phase_backdrop = ws_nw_phase_backdrop;
+    out->textured_edges = ws_nw_textured_edges;
+}
+
+/* Bounds in the command's own pre-draw-offset coordinates, exactly where
+ * ws_nw_hud_shift operates. Only the native fixed command families use these
+ * bounds; variable polylines still retain their explicit packet anchors. */
+static int ws_presentation_bounds(const uint32_t *words, unsigned count,
+                                  int *left, int *width) {
+    if (!words || count < 2) return 0;
+    const unsigned op = words[0] >> 24;
+    if (op >= 0x60u && op <= 0x7Fu) {
+        *left = ((int32_t)(words[1] << 21)) >> 21;
+        const unsigned size = (op >> 3) & 3u;
+        if (size) *width = size == 1 ? 1 : size == 2 ? 8 : 16;
+        else {
+            const unsigned at = (op & 4u) ? 3u : 2u;
+            if (at >= count) return 0;
+            *width = (int)(words[at] & 0x3FFu);
+        }
+        return 1;
+    }
+    unsigned vertices, stride, at = 1;
+    if (op >= 0x20u && op <= 0x3Fu) {
+        vertices = (op & 8u) ? 4u : 3u;
+        stride = 1u + ((op & 4u) != 0) + ((op & 0x10u) != 0);
+    } else if (op >= 0x40u && op <= 0x5Fu && !(op & 8u)) {
+        vertices = 2;
+        stride = 1u + ((op & 0x10u) != 0);
+    } else return 0;
+    int lo = 0, hi = 0;
+    for (unsigned v = 0; v < vertices; ++v, at += stride) {
+        if (at >= count) return 0;
+        const int x = ((int32_t)(words[at] << 21)) >> 21;
+        if (!v || x < lo) lo = x;
+        if (!v || x > hi) hi = x;
+    }
+    *left = lo;
+    *width = hi - lo;
+    return 1;
+}
+
+void gpu_ws_presentation_primitive(uint32_t source, const uint32_t *words,
+                                 uint32_t available,
+                                 PsxPresentationWidePrimitive *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    /* The caller captured an active frame layout once. Do not run the scene
+     * predicate again for every word in that frame's bounded packet stream. */
+    if (!words || !available || source == UINT32_MAX || (source & 3u) ||
+        !ws_native_wide_configured()) return;
+    const unsigned op = words[0] >> 24;
+    if (op < 0x20u || op > 0x7Fu) return;
+    const uint32_t now = (uint32_t)s_frame_count;
+    const WsPrimitiveRole *role = ws_role_read(ws_primitive_roles, source, now);
+    out->world = (unsigned char)(role && role->world);
+    out->tagged = (unsigned char)ws_presentation_tagged(source);
+    const int command_words = gp0_command_word_count((uint8_t)op);
+    const unsigned count = command_words > 0 && (unsigned)command_words <= available
+                         ? (unsigned)command_words : 0;
+    const uint32_t key = source & 0x1FFFFFFFu;
+    int explicit_anchor = 0, have_anchor = 0;
+    if (count && count <= 12) {
+        if (key < psx_ram_live_bytes() || psx_mod_gpu_dma_memory_contains(source, 4u))
+            have_anchor = ws_hud_anchor_lookup(ws_hud_anchor_tags,
+                WS_HUD_ANCHOR_TABLE_SIZE, GPU_RAM_KEY(source), words, count, now,
+                &explicit_anchor);
+        if (key < 0x00200000u && ws_background_tags_used &&
+            now >= ws_background_tag_frame &&
+            now - ws_background_tag_frame <= WS_HUD_ANCHOR_FRESH_FRAMES)
+            out->background = (unsigned char)ws_hud_anchor_lookup(ws_background_tags,
+                WS_HUD_ANCHOR_TABLE_SIZE, key, words, count, now, NULL);
+    }
+    const int rect = op >= 0x60u;
+    if (rect && g_bg2d_host_size && out->world) return;
+    const int offset = ws_nw_configured_offset();
+    /* Rect HUD roles are authoritative; polygon/line sprite-tag titles keep
+     * the original native rule and do not apply automatic HUD relocation. */
+    if (rect && role && role->hud_edge) {
+        out->hud_delta = role->hud_edge * offset;
+        out->cancel_view_shift = 1;
+        return;
+    }
+    if (have_anchor) {
+        out->hud_delta = ws_hud_anchor_native_delta(1, offset, explicit_anchor);
+        return;
+    }
+    if (!rect && ws_anchor_addr) return;
+    if (!rect && role && role->hud_edge) {
+        out->hud_delta = role->hud_edge * offset;
+        out->cancel_view_shift = 1;
+        return;
+    }
+    const uint32_t packet = key;
+    const int left_hud = ws_nw_left_hud_packet_hi > ws_nw_left_hud_packet_lo &&
+        packet >= ws_nw_left_hud_packet_lo && packet < ws_nw_left_hud_packet_hi;
+    if ((!left_hud && !ws_nw_hud_corners) ||
+        (rect && ws_anchor_addr && !ws_nw_hud_tag_rects && out->tagged)) return;
+    int x, width;
+    if (!count || !ws_presentation_bounds(words, count, &x, &width)) return;
+    const int center2 = 2 * (x - ws_disp_x()) + width;
+    const int native_width = (int)ws_disp_w();
+    if (3 * center2 < 2 * native_width) out->hud_delta = -offset;
+    else if (3 * center2 > 4 * native_width) out->hud_delta = offset;
 }
 
 /* ---- Native-wide full-frame 2D backdrop stretch ([widescreen] nw_backdrop) ---
@@ -3802,7 +3990,7 @@ static uint32_t vram_write_remaining;          /* words remaining */
  * rectangle instead of hundreds of thousands of single-pixel callbacks. The
  * CPU-visible transfer remains ordered because GP0 accepts no next command
  * until this payload is complete. Maximum PS1 transfer = full VRAM (1 MiB). */
-static uint16_t vram_write_pixels[1024 * 512];
+static uint16_t vram_write_pixels[PSX_GPU_VRAM_WORDS];
 
 /* Depth24 CPU→VRAM upload span (halfwords, exclusive end). See
  * gpu_depth24_rgb_limit — declared early so gpu_reset_state can clear it. */
@@ -3822,7 +4010,7 @@ static uint32_t s_d24_prev_disp_h = 0;  /* last GP1(07h) band height */
  * earlier scene left in VRAM and present black instead. Presentation only:
  * guest VRAM and raw scanout are untouched. Current snapshots retain the row
  * record so restoring a movie preserves both its pixels and its black bars. */
-static uint8_t s_d24_rows[512];
+static uint8_t s_d24_rows[PSX_GPU_VRAM_HEIGHT];
 static int s_d24_streaming;
 static void depth24_reset_rows(void) {
     memset(s_d24_rows, 0, sizeof(s_d24_rows));
@@ -3843,7 +4031,7 @@ static void gp0_commit_cpu_to_vram(void) {
     for (uint32_t row = 0; row < vram_write_h; row++)
         for (uint32_t col = 0; col < vram_write_w; col++)
             vram_write_pixels[row * vram_write_w + col] =
-                vram[((vram_write_y + row) & 511u) * 1024u +
+                vram[((vram_write_y + row) & PSX_GPU_VRAM_Y_MASK) * 1024u +
                      ((vram_write_x + col) & 1023u)];
     gr_vram_upload_commit(vram_write_x, vram_write_y,
                           vram_write_w, vram_write_h, vram_write_pixels);
@@ -3851,7 +4039,7 @@ static void gp0_commit_cpu_to_vram(void) {
      * movie survives even when no present has seen MDEC start yet. */
     if (gpu_display_is_depth24() && depth24_update_stream())
         for (uint32_t row = 0; row < vram_write_h; row++)
-            s_d24_rows[(vram_write_y + row) & 511u] = 1;
+            s_d24_rows[(vram_write_y + row) & PSX_GPU_VRAM_Y_MASK] = 1;
     depth24_note_upload(vram_write_x, vram_write_w);
     gp0_state = GP0_IDLE;
     vram_write_remaining = 0;
@@ -3878,7 +4066,7 @@ static uint32_t set_mask_bit;      /* bit 11 */
 static uint32_t check_mask_bit;    /* bit 12 */
 static uint32_t interlace_field;   /* bit 13 */
 static uint32_t reverse_flag;      /* bit 14 */
-static uint32_t texture_disable;   /* bit 15 */
+static uint32_t vram_size_mode;   /* GP1(09h).0: upper VRAM texture bank enabled */
 
 /* Draw area (set by GP0(E3h)/GP0(E4h)) */
 static uint32_t draw_area_left, draw_area_top;
@@ -4012,6 +4200,19 @@ static int ws_is_fb_base(uint32_t bx) {
     return 0;
 }
 
+static int ws_local_split_draw_layout(NativeWideSplit *out) {
+    int half = gpu_ws_local_split_source_width();
+    if (!half) return 0;
+    for (int i = 0; i < ws_fb_n; ++i)
+        if (native_wide_split(half, ws_nw_present_width(), (int)ws_fb_base[i],
+                              (int)draw_area_left, (int)draw_area_right, out))
+            return 1;
+    GpuDisplayInfo di;
+    gpu_get_display_info(&di);
+    return native_wide_split(half, ws_nw_present_width(), (int)di.display_x,
+                             (int)draw_area_left, (int)draw_area_right, out);
+}
+
 static void split_trace_reset(GpuVerticalSplitTrace *trace) {
     memset(trace, 0, sizeof(*trace));
 }
@@ -4023,7 +4224,7 @@ static void split_trace_note_draw_area(void) {
         return;
     if ((di.width & 1u) != 0)
         return;
-    if (di.display_x + di.width > 1024u || di.display_y + di.height > 512u)
+    if (di.display_x + di.width > 1024u || di.display_y + di.height > PSX_GPU_VRAM_HEIGHT)
         return;
     if (draw_area_right <= draw_area_left || draw_area_bottom <= draw_area_top)
         return;
@@ -4082,6 +4283,13 @@ static int ws_vertical_split_active(void) {
     return split_recent_left_age <= 8 && split_recent_right_age <= 8 &&
            ws_local_viewport_state_ok();
 }
+static int ws_local_split_layout_active(void) {
+    /* A declared layout state is available before the first camera packets;
+     * it avoids presenting one incorrectly mapped transition frame. */
+    return ws_local_split_state_addr
+         ? psx_read_word(ws_local_split_state_addr) == ws_local_split_state_value
+         : ws_vertical_split_active();
+}
 
 int gpu_last_frame_vertical_split_screen(void) {
     return ws_vertical_split_active();
@@ -4108,6 +4316,13 @@ static void ws_nw_sync_target(void) {
         return;
     }
     if (ws_local_viewport_cfg) { gr_wide_disable_target(); return; }
+    NativeWideSplit split;
+    if (ws_local_split_draw_layout(&split)) {
+        /* Both camera clips draw into the same framebuffer's wide surface,
+         * including the next Y band while the previous one is displayed. */
+        gr_wide_set_target(split.framebuffer_x);
+        return;
+    }
     int display_base = 0;
     if (ws_display_viewport_draw_target(&display_base)) {
         gr_wide_set_target(display_base);
@@ -4120,7 +4335,7 @@ static void ws_nw_sync_target(void) {
 
 static void ws_clear_all_reveal_margins(void) {
     for (int i = 0; i < ws_fb_n; i++)
-        gr_wide_clear_margins((int)ws_fb_base[i], 0, 512, 0, 3);
+        gr_wide_clear_margins((int)ws_fb_base[i], 0, PSX_GPU_VRAM_HEIGHT, 0, 3);
 }
 
 static void ws_clear_tagged_rect_reveal(int y, int h) {
@@ -4276,7 +4491,7 @@ static void gpu_reset_state(int clear_vram) {
     check_mask_bit = 0;
     interlace_field = 0;
     reverse_flag = 0;
-    texture_disable = 0;
+    vram_size_mode = 0;
 
     draw_area_left = 0;
     draw_area_top = 0;
@@ -4391,9 +4606,20 @@ uint32_t gpu_read_gpustat(void) {
     stat |= (draw_to_display & 1) << 10;
     stat |= (set_mask_bit & 1) << 11;
     stat |= (check_mask_bit & 1) << 12;
+#if PSX_BOARD_VRAM_HEIGHT == 1024
+    /* ZN-2 uses a v2 GPU. GPUSTAT.13 is high in progressive mode;
+     * field alternation applies only when GP1(08h).5 enables interlace.
+     * Preserve the accepted retail profile's legacy observation. */
+    stat |= (vertical_interlace ? (interlace_field & 1u) : 1u) << 13;
+#else
     stat |= (interlace_field & 1) << 13;
+#endif
     stat |= (reverse_flag & 1) << 14;
-    stat |= (texture_disable & 1) << 15;
+    #if PSX_BOARD_VRAM_HEIGHT == 1024
+    stat |= ((texpage_y >> 1) & 1u) << 15;
+#else
+    stat |= (vram_size_mode & 1) << 15;
+#endif
     stat |= (hres2 & 1) << 16;
     stat |= (hres1 & 3) << 17;
     stat |= (vres & 1) << 19;
@@ -4460,7 +4686,7 @@ uint32_t gpu_read_gpuread(void) {
     uint32_t value = 0;
     for (int i = 0; i < 2; i++) {
         uint16_t rx = (vram_read_x + vram_read_col) % 1024;
-        uint16_t ry = (vram_read_y + vram_read_row) % 512;
+        uint16_t ry = (vram_read_y + vram_read_row) % PSX_GPU_VRAM_HEIGHT;
         value |= (uint32_t)gr_vram_read((int)rx, (int)ry) << (i * 16);
 
         if (++vram_read_col == vram_read_w) {
@@ -4771,7 +4997,7 @@ void gpu_display_pixel_rgb_in(const uint16_t* image, const GpuDisplayInfo* di,
                               uint8_t* r, uint8_t* g, uint8_t* b) {
     if (di->depth24) {
         uint32_t byte_x = ((di->display_x & 1023u) * 2u) + x * 3u;
-        uint32_t vy = (di->display_y + y) & 511u;
+        uint32_t vy = (di->display_y + y) & PSX_GPU_VRAM_Y_MASK;
         /* No horizontal wrap for 24-bit DAC scanout: bytes past the 2048-byte
          * VRAM row are blank on hardware / accurate emulators, not sheared
          * from X=0. Wrapping here produced a flickering right-edge strip. */
@@ -4790,7 +5016,7 @@ void gpu_display_pixel_rgb_in(const uint16_t* image, const GpuDisplayInfo* di,
     }
 
     uint32_t vx = (di->display_x + x) & 1023u;
-    uint32_t vy = (di->display_y + y) & 511u;
+    uint32_t vy = (di->display_y + y) & PSX_GPU_VRAM_Y_MASK;
     gpu_rgb555_to_rgb888(image[vy * 1024u + vx], r, g, b);
 }
 
@@ -4817,7 +5043,7 @@ uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* di, uint32_t x, uint32_t y
  * same byte-order shifts as gpu_display_pixel_rgb_in. */
 void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out,
                              uint32_t count) {
-    uint32_t vy = (di->display_y + y) & 511u;
+    uint32_t vy = (di->display_y + y) & PSX_GPU_VRAM_Y_MASK;
     if (depth24_update_stream() && !s_d24_rows[vy]) {
         for (uint32_t x = 0; x < count; x++) out[x] = 0xFF000000u;
         return;
@@ -5066,6 +5292,7 @@ static int gpu_ws_projective_enabled(void) {
         ws_nw_extra() > 0 && gr_backend() == GR_BACKEND_OPENGL &&
         gl_renderer_projective_supported();
 }
+int gpu_ws_projective_clipping_supported(void) { return gpu_ws_projective_enabled(); }
 void psx_mod_set_native_wide_near_clip(int enabled) {
     /* Compatibility entry point: clipping follows projection correction.
      * A separate toggle must not disable this mode's correctness fix. */
@@ -5335,7 +5562,7 @@ static void raster_pixel(int32_t x, int32_t y, uint16_t color) {
     if (x < (int32_t)draw_area_left || x > (int32_t)draw_area_right) return;
     if (y < (int32_t)draw_area_top  || y > (int32_t)draw_area_bottom) return;
     uint32_t vx = (uint32_t)x & 1023u;
-    uint32_t vy = (uint32_t)y & 511u;
+    uint32_t vy = (uint32_t)y & PSX_GPU_VRAM_Y_MASK;
     uint32_t idx = vy * 1024 + vx;
     if (check_mask_bit && (vram[idx] & 0x8000u)) return;
     vram[idx] = color | (set_mask_bit ? 0x8000u : 0u);
@@ -5375,9 +5602,19 @@ static inline int32_t draw_area_wide_x_margin(void) {
 }
 
 static inline void draw_area_host_x_bounds(int32_t *left, int32_t *right) {
-    int32_t margin = draw_area_wide_x_margin();
     *left  = (int32_t)draw_area_left;
     *right = (int32_t)draw_area_right;
+    NativeWideSplit split;
+    if (ws_local_split_draw_layout(&split)) {
+        /* Invert the renderer's per-camera mapping, even while drawing the
+         * next Y band. Retain canonical writes as well as revealed pixels. */
+        int32_t wide_left = split.clip_left - split.shift;
+        int32_t wide_right = split.clip_right - split.shift;
+        if (wide_left < *left) *left = wide_left;
+        if (wide_right > *right) *right = wide_right;
+        return;
+    }
+    int32_t margin = draw_area_wide_x_margin();
     if (margin > 0) {
         /* Use the union of the guest draw area and the widescreen mirror.
          * Wider staging areas may share the framebuffer X origin; clamping them
@@ -5749,9 +5986,19 @@ static void gp0_exec_shaded_quad(void) {
 
 /* Helper: build texpage word from GPU state for SW renderer.
  * Format: bits 0-3 = X base, bit 4 = Y base, bits 5-6 = semi-trans, bits 7-8 = color depth */
+/* GP1(09h) gates the upper texture-page chip select on the 2 MiB GPU.
+ * PSX-SPX, GPU display control: GP1(09h), Set VRAM size (v2).
+ * Physical transfer/draw/scanout mode effects still need board qualification. */
+static uint16_t effective_tpage(uint16_t word) {
+#if PSX_BOARD_VRAM_HEIGHT == 1024
+    return word & (vram_size_mode ? PSX_GPU_TPAGE_MASK : 0x01ffu);
+#else
+    return word & PSX_GPU_TPAGE_MASK;
+#endif
+}
 static uint16_t current_texpage(void) {
-    return (uint16_t)(texpage_x | (texpage_y << 4) |
-                      (semi_transparency << 5) | (texpage_colors << 7));
+    return effective_tpage((uint16_t)(texpage_x | (((texpage_y & 1u) << 4) | ((texpage_y & 2u) << 10)) |
+                      (semi_transparency << 5) | (texpage_colors << 7)));
 }
 
 /* Hardware: the texpage attribute word carried inside every textured polygon
@@ -5765,7 +6012,7 @@ static uint16_t current_texpage(void) {
  * disable) only latches when GP1(09h) allowed it, which polys can't grant. */
 static void set_tpage_from_poly(uint16_t tpage_word) {
     texpage_x         = tpage_word & 0xF;
-    texpage_y         = (tpage_word >> 4) & 1;
+    texpage_y         = PSX_GPU_TPAGE_Y_BITS(tpage_word);
     semi_transparency = (tpage_word >> 5) & 3;
     texpage_colors    = (tpage_word >> 7) & 3;
 }
@@ -5803,7 +6050,11 @@ static int native_wide_projective_draw(void) {
             return 0;
         }
         int32_t x,y; parse_vertex(word,&x,&y);
-        needs_clip |= p.z<p.near_z || x==-1024 || x==1023 || y==-1024 || y==1023;
+        /* CPU near clippers can use -1023 for their left rail. Its explicit
+         * full projection proves whether that rail actually truncated it. */
+        needs_clip |= p.z<p.near_z || x==-1024 || x==1023 || y==-1024 || y==1023 ||
+            (x==-1023 && p.x < -1023.0f*p.z) ||
+            (y==-1023 && p.y < -1023.0f*p.z);
         const uint32_t color=gp0_cmd_buf[(op&16u)?index-1:0];
         const uint32_t uv=gp0_cmd_buf[index+1];
         vertices[i]=(PSXProjectedVertex){p.x+(double)draw_offset_x*p.z,
@@ -5816,12 +6067,12 @@ static int native_wide_projective_draw(void) {
     const uint16_t tpage=gp0_cmd_buf[2+stride]>>16;
     set_tpage_from_poly(tpage);
     const int semi=(op&2u)?(int)semi_transparency:-1;
-    gl_renderer_draw_projected_triangle(vertices,tpage&0x1ff,
-        (clut&63)*16,(clut>>6)&511,op&1u,semi,render_projective || s_texture_correction_enabled);
+    gl_renderer_draw_projected_triangle(vertices,effective_tpage(tpage),
+        (clut&63)*16,(clut>>6)&PSX_GPU_VRAM_Y_MASK,op&1u,semi,render_projective || s_texture_correction_enabled);
     if (n==4) {
         const PSXProjectedVertex second[3]={vertices[2],vertices[1],vertices[3]};
-        gl_renderer_draw_projected_triangle(second,tpage&0x1ff,
-            (clut&63)*16,(clut>>6)&511,op&1u,semi,render_projective || s_texture_correction_enabled);
+        gl_renderer_draw_projected_triangle(second,effective_tpage(tpage),
+            (clut&63)*16,(clut>>6)&PSX_GPU_VRAM_Y_MASK,op&1u,semi,render_projective || s_texture_correction_enabled);
     }
     return 1;
 }
@@ -5843,10 +6094,10 @@ static void gp0_exec_textured_tri(void) {
     u[2] = gp0_cmd_buf[6] & 0xFF;        v[2] = (gp0_cmd_buf[6] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
     uint16_t clut_x = (clut & 0x3F) * 16;
-    uint16_t clut_y = (clut >> 6) & 0x1FF;
+    uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
     /* Texpage from word 4 bits 16-31 */
     uint16_t tpage_word = (uint16_t)(gp0_cmd_buf[4] >> 16);
-    uint16_t tpage = tpage_word & 0x1FF;
+    uint16_t tpage = effective_tpage(tpage_word);
     set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
     if (gpu_triangle_rejected(vx, vy, 0, 1, 2)) return;
     ws_auto_ui_transform_part(vx, vy, 3);
@@ -5887,9 +6138,9 @@ static void gp0_exec_textured_quad(void) {
     u[3] = gp0_cmd_buf[8] & 0xFF;  v[3] = (gp0_cmd_buf[8] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
     uint16_t clut_x = (clut & 0x3F) * 16;
-    uint16_t clut_y = (clut >> 6) & 0x1FF;
+    uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
     uint16_t tpage_word = (uint16_t)(gp0_cmd_buf[4] >> 16);
-    uint16_t tpage = tpage_word & 0x1FF;
+    uint16_t tpage = effective_tpage(tpage_word);
     set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
     int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
     int rej_b = gpu_triangle_rejected(vx, vy, 2, 1, 3);
@@ -6012,9 +6263,9 @@ static void gp0_exec_shaded_textured_tri(void) {
     u[2] = gp0_cmd_buf[8] & 0xFF;  v[2] = (gp0_cmd_buf[8] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
     uint16_t clut_x = (clut & 0x3F) * 16;
-    uint16_t clut_y = (clut >> 6) & 0x1FF;
+    uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
     uint16_t tpage_word = (uint16_t)(gp0_cmd_buf[5] >> 16);
-    uint16_t tpage = tpage_word & 0x1FF;
+    uint16_t tpage = effective_tpage(tpage_word);
     set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
     if (gpu_triangle_rejected(vx, vy, 0, 1, 2)) return;
     ws_auto_ui_transform_part(vx, vy, 3);
@@ -6081,9 +6332,9 @@ static void gp0_exec_shaded_textured_quad(void) {
     u[3] = gp0_cmd_buf[11] & 0xFF;  v[3] = (gp0_cmd_buf[11] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
     uint16_t clut_x = (clut & 0x3F) * 16;
-    uint16_t clut_y = (clut >> 6) & 0x1FF;
+    uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
     uint16_t tpage_word = (uint16_t)(gp0_cmd_buf[5] >> 16);
-    uint16_t tpage = tpage_word & 0x1FF;
+    uint16_t tpage = effective_tpage(tpage_word);
     set_tpage_from_poly(tpage_word);   /* latches even for size-rejected polys */
     int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
     int rej_b = gpu_triangle_rejected(vx, vy, 2, 1, 3);
@@ -6291,9 +6542,9 @@ static void gp0_exec_textured_rect(void) {
     int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
     uint16_t clut_x = (clut & 0x3F) * 16;
-    uint16_t clut_y = (clut >> 6) & 0x1FF;
+    uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
     int w = gp0_cmd_buf[3] & 0x3FF;
-    int h = (gp0_cmd_buf[3] >> 16) & 0x1FF;
+    int h = (gp0_cmd_buf[3] >> 16) & PSX_GPU_VRAM_Y_MASK;
     if (w > 1023) w = 1023;
     if (h > 511)  h = 511;
     ws_clear_tagged_rect_reveal(y0 + draw_offset_y, h);
@@ -6398,7 +6649,7 @@ static void gp0_exec_textured_dot(void) {
     int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
     uint16_t clut_x = (clut & 0x3F) * 16;
-    uint16_t clut_y = (clut >> 6) & 0x1FF;
+    uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
     setup_textured_draw(color24, semi_trans, raw_texture);
     gr_draw_textured_rect(x0, y0, 1, 1, u0, v0, clut_x, clut_y, current_texpage());
 }
@@ -6420,7 +6671,7 @@ static void gp0_exec_textured_8x8(void) {
     int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
     uint16_t clut_x = (clut & 0x3F) * 16;
-    uint16_t clut_y = (clut >> 6) & 0x1FF;
+    uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
 
     setup_textured_draw(color24, semi_trans, raw_texture);
     if (dw != 8 || ws_h != 8)
@@ -6471,7 +6722,7 @@ static void gp0_exec_textured_16x16(void) {
     int v0 = (gp0_cmd_buf[2] >> 8) & 0xFF;
     uint16_t clut = (uint16_t)(gp0_cmd_buf[2] >> 16);
     uint16_t clut_x = (clut & 0x3F) * 16;
-    uint16_t clut_y = (clut >> 6) & 0x1FF;
+    uint16_t clut_y = (clut >> 6) & PSX_GPU_VRAM_Y_MASK;
 
     const int dw = (ws_w && ws_w != 16) ? ws_w : 16;
     if (draw_area_out_rect(x0, y0, dw, ws_h)) return;
@@ -6507,9 +6758,9 @@ static void gp0_exec_fill_rect(void) {
     uint16_t color16 = rgb888_to_rgb555(color24);
 
     uint32_t dst_x = gp0_cmd_buf[1] & 0x3F0u;          /* X masked to 16-pixel alignment */
-    uint32_t dst_y = (gp0_cmd_buf[1] >> 16) & 0x1FFu;
+    uint32_t dst_y = (gp0_cmd_buf[1] >> 16) & PSX_GPU_VRAM_Y_MASK;
     uint32_t width = ((gp0_cmd_buf[2] & 0x3FFu) + 0xFu) & ~0xFu;  /* round up to 16 */
-    uint32_t height = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
+    uint32_t height = (gp0_cmd_buf[2] >> 16) & PSX_GPU_VRAM_Y_MASK;
 
     /* Fill ignores draw area, mask bits, and draw offset — writes directly to
      * VRAM. Routed through the renderer so it also fills the hi-res
@@ -6537,17 +6788,20 @@ static void gp0_exec_draw_mode(void) {
      * Bits 7-8: texture color mode
      * Bit 9: dither
      * Bit 10: draw to display area
-     * Bit 11: texture disable (when allowed by GP1) */
+     * Bit 11: upper texture-page Y bank (selected 2 MiB GPU profile) */
     uint32_t param = gp0_cmd_buf[0] & 0x00FFFFFFu;
     texpage_x         = param & 0xF;
-    texpage_y         = (param >> 4) & 1;
+    texpage_y         = PSX_GPU_TPAGE_Y_BITS(param);
     semi_transparency = (param >> 5) & 3;
     texpage_colors    = (param >> 7) & 3;
     dither_enabled    = (param >> 9) & 1;
     gr_set_dither((int)dither_enabled);
     draw_to_display   = (param >> 10) & 1;
-    /* GP1(09h) is unsupported and halts, so permission stays reset. */
-    texture_disable   = 0;
+#if PSX_BOARD_VRAM_HEIGHT == 512
+    /* Preserve the current retail GPU profile until its unfitted upper-bank
+     * behavior is implemented and qualified across all renderer backends. */
+    vram_size_mode = 0;
+#endif
     /* Sync semi-transparency to SW renderer — actual blending is per-primitive */
 }
 
@@ -6674,13 +6928,13 @@ static void gp0_exec_cpu_to_vram(void) {
      * Word 2: dimensions (W bits 0-9, H bits 16-24)
      * Followed by pixel data words */
     vram_write_x = gp0_cmd_buf[1] & 0x3FFu;
-    vram_write_y = (gp0_cmd_buf[1] >> 16) & 0x1FFu;
+    vram_write_y = (gp0_cmd_buf[1] >> 16) & PSX_GPU_VRAM_Y_MASK;
 
     uint32_t w = gp0_cmd_buf[2] & 0x3FFu;
-    uint32_t h = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
+    uint32_t h = (gp0_cmd_buf[2] >> 16) & PSX_GPU_VRAM_Y_MASK;
     /* 0 means max dimension */
     vram_write_w = (w == 0) ? 0x400 : (uint16_t)w;
-    vram_write_h = (h == 0) ? 0x200 : (uint16_t)h;
+    vram_write_h = (h == 0) ? PSX_GPU_VRAM_HEIGHT : (uint16_t)h;
     gr_vram_upload_begin(vram_write_x, vram_write_y, vram_write_w, vram_write_h);
 
     /* A full history retains old uploads; later transfers must not append
@@ -6771,12 +7025,12 @@ static void gp0_exec_vram_to_cpu(void) {
      * Word 2: dimensions
      * After this, data is read via GPUREAD */
     vram_read_x = gp0_cmd_buf[1] & 0x3FFu;
-    vram_read_y = (gp0_cmd_buf[1] >> 16) & 0x1FFu;
+    vram_read_y = (gp0_cmd_buf[1] >> 16) & PSX_GPU_VRAM_Y_MASK;
 
     uint32_t w = gp0_cmd_buf[2] & 0x3FFu;
-    uint32_t h = (gp0_cmd_buf[2] >> 16) & 0x1FFu;
+    uint32_t h = (gp0_cmd_buf[2] >> 16) & PSX_GPU_VRAM_Y_MASK;
     vram_read_w = (w == 0) ? 0x400 : (uint16_t)w;
-    vram_read_h = (h == 0) ? 0x200 : (uint16_t)h;
+    vram_read_h = (h == 0) ? PSX_GPU_VRAM_HEIGHT : (uint16_t)h;
 
     /* Record for debug */
     {
@@ -7563,7 +7817,7 @@ static void gp0_capture_builder_chain(uint32_t out[6]) {
     }
 }
 
-#define GP0_RING_CAP        (1u << 20)  /* 1 048 576 entries */
+#define GP0_RING_CAP        PSX_DIAGNOSTIC_RING_CAP(1u << 20)  /* 1 048 576 entries */
 /* GpuGp0RingEntry + GPU_GP0_RING_MAX_WORDS are public types in gpu.h. */
 
 static GpuGp0RingEntry *gp0_ring = NULL;  /* lazy-alloc on first record */
@@ -7576,7 +7830,7 @@ static int gp0_ring_frozen = 0;
 void gpu_gp0_ring_set_frozen(int frozen) { gp0_ring_frozen = frozen ? 1 : 0; }
 
 static void gp0_ring_record(const uint32_t *words, int n) {
-    if (gp0_ring_frozen) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || gp0_ring_frozen) return;
     if (!gp0_ring) {
         gp0_ring = (GpuGp0RingEntry *)calloc(GP0_RING_CAP, sizeof(*gp0_ring));
         if (!gp0_ring) return;  /* OOM — capture disabled, no other effect */
@@ -7671,7 +7925,7 @@ void gpu_set_gp0_source(uint32_t addr) {
  * effective (4:3-sized) despawn margin, which the 16:9 view exceeds. A prim
  * present in the census but absent on screen would instead indict the renderer
  * gate. Query via TCP `ws_census` → CSV file (large dumps mustn't ride TCP). */
-#define WS_CENSUS_CAP (1u << 21)            /* 2,097,152 entries * 24B = 48 MiB */
+#define WS_CENSUS_CAP PSX_DIAGNOSTIC_RING_CAP(1u << 21)  /* 2,097,152 entries * 24B = 48 MiB */
 typedef struct {
     uint32_t frame;
     uint32_t src_addr;
@@ -7771,7 +8025,7 @@ static void ws_note_backdrop(uint8_t op) {
 }
 
 static void ws_census_record(uint8_t opcode, int32_t x, int32_t y) {
-    if (!ws_census_on) return;
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !ws_census_on) return;
     if (!ws_census) {
         ws_census = (WsCensusEntry *)calloc(WS_CENSUS_CAP, sizeof(WsCensusEntry));
         if (!ws_census) { ws_census_on = 0; return; }
@@ -7831,11 +8085,11 @@ static void gp0_execute_command(void) {
         WsViewAnchor v = ws_view_current();
         /* Draw env packets select the back-buffer band after linked-list
          * begin. Clear narrow-room padding at its first actual draw. */
-        static uint32_t clear_frame[512];
-        static uint32_t clear_generation[512];
+        static uint32_t clear_frame[PSX_GPU_VRAM_HEIGHT];
+        static uint32_t clear_generation[PSX_GPU_VRAM_HEIGHT];
         if (opcode >= 0x20 && opcode <= 0x7F &&
             (ws_view_enabled() || (g_bg2d_host_size && ws_native_wide_active() && ws_disp_w() <= 384)) &&
-            (g_bg2d_host_size || v.pad_left || v.pad_right) && draw_area_top < 512 &&
+            (g_bg2d_host_size || v.pad_left || v.pad_right) && draw_area_top < PSX_GPU_VRAM_HEIGHT &&
             (g_bg2d_host_size
                 ? clear_generation[draw_area_top] != g_bg2d_host_generation
                 : clear_frame[draw_area_top] != (uint32_t)s_frame_count + 1u) &&
@@ -8001,13 +8255,13 @@ static void gp0_dispatch_command(uint8_t opcode) {
         case 0x9C: case 0x9D: case 0x9E: case 0x9F: {
             /* Word 1: source coords, Word 2: dest coords, Word 3: dimensions */
             int src_x = gp0_cmd_buf[1] & 0x3FF;
-            int src_y = (gp0_cmd_buf[1] >> 16) & 0x1FF;
+            int src_y = (gp0_cmd_buf[1] >> 16) & PSX_GPU_VRAM_Y_MASK;
             int dst_x = gp0_cmd_buf[2] & 0x3FF;
-            int dst_y = (gp0_cmd_buf[2] >> 16) & 0x1FF;
+            int dst_y = (gp0_cmd_buf[2] >> 16) & PSX_GPU_VRAM_Y_MASK;
             int w = gp0_cmd_buf[3] & 0x3FF;
-            int h = (gp0_cmd_buf[3] >> 16) & 0x1FF;
+            int h = (gp0_cmd_buf[3] >> 16) & PSX_GPU_VRAM_Y_MASK;
             if (w == 0) w = 0x400;
-            if (h == 0) h = 0x200;
+            if (h == 0) h = PSX_GPU_VRAM_HEIGHT;
             gr_copy_rect(src_x, src_y, dst_x, dst_y, w, h);
             break;
         }
@@ -8076,12 +8330,17 @@ void gpu_get_draw_area(GpuDrawArea* out) {
 void gpu_get_drawing_environment(GpuDrawingEnvironment* out) {
     gpu_get_draw_area(&out->area);
     out->texture_window=texture_window_value;
-    out->mode=texpage_x | texpage_y<<4 | semi_transparency<<5 | texpage_colors<<7 |
-        dither_enabled<<9 | set_mask_bit<<11 | check_mask_bit<<12 | texture_disable<<15;
+    out->mode=texpage_x | (texpage_y & 1u)<<4 | semi_transparency<<5 | texpage_colors<<7 |
+        dither_enabled<<9 | set_mask_bit<<11 | check_mask_bit<<12;
+#if PSX_BOARD_VRAM_HEIGHT == 1024
+    out->mode |= ((texpage_y >> 1) & 1u) << 15;
+#else
+    out->mode |= vram_size_mode << 15;
+#endif
 }
 
 uint16_t gpu_vram_peek(int x, int y) {
-    if (x < 0 || x >= 1024 || y < 0 || y >= 512) return 0;
+    if (x < 0 || x >= 1024 || y < 0 || y >= PSX_GPU_VRAM_HEIGHT) return 0;
     /* Through the facade so the GL backend syncs its FBO down first. */
     return gr_vram_read(x, y);
 }
@@ -8101,7 +8360,7 @@ static void gpu_write_gp0_body(uint32_t val) {
         for (int i = 0; i < 2; i++) {
             uint16_t pixel = (uint16_t)(val >> (i * 16));
             uint16_t wx = (vram_write_x + vram_write_col) % 1024;
-            uint16_t wy = (vram_write_y + vram_write_row) % 512;
+            uint16_t wy = (vram_write_y + vram_write_row) % PSX_GPU_VRAM_HEIGHT;
 
             /* Respect mask bit settings. The check reads through the facade:
              * under the GL backend GPU-drawn mask bits live in the FBO, not
@@ -8373,7 +8632,7 @@ static void gp1_display_area_start(uint32_t val) {
      * bits 0-9: X (in halfwords, 0-1023)
      * bits 10-18: Y (0-511) */
     display_area_x = val & 0x3FF;
-    display_area_y = (val >> 10) & 0x1FF;
+    display_area_y = (val >> 10) & PSX_GPU_VRAM_Y_MASK;
     ws_note_display_base(display_area_x);  /* learn the display buffer set (native-wide) */
     gpu_timeline_note(GTL_DISP_START, display_area_x, display_area_y);
 }
@@ -8415,6 +8674,13 @@ static void gp1_display_mode(uint32_t val) {
      * bit 6: horizontal resolution 2 (0=normal, 1=368)
      * bit 7: "reverseflag" */
     uint32_t new_depth = (val >> 4) & 1;
+    /* Decoded mode before this write, compared against the live state (not a
+     * cached GP1 word) so savestate loads and GPU resets stay correct. */
+    const uint32_t old_mode = (uint32_t)(hres1 & 3) |
+        ((uint32_t)(vres & 1) << 2) | ((uint32_t)(video_mode & 1) << 3) |
+        ((uint32_t)(display_depth & 1) << 4) |
+        ((uint32_t)(vertical_interlace & 1) << 5) |
+        ((uint32_t)(hres2 & 1) << 6) | ((uint32_t)(reverse_flag & 1) << 7);
     hres1 = val & 3;
     vres = (val >> 2) & 1;
     video_mode = (uint32_t)psx_gp1_display_mode_is_pal(val);
@@ -8436,8 +8702,20 @@ static void gp1_display_mode(uint32_t val) {
     reverse_flag = (val >> 7) & 1;
     /* Hand VRAM ownership over now, in command order. Waiting for the next
      * CPU->VRAM write let a GP0 copy or draw issued after a 24-bit to 15-bit
-     * switch be wiped by the late movie-band clear. */
-    gr_display_mode_changed();
+     * switch be wiped by the late movie-band clear.
+     *
+     * Only on an actual change: many titles (Tomba every frame) rewrite the
+     * same mode, and the render-thread backend treats each call as a sync
+     * point that holds the GL context for the rest of the frame. A rewrite
+     * of identical bits moves no VRAM ownership, so there is nothing to hand
+     * over. */
+    const uint32_t new_mode = (uint32_t)(hres1 & 3) |
+        ((uint32_t)(vres & 1) << 2) | ((uint32_t)(video_mode & 1) << 3) |
+        ((uint32_t)(display_depth & 1) << 4) |
+        ((uint32_t)(vertical_interlace & 1) << 5) |
+        ((uint32_t)(hres2 & 1) << 6) | ((uint32_t)(reverse_flag & 1) << 7);
+    if (new_mode != old_mode)
+        gr_display_mode_changed();
 }
 
 static void gp1_get_info(uint32_t val) {
@@ -8495,6 +8773,9 @@ void gpu_write_gp1(uint32_t val) {
         case 0x06: gp1_h_display_range(val); break;
         case 0x07: gp1_v_display_range(val); break;
         case 0x08: gp1_display_mode(val); break;
+#if PSX_BOARD_VRAM_HEIGHT == 1024
+        case 0x09: vram_size_mode = val & 1u; break;
+#endif
         case 0x10: case 0x11: case 0x12: case 0x13:
         case 0x14: case 0x15: case 0x16: case 0x17:
         case 0x18: case 0x19: case 0x1A: case 0x1B:
@@ -8512,7 +8793,7 @@ void gpu_write_gp1(uint32_t val) {
 /* ---- boot snapshot: complete GPU register state (see boot_state.h) ---- */
 #define GPU_SNAP_FIELDS(X) \
     X(texpage_x) X(texpage_y) X(semi_transparency) X(texpage_colors) \
-    X(dither_enabled) X(draw_to_display) X(texture_disable) X(texture_window_value) \
+    X(dither_enabled) X(draw_to_display) X(vram_size_mode) X(texture_window_value) \
     X(set_mask_bit) X(check_mask_bit) \
     X(interlace_field) X(reverse_flag) \
     X(draw_area_left) X(draw_area_top) X(draw_area_right) X(draw_area_bottom) \
@@ -8533,7 +8814,7 @@ void gpu_write_gp1(uint32_t val) {
     X(vram_read_col) X(vram_read_row)
 #define GPU_COSIM_SNAP_FIELDS(X) \
     X(texpage_x) X(texpage_y) X(semi_transparency) X(texpage_colors) \
-    X(dither_enabled) X(draw_to_display) X(texture_disable) X(texture_window_value) \
+    X(dither_enabled) X(draw_to_display) X(vram_size_mode) X(texture_window_value) \
     X(set_mask_bit) X(check_mask_bit) \
     X(interlace_field) X(reverse_flag) \
     X(draw_area_left) X(draw_area_top) X(draw_area_right) X(draw_area_bottom) \
@@ -8559,7 +8840,7 @@ static int gpu_snap_emit(PstW *w) {
 #define WI(f) do { if (!pst_w_i32(w, (int32_t)(f))) return 0; } while (0)
 #define WH(f) do { if (!pst_w_u16(w, (uint16_t)(f))) return 0; } while (0)
     WU(texpage_x); WU(texpage_y); WU(semi_transparency); WU(texpage_colors);
-    WU(dither_enabled); WU(draw_to_display); WU(texture_disable); WU(texture_window_value);
+    WU(dither_enabled); WU(draw_to_display); WU(vram_size_mode); WU(texture_window_value);
     WU(set_mask_bit); WU(check_mask_bit);
     WU(interlace_field); WU(reverse_flag);
     WU(draw_area_left); WU(draw_area_top); WU(draw_area_right); WU(draw_area_bottom);
@@ -8585,7 +8866,7 @@ static int gpu_snap_emit(PstW *w) {
     WU(gpuread_data_last);
     WU(s_d24_streaming);
     /* Pack the presentation row record to keep private checkpoints bounded. */
-    for (unsigned first = 0; first < 512u; first += 32u) {
+    for (unsigned first = 0; first < PSX_GPU_VRAM_HEIGHT; first += 32u) {
         uint32_t rows = 0;
         for (unsigned bit = 0; bit < 32u; ++bit)
             rows |= (uint32_t)(s_d24_rows[first + bit] != 0) << bit;
@@ -8602,7 +8883,7 @@ static int gpu_snap_parse(PstR *r) {
 #define RI(f) do { if (!pst_r_i32(r, &i)) return 0; (f) = i; } while (0)
 #define RH(f) do { if (!pst_r_u16(r, &h)) return 0; (f) = h; } while (0)
     RU(texpage_x); RU(texpage_y); RU(semi_transparency); RU(texpage_colors);
-    RU(dither_enabled); RU(draw_to_display); RU(texture_disable); RU(texture_window_value);
+    RU(dither_enabled); RU(draw_to_display); RU(vram_size_mode); RU(texture_window_value);
     RU(set_mask_bit); RU(check_mask_bit);
     RU(interlace_field); RU(reverse_flag);
     RU(draw_area_left); RU(draw_area_top); RU(draw_area_right); RU(draw_area_bottom);
@@ -8634,7 +8915,7 @@ static int gpu_snap_parse(PstR *r) {
     s_d24_present_hold &= 0xFF;
     RU(s_d24_streaming);
     s_d24_streaming = s_d24_streaming != 0;
-    for (unsigned first = 0; first < 512u; first += 32u) {
+    for (unsigned first = 0; first < PSX_GPU_VRAM_HEIGHT; first += 32u) {
         uint32_t rows;
         RU(rows);
         for (unsigned bit = 0; bit < 32u; ++bit)
@@ -8671,7 +8952,7 @@ void gpu_cosim_dump(char *out, int cap) {
     } while (0)
 #define X(f) APPEND(" %s %llx", #f, (unsigned long long)(uint32_t)(f));
     X(texpage_x) X(texpage_y) X(semi_transparency) X(texpage_colors)
-    X(dither_enabled) X(draw_to_display) X(texture_disable) X(texture_window_value)
+    X(dither_enabled) X(draw_to_display) X(vram_size_mode) X(texture_window_value)
     X(set_mask_bit) X(check_mask_bit)
     X(interlace_field) X(reverse_flag)
     X(draw_area_left) X(draw_area_top) X(draw_area_right) X(draw_area_bottom)

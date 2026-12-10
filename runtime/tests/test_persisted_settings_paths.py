@@ -107,9 +107,10 @@ int main(int argc, char** argv) {
         env = os.environ.copy()
         env['PATH'] = str(Path(compiler).parent) + os.pathsep + env.get('PATH', '')
         exe = base / ('probe.exe' if os.name == 'nt' else 'probe')
+        image = root.parent/'external/shared-cores/recomp-image-core'  # owns the CUE parser
         subprocess.run([compiler, '-std=c++17', '-Werror=return-type', '-I'+str(root/'include'),
-                        '-I'+str(root.parent/'recompiler/include'), str(source),
-                        str(root/'src/disc_path.cpp'), str(root/'src/cue_sheet.cpp'), '-o', str(exe)],
+                        '-I'+str(root.parent/'recompiler/include'), '-I'+str(image/'include'), str(source),
+                        str(root/'src/disc_path.cpp'), str(image/'src/cue_sheet.cpp'), '-o', str(exe)],
                        check=True, env=env)
 
         def probe(mode, path):

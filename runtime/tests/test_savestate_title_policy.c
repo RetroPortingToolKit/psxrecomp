@@ -16,6 +16,10 @@ void psx_frontend_on_savestate_refused(int load, int slot, const char* reason) {
     ++refusals;
     snprintf(refusal_reason, sizeof(refusal_reason), "%s", reason);
 }
+/* Input record/replay hooks (input_replay.h); OFF here. */
+int g_input_replay_on;
+void input_replay_on_state_loaded(int slot, const char *path) { (void)slot; (void)path; }
+void input_replay_on_state_saved(int slot, const char *path) { (void)slot; (void)path; }
 int psx_netplay_active(void) { return 0; }
 int psx_netplay_is_host(void) { return 1; }
 int psx_hle_scheduler_enabled(void) { return 1; }

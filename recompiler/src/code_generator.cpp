@@ -282,6 +282,9 @@ std::string CodeGenerator::emit_mid_block_cycle_charge(uint32_t addr,
         auto word = exe_.read_word(a);
         if (word) native_cycles += psx_native_instr_cycles(*word, runtime_pc(a));
     }
+    ss << "#ifdef PSX_EXECUTION_COUNTS\n";
+    ss << indent << fmt::format("psx_native_instruction_count_add({}u);\n", cycles);
+    ss << "#endif\n";
     ss << "#if defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NATIVE_CPU_SPANS)\n";
     ss << indent << fmt::format("psx_native_span_charge({}u);\n", native_cycles);
     ss << "#endif\n";
@@ -1107,8 +1110,9 @@ std::string CodeGenerator::generate_branch_condition(uint32_t instr, uint32_t ad
     check_explicit_branch_site(addr, instr);
     if (config_.ws_cull_nclip_exact_sites.count(addr) &&
         (opcode == 0x06 || opcode == 0x07 ||
-         (opcode == 0x01 && ((instr >> 16) & 31) == 1))) {
-        const char* compare = opcode == 0x06 ? "<= 0" : opcode == 0x07 ? "> 0" : ">= 0";
+         (opcode == 0x01 && ((instr >> 16) & 31) <= 1))) {
+        const char* compare = opcode == 0x06 ? "<= 0" : opcode == 0x07 ? "> 0" :
+            ((instr >> 16) & 1) ? ">= 0" : "< 0";
         return fmt::format("psx_ws_nclip_branch(0x{:08X}u, 0x{:08X}u, (int32_t){}, ((int32_t){} {})) /* guarded wide nclip */",
                            addr, instr, reg_name(rs), reg_name(rs), compare);
     }
@@ -2626,6 +2630,10 @@ std::string CodeGenerator::translate_basic_block(
     }
 
     const bool cycle_per_insn = codegen_cycle_per_insn();
+    ss << "#ifdef PSX_EXECUTION_COUNTS\n";
+    ss << config_.indent << fmt::format("psx_native_instruction_count_add({}u);\n",
+        ((block.end_addr - block.start_addr) / 4u) + 1u + (exit_delay_slot_outside ? 1u : 0u));
+    ss << "#endif\n";
     ss << "#if defined(PSX_ENABLE_BLOCK_CYCLES) && defined(PSX_NATIVE_CPU_SPANS)\n";
     ss << config_.indent << fmt::format("psx_native_span_charge({}u);\n", native_span_cycles);
     ss << "#endif\n";
@@ -3613,7 +3621,7 @@ void CodeGenerator::prepare_precision_dataflow(const ControlFlowGraph& cfg) {
         const auto kind = b.exit_instr.type;
         f.boundary = b.is_exit || kind == ControlFlowType::JumpLink ||
             kind == ControlFlowType::JumpLinkReg || kind == ControlFlowType::JumpRegister ||
-            kind == ControlFlowType::Return;
+            kind == ControlFlowType::Return || kind == ControlFlowType::Exception;
         // The discovery graph stores only in-function edges. An omitted tail
         // target is still an observable caller boundary on that branch arm.
         if (kind == ControlFlowType::Branch)
@@ -4468,9 +4476,9 @@ std::vector<GeneratedFunction> CodeGenerator::generate_all_functions(
         for(const auto& [pc,block]:at->second.blocks) {
             PgxpFlowBlock b{pc,{},block.successors};
             const auto type=block.exit_instr.type;
-            b.boundary=type==ControlFlowType::Return;
+            b.boundary=type==ControlFlowType::Return||type==ControlFlowType::Exception;
             if(type==ControlFlowType::JumpLink)b.successors={block.exit_instr.address+8u};
-            if(type==ControlFlowType::Return)b.successors.clear();
+            if(type==ControlFlowType::Return||type==ControlFlowType::Exception)b.successors.clear();
             uint32_t end=block.end_addr;
             if(block.exit_instr.has_delay_slot)end=std::max(end,block.exit_instr.address+4u);
             if(end<pc||end-pc>0x40000u){f.opaque=true;continue;}

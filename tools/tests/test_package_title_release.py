@@ -107,7 +107,7 @@ def write_stage(stage, channel, version='v1.2.3', exe='Fixture.exe',
     files = {p.relative_to(stage).as_posix(): ptr.sha256(p)
              for p in sorted(stage.rglob('*')) if p.is_file()}
     manifest = dict(channel=channel, version=version, product='FixtureRecomp', executable=exe,
-                    mod_packages=[package_id],
+                    mod_packages=[package_id], debug_tools=False,
                     playtest_diagnostics_default_enabled=True, files=files)
     (stage / 'RELEASE_MANIFEST.json').write_text(json.dumps(manifest))
 
@@ -151,6 +151,7 @@ class BaselineProjectHook(unittest.TestCase):
         config = fixture.config()
         config.selective_pgo = False
         ctx = SimpleNamespace(root=root, work=root, runtime_build=build,
+                              recompiler_dir=root / 'recompiler', bios_input=None,
                               config=config, channel='public',
                               platform=ptr.host_platform(), version='v1.2.3',
                               jobs=1, prov={'source_commit': 'fixture'}, tc=tc)
@@ -335,11 +336,6 @@ class GateTests(unittest.TestCase):
         for name in ('memory.gcda', 'memory.gcno', 'default.profraw', 'default.profdata', 'libgcov.dll'):
             self.assert_refused(name, message='profile/training')
 
-    def test_toolchain_sources_are_allowed(self):
-        (self.stage / 'overlay_toolchain/tcc/examples').mkdir(parents=True)
-        (self.stage / 'overlay_toolchain/tcc/examples/fib.c').write_text('int x;')
-        ptr.payload_gates(self.stage, 'windows', 'Fixture.exe')
-
     def test_hash_bound_disc_overlay_asset(self):
         package = self.stage / 'mods/bundled/fixture.patch/1.0.0'
         (package / 'assets').mkdir(parents=True)
@@ -385,12 +381,17 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         self.addCleanup(self.fixture.close)
         root = self.fixture.root
         self.ctx = SimpleNamespace(root=root, work=root / 'work', runtime_build=root / 'work/runtime',
+                                   recompiler_dir=root / 'work/recompiler', pgo_attempt='a0001',
+                                   bios_input=None,
                                    config=self.fixture.config(), channel='public', platform='windows',
-                                   version='v1.2.3', jobs=6, prov={'source_commit': 'fixture'},
+                                   version='v1.2.3', jobs=6,
+                                   prov={'source_commit': 'fixture', 'framework_commit': 'fixture',
+                                         'recomp_ui_commit': 'fixture'},
                                    tc=SimpleNamespace(cmake='cmake', exe_suffix='.exe', generator='Ninja',
                                                       gcc='gcc', gxx='g++', make='ninja',
                                                       env={'PATH': 'fixture', 'PSX_LOAD_SLOT': '9'}))
         self.ctx.runtime_build.mkdir(parents=True)
+        (self.ctx.runtime_build / 'compile_commands.json').write_text('[]')
 
     def test_detects_the_current_compiler_file(self):
         build = self.ctx.runtime_build
@@ -462,8 +463,8 @@ class SelectiveReleasePgoTests(unittest.TestCase):
 
     def test_delegates_all_phases_and_binds_the_exact_training_profiles(self):
         ctx = self.ctx
-        directory = ctx.runtime_build / 'runtime-hot-pgo/psx-runtime'
-        directory.mkdir(parents=True)
+        # The first unused attempt namespace; it must not exist before selection.
+        directory = ctx.runtime_build / 'runtime-hot-pgo/psx-runtime/a0001'
         profiles = {source: dict(path='private/' + source, bytes=24, sha256='a' * 64)
                     for source in ptr.runtime_hot_pgo.SOURCES}
         phases = []
@@ -471,7 +472,8 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         def command(argv, what, **kwargs):
             phase = argv[2]
             phases.append(phase)
-            self.assertEqual(argv[-1], 2)
+            self.assertEqual(argv[-1], ctx.jobs)
+            directory.mkdir(parents=True, exist_ok=True)
             (directory / (phase + '.json')).write_text(json.dumps(dict(
                 status='built', profiles=profiles,
                 selected_sources=list(ptr.runtime_hot_pgo.SOURCES))))
@@ -486,7 +488,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
                 mock.patch.object(ptr, 'train_release_pgo', side_effect=training):
             ptr.build_selective_pgo(ctx, ['-DPSX_DEBUG_TOOLS=OFF', '-DPSX_SOURCE_COMMIT=fixture'], cache)
         self.assertEqual(phases, ['baseline', 'generate', 'use'])
-        recipe = json.loads((ctx.work / 'runtime-pgo-recipe.json').read_text())
+        recipe = json.loads((ctx.work / 'runtime-pgo-attempts/a0001.json').read_text())
         self.assertFalse(any('PSX_DEBUG_TOOLS' in arg for arg in recipe['configure_args']))
         self.assertTrue(any('PSX_SOURCE_COMMIT' in arg for arg in recipe['configure_args']))
         self.assertTrue(all('path' not in row for row in ctx.runtime_pgo['profiles'].values()))
@@ -498,10 +500,17 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         (build / 'Fixture.exe').write_bytes(b'unit-test executable, never run')
         (build / 'bios').mkdir()
         (build / 'bios/openbios.bin').write_bytes(b'\0' * ptr.OPENBIOS_SIZE)
-        directory = build / 'runtime-hot-pgo/psx-runtime'
+        directory = build / 'runtime-hot-pgo/psx-runtime/a0001'
         directory.mkdir(parents=True)
         (directory / 'generate.json').write_text('{}')
         return directory
+
+    def generated(self, record):
+        # The generate receipt names the exact instrumented binary that training
+        # restores and boots (runtime_hot_pgo.restore_artifacts).
+        exe = self.ctx.runtime_build / 'Fixture.exe'
+        return dict(record, identity=dict(binary='Fixture.exe', companions=[]),
+                    artifacts=[dict(path=str(exe), bytes=exe.stat().st_size, sha256=ptr.sha256(exe))])
 
     def frame_boot(self, process):
         def launch(*args, **kwargs):
@@ -522,7 +531,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr, 'run', side_effect=ptr.PackagingError('stop before any builder')):
             with self.assertRaisesRegex(ptr.PackagingError, 'stop before any builder'):
                 ptr.build_selective_pgo(ctx, [], cache)
-        recipe = json.loads((ctx.work / 'runtime-pgo-recipe.json').read_text())
+        recipe = json.loads((ctx.work / 'runtime-pgo-attempts/a0001.json').read_text())
         self.assertEqual(recipe['binary'], 'Game.v2')
         self.assertEqual(recipe['companions'], ['Game.v2.execution.json'])
 
@@ -558,7 +567,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
                 mock.patch.object(ptr.time, 'monotonic', side_effect=[0, 100000]), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs'), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles', return_value={'validated': True}):
-            result = ptr.train_release_pgo(self.ctx, {'commands': {}})
+            result = ptr.train_release_pgo(self.ctx, self.generated({'commands': {}}))
         self.assertGreaterEqual(len(polls), 3)
         self.assertEqual(result['frame_completion'], {'first': 1, 'last': 601, 'frames': 600})
         self.assertEqual(result['elapsed_seconds'], 100000)
@@ -572,13 +581,13 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=self.frame_boot(process)) as launch, \
                 mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs') as inputs, \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles', return_value={'validated': True}) as profiles:
-            result = ptr.train_release_pgo(self.ctx, {'commands': 'fixture commands'})
+            result = ptr.train_release_pgo(self.ctx, self.generated({'commands': 'fixture commands'}))
         self.assertEqual(result['status'], 'trained-boot-only')
         self.assertEqual(result['profiles'], {'validated': True})
         self.assertEqual(result['close']['method'], 'runtime finite guest-frame self-exit')
         self.assertEqual(result['close']['exit_code'], 0)
         inputs.assert_called_once()
-        profiles.assert_called_once_with(self.ctx.runtime_build, 'psx-runtime', 'fixture commands')
+        profiles.assert_called_once_with(self.ctx.runtime_build, 'psx-runtime', 'fixture commands', 'a0001')
         env = launch.call_args.kwargs['env']
         self.assertNotIn('PSX_LOAD_SLOT', env)
         self.assertEqual(env['SDL_AUDIODRIVER'], 'dummy')
@@ -594,7 +603,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=self.frame_boot(process)) as launch, \
                 mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs'), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles', return_value={'validated': True}):
-            result = ptr.train_release_pgo(self.ctx, {'commands': {}})
+            result = ptr.train_release_pgo(self.ctx, self.generated({'commands': {}}))
         self.assertIn('--headless', launch.call_args.args[0])
         self.assertNotIn('--hidden-window', launch.call_args.args[0])
         self.assertEqual(result['presentation'], 'headless-software')
@@ -609,7 +618,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', return_value=process), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles') as profiles:
             with self.assertRaisesRegex(ptr.PackagingError, 'exited early'):
-                ptr.train_release_pgo(self.ctx, {})
+                ptr.train_release_pgo(self.ctx, self.generated({}))
         profiles.assert_not_called()
         self.assertEqual(json.loads((directory / 'training.json').read_text())['status'], 'failed')
 
@@ -641,7 +650,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=self.frame_boot(process)), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles') as profiles:
             with self.assertRaisesRegex(ptr.PackagingError, 'did not close normally'):
-                ptr.train_release_pgo(self.ctx, {})
+                ptr.train_release_pgo(self.ctx, self.generated({}))
         profiles.assert_not_called()
         self.assertEqual(json.loads((directory / 'training.json').read_text())['close']['exit_code'], 7)
         process.terminate.assert_not_called()
@@ -654,7 +663,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
                 mock.patch.object(ptr.runtime_hot_pgo, 'verify_inputs'), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles', side_effect=RuntimeError('missing selected profile')):
             with self.assertRaisesRegex(RuntimeError, 'missing selected profile'):
-                ptr.train_release_pgo(self.ctx, {'commands': {}})
+                ptr.train_release_pgo(self.ctx, self.generated({'commands': {}}))
         self.assertEqual(json.loads((directory / 'training.json').read_text())['status'], 'failed')
 
     def test_unmarked_exit_after_guest_work_is_not_runtime_self_exit(self):
@@ -667,7 +676,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=launch), \
                 mock.patch.object(ptr.runtime_hot_pgo, 'profiles') as profiles:
             with self.assertRaisesRegex(ptr.PackagingError, 'did not report its own'):
-                ptr.train_release_pgo(self.ctx, {})
+                ptr.train_release_pgo(self.ctx, self.generated({}))
         profiles.assert_not_called()
 
     def test_wrong_completion_retains_owned_child_without_error_cleanup_exit(self):
@@ -679,7 +688,7 @@ class SelectiveReleasePgoTests(unittest.TestCase):
             return process
         with mock.patch.object(ptr.subprocess, 'Popen', side_effect=launch):
             with self.assertRaisesRegex(ptr.PackagingError, 'does not match'):
-                ptr.train_release_pgo(self.ctx, {})
+                ptr.train_release_pgo(self.ctx, self.generated({}))
         record = json.loads((directory / 'training.json').read_text())
         self.assertEqual(record['status'], 'failed')
         self.assertEqual(record['owned_process'], {'pid': 123, 'running': True})
@@ -914,6 +923,167 @@ class PublicModPolicyTests(unittest.TestCase):
         refresh_manifest(self.stage)
         with self.assertRaisesRegex(ptr.PackagingError, 'forbidden loading mod'):
             self.verify('playtest')
+
+
+class CompiledCacheNoticeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.stage = Path(self.tmp.name)
+        self.relative = 'regions/eu1/cache/SCES-00000/native.dll'
+        self.module = self.stage / self.relative
+        self.module.parent.mkdir(parents=True)
+        self.module.write_bytes(b'MZ declared compiled game module')
+        self.declared = {self.relative: ptr.sha256(self.module)}
+
+    def attributed(self):
+        from release.windows_notices import _attributed_libraries
+        return list(_attributed_libraries(self.stage, {}, built_libraries=self.declared))
+
+    def test_exact_regional_compiled_module_is_not_a_third_party_runtime(self):
+        self.assertEqual(self.attributed(), [])
+
+    def test_identical_bytes_at_an_undeclared_path_still_refuse(self):
+        shutil.copyfile(self.module, self.stage / 'unlisted.dll')
+        with self.assertRaisesRegex(ValueError, 'Cannot attribute bundled Windows runtime'):
+            self.attributed()
+
+    def test_changed_declared_module_still_refuses(self):
+        self.module.write_bytes(b'MZ altered compiled module')
+        with self.assertRaisesRegex(ValueError, 'Compiled game module changed'):
+            self.attributed()
+
+    def test_shared_sdl_marker_uses_the_compiled_backend_major(self):
+        from release.windows_notices import static_library_evidence
+        self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
+        found = static_library_evidence(self.stage, set(), {self.relative: 'SDL3'})
+        self.assertIn('SDL3', found)
+        self.assertNotIn('SDL2', found)
+        found = static_library_evidence(self.stage, set(), {self.relative: 'SDL2'})
+        self.assertIn('SDL2', found)
+        self.assertNotIn('SDL3', found)
+
+    def test_mixed_case_static_sdl_archive_is_indexed_to_its_package(self):
+        from release.windows_notices import _installed_packages
+        root = self.stage / 'toolchain'
+        archive = root / 'mingw64/lib/libSDL3.a'
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b'archive fixture')
+        package = root / 'var/lib/pacman/local/sdl3-3.4.10'
+        package.mkdir(parents=True)
+        (package / 'desc').write_text('%NAME%\nmingw-w64-x86_64-sdl3\n\n%VERSION%\n3.4.10-1\n')
+        (package / 'files').write_text('%FILES%\nmingw64/lib/libSDL3.a\n')
+        _, by_path, _ = _installed_packages([archive])
+        self.assertEqual(by_path[archive.resolve()][1]['NAME'], ['mingw-w64-x86_64-sdl3'])
+
+    def test_shared_sdl_marker_without_build_identity_refuses(self):
+        from release.windows_notices import static_library_evidence
+        self.module.write_bytes(b'MZ SDL_HINT_shared_by_both_majors')
+        with self.assertRaisesRegex(ValueError, 'No compiled SDL backend declaration'):
+            static_library_evidence(self.stage, set())
+
+    def test_declared_regional_covers_pass_without_exempting_unknown_fonts(self):
+        from release.psx_notices import collect_assets
+        parent = self.stage / 'parent.tga'
+        region = self.stage / 'region.tga'
+        parent.write_bytes(b'parent cover fixture')
+        region.write_bytes(b'region cover fixture')
+        payload = self.stage / 'payload'
+        (payload / 'assets').mkdir(parents=True)
+        (payload / 'backends/eu/assets').mkdir(parents=True)
+        shutil.copyfile(parent, payload / 'assets/boxart.tga')
+        shutil.copyfile(region, payload / 'backends/eu/assets/boxart.tga')
+        kwargs = dict(launcher_cover=parent, title_name='Parent',
+                      launcher_covers=[(region, 'Region')])
+        collect_assets(payload, **kwargs)
+        records = json.loads((payload / 'licenses/assets/FILES.json').read_text())
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(row['licence'] is None for row in records))
+        notices = [(payload / 'licenses/assets' / row['notices'][0]).read_text()
+                   for row in records]
+        self.assertTrue(any('release of Parent,' in text for text in notices))
+        self.assertTrue(any('release of Region,' in text for text in notices))
+        (payload / 'assets/unknown.ttf').write_bytes(b'unlisted font fixture')
+        with self.assertRaisesRegex(ValueError, 'No reviewed asset notice'):
+            collect_assets(payload, **kwargs)
+
+
+class RetainedStartHereTests(unittest.TestCase):
+    def test_placeholder_is_stamped(self):
+        self.assertEqual(ptr.stamp_start_here('Title @VERSION@\nPlay normally.\n', '0.1.2', 'fixture'),
+                         'Title 0.1.2\nPlay normally.\n')
+
+    def test_current_literal_header_is_preserved(self):
+        text = 'Tsumu Light 0.1.2\nPlay normally.\n'
+        self.assertEqual(ptr.stamp_start_here(text, '0.1.2', 'fixture'), text)
+
+    def test_stale_header_is_rejected_even_if_body_mentions_version(self):
+        with self.assertRaises(ptr.PackagingError):
+            ptr.stamp_start_here('Title 0.1.1\nChanges since 0.1.2\n', '0.1.2', 'fixture')
+
+    def test_version_prefix_is_rejected(self):
+        for header in ['Title 0.1.20', 'Title 0.1.2-alpha', 'Title 10.1.2']:
+            with self.subTest(header=header), self.assertRaises(ptr.PackagingError):
+                ptr.stamp_start_here(header, '0.1.2', 'fixture')
+
+
+class RetainedPackagingMetadataTests(unittest.TestCase):
+    def check_case(self, old_text, new_text, *, changed='packaging/release.toml',
+                   mutate=None, unmerged=False):
+        root = Path.cwd() / 'metadata-fixture'
+        before, after = 'a' * 40, 'b' * 40
+        old_raw, new_raw = old_text.encode(), new_text.encode()
+        saved = dict(source=before, framework='c' * 40, ui='d' * 40,
+                     config=hashlib.sha256(old_raw).hexdigest(), channel='public', platform='windows')
+        wanted = dict(saved, source=after, config=hashlib.sha256(new_raw).hexdigest())
+        if mutate:
+            wanted.update(mutate)
+        def git(repo, *args):
+            if args[0] == 'symbolic-ref':
+                return 'origin/main'
+            if args[0] == 'diff':
+                return changed
+            if unmerged and args[-1] == 'origin/main':
+                raise ptr.PackagingError('not on default history')
+            return ''
+        with mock.patch.object(ptr, 'git', side_effect=git), \
+                mock.patch.object(ptr, 'git_executable', return_value='git'), \
+                mock.patch.object(ptr.subprocess, 'check_output', side_effect=[old_raw, new_raw]):
+            return ptr.retained_packaging_metadata(root, root/'packaging/release.toml', saved, wanted)
+
+    base = '[product]\nname = "Fixture"\n[diagnostics]\ngame_id = "SLUS-00000"\n'
+    declared = base + 'allow_hd_textures = true\n'
+
+    def test_missing_declaration_preserves_both_source_identities(self):
+        result = self.check_case(self.base, self.declared)
+        self.assertEqual(result['source_commit'], 'b' * 40)
+        self.assertEqual(result['compiled_source_commit'], 'a' * 40)
+
+    def test_artwork_notices_need_no_compiled_input_change(self):
+        self.assertIsNotNone(self.check_case(self.base, self.base,
+            changed='packaging/release/asset-notices.json\npackaging/release/ARTWORK-NOTICES.txt'))
+
+    def test_code_and_version_changes_require_a_build(self):
+        for path in ('src/game.c', 'VERSION', 'game.toml', 'title.toml', 'psxrecomp'):
+            with self.subTest(path=path):
+                self.assertIsNone(self.check_case(self.base, self.declared, changed=path))
+
+    def test_build_settings_cannot_be_changed(self):
+        self.assertIsNone(self.check_case(self.base, self.declared+'[build]\nselective_pgo = false\n'))
+
+    def test_dependency_and_channel_changes_are_rejected(self):
+        for change in ({'framework': 'e'*40}, {'ui': 'e'*40}, {'channel': 'qa'}, {'platform': 'linux'}):
+            with self.subTest(change=change):
+                self.assertIsNone(self.check_case(self.base, self.declared, mutate=change))
+
+    def test_configuration_hash_remains_exact(self):
+        self.assertIsNone(self.check_case(self.base, self.declared, mutate={'config': '0'*64}))
+
+    def test_unmerged_metadata_is_rejected(self):
+        self.assertIsNone(self.check_case(self.base, self.declared, unmerged=True))
+
+    def test_explicitly_disabled_surface_is_not_a_missing_declaration(self):
+        self.assertIsNone(self.check_case(self.base+'allow_hd_textures = false\n', self.declared))
 
 
 if __name__ == '__main__':

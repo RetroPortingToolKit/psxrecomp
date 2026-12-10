@@ -17,6 +17,19 @@
 
 #include "cpu_state.h"
 
+/* The runtime target always sets this explicitly. Standalone development
+ * consumers retain the server; player builds require a title-data opt-in.
+ * Development histories are independent of TCP availability. */
+#ifndef PSX_HAS_TCP_DEBUG
+#if defined(PSX_NO_DEBUG_TOOLS) || defined(PSX_PACKAGED_PLAYER)
+#define PSX_HAS_TCP_DEBUG 0
+#else
+#define PSX_HAS_TCP_DEBUG 1
+#endif
+#endif
+
+#include "psx_diagnostics_policy.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -82,7 +95,7 @@ typedef struct {
 
 /* Initialize the server. Call once at startup.
  * port=0 uses the default (4370). */
-/* Passive retained histories initialize before guest execution, independently
+/* Development retained histories initialize before guest execution, independently
  * of TCP/listener lifetime. history_frame follows the common frame increment. */
 void debug_server_history_init(void);
 void debug_server_history_frame(void);
@@ -132,6 +145,8 @@ void debug_server_capture_mark(void);
 /* Block while paused, polling TCP + SDL events.
  * Call from vblank callback before frame processing. */
 void debug_server_wait_if_paused(void);
+/* PSX_X_DEBUG_PAUSE=1: pause / step / continue gate, once per guest VBlank. */
+void debug_server_pause_gate_vblank(void);
 
 /* Graceful shutdown. Call at exit. */
 void debug_server_shutdown(void);

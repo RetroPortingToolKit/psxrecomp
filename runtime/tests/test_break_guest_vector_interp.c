@@ -47,6 +47,12 @@ int psx_dispatch_game_compiled(CPUState *cpu, uint32_t addr) { (void)cpu; (void)
 void psx_publish_note(uint32_t site, uint32_t target, uint32_t origin) { (void)site; (void)target; (void)origin; }
 /* Observers and overlay tiers on the path under test; inert here. */
 void fntrace_maybe_mark_game_started(CPUState *cpu, uint32_t addr) { (void)cpu; (void)addr; }
+void psx_interpreted_instruction_check(uint32_t pc) { (void)pc; } /* execution_counts.c */
+/* PGXP's presentation-local load-delay companion (pgxp_hooks.h): PGXP is off. */
+int psx_pgxp_load_delay_prepare(uint32_t reg) { (void)reg; return 0; }
+void psx_pgxp_load_delay_arm(uint32_t reg) { (void)reg; }
+void psx_pgxp_load_delay_begin(uint32_t reg) { (void)reg; }
+void psx_pgxp_load_delay_end(uint32_t reg, int keep) { (void)reg; (void)keep; }
 int overlay_fp_enabled(void) { return 0; }
 int overlay_loader_dispatch(CPUState *cpu, uint32_t addr) { (void)cpu; (void)addr; return 0; }
 int overlay_loader_is_candidate(uint32_t phys) { (void)phys; return 0; }

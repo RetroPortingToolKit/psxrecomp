@@ -169,6 +169,24 @@ int main(void) {
     old_guard[16]=1;enable_a=1;
     assert(!psx_mod_snapshot_validate(old_guard,sizeof old_guard));
     assert(!psx_mod_snapshot_layout_cookie_matches(old_cookie));
-    puts("mod snapshot registry, framing, quiescence and observer checks passed");
+    /* Hardware state remains required even when every mod is disabled. */
+    enable_a=enable_b=enable_guard=0;
+    const PSXModSnapshotProvider system={2,b_bytes,b_write,b_validate,b_read,a_ready};
+    assert(psx_register_system_snapshot_provider("system.test",&system));
+    assert(!psx_register_system_snapshot_provider("system.test",&system));
+    assert(psx_mod_snapshot_layout_cookie()!=0);
+    assert(!psx_mod_snapshot_layout_cookie_matches(0));
+    assert(!psx_mod_snapshot_validate(old_guard,sizeof old_guard));
+    ready_a=0;
+    assert(!psx_mod_snapshot_ready()); expect_capture_failure();
+    ready_a=1;
+    b_value=71;
+    saved=capture(&len);
+    b_value=0;
+    assert(psx_mod_snapshot_validate(saved,len));
+    psx_mod_snapshot_read(saved,len);
+    assert(b_value==71);
+    free(saved);
+    puts("mod/system snapshot registry, framing, quiescence and observer checks passed");
     return 0;
 }

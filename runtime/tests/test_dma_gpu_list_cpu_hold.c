@@ -23,6 +23,7 @@
 
 #include "dma.h"
 #include "headroom_counters.h"
+#include "mod_memory.h"
 
 void     dma_init(void);
 void     dma_write(uint32_t addr, uint32_t val);
@@ -67,18 +68,31 @@ void psx_devices_service_to_now_cause(unsigned request) {
 uint32_t g_psx_ram_size = 0x00200000u;
 uint32_t g_psx_ram_mask = 0x001FFFFFu;
 static uint8_t ram[0x00200000u];
+static uint8_t mod_ot[0x10000u], otc_original_ram[sizeof ram];
 uint8_t *memory_get_ram_ptr(void) { return ram; }
 uint32_t psx_read_word(uint32_t a) {
+    uint32_t off;
+    if (psx_mod_gpu_dma_aperture_offset_for(a,4u,sizeof mod_ot,&off)) {
+        uint32_t v;memcpy(&v,mod_ot+off,4);return v;
+    }
     uint32_t v; memcpy(&v, ram + (a & 0x1FFFFCu), 4); return v;
 }
-void psx_write_word(uint32_t a, uint32_t v) { memcpy(ram + (a & 0x1FFFFCu), &v, 4); }
-uint32_t psx_mod_gpu_dma_resolve_address(uint32_t a) { return a; }
+void psx_write_word(uint32_t a, uint32_t v) {
+    uint32_t off;
+    if (psx_mod_gpu_dma_aperture_offset_for(a,4u,sizeof mod_ot,&off)) memcpy(mod_ot+off,&v,4);
+    else memcpy(ram+(a&0x1ffffcu),&v,4);
+}
+uint32_t psx_mod_gpu_dma_resolve_address(uint32_t a) {
+    return psx_mod_gpu_dma_resolve_address_for(a,sizeof mod_ot);
+}
 int psx_mod_host_output_scope(void) { return 0; }
+/* Like memory.c, any KSEG view and the DMA's 24-bit tag both resolve. */
 int psx_mod_gpu_dma_memory_contains(uint32_t a,uint32_t n) {
-    return a>=0x80800000u && a<=0x80801000u && n<=0x80801000u-a;
+    a&=0x1FFFFFFFu;
+    return a>=0x00800000u && a<=0x00801000u && n<=0x00801000u-a;
 }
 const uint8_t *psx_mod_gpu_dma_read_view(uint32_t a,uint32_t n) {
-    return psx_mod_gpu_dma_memory_contains(a,n)?ram+(a&0x1FFFFFu):NULL;
+    return psx_mod_gpu_dma_memory_contains(a,n)?mod_ot+(a&0xFFFFu):NULL;
 }
 extern int psx_mod_set_host_gpu_draw_range(unsigned,uint32_t,uint32_t);
 extern void dma_debug_host_draw(uint64_t*,uint64_t*);
@@ -86,6 +100,8 @@ extern void dma_debug_host_draw(uint64_t*,uint64_t*);
 /* ---- GPU ---------------------------------------------------------------- */
 static uint32_t s_gp0[64];
 static unsigned s_gp0_n;
+static unsigned s_spu_words;
+void spu_dma_write(uint32_t value) { (void)value; ++s_spu_words; }
 void gpu_write_gp0(uint32_t val) { if (s_gp0_n < 64u) s_gp0[s_gp0_n] = val; ++s_gp0_n; }
 void gpu_set_gp0_source(uint32_t addr) { (void)addr; }
 void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t n) { (void)addr; (void)n; }
@@ -106,6 +122,7 @@ void event_ring_record_aux(uint16_t kind, uint8_t detail, uint32_t aux) {
     (void)kind; (void)detail; (void)aux;
 }
 void psx_irq_raise(uint32_t bit, uint32_t detail) { (void)bit; (void)detail; }
+void audio_trace_event(uint16_t kind, uint32_t a, uint32_t b) { (void)kind; (void)a; (void)b; }
 static int s_in_exception;
 int psx_get_in_exception(void) { return s_in_exception; }
 
@@ -204,7 +221,9 @@ int main(void) {
 
     /* Control: a kick from inside the device service is not held. */
     CHECK(kick(1), "a kick from inside the device service was held");
+    CHECK(dma_channel_retains_ram(2), "active linked list lost RAM ownership");
     finish_walk();
+    CHECK(!dma_channel_retains_ram(2), "finished list retains RAM");
     CHECK(!dma_gpu_linked_list_active(), "control walk did not finish");
 
     /* Mixed native/host/native chain: exact output and order, while only
@@ -260,6 +279,44 @@ int main(void) {
               s_gp0[1]==0x20010203u && s_gp0[4]==0x00300030u,"compound host node changed output");
         CHECK(psx_cycle_count==1000,"compound host draw charged guest clock");
     }
+    /* Enlarged modern OTs must retain their 24-bit aperture addresses during
+     * channel6 clear; their retail-RAM aliases stay byte-for-byte intact. */
+    dma_init();memset(ram,0xa5,sizeof ram);memcpy(otc_original_ram,ram,sizeof ram);
+    memset(mod_ot,0xcc,sizeof mod_ot);
+    const uint32_t otc_base=PSX_MOD_GPU_DMA_APERTURE_BASE, otc_entries=6144u;
+    dma_write(0x1f8010f0u,0x08000000u);
+    dma_write(0x1f8010e0u,PSX_MOD_GPU_DMA_GUEST_BASE+(otc_entries-1u)*4u);
+    dma_write(0x1f8010e4u,otc_entries);
+    dma_write(0x1f8010e8u,0x11000002u);
+    CHECK(!memcmp(ram,otc_original_ram,sizeof ram),"OTC aliased enhanced table into original RAM");
+    for(uint32_t i=0;i<otc_entries;++i)
+        CHECK(psx_read_word(otc_base+i*4u)==(i?otc_base+(i-1u)*4u:END),"enhanced OTC link %u",i);
+    CHECK(psx_read_word(otc_base+otc_entries*4u)==0xccccccccu,"OTC crossed table end");
+    /* An ordinary mirrored head still uses the retail decode window. */
+    dma_init();dma_write(0x1f8010f0u,0x08000000u);
+    dma_write(0x1f8010e0u,0x00201018u);dma_write(0x1f8010e4u,7u);
+    dma_write(0x1f8010e8u,0x11000002u);
+    for(uint32_t i=0;i<7u;++i)
+        CHECK(psx_read_word(0x1000u+i*4u)==(i?0x1000u+(i-1u)*4u:END),"retail OTC link %u",i);
+    /* Block GPU and SPU payloads already moved while CHCR and completion
+     * timing remain active. A disabled pending kick still owns future RAM. */
+    dma_init(); s_gp0_n = s_spu_words = 0;
+    for (unsigned i = 0; i < 4; ++i) psx_write_word(NODE_A + i * 4, i + 7);
+    dma_write(0x1F8010F0u, 0);
+    dma_write(0x1F8010A0u, NODE_A); dma_write(0x1F8010A4u, 0x00010004u);
+    dma_write(0x1F8010A8u, 0x01000201u);
+    CHECK(dma_channel_retains_ram(2), "disabled pending GPU kick lost source");
+    dma_write(0x1F8010F0u, 0x00080800u);
+    dma_write(0x1F8010A8u, 0x01000201u);
+    CHECK(s_gp0_n == 4 && s_gp0[3] == 10, "GPU payload not copied");
+    CHECK(dma_read(0x1F8010A8u) & 0x01000000u, "GPU completion was forced");
+    CHECK(!dma_channel_retains_ram(2), "completion-only GPU timer retains source");
+    dma_write(0x1F8010C0u, NODE_A); dma_write(0x1F8010C4u, 4);
+    dma_write(0x1F8010C8u, 0x01000001u);
+    CHECK(s_spu_words == 4, "SPU payload not copied");
+    CHECK(dma_read(0x1F8010C8u) & 0x01000000u, "SPU completion was forced");
+    CHECK(!dma_channel_retains_ram(4), "completion-only SPU timer retains source");
+    CHECK(dma_channel_retains_ram(7), "invalid channel must fail closed");
 
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Overlay shards and BIOS modules are compiled for the RUNTIME's architecture.
+"""Overlay shards are compiled for the RUNTIME's architecture.
 
 THE BUG
 =======
@@ -10,15 +10,13 @@ cache `macos-x64` (platform.machine() is the process's own architecture). But
 it ran the compiler without `-arch`, and Xcode's clang is an arm64-only binary
 whose default target is its own architecture. So arm64 shards landed in the
 macos-x64 cache, the x64 runtime could not load one of them, and every overlay
-ran on the interpreter. Nothing failed loudly. bios_module_build.py had the
-same compile line.
+ran on the interpreter. Nothing failed loudly.
 
 THE CONTRACT PINNED HERE
 ========================
 * The runtime exports its own "<os>-<arch>" (overlay_loader.h's
   PSX_OVERLAY_ARCH_ABI: the running slice, for a universal binary) to every
-  compile it spawns, as PSX_OVERLAY_ARCH_ABI, and passes it to
-  bios_module_build.py as --arch-abi.
+  compile it spawns, as PSX_OVERLAY_ARCH_ABI.
 * compile_overlays.py builds for that architecture: the cache directory names
   it, and on macOS the compiler is told it with `-arch`.
 * Shards are validated by loading them into the Python that built them, so a
@@ -57,7 +55,6 @@ INCLUDE = os.path.join(ROOT, 'runtime', 'include')
 sys.path.insert(0, TOOLS)
 
 import compile_overlays as co  # noqa: E402
-import bios_module_build as bmb  # noqa: E402
 
 CC = 'cc'   # replaced from --cc in __main__
 
@@ -134,15 +131,6 @@ def shard_command(compiler='gcc', gcc='gcc'):
     return ran.cmds[-1]
 
 
-def bios_module_command(gcc='gcc'):
-    ran = _Ran()
-    with mock.patch.object(bmb.subprocess, 'run', ran), \
-         contextlib.redirect_stdout(io.StringIO()):
-        bmb.compile_module(['/x/a.c'], '/x/m.so', ['/x/inc'],
-                           'SCPH1001', 0, 'gcc', gcc, 'tcc')
-    return ran.cmds[-1]
-
-
 def arch_args(cmd):
     return [cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == '-arch']
 
@@ -169,7 +157,7 @@ MAIN_ARGV = ['--game-toml', '/nonexistent/game.toml', '--recompiler', '/nonexist
 
 
 class ToolTargetsRuntimeArch(unittest.TestCase):
-    """compile_overlays.py / bios_module_build.py, with the host mocked."""
+    """compile_overlays.py, with the host mocked."""
 
     def test_rosetta_x64_runtime_gets_x86_64_shards(self):
         # The reported case: x86_64 runtime, x86_64 Python (Rosetta).
@@ -179,14 +167,12 @@ class ToolTargetsRuntimeArch(unittest.TestCase):
             self.assertEqual(co.cache_arch_abi(), 'macos-x64')
             self.assertIsNone(co.interpreter_arch_mismatch())
             self.assertEqual(arch_args(shard_command()), ['x86_64'])
-            self.assertEqual(arch_args(bios_module_command()), ['x86_64'])
 
     def test_arm64_runtime_gets_arm64_shards(self):
         with host('Darwin', 'arm64', 'macos-arm64'):
             self.assertIsNone(co.apply_runtime_arch_abi('macos-arm64', 'env'))
             self.assertEqual(co.cache_arch_abi(), 'macos-arm64')
             self.assertEqual(arch_args(shard_command()), ['arm64'])
-            self.assertEqual(arch_args(bios_module_command()), ['arm64'])
 
     def test_manual_run_on_macos_names_the_interpreters_arch(self):
         # No runtime pin (offline/AOT use): build for this interpreter, and
@@ -210,18 +196,6 @@ class ToolTargetsRuntimeArch(unittest.TestCase):
             self.assertIn('PSX_OVERLAY_ARCH_ABI overrides --arch-abi', out)
             self.assertEqual(co.cache_arch_abi(), 'macos-x64')
 
-    def test_bios_module_env_pin_beats_flag(self):
-        with host('Darwin', 'x86_64', 'macos-x64'), \
-             contextlib.redirect_stdout(io.StringIO()) as out:
-            with self.assertRaises(SystemExit):  # past arch guard: no dump
-                bmb.main(['--dump', '/nonexistent', '--stem', 'SCPH1001',
-                          '--out', '/nonexistent/m.so', '--arch-abi', 'macos-arm64'])
-            self.assertIn('PSX_OVERLAY_ARCH_ABI overrides --arch-abi: macos-x64',
-                          out.getvalue())
-            self.assertIn('not found', out.getvalue())
-            self.assertNotIn('cannot build a BIOS module', out.getvalue())
-            self.assertEqual(co.cache_arch_abi(), 'macos-x64')
-
     def test_python_that_cannot_load_the_runtimes_arch_refuses(self):
         # A universal runtime's arm64 slice spawning an x86_64-only Python:
         # the shards could never be validated here, so build none, loudly.
@@ -234,12 +208,6 @@ class ToolTargetsRuntimeArch(unittest.TestCase):
         with host('Darwin', 'x86_64', 'macos-arm64'):
             code, out = run_main_until_guard(MAIN_ARGV + ['--static'])
             self.assertEqual(code, 'past-guard', out)
-        with host('Darwin', 'x86_64', 'macos-arm64'), \
-             contextlib.redirect_stdout(io.StringIO()) as out:
-            with self.assertRaises(SystemExit):
-                bmb.main(['--dump', '/nonexistent', '--stem', 'SCPH1001',
-                          '--out', '/nonexistent/m.so'])
-            self.assertIn('cannot build a BIOS module', out.getvalue())
 
     def test_bad_or_foreign_pins_are_rejected(self):
         with host('Darwin', 'arm64'):
@@ -257,11 +225,11 @@ class ToolTargetsRuntimeArch(unittest.TestCase):
                                      ('MSYS_NT-10.0-26100', 'x86_64', 'gcc')):
             with host(system, machine):
                 before = (co.cache_arch_abi(), shard_command(gcc=gcc),
-                          shard_command('tcc'), bios_module_command(gcc))
+                          shard_command('tcc'))
             with host(system, machine, 'win-x64'):
                 self.assertIsNone(co.apply_runtime_arch_abi('win-x64', 'env'))
                 after = (co.cache_arch_abi(), shard_command(gcc=gcc),
-                         shard_command('tcc'), bios_module_command(gcc))
+                         shard_command('tcc'))
                 self.assertIsNone(co.interpreter_arch_mismatch())
             self.assertEqual(before, after)
             self.assertEqual(after[0], 'win-x64')
@@ -289,29 +257,22 @@ class ToolTargetsRuntimeArch(unittest.TestCase):
 
     def test_windows_on_arm_runs_the_x64_zip_unchanged(self):
         # The x64 zip on Windows on ARM: runtime, Python and tcc all x64,
-        # emulated. Same commands and directory as on x64 Windows; neither
-        # tool refuses.
+        # emulated. Same commands and directory as on x64 Windows; the tool
+        # does not refuse.
         with host('Windows', 'AMD64', 'win-x64'):
             self.assertIsNone(co.apply_runtime_arch_abi('win-x64', 'env'))
             want = (co.cache_arch_abi(), shard_command(gcc='gcc'),
-                    shard_command('tcc'), bios_module_command('gcc'))
+                    shard_command('tcc'))
         with host('Windows', 'ARM64', 'win-x64', build='win-amd64'):
             self.assertIsNone(co.apply_runtime_arch_abi('win-x64', 'env'))
             self.assertIsNone(co.interpreter_arch_mismatch())
             got = (co.cache_arch_abi(), shard_command(gcc='gcc'),
-                   shard_command('tcc'), bios_module_command('gcc'))
+                   shard_command('tcc'))
         self.assertEqual(got, want)
         self.assertEqual(got[0], 'win-x64')
         with host('Windows', 'ARM64', 'win-x64', build='win-amd64'):
             code, out = run_main_until_guard(MAIN_ARGV)
             self.assertEqual(code, 'past-guard', out)
-        with host('Windows', 'ARM64', 'win-x64', build='win-amd64'), \
-             contextlib.redirect_stdout(io.StringIO()) as out:
-            with self.assertRaises(SystemExit):   # past the guard: no dump
-                bmb.main(['--dump', '/nonexistent', '--stem', 'SCPH1001',
-                          '--out', '/nonexistent/m.dll', '--arch-abi', 'win-x64'])
-            self.assertNotIn('cannot build a BIOS module', out.getvalue())
-            self.assertIn('not found', out.getvalue())
         # A real mismatch on Windows still refuses: an arm64 runtime cannot
         # use what an x64 Python validates.
         with host('Windows', 'ARM64', 'win-arm64', build='win-amd64'):
@@ -322,10 +283,10 @@ class ToolTargetsRuntimeArch(unittest.TestCase):
     def test_linux_is_unaffected(self):
         for machine, tag in (('x86_64', 'linux-x64'), ('aarch64', 'linux-arm64')):
             with host('Linux', machine):
-                before = (co.cache_arch_abi(), shard_command(), bios_module_command())
+                before = (co.cache_arch_abi(), shard_command())
             with host('Linux', machine, tag):
                 self.assertIsNone(co.apply_runtime_arch_abi(tag, 'env'))
-                after = (co.cache_arch_abi(), shard_command(), bios_module_command())
+                after = (co.cache_arch_abi(), shard_command())
             self.assertEqual(before, after)
             self.assertEqual(after[0], tag)
             self.assertEqual(arch_args(after[1]), [])

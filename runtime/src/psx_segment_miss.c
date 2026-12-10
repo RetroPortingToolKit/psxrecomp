@@ -47,14 +47,18 @@ void psx_segment_miss_record_kind(uint32_t addr, uint32_t home, uint32_t ra,
                                   uint32_t sp, uint32_t frame, uint32_t kind)
 {
     const uint64_t seq = s_seq++;
-    PsxSegmentMissEntry *e = &s_ring[seq & (PSX_SEGMENT_MISS_RING_CAP - 1u)];
-    e->seq = seq;
-    e->addr = addr;
-    e->home = home;
-    e->ra = ra;
-    e->sp = sp;
-    e->frame = frame;
-    e->kind = kind;
+    /* Totals and the per-address table feed crash reports; the ordered
+     * ring is diagnostic history. */
+    if (PSX_HAS_DIAGNOSTIC_RINGS) {
+        PsxSegmentMissEntry *e = &s_ring[seq & (PSX_SEGMENT_MISS_RING_CAP - 1u)];
+        e->seq = seq;
+        e->addr = addr;
+        e->home = home;
+        e->ra = ra;
+        e->sp = sp;
+        e->frame = frame;
+        e->kind = kind;
+    }
     if (addr == 0) return;
     {
         const uint32_t start = (addr >> 2) % PSX_SEGMENT_MISS_UNIQUE_CAP;

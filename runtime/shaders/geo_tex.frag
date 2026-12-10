@@ -62,6 +62,17 @@ vec3 col5(int raw) {
     return vec3(float(raw & 31), float((raw >> 5) & 31), float((raw >> 10) & 31)) / 31.0;
 }
 void main() {
+    /* depth 3/4 = an UNTEXTURED prim merged into this textured batch
+     * (PSX_X_VK_TEXMIX_BATCH; never set otherwise): plain vertex colour like
+     * geo.frag. 3 = opaque: drawn in the colour pass (semipass 0/1), skipped by
+     * the STP=1 passes. 4 = semi-transparent: drawn only in the extra blended
+     * pass (semipass 3), which textured prims skip. */
+    if (v_depth >= 3) {
+        if (v_depth == 3 ? (pc.u_semipass >= 2) : (pc.u_semipass != 3)) discard;
+        frag = vec4(v_col.rgb, pc.u_maskset == 1 ? 1.0 : 0.0);
+        return;
+    }
+    if (pc.u_semipass == 3) discard;
     int stp; vec3 rgb;
     /* v_persp is 0 for every prim unless [video] perspective_texturing is on
      * AND this prim's packet carried full GTE projection provenance, so the

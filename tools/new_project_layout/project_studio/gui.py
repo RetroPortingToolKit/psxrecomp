@@ -707,7 +707,7 @@ class ProjectStudioApp:
 
         ctk.CTkLabel(
             opts,
-            text="Wizard + recomp-ui are always enabled. Releases build the committed generated/ C and ship the compiled game.",
+            text="The shared engine owns title builds and the launcher; generated output remains uncommitted.",
             text_color=("gray40", "gray60"),
             font=ctk.CTkFont(size=12),
             wraplength=900,
@@ -763,23 +763,22 @@ class ProjectStudioApp:
         ).pack(side="left", fill="x", expand=True)
 
     def _build_new_project_tab(self, tab) -> None:
-        """Wizard that drives setup_project.sh / .ps1 then indexes the result."""
+        """Create through the shared title entry, then index the result."""
         ctk = self.ctk
-        from .newproject import is_windows, setup_script_paths
+        from .newproject import title_script_path
 
-        sh, ps1 = setup_script_paths()
-        script = ps1.name if is_windows() else sh.name
+        script = title_script_path().name
 
         head = ctk.CTkFrame(tab, corner_radius=10)
         head.pack(fill="x", padx=4, pady=4)
         ctk.CTkLabel(
             head,
-            text="New Project  ·  end-to-end setup_project wizard",
+            text="New Project - shared title entry",
             font=ctk.CTkFont(size=13, weight="bold"),
         ).pack(anchor="w", padx=12, pady=(10, 2))
         ctk.CTkLabel(
             head,
-            text=f"Routes to {script} on this OS with --yes / -Yes (no TTY prompts).",
+            text=f"Routes to {script} add. The original disc supplies title metadata; Build uses optimized Release.",
             text_color=("gray40", "gray65"),
             anchor="w",
         ).pack(fill="x", padx=12, pady=(0, 8))
@@ -907,15 +906,7 @@ class ProjectStudioApp:
         toggles = ctk.CTkFrame(feats, fg_color="transparent")
         toggles.pack(fill="x", padx=12, pady=(0, 4))
         for text, var in (
-            ("recomp-ui", self.np_ui_var),
-            ("Wizard", self.np_wizard_var),
-            ("Netplay", self.np_netplay_var),
-            ("CI", self.np_ci_var),
-            ("Boxart", self.np_boxart_var),
-            ("Copy disc into project", self.np_stage_var),
-            ("Generate", self.np_generate_var),
-            ("Build", self.np_build_var),
-            ("GitHub", self.np_github_var),
+            ("Build (Release)", self.np_build_var),
         ):
             ctk.CTkCheckBox(toggles, text=text, variable=var, width=100).pack(
                 side="left", padx=(0, 6), pady=2
@@ -2234,13 +2225,6 @@ class ProjectStudioApp:
             hover_color=("#a93226", "#7b241c"),
             command=self._bulk_release,
         ).pack(side="left")
-        ctk.CTkButton(
-            relb,
-            text="Install & push CI",
-            width=150,
-            height=34,
-            command=self._bulk_install_ci,
-        ).pack(side="left", padx=8)
         ctk.CTkLabel(
             relb,
             text="Dispatches release.yml per selected game repo (gh). "
@@ -4540,59 +4524,6 @@ class ProjectStudioApp:
             done_warn_prefix="Release dispatch finished with failures.",
         )
 
-    def _bulk_install_ci(self) -> None:
-        from .bulkops import bulk_install_ci
-
-        repos = self._bulk_require_selection()
-        if repos is None:
-            return
-        existing = [
-            lab
-            for lab, root in repos
-            if (root / ".github" / "workflows" / "release.yml").is_file()
-        ]
-        force = False
-        if existing and not self._git_dry():
-            preview = "\n".join(f"* {n}" for n in existing[:12])
-            extra = "" if len(existing) <= 12 else f"\n... +{len(existing) - 12} more"
-            if not messagebox.askyesno(
-                "Project Studio",
-                f"{len(existing)} selected repo(s) already have release.yml.\n"
-                f"Overwrite from the current psxrecomp template, commit, and push?\n\n"
-                f"{preview}{extra}",
-                parent=self.root,
-            ):
-                return
-            force = True
-        elif not self._git_dry():
-            names = "\n".join(f"* {lab}" for lab, _ in repos)
-            if not messagebox.askyesno(
-                "Project Studio",
-                f"Install release.yml + package script, commit, and push for "
-                f"{len(repos)} repo(s)?\n\n{names}",
-                parent=self.root,
-            ):
-                return
-
-        dry = self._git_dry()
-
-        def run(*, jobs: int, on_repo) -> list:
-            return bulk_install_ci(
-                repos,
-                force=force,
-                push_remote=True,
-                dry_run=dry,
-                jobs=jobs,
-                on_repo=on_repo,
-            )
-
-        self._bulk_run_bg(
-            f"Bulk install CI ({len(repos)} repos) force={force}",
-            run,
-            refresh_git=True,
-            done_info="Install CI finished — see activity log.",
-            done_warn_prefix="Install CI finished with failures.",
-        )
 
     def _git_confirm_pull(self, scope: str) -> bool:
         """Confirm destructive pull modes. Returns False if user cancels."""
@@ -4975,47 +4906,6 @@ class ProjectStudioApp:
         )
         self._log_cmd(r)
         if r.ok and not self._git_dry():
-            messagebox.showinfo("Project Studio", r.message, parent=self.root)
-        else:
-            messagebox.showwarning("Project Studio", r.message, parent=self.root)
-
-    def _git_install_push_ci(self) -> None:
-        from .gitops import install_and_push_release_ci
-
-        root = self._game_root()
-        if root is None:
-            return
-        zip_prefix = self.zip_var.get().strip()
-        force = False
-        wf = root / ".github" / "workflows" / "release.yml"
-        if wf.is_file():
-            if not messagebox.askyesno(
-                "Project Studio",
-                f"release.yml already exists:\n{wf}\n\n"
-                "Overwrite from the current psxrecomp template, commit, and push?",
-                parent=self.root,
-            ):
-                return
-            force = True
-        elif not self._git_dry():
-            if not messagebox.askyesno(
-                "Project Studio",
-                "Install psxrecomp game-release.yml as .github/workflows/release.yml,\n"
-                "commit, push to origin, and register Actions?\n\n"
-                f"{root}",
-                parent=self.root,
-            ):
-                return
-        r = install_and_push_release_ci(
-            root,
-            zip_prefix=zip_prefix,
-            force=force,
-            push_remote=True,
-            dry_run=self._git_dry(),
-        )
-        self._log_cmd(r)
-        self.refresh_git()
-        if r.ok:
             messagebox.showinfo("Project Studio", r.message, parent=self.root)
         else:
             messagebox.showwarning("Project Studio", r.message, parent=self.root)

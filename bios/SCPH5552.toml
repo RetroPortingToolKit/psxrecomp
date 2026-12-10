@@ -42,7 +42,7 @@ redistributable = false
 
 [recompiler]
 seeds    = "recompiler/seeds/phase2_ghidra_seeds_SCPH5552.json"
-out_dir  = "generated"
+out_dir  = "build/generated/bios"
 out_stem = "SCPH5552"
 strict   = true
 

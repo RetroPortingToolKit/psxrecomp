@@ -1,5 +1,10 @@
 /* Synthetic-sector integration tests for the actual CD controller. */
 #include "../src/cdrom.c"
+/* Byte sizes of the trailing CDF5..CDF7 snapshot sections (tag + fields, see
+ * cdrom_snap_emit), used to address fields of the current layout. */
+#define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
+#define CDROM_SNAP_CDF6_BYTES 8u
+#define CDROM_SNAP_CDF7_BYTES 5u
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -246,8 +251,8 @@ static void snapshot_between_request_and_dma(void) {
 
     /* Malformed ring indices must be rejected before controller mutation. */
     cdrom_snapshot_write(after);
-    const uint32_t legacy = cdrom_snapshot_legacy_bytes();
-    wire[legacy + 4] = 0xff;
+    const uint32_t prefix = cdrom_snapshot_prefix_bytes();
+    wire[prefix + 4] = 0xff;
     CHECK(!cdrom_snapshot_validate(wire, size));
     CHECK(!cdrom_snapshot_read(wire, size));
     cdrom_snapshot_write(wire);
@@ -256,21 +261,10 @@ static void snapshot_between_request_and_dma(void) {
     CHECK(!cdrom_snapshot_validate(NULL, size));
     CHECK(!cdrom_snapshot_validate(after, size - 1));
     memcpy(wire, after, size);
-    memset(wire + legacy + 16, 0x7f, 4); /* Impossible pending delay. */
+    memset(wire + prefix + 16, 0x7f, 4); /* Impossible pending delay. */
     CHECK(!cdrom_snapshot_read(wire, size));
     cdrom_snapshot_write(wire);
     CHECK(!memcmp(wire, after, size));
-
-    /* Old states retain their original wire prefix and readable payload. */
-    setup(); sector(); request(); drain(100, 7);
-    PstW writer;
-    pst_w_init(&writer, wire, size);
-    CHECK(cdrom_snap_emit(&writer, 0));
-    CHECK(writer.written == legacy);
-    setup();
-    CHECK(cdrom_snapshot_validate(wire, legacy));
-    CHECK(cdrom_snapshot_read(wire, legacy));
-    drain(100, 505);
     free(wire); free(after);
 }
 static void invalid_setloc_preserves_target(void) {
@@ -345,16 +339,7 @@ static void snapshot_setloc_and_paused_head(void) {
     CHECK(cdrom_snapshot_read(wire,size) && !setloc_pending);
     exec_command(0x1B);ack();
     CHECK(msf_to_lba(read_min,read_sec,read_sect)==151);
-    wire[size-1-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]=2;CHECK(!cdrom_snapshot_validate(wire,size));
-    /* CDF2 states remain readable and retain the paused drive position. */
-    exec_command(0x09);ack();
-    PstW writer;pst_w_init(&writer,wire,size);
-    const uint32_t cdf2=size-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES-CDROM_SNAP_CDF4_BYTES;
-    CHECK(cdrom_snap_emit(&writer,1) && writer.written==cdf2);
-    read_sec=9;
-    CHECK(cdrom_snapshot_read(wire,cdf2));
-    exec_command(0x06);
-    CHECK(msf_to_lba(read_min,read_sec,read_sect)==151);
+    wire[size-1-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]=2;CHECK(!cdrom_snapshot_validate(wire,size));
     free(wire);
 }
 static void snapshot_stream_identity(void) {
@@ -404,7 +389,7 @@ static void absolute_observation_deadlines(void) {
     puts("PASS actual CD response/CDDA/lid/held-pending absolute deadlines");
 }
 
-/* The CD audio volume matrix survives a load; CDF4 states keep the live one. */
+/* The CD audio volume matrix survives a load. */
 static void snapshot_cd_volume(void) {
     static const uint8_t pending[2][2]={{0x82,0x01},{0x02,0x7F}};
     static const uint8_t applied[2][2]={{0x82,0x00},{0x00,0x82}};
@@ -417,13 +402,8 @@ static void snapshot_cd_volume(void) {
     memcpy(cd_pending_vol,identity,4); memcpy(cd_decode_vol,identity,4);
     CHECK(cdrom_snapshot_read(wire,size));
     CHECK(!memcmp(cd_pending_vol,pending,4) && !memcmp(cd_decode_vol,applied,4));
-    wire[size-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]^=1; CHECK(!cdrom_snapshot_validate(wire,size));
-    PstW writer; pst_w_init(&writer,wire,size);
-    CHECK(cdrom_snap_emit(&writer,2) && writer.written==size-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES);
-    memcpy(cd_decode_vol,identity,4);
-    CHECK(cdrom_snapshot_read(wire,size-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES));
-    CHECK(!memcmp(cd_decode_vol,identity,4) && !memcmp(cd_pending_vol,pending,4));
-    memcpy(cd_pending_vol,identity,4);
+    wire[size-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]^=1; CHECK(!cdrom_snapshot_validate(wire,size));
+    memcpy(cd_pending_vol,identity,4); memcpy(cd_decode_vol,identity,4);
     free(wire);
 }
 

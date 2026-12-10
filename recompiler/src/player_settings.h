@@ -49,7 +49,6 @@ inline const PlayerSettingSpec kExtraPlayerSettings[] = {
     {"video","pgxp_seam","PGXP seam correction","Display",PlayerSettingKind::Choice,0,0,"off,fine,wide"},
     {"video","pgxp_depth_threshold","PGXP depth threshold","Display",PlayerSettingKind::Number,0,1e12,""},
     {"video","texture_window_batching","Texture-window batching","Display",PlayerSettingKind::Boolean,0,1,""},
-    {"video","frame_generation_method","Smooth-motion method","Display",PlayerSettingKind::Choice,0,0,"redraw,reprojection"},
     {"video","crt_filter","Screen model","Display",PlayerSettingKind::Choice,0,0,"raw,crt,composite,trinitron",kCrtFilter},
     {"video","scanlines","Scanlines","Display",PlayerSettingKind::Boolean,0,1,"",kCrtFilter},
     {"video","scanline_strength","Scanline strength (0-1)","Display",PlayerSettingKind::Number,0,1,"",kCrtFilter},

@@ -38,7 +38,8 @@ extern "C" {
 #define REPLAY_FILE_MAX_STEPS 65536u
 #define REPLAY_FILE_MAX_MARKERS 256u
 #define REPLAY_FILE_TEXT 128u
-#define REPLAY_FILE_RAM_PAGES 512u          /* 2 MiB main RAM, 4 KiB pages */
+#include "psx_board_config.h"
+#define REPLAY_FILE_RAM_PAGES (PSX_BOARD_MAIN_RAM_BYTES / 4096u)
 
 #define REPLAY_TAG_SKIPPABLE   0x80000000u
 /* Identity: all five or none. */
@@ -110,6 +111,8 @@ extern "C" {
  * SHA-256 of the whole image. */
 #define REPLAY_DISC_DIGEST_CUE  1u
 #define REPLAY_DISC_DIGEST_FILE 2u
+/* SHA-256 of the board provider's immutable original input set. */
+#define REPLAY_DISC_DIGEST_ROM_BOARD 3u
 
 #define REPLAY_MARKER_MENU     1u
 #define REPLAY_MARKER_GAMEPLAY 2u

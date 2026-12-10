@@ -120,6 +120,10 @@ static int s_notify_failed;
 static char s_refusal[200];
 
 int psx_mod_snapshot_ready(void) { return 1; }
+/* Input record/replay hooks (input_replay.h); OFF here. */
+int g_input_replay_on;
+void input_replay_on_state_loaded(int slot, const char *path) { (void)slot; (void)path; }
+void input_replay_on_state_saved(int slot, const char *path) { (void)slot; (void)path; }
 int psx_netplay_active(void) { return s_netplay; }
 int psx_netplay_is_host(void) { return 1; }
 int psx_hle_scheduler_enabled(void) { return 1; }

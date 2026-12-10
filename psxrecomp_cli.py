@@ -251,51 +251,9 @@ def _parse_array_items(inner: str) -> list[Any]:
     return items
 
 
-def parse_toml_simple(text: str) -> dict[str, dict[str, Any]]:
-    sections: dict[str, dict[str, Any]] = {"": {}}
-    cur = ""
-    array_key: Optional[str] = None
-    array_buf: list[str] = []
-    for raw in text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if array_key is not None:
-            array_buf.append(line)
-            joined = " ".join(array_buf)
-            if "]" in joined:
-                inner = joined.split("]", 1)[0]
-                if inner.startswith("["):
-                    inner = inner[1:]
-                sections[cur][array_key] = _parse_array_items(inner)
-                array_key = None
-                array_buf = []
-            continue
-        if not line:
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            cur = line[1:-1].strip()
-            sections.setdefault(cur, {})
-            continue
-        if "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        key, val = key.strip(), val.strip()
-        if val.startswith("["):
-            if val.endswith("]") and val.count("[") == val.count("]"):
-                sections[cur][key] = _parse_array_items(val[1:-1])
-            else:
-                array_key = key
-                array_buf = [val[1:]]
-            continue
-        if val.startswith('"') and val.endswith('"'):
-            sections[cur][key] = val[1:-1]
-        elif val.lower() in ("true", "false"):
-            sections[cur][key] = val.lower() == "true"
-        else:
-            try:
-                sections[cur][key] = int(val, 0)
-            except ValueError:
-                sections[cur][key] = val
-    return sections
+def parse_toml_simple(text: str) -> dict:
+    from toml_config import parse_sections
+    return parse_sections(text)
 
 
 def file_hashes(path: Path) -> tuple[str, str, int]:
@@ -855,9 +813,20 @@ def retail_bios_profile(fw: Path, recomp: dict[str, Any]) -> tuple[str, Path, st
     return stem, destination, digest
 
 
-def bios_backend_present(fw: Path, stem: str) -> bool:
-    dispatch = fw / "generated" / f"{stem}_dispatch.c"
-    full = fw / "generated" / f"{stem}_full.c"
+def runtime_bios_output(runtime_build: Path) -> Path:
+    cache = runtime_build / "CMakeCache.txt"
+    if not cache.is_file():
+        raise ValueError("--runtime-build must name a configured runtime build")
+    for line in cache.read_text(encoding="utf-8").splitlines():
+        if line.startswith("PSXRECOMP_BIOS_GENERATED_DIR:"):
+            return Path(line.split("=", 1)[1])
+    raise ValueError("Runtime cache has no PSXRECOMP_BIOS_GENERATED_DIR")
+
+
+def bios_backend_present(runtime_build: Path, stem: str) -> bool:
+    output = runtime_bios_output(runtime_build)
+    dispatch = output / f"{stem}_dispatch.c"
+    full = output / f"{stem}_full.c"
     if not dispatch.is_file() or not full.is_file():
         return False
     try:
@@ -871,6 +840,7 @@ def regen_bios_profile(
     project_root: Path,
     profile_rel: str,
     *,
+    runtime_build: Path,
     progress: ProgressReporter,
 ) -> None:
     fw = framework_root(project_root)
@@ -879,11 +849,12 @@ def regen_bios_profile(
         raise FileNotFoundError(f"BIOS profile not found: {profile}")
     bios_tool = find_psxrecomp_bios(project_root)
     progress.log(f"regen BIOS via {bios_tool.name} --config {profile_rel}")
-    (fw / "generated").mkdir(parents=True, exist_ok=True)
+    output = runtime_bios_output(runtime_build)
+    output.mkdir(parents=True, exist_ok=True)
     # Pass a framework-relative config path and cwd=fw so toml paths like
     # rom = "bios/openbios.bin" resolve under the framework root (not bios/bios/).
     proc = subprocess.run(
-        [str(bios_tool), "--config", profile_rel],
+        [str(bios_tool), "--config", profile_rel, "--out-dir", str(output)],
         cwd=str(fw),
         capture_output=True,
         text=True, encoding="utf-8", errors="replace",
@@ -898,11 +869,11 @@ def regen_bios_profile(
         raise RuntimeError(
             f"psxrecomp-bios failed for {profile_rel} (exit {proc.returncode})"
         )
-    write_bios_emitter_stamp(fw, profile_rel, progress=progress)
+    write_bios_emitter_stamp(fw, profile_rel, output=output, progress=progress)
 
 
 def write_bios_emitter_stamp(
-    fw: Path, profile_rel: str, *, progress: ProgressReporter
+    fw: Path, profile_rel: str, *, output: Path, progress: ProgressReporter
 ) -> None:
     """Record generated/<stem>.emitter.sha like tools/regen_bios.sh, so the next
     configure does not report the fresh BIOS as STALE."""
@@ -919,8 +890,7 @@ def write_bios_emitter_stamp(
     )
     if proc.returncode != 0:
         raise RuntimeError(f"emitter fingerprint failed for {profile_rel}: {proc.stderr.strip()}")
-    out_dir = fw / str(recompiler.get("out_dir") or "generated")
-    (out_dir / f"{stem}.emitter.sha").write_text(proc.stdout, encoding="utf-8")
+    (output / f"{stem}.emitter.sha").write_text(proc.stdout, encoding="utf-8")
 
 
 def load_sections(config: Path) -> dict[str, dict[str, Any]]:
@@ -1161,6 +1131,10 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         if args.project_root
         else config.parent
     )
+    runtime_build = Path(args.runtime_build).resolve() if args.runtime_build else None
+    if args.force_bios and runtime_build is None:
+        progress.error("--force-bios requires --runtime-build <configured build>", code=EXIT_USAGE)
+        return EXIT_USAGE
     activate_embedded_toolchain(project_root, progress)
     secs = load_sections(config)
     game = secs.get("game") or {}
@@ -1295,39 +1269,25 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         except OSError as exc:
             progress.error(f"failed to stage BIOS: {exc}", code=EXIT_ERROR)
             return EXIT_ERROR
-        try:
-            if args.force_bios or not bios_backend_present(fw, retail_stem):
-                progress.phase(
-                    "bios", pct=0.2, message=f"Generating {retail_stem} BIOS C..."
-                )
-                regen_bios_profile(
-                    project_root, f"bios/{retail_stem}.toml", progress=progress
-                )
-            else:
-                progress.log(
-                    f"{retail_stem} backend already present — skipping bios regen "
-                    "(pass --force-bios to regenerate)"
-                )
-            staged_retail = True
-        except Exception as exc:  # noqa: BLE001
-            progress.error(str(exc), code=EXIT_ERROR)
-            return EXIT_ERROR
-    elif not openbios_allowed and not bios_backend_present(fw, retail_stem):
-        progress.error(
-            f"This title requires a retail BIOS dump ({retail_stem}). Pass "
-            "--bios <dump> (or pick one in the setup wizard).",
-            code=EXIT_USAGE,
-        )
-        return EXIT_USAGE
+        staged_retail = True
+        if args.force_bios:
+            try:
+                regen_bios_profile(project_root, f"bios/{retail_stem}.toml",
+                                   runtime_build=runtime_build, progress=progress)
+            except Exception as exc:  # noqa: BLE001
+                progress.error(str(exc), code=EXIT_ERROR)
+                return EXIT_ERROR
+        else:
+            progress.log("Retail BIOS will be generated and stamp-checked by runtime configure")
 
-    if openbios_allowed and (
-        args.force_bios or not bios_backend_present(fw, "OpenBIOS")
-    ):
+    # The runtime configure generates OpenBIOS in its own build tree and checks
+    # the emitter stamp. Explicit regeneration remains available for tooling.
+    if openbios_allowed and args.force_bios:
         try:
             progress.phase(
                 "bios", pct=0.25, message="Generating OpenBIOS backend C..."
             )
-            regen_bios_profile(project_root, "bios/OpenBIOS.toml", progress=progress)
+            regen_bios_profile(project_root, "bios/OpenBIOS.toml", runtime_build=runtime_build, progress=progress)
         except Exception as exc:  # noqa: BLE001
             # Prefer retail when --bios was given; OpenBIOS is then best-effort.
             if staged_retail:
@@ -1335,6 +1295,9 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
             else:
                 progress.error(str(exc), code=EXIT_ERROR)
                 return EXIT_ERROR
+
+    if openbios_allowed and not args.force_bios:
+        progress.log("OpenBIOS will be generated and stamp-checked by the runtime build")
 
     try:
         game_tool, _bios_tool = find_emitters(project_root)
@@ -2152,6 +2115,17 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         "-DPSXRECOMP_ALLOW_NO_BIOS=OFF",
         "-DPSXRECOMP_REQUIRE_GAME_C=ON",
     ]
+    # Generate already built these tools. Reuse that configured tree when
+    # available; a direct runtime configure owns an isolated emitter tree.
+    try:
+        bios_emitter = find_psxrecomp_bios(project_root)
+    except FileNotFoundError:
+        pass
+    else:
+        for emitter_build in (bios_emitter.parent, bios_emitter.parent.parent):
+            if (emitter_build / "CMakeCache.txt").is_file():
+                cmake_extra.append(f"-DPSXRECOMP_BIOS_EMITTER_BUILD_DIR={emitter_build}")
+                break
     user_extra = list(args.cmake_extra or [])
 
     clamped = clamp_future_mtimes(project_root, skip=build_dir)
@@ -2241,8 +2215,8 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     if exe is None:
         progress.error(exe_err, code=EXIT_ERROR)
         return EXIT_ERROR
-    progress.phase("overlays", pct=0.93, message="Staging overlay toolchain beside the product...")
-    stage_overlay_toolchain_for_product(project_root, exe.parent, progress)
+    # Compilers and emitters belong to this developer workflow, never beside
+    # the resulting player application. Native overlays are prepared above.
 
     prune_raw = (getattr(args, "prune_after", None) or "").strip()
     if prune_raw:
@@ -2533,8 +2507,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument(
         "--force-bios",
         action="store_true",
-        help="regenerate OpenBIOS even if generated/ backends already exist",
+        help="regenerate BIOS sources linked by --runtime-build",
     )
+    g.add_argument("--runtime-build", default="", help="configured runtime build for --force-bios")
     g.add_argument("--skip-hash-check", action="store_true")
     g.add_argument("--force-prepare", action="store_true")
     g.add_argument("--gen-marker", default="", help="expected marker under out_dir")

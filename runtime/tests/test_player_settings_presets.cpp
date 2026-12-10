@@ -80,8 +80,8 @@ int main(int argc,char** argv) {
     original.feature_enable=package_enable;original.last_error=package_error;
     const auto* provider=player_settings_provider(&original);
     RecompLauncherCGameInfo game{};launcher_profile_apply("psx",&game);game.mods=provider;game.has_bios=1;
-    game.name="MediEvil Settings";game.has_frame_interp=1;game.has_render_pipeline=1;game.aspect_mask=7;
-    game.frame_generation_hidden=0;
+    game.name="MediEvil Settings";game.has_frame_interp=0;game.has_render_pipeline=1;game.aspect_mask=7;
+    game.frame_generation_hidden=1;
     RecompLauncherCSettings settings_ui{};settings_ui.renderer=1;settings_ui.volume=37;
     settings_ui.supersampling=1;settings_ui.frame_interp=1;settings_ui.frame_generation=1;settings_ui.render_thread=1;
     settings_ui.present_thread=1;settings_ui.vsync=1;

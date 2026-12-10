@@ -137,7 +137,7 @@
  * callback. Reject old DLLs before init so inline stores cannot omit history. */
 /* v40: shared checkpointed load-delay window; DLLs must publish a staged
  * branch-delay load before any interrupt/thread handoff can leave the shard. */
-#define PSX_OVERLAY_ABI_VERSION 40
+#define PSX_OVERLAY_ABI_VERSION 41
 
 /* Process-lifetime overlay candidate capacity.  Every accepted manifest F
  * record consumes one slot, even when another DLL carries an identical
@@ -233,8 +233,8 @@
 #  define PSX_OVERLAY_CODEGEN_HASH 0u
 #endif
 
-/* Named so consumers that only forward the table (overlay_loader.h,
- * psx_bios_module.h) can declare `struct OverlayCallbacks` without pulling
+/* Named so consumers that only forward the table (overlay_loader.h)
+ * can declare `struct OverlayCallbacks` without pulling
  * this header in. Layout unchanged. */
 struct PSXDirectMemoryView;
 typedef struct OverlayCallbacks {
@@ -424,6 +424,7 @@ typedef struct OverlayCallbacks {
     void (*ld_delay_stage)(CPUState *, uint32_t, uint32_t, uint32_t);
     uint64_t (*ld_delay_begin)(CPUState *, uint32_t, uint32_t);
     void (*ld_delay_end)(CPUState *, uint64_t, uint32_t);
+    void (*native_instruction_count_add)(uint32_t count); /* ABI v41, host-only */
 } OverlayCallbacks;
 
 #ifdef __cplusplus

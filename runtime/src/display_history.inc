@@ -1,6 +1,7 @@
 /* Shared production display-history adapter; included by debug_server.c. */
-#define DISP_RING_CAP   64    /* full-VRAM entries are 1MB each; ~1s of
-                               * lookback for exact-frame forensics */
+/* Full-VRAM entries are 1MB each; ~1s of lookback for exact-frame forensics.
+ * Player builds without the title's ring opt-in neither allocate nor capture. */
+#define DISP_RING_CAP   PSX_DIAGNOSTIC_RING_CAP(64)
 /* The entire 1024x512 raw VRAM as the renderer sees it at this frame (GL: FBO
  * truth; SW and depth24: CPU truth), so an offline client can micro-cosim ANY
  * prim of the frame — rasterize it from the GP0 ring against the exact
@@ -134,8 +135,10 @@ static void disp_ring_capture(void)
 }
 
 /* Pixel history is independent of the TCP listener and full debug CPU-state
- * recording. Both shipping and development call it before advancing frame. */
+ * recording. It is a diagnostic ring: development builds and opted-in player
+ * builds call it before advancing frame; other player builds record nothing. */
 void debug_server_record_display_frame(void) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return;
 #if defined(PSX_GPU_DISPLAY_HISTORY) && PSX_GPU_DISPLAY_HISTORY
     static int registered;
     if(!registered) {

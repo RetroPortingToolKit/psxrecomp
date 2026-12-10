@@ -179,8 +179,11 @@ void psx_mod_set_native_wide_projection_correction(int enabled);
  * Requires projection correction above; 4:3, software and untracked UI stay
  * on their existing paths. No architectural GTE or gameplay changes. */
 void psx_mod_set_native_wide_near_clip(int enabled);
+/* Requires intact signed projection provenance for all three live SXY words
+ * and a supported host clipper. No architectural guest state changes. */
+int psx_mod_projected_triangle_clipping_supported(const struct CPUState* cpu);
 /* Bind render-only NCLIP branch consumers to full instruction words. These
- * recover winding only when valid horizontal projections saturated; guest
+ * recover winding for proven saturated projections or camera crossings; guest
  * MAC0 and flags remain architectural. Empty registration disables the sites. */
 void psx_mod_set_native_wide_nclip_sites(const uint32_t* addresses,
     const uint32_t* expected, int count);

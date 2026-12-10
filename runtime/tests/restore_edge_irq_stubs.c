@@ -34,6 +34,16 @@ void psx_host_write_word(uint32_t addr, uint32_t value)
     memcpy(&g_test_ram[addr & 0x1FFFFCu], &value, 4);
 }
 uint8_t *memory_get_ram_ptr(void) { return g_test_ram; }
+/* Side-effect-free word peek (memory.c) over the fixture's main RAM mirrors. */
+int psx_peek_word(uint32_t addr, uint32_t *out)
+{
+    if (addr >= 0xC0000000u || (addr & 3u) || (addr & 0x1FFFFFFFu) >= 0x800000u) return 0;
+    memcpy(out, &g_test_ram[addr & 0x1FFFFCu], 4);
+    return 1;
+}
+/* Load-delay slot landing (dirty_ram_interp.c): the fixture runs no
+ * interpreted loads, so no delay is ever armed. */
+void dirty_ram_ld_delay_flush(struct CPUState *cpu) { (void)cpu; }
 
 /* Null-PC recovery (psx_netplay_rb.c): the harness decides. */
 int (*g_test_recover_null_pc)(struct CPUState *, uint32_t *) = NULL;

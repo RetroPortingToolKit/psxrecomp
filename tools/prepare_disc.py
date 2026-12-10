@@ -109,6 +109,7 @@ class PrepareConfig:
     serial: str = ""
     known: list[KnownImage] = field(default_factory=list)
     skip_hash_check: bool = False
+    extra_files: tuple[str, ...] = ()
 
 
 def file_hashes(path: Path) -> tuple[str, str, int]:
@@ -144,57 +145,9 @@ def _parse_array_items(inner: str) -> list[object]:
     return items
 
 
-def _parse_toml_simple(text: str) -> dict[str, dict[str, str]]:
-    """Minimal TOML reader for flat string/int/bool + string/int arrays.
-
-    Supports multi-line arrays (``key = [ … ]`` spanning lines).
-    """
-    sections: dict[str, dict[str, object]] = {"": {}}
-    cur = ""
-    array_key: str | None = None
-    array_buf: list[str] = []
-    for raw in text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if array_key is not None:
-            array_buf.append(line)
-            joined = " ".join(array_buf)
-            if "]" in joined:
-                inner = joined.split("]", 1)[0]
-                # Drop leading "[" already consumed when array opened
-                if inner.startswith("["):
-                    inner = inner[1:]
-                sections[cur][array_key] = _parse_array_items(inner)
-                array_key = None
-                array_buf = []
-            continue
-        if not line:
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            cur = line[1:-1].strip()
-            sections.setdefault(cur, {})
-            continue
-        if "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        key = key.strip()
-        val = val.strip()
-        if val.startswith("["):
-            if val.endswith("]") and val.count("[") == val.count("]"):
-                sections[cur][key] = _parse_array_items(val[1:-1])
-            else:
-                array_key = key
-                array_buf = [val[1:]]  # after opening [
-            continue
-        if val.startswith('"') and val.endswith('"'):
-            sections[cur][key] = val[1:-1]
-        elif val.lower() in ("true", "false"):
-            sections[cur][key] = val.lower() == "true"
-        else:
-            try:
-                sections[cur][key] = int(val, 0)
-            except ValueError:
-                sections[cur][key] = val
-    return sections  # type: ignore[return-value]
+def _parse_toml_simple(text: str) -> dict:
+    from toml_config import parse_sections
+    return parse_sections(text)
 
 
 def load_config(project_root: Path, config_path: Path | None, out_dir_cli: str | None,
@@ -253,6 +206,7 @@ def load_config(project_root: Path, config_path: Path | None, out_dir_cli: str |
         serial=str(game.get("id") or ""),
         known=known,
         skip_hash_check=skip_hash,
+        extra_files=tuple(str(name).upper().replace('\\', '/') for name in prep.get('extra_files', [])),
     )
 
 
@@ -395,7 +349,7 @@ def parse_root_entries(root: bytes) -> dict[str, tuple[int, int]]:
 
 
 def extract_via(
-    read_user, data: bytes, boot_exe: str
+    read_user, data: bytes, boot_exe: str, extra_files=()
 ) -> tuple[dict[str, tuple[int, int]], dict[str, bytes]]:
     pvd = read_user(data, 16)
     if pvd[1:6] != b"CD001":
@@ -424,10 +378,20 @@ def extract_via(
             f"{boot_exe} fallback boot path"
         )
         needed = [boot_exe]
-    for need in needed:
-        if need not in entries:
-            raise SystemExit(f"missing {need} on disc (found {sorted(entries)[:20]})")
-        extent, size = entries[need]
+    for need in [*needed, *extra_files]:
+        parts = need.replace('\\', '/').split('/')
+        if any(part in ('', '.', '..') for part in parts):
+            raise SystemExit('Disc extraction paths must remain inside the output directory')
+        directory = entries
+        for part in parts[:-1]:
+            if part not in directory:
+                raise SystemExit(f'missing disc directory: {need}')
+            extent, size = directory[part]
+            block = b''.join(read_user(data, extent + i) for i in range((size + USER - 1) // USER))
+            directory = parse_root_entries(block[:size])
+        if parts[-1] not in directory:
+            raise SystemExit(f"missing {need} on disc (found {sorted(directory)[:20]})")
+        extent, size = directory[parts[-1]]
         out = bytearray()
         rem, lba = size, extent
         while rem > 0:
@@ -679,12 +643,13 @@ def main() -> int:
     if cue_src is not None and len(cue_bins) > 1 and kind == "bin2352":
         print(f"  preserving multi-track Redump set ({len(cue_bins)} files)")
         bin_data = src.read_bytes()
-        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe)
+        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe, cfg.extra_files)
         print(f"  root entries: {sorted(entries)[:24]}")
         pc0 = struct.unpack_from("<I", files[cfg.boot_exe], 0x10)[0]
         print(f"  {cfg.boot_exe} PC0={pc0:#010x} ({len(files[cfg.boot_exe])} bytes)")
         for name, blob in files.items():
             out_path = cfg.out_dir / name
+            out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(blob)
             print(f"wrote {out_path} ({len(blob)} bytes)")
         cue_path = stage_multitrack_cue(
@@ -700,17 +665,17 @@ def main() -> int:
 
     if kind == "bin2352":
         bin_data = src.read_bytes()
-        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe)
+        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe, cfg.extra_files)
     elif kind == "iso":
         iso_data = src.read_bytes()
-        entries, files = extract_via(read_user_iso, iso_data, cfg.boot_exe)
+        entries, files = extract_via(read_user_iso, iso_data, cfg.boot_exe, cfg.extra_files)
         print(f"  converting {len(iso_data) // USER} sectors ISO -> MODE2/2352...")
         bin_data = iso_to_bin(iso_data)
-        extract_via(read_user_bin, bin_data, cfg.boot_exe)
+        extract_via(read_user_bin, bin_data, cfg.boot_exe, cfg.extra_files)
     elif kind == "raw2448":
         print("  converting 2448 -> 2352...")
         bin_data = raw2448_to_bin(src)
-        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe)
+        entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe, cfg.extra_files)
     else:
         print(f"unsupported kind {kind}", file=sys.stderr)
         return 1
@@ -721,6 +686,7 @@ def main() -> int:
 
     for name, blob in files.items():
         out_path = cfg.out_dir / name
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(blob)
         print(f"wrote {out_path} ({len(blob)} bytes)")
 

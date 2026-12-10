@@ -86,6 +86,13 @@ uint32_t psx_presentation_scene_vertices(const PsxPresentationScene *scene);
 int psx_presentation_scene_sample(const PsxPresentationScene *old_scene,
     const PsxPresentationScene *new_scene, double alpha,
     PsxPresentationCamera *camera, PsxPresentationSample *out, uint32_t capacity);
+/* PSX_X_INTERP_ZOOM (OFF by default; the title reads the env/live key and calls
+ * this): a SMALL projection change between the two scenes (focal within 10 %,
+ * centre within 4 px, near plane within 10 %) is a zoom animation: focal, centre
+ * and near plane are blended with alpha (exactly the older/newer values at 0/1)
+ * instead of refusing the whole pair. Larger changes stay discontinuities. */
+void psx_presentation_scene_set_zoom(int on);
+int psx_presentation_scene_zoom(void);
 
 /* Select a phase on the ORIGINAL native display timeline. Both scenes must
  * already be complete; ready_ns includes GPU resource readiness. Never wait
@@ -107,6 +114,12 @@ typedef struct PsxPresentationSlot {
 /* Plan the next optional sample after a qualified midpoint present. The
  * caller owns the native deadline and can iterate by increasing slot_index. */
 int psx_presentation_extra_slot(uint64_t midpoint_ns, uint64_t native_ns,
+    uint64_t display_interval_ns, unsigned slot_index, PsxPresentationSlot *slot);
+/* Optional samples on one monotonic-clock grid, rather than restarting the
+ * display interval at each native image. Half an interval around each native
+ * boundary belongs to that native image. slot_index starts at 1 within this
+ * window; alpha has the same 0.5..1.0 meaning as extra_slot above. */
+int psx_presentation_grid_slot(uint64_t midpoint_ns, uint64_t native_ns,
     uint64_t display_interval_ns, unsigned slot_index, PsxPresentationSlot *slot);
 
 #ifdef __cplusplus

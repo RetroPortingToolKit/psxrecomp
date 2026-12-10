@@ -57,6 +57,8 @@ int psx_presentation_gpu_snapshot_read_vram(uint64_t id,uint16_t *out) {
     return 1;
 }
 void psx_presentation_gpu_history_set_shutdown(void (*fn)(void)) { preserve=fn; }
+/* gpu_gl_renderer.c: captures here run on the emulation thread, no render thread. */
+int gl_renderer_render_thread_active(void) { return 0; }
 
 #include "display_history.inc"
 

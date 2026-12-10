@@ -50,6 +50,17 @@ void replay_identity_set_product(const char *disc_serial, const char *disc_path,
     s_bios_stem[n] = 0;
 }
 
+int replay_identity_set_board(const char *board,const char *game,const char *bios_path,
+                              const uint8_t original_digest[32]) {
+    char identity[REPLAY_FILE_TEXT];
+    if (!board || !*board || !game || !*game || !original_digest ||
+        snprintf(identity,sizeof identity,"%s:%s",board,game)>=(int)sizeof identity) return 0;
+    replay_identity_set_product(identity,"",bios_path);
+    memcpy(s_digest,original_digest,32);
+    s_digest_kind=REPLAY_DISC_DIGEST_ROM_BOARD;s_digest_cached=1;
+    return 1;
+}
+
 static int file_sha256(const char *path, uint8_t out[32])
 {
     const size_t chunk_bytes = (size_t)1 << 16;

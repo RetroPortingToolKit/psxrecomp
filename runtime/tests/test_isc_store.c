@@ -53,6 +53,10 @@ extern uint64_t psx_cycle_count;
 
 static uint32_t sr;
 static CPUState cpu;
+/* psx_cycles.c: dma.c's GPU-hold bracket and its device catch-up request. */
+uint32_t psx_hr_gpu_hold_depth;
+void psx_devices_service_to_now_cause(unsigned request) { (void)request; }
+
 static int failures;
 
 static void check(int cond, const char *label) {

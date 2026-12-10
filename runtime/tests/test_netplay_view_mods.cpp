@@ -155,9 +155,15 @@ extern "C" uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t, uint32_t) {
     return 0;
 }
 extern "C" void psx_ram_reset_size_request(void) {}
+/* psx_ram_geometry.c: the stock 2 MiB guest RAM (no RAM-size mod here). */
+extern "C" uint32_t g_psx_ram_size = 0x200000u, g_psx_ram_mask = 0x1fffffu;
 extern "C" void psx_projection_reset_session(void) {}
 extern "C" void gpu_ws_set_native_scene_predicate(int (*)(void)) {}
 extern "C" int psx_ws_x_margin(void) { return 0; }
+/* main.cpp: host fixed display aspect requested by a mod's aspect option. */
+extern "C" int psx_mod_set_fixed_display_aspect(uint32_t numerator, uint32_t denominator) {
+    return numerator >= 1 && numerator <= 99 && denominator >= 1 && denominator <= 99;
+}
 
 /* Stand-in for the GPU's display geometry. psx_mod_display_width/height must
  * report exactly what the presenter reports -- a plugin drawing an overlay

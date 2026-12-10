@@ -1117,12 +1117,20 @@ bool resolve_exact_bounded_jump_table(
     lw_offset = static_cast<int32_t>(
         static_cast<int16_t>(*lw_word & 0xFFFFu));
 
-    // The address add and index scale must be the two instructions immediately
-    // before the load. This deliberately excludes raw-window coincidences.
+    // Exact suffix: SLL; [LUI table_base]; ADDU; LW. The optional LUI is
+    // the compiler's post-scale scheduling form, not a raw opcode window.
     uint32_t addu_pc = lw_pc - 4u;
     uint32_t sll_pc = addu_pc - 4u;
     auto addu_word = read(addu_pc);
     auto sll_word = read(sll_pc);
+    uint32_t late_base_reg = 0u;
+    if (sll_word.has_value() && (*sll_word >> 26) == 0x0Fu &&
+        ((*sll_word >> 21) & 31u) == 0u) {
+        late_base_reg = (*sll_word >> 16) & 31u;
+        if (!late_base_reg || sll_pc < entry + 4u) return false;
+        sll_pc -= 4u;
+        sll_word = read(sll_pc);
+    }
     if (!addu_word.has_value() || !sll_word.has_value()) return false;
     uint32_t addu_op = (*addu_word >> 26) & 0x3Fu;
     uint32_t addu_rs = (*addu_word >> 21) & 0x1Fu;
@@ -1145,12 +1153,13 @@ bool resolve_exact_bounded_jump_table(
     }
     uint32_t base_reg = scaled_reg == addu_rs ? addu_rt : addu_rs;
     if (base_reg == 0u || base_reg == scaled_reg ||
+        (late_base_reg && late_base_reg != base_reg) ||
         in_delay_slot(addu_pc)) {
         return false;
     }
 
     // Exact guards: sltiu; beq; nop; sll, or sltiu; beq; lui; addiu; sll.
-    // The latter schedules the table's LUI in the bounds branch's delay slot.
+    // The base pair may also follow an independent branch delay instruction.
     // Keep both forms in parity with the Python capture verifier.
     if (sll_pc < entry + 12u) return false;
     uint32_t guard_pc = sll_pc - 8u;
@@ -1158,6 +1167,8 @@ bool resolve_exact_bounded_jump_table(
     auto before_scale = read(sll_pc - 4u);
     if (!before_scale.has_value()) return false;
     bool scheduled_base = *before_scale != 0u;
+    bool base_after_delay = false;
+    const bool guard_protected = scheduled_base || late_base_reg != 0u;
     if (scheduled_base) {
         // R3000 JR would see the old target register without this load delay.
         if (lw_pc != jr_pc - 8u) return false;
@@ -1174,6 +1185,18 @@ bool resolve_exact_bounded_jump_table(
             ((*before_scale >> 16) & 0x1Fu) != base_reg ||
             upper_reg == index_reg || base_reg == index_reg) {
             return false;
+        }
+        auto candidate_guard = read(guard_pc);
+        if (!candidate_guard.has_value()) return false;
+        if ((*candidate_guard >> 26) != 0x04u) {
+            // SLTIU; BEQ; independent delay; LUI; ADDIU; SLL. The
+            // delay cannot change the checked index or transfer control.
+            if (sll_pc < entry + 20u || !exact_is_valid_mips_word(*candidate_guard) ||
+                is_control(guard_pc, *candidate_guard) ||
+                exact_instruction_writes_gpr(*candidate_guard, index_reg)) return false;
+            guard_pc -= 4u;
+            bound_pc -= 4u;
+            base_after_delay = true;
         }
     }
     auto guard_word_opt = read(guard_pc);
@@ -1204,7 +1227,7 @@ bool resolve_exact_bounded_jump_table(
     if ((guard_target & 3u) != 0u || guard_target < entry ||
         guard_target >= hard_cap ||
         (guard_target >= sll_pc && guard_target < jr_pc + 8u) ||
-        (scheduled_base && guard_target > bound_pc && guard_target < jr_pc + 8u)) {
+        (guard_protected && guard_target > bound_pc && guard_target < jr_pc + 8u)) {
         return false;
     }
 
@@ -1252,7 +1275,8 @@ bool resolve_exact_bounded_jump_table(
             break;
         }
     }
-    if (scheduled_base && (lui_pc != guard_pc + 4u || low_pc != sll_pc - 4u))
+    if (scheduled_base && (lui_pc != guard_pc + (base_after_delay ? 8u : 4u) ||
+                           low_pc != sll_pc - 4u))
         return false;
     if (lui_pc == 0u || (in_delay_slot(lui_pc) && !scheduled_base) ||
         (low_pc != 0u && in_delay_slot(low_pc)) ||
@@ -1306,7 +1330,7 @@ bool resolve_exact_bounded_jump_table(
         uint32_t runtime_target = *target_word;
         uint32_t image_target = mapped(runtime_target);
         if (image_target < entry || image_target >= hard_cap ||
-            (scheduled_base && image_target > bound_pc && image_target < jr_pc + 8u) ||
+            (guard_protected && image_target > bound_pc && image_target < jr_pc + 8u) ||
             image_target < producer_lo || image_target >= producer_hi ||
             (image_target & 3u) != 0u) {
             return false;
@@ -1370,7 +1394,7 @@ bool resolve_exact_bounded_jump_table(
             break;
         }
     }
-    uint32_t protected_pc = scheduled_base ? bound_pc : lui_pc;
+    uint32_t protected_pc = guard_protected ? bound_pc : lui_pc;
     for (uint32_t source = entry; source < hard_cap; source += 4u) {
         auto word = read(source);
         if (!word.has_value()) return false;
@@ -1380,7 +1404,7 @@ bool resolve_exact_bounded_jump_table(
                       cf.kind == ExactCfKind::Jal;
         if (direct && cf.target > protected_pc && cf.target <= jr_pc &&
             (source < protected_pc || source > jr_pc) &&
-            (scheduled_base || !case_reachable.count(source))) {
+            (guard_protected || !case_reachable.count(source))) {
             return false;
         }
     }
@@ -1673,7 +1697,8 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     const std::vector<std::pair<uint32_t, uint32_t>>& producer_ranges,
     const std::set<uint32_t>& cross_call_allow,
     bool no_split_guard,
-    const std::set<uint32_t>& trusted_entries) {
+    const std::set<uint32_t>& trusted_entries,
+    const std::set<uint32_t>& partition_boundaries) {
     FunctionAnalysisResult result;
     result.total_instructions = 0;
     result.jr_ra_count = 0;
@@ -1738,6 +1763,13 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     };
 
     auto walk = [&](uint32_t entry, uint32_t hard_cap) {
+        // A partition boundary is a function another shard of this region
+        // already owns. It caps every walk below it exactly like a sibling
+        // root would, so an island stops where the region partition does
+        // instead of swallowing every function it reaches by tail jumps.
+        const auto boundary = partition_boundaries.upper_bound(entry);
+        if (boundary != partition_boundaries.end() && *boundary < hard_cap)
+            hard_cap = *boundary;
         ExactWalkResult wr;
         std::queue<uint32_t> work;
         work.push(entry);
@@ -1771,6 +1803,14 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                 if (in_function(delay)) wr.visited.insert(delay);
                 if (in_function(pc + 8u)) work.push(pc + 8u);
                 if (in_function(cf.target)) work.push(cf.target);
+                else if (in_exe(cf.target) &&
+                         callable_direct_jal_target(pc, cf.target)) {
+                    // CPS dispatches an escaping taken branch just like a
+                    // tail transfer. A separate intervening root may cap
+                    // this walk, but must not orphan its proven destination.
+                    wr.direct_jal_targets.insert(cf.target);
+                    wr.transfer_sources[cf.target].insert({pc, false});
+                }
                 break;
             case ExactCfKind::BranchNever:
                 if (in_function(delay)) wr.visited.insert(delay);
@@ -1782,6 +1822,11 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
             case ExactCfKind::Jump:
                 if (in_function(delay)) wr.visited.insert(delay);
                 if (in_function(cf.target)) work.push(cf.target);
+                else if (in_exe(cf.target) &&
+                         callable_direct_jal_target(pc, cf.target)) {
+                    wr.direct_jal_targets.insert(cf.target);
+                    wr.transfer_sources[cf.target].insert({pc, false});
+                }
                 break;
             case ExactCfKind::Jal:
                 if (in_function(delay)) wr.visited.insert(delay);
@@ -1978,7 +2023,10 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         derived_entries.clear();
         derived_evidence.clear();
         for (uint32_t target : candidate_targets)
-            if (!explicit_entries.count(target)) {
+            // A call into a partition boundary stays an external call: its
+            // owner is another shard, so this unit never re-emits it.
+            if (!explicit_entries.count(target) &&
+                !partition_boundaries.count(target)) {
                 derived_entries.insert(target);
                 auto evidence = candidate_evidence.find(target);
                 if (evidence != candidate_evidence.end())
@@ -2080,17 +2128,30 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         host.end_addr = host_end;
         final_walks.push_back({host, std::move(wr)});
     }
+    std::set<uint32_t> final_reachable;
+    for (const auto& item : final_walks)
+        final_reachable.insert(item.second.visited.begin(), item.second.visited.end());
     for (uint32_t target : derived_entries) {
         if (final_starts.count(target)) continue;
+        if (target >= exe_.header.load_address + 4u) {
+            auto prev = exe_.read_word(target - 4u);
+            if (prev.has_value() && is_branch_or_jump(*prev)) continue;
+        }
         for (const auto& [host, wr] : final_walks) {
             if (!wr.visited.count(target)) continue;
             auto evidence = derived_evidence.find(target);
             if (evidence == derived_evidence.end()) break;
-            // A named reference: Apple clang 15 refuses a structured binding in a capture.
-            const auto& host_visited = wr.visited;
+            // The transfer may originate in another final root (e.g. a
+            // coroutine resume fragment branching back into its scheduler).
+            // Both endpoints must remain reachable in the final partition,
+            // within the same producer. Do not require the source to belong
+            // to the destination's host or export arbitrary interior words.
             auto source = std::find_if(
                 evidence->second.begin(), evidence->second.end(),
-                [&host_visited](const auto& item) { return host_visited.count(item.first); });
+                [&](const auto& item) {
+                    return final_reachable.count(item.first) &&
+                           producer_for(item.first) == producer_for(target);
+                });
             if (source == evidence->second.end()) break;
             result.absorbed_entries.push_back(
                 {target, host.start_addr, host.end_addr,

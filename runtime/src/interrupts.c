@@ -1,3 +1,5 @@
+#include "psx_board_clock.h"
+#include "psx_diagnostics_policy.h"
 /*
  * interrupts.c — v4 interrupt delivery for recompiled BIOS.
  *
@@ -62,7 +64,9 @@ extern int g_dirty_interp_active;
 extern uint32_t g_dirty_safe_resume_pc;
 
 /* IRQ-delivery context ring (MMX6 VSync-vs-CD-DMA hunt; dumped via `irqctx_ring`). */
-#define IRQCTX_RING_CAP 4096u
+/* Without rings one slot remains: the live delivery record that feeds the
+ * exception-cycle totals. */
+#define IRQCTX_RING_CAP PSX_DIAGNOSTIC_RING_CAP(4096u)
 typedef struct {
     uint64_t seq, cycle;
     uint32_t frame, istat, imask, sr, d44, cdrom_active, is_vblank;
@@ -465,8 +469,13 @@ uint32_t psx_spu_sample_event_cycles_to_next(void) {
     /* The PS1 CPU/SPU ratio is exactly 768 CPU cycles per 44.1-kHz sample.
      * Cycle zero is the common hardware epoch; a value exactly on a sample
      * boundary names the following event, not an already-serviced event. */
+#if PSX_BOARD_EXTERNAL
+    const uint32_t phase = psx_clock_spu_phase(psx_get_cycle_count());
+    const uint32_t delta = psx_clock_spu_cycles_to_next(psx_get_cycle_count());
+#else
     const uint32_t phase = (uint32_t)(psx_get_cycle_count() % 768u);
     const uint32_t delta = phase ? (768u - phase) : 768u;
+#endif
     g_spu_sample_last_query_phase = phase;
     g_spu_sample_last_query_delta = delta;
     return delta;
@@ -483,15 +492,15 @@ void psx_spu_sample_event_service(void) {
     const uint16_t ctrl = spu_ctrl_read();
     if ((ctrl & 0x0040u) != 0) {
         g_spu_sample_enabled_services++;
-        g_spu_sample_last_service_phase = (uint32_t)(psx_cycle_count % 768u);
+        g_spu_sample_last_service_phase = psx_clock_spu_phase(psx_cycle_count);
     }
-    if ((psx_cycle_count % 768u) == 0) {
+    if (psx_clock_spu_boundary(psx_cycle_count)) {
         g_spu_sample_raw_boundaries++;
-        if ((psx_get_cycle_count() % 768u) != 0)
+        if (!psx_clock_spu_boundary(psx_get_cycle_count()))
             g_spu_sample_deferred_mismatches++;
     }
     if ((ctrl & 0x0040u) != 0 &&
-        (psx_get_cycle_count() % 768u) == 0) {
+        psx_clock_spu_boundary(psx_get_cycle_count())) {
         g_spu_sample_service_pumps++;
         s_midframe_audio_pump();
     }

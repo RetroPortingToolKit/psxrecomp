@@ -86,6 +86,20 @@
 uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t n,uint32_t a){(void)n;(void)a;return 0;}
 /* mod_texture_banks.c refuses inside a netplay host-output hook (mod_runtime.cpp); none here. */
 int psx_mod_host_output_scope(void){return 0;}
+/* host_vblank.c: no measured display vblank in this fixture. */
+int psx_host_vblank(uint64_t *last_vblank_ns,uint64_t *period_ns){(void)last_vblank_ns;(void)period_ns;return 0;}
+/* psx_capture.c: no capture session. */
+int psx_capture_active(void){return 0;}
+int psx_capture_wants_readback(void){return 0;}
+void psx_capture_store_frame(const uint8_t *rgb_top_down,int w,int h){(void)rgb_top_down;(void)w;(void)h;}
+/* latency_ring.c / psx_cycles.c: present stamps are not under test. */
+uint64_t latency_ring_current_frame(void){return 0;}
+void latency_ring_replay_frame(uint64_t frame){(void)frame;}
+uint64_t psx_get_cycle_count(void){return 0;}
+/* presentation_scene.c: no optional extra sample is planned. */
+int psx_presentation_grid_slot(uint64_t midpoint_ns,uint64_t native_ns,uint64_t display_interval_ns,
+    unsigned slot_index,PsxPresentationSlot *slot){
+    (void)midpoint_ns;(void)native_ns;(void)display_interval_ns;(void)slot_index;(void)slot;return 0;}
 uint32_t psx_mod_read_word(uint32_t a){(void)a;return 0;}
 int g_psx_vram_dirty_tracking=0;
 int g_psx_render_pass_active=0; /* standalone fixture has no title render pass */
@@ -149,6 +163,7 @@ void psx_ws_dbg_gate_frame_snapshot(void){}
 void gpu_depth24_upload_span_reset(void){}
 /* Netplay unsplit view and forward-pass opt-in: off in these fixtures. */
 int gpu_ws_netplay_local_viewport_width(void){return 0;}
+int gpu_ws_local_split_source_width(void){return 0;}
 int render_pass_netplay_enabled(void){return 0;}
 /* Guest clock the renderer's stereo-pair freshness reads; test stand-ins, as
  * in test_gl_readback_region.c. */

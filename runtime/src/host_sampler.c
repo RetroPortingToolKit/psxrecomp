@@ -18,6 +18,13 @@
 #endif
 #include "host_sampler.h"
 
+/* A diagnostic ring: player builds without the title's opt-in start no
+ * sampler thread and keep no history. */
+#if !PSX_HAS_DIAGNOSTIC_RINGS
+#undef PSX_DISABLE_HOST_SAMPLER
+#define PSX_DISABLE_HOST_SAMPLER 1
+#endif
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

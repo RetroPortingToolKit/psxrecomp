@@ -22,13 +22,21 @@
  * 50 Hz PAL VBlank ran 0.5% fast against audio. */
 
 #include <stdint.h>
+#include "psx_board_config.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+#if PSX_BOARD_EXTERNAL
+/* Board-relative CPU time. The nominal frame model is inherited from the
+ * shared runtime; actual arcade scanout qualification is a separate observer. */
+#define PSX_VBLANK_CYCLES_NTSC   (PSX_BOARD_CPU_HZ / 60u)
+#define PSX_VBLANK_CYCLES_PAL    (PSX_BOARD_CPU_HZ / 50u)
+#else
 #define PSX_VBLANK_CYCLES_NTSC   564480u  /* 33.8688 MHz / 60 Hz */
 #define PSX_VBLANK_CYCLES_PAL    680823u  /* 33.8688 MHz * 314 * 3406 / 53.203425 MHz */
+#endif
 #define PSX_LINES_PER_FRAME_NTSC 263u
 #define PSX_LINES_PER_FRAME_PAL  314u
 /* Timer 1 HBlank clock: one frame's cycles spread over its scanlines,

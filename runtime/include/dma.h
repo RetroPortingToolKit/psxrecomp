@@ -18,6 +18,7 @@
 #define PSXRECOMP_DMA_H
 
 #include <stdint.h>
+#include "psx_diagnostics_policy.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +44,10 @@ uint32_t dma_get_dicr(void);
 uint32_t dma_get_dpcr(void);
 int      dma_cdrom_transfer_active(void);
 int      dma_gpu_linked_list_active(void);
+/* Future guest-RAM ownership, distinct from a completion-only busy bit.
+ * Conservative for pending/async transfers; false after synchronous payload
+ * movement even while its authentic completion IRQ is still delayed. */
+int      dma_channel_retains_ram(unsigned channel);
 /* RAM-side effects of a completed CD-ROM (ch3) transfer of host-supplied
  * sector data, for seamless-loading adapters serving a game's own CdGetSector
  * or read loop: overlay capture before the first word, per-word RAM stores
@@ -88,8 +93,8 @@ typedef struct DMATraceEntry {
     uint32_t pc;
 } DMATraceEntry;
 
-#define DMA_TRACE_CAP (1 << 14)
-#define DMA_CDROM_HISTORY_CAP (1 << 13)
+#define DMA_TRACE_CAP PSX_DIAGNOSTIC_RING_CAP(1 << 14)
+#define DMA_CDROM_HISTORY_CAP PSX_DIAGNOSTIC_RING_CAP(1 << 13)
 #define DMA_CDROM_HISTORY_WORDS 16
 
 typedef struct DMACDROMHistoryEntry {
@@ -172,7 +177,7 @@ void dma_debug_clear_cdrom_history(void);
 /* Always-on record of every CPU hold for a kicked GPU linked-list walk
  * (the kicking store returns only when the walk ends). Ring is the newest
  * DMA_GPU_HOLD_RING_CAP holds; stats are cumulative since boot. */
-#define DMA_GPU_HOLD_RING_CAP 4096u
+#define DMA_GPU_HOLD_RING_CAP PSX_DIAGNOSTIC_RING_CAP(4096u)
 typedef struct {
     uint64_t seq;
     uint64_t cycle;         /* guest cycle at the kick */

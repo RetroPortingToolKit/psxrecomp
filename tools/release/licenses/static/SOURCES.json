@@ -1,0 +1,282 @@
+{
+  "tinyfiledialogs": {
+    "component": "tinyfiledialogs",
+    "version": "3.21.3",
+    "license": "Zlib",
+    "markers": [
+      "tiny file dialogs on Windows needs",
+      "tinyfd_query"
+    ],
+    "evidence": [
+      "\\x003\\.21\\.3\\x00"
+    ],
+    "notices": [
+      {
+        "file": "tinyfiledialogs-3.21.3-notice.txt",
+        "sha256": "dc4db0367e18812bf862e1c41ea60481d5189fe023c7e9132b829dd8a0a26561",
+        "upstream": "https://sourceforge.net/p/tinyfiledialogs/code/ci/4a8dbdaab18b65dda28ee7bf1f06ec9e9520e73f/tree/tinyfiledialogs.c",
+        "excerpt": "lines 1-50 (copyright and licence header) of tinyfiledialogs.c at commit 4a8dbdaab18b65dda28ee7bf1f06ec9e9520e73f (v3.21.3); upstream has no standalone licence file",
+        "source_sha256": "f794cd712e3554e263068bebe60a75cb450ddbd72135906ed8fc4a9c2ede5288"
+      }
+    ]
+  },
+  "json11": {
+    "component": "json11",
+    "version": "vendored Dropbox json11",
+    "markers": [],
+    "symbols": "^(_ZN6json11|json11_)",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "json11-json11-LICENSE.txt",
+        "sha256": "950e288a2548cb33f6a90d23958806b0803f510ab17c600d661619a73ae3a6c8",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
+  "libchdr": {
+    "component": "libchdr",
+    "version": "pinned deps.manifest",
+    "markers": [
+      "CHD compressed hard disk image"
+    ],
+    "symbols": "^(chd_|zstd_|ZSTD_|Lzma|mz_)",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "libchdr-libchdr-NOTICES.txt",
+        "sha256": "056f95d48f9705f4a9d7a25cbc9c598fe8f80fd8123dfa90e0c54e0062dcd6af",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
+  "libjuice": {
+    "component": "libjuice",
+    "version": "1.7.2",
+    "markers": [
+      "juice_create"
+    ],
+    "symbols": "^juice_",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "libjuice-libjuice-NOTICES.txt",
+        "sha256": "b00afabdce8a5900e6a93e8929d203db816777b25fd28b3a86fa77a82a6ff4be",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
+  "libwebp": {
+    "component": "libwebp",
+    "version": "1.6.0",
+    "markers": [
+      "WebPDecode"
+    ],
+    "symbols": "^WebP",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "libwebp-libwebp-NOTICES.txt",
+        "sha256": "be1127a132776abb164ca10cfa4ff9dcb07d59b3d943e050ec4ebc6331052cd0",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
+  "stb_image": {
+    "component": "stb_image",
+    "version": "2.30",
+    "markers": [
+      "bad png sig"
+    ],
+    "symbols": "^stbi_",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "stb-image-stb_image-NOTICES.txt",
+        "sha256": "a1d3556896c67d311bde272b1ce316a9fb0f923c4b55b8c8923950efeb04bae9",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
+  "toml11": {
+    "component": "toml11",
+    "version": "vendored toml11",
+    "markers": [
+      "toml::"
+    ],
+    "symbols": "^_ZN(4toml|K4toml)",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "toml11-toml11-NOTICES.txt",
+        "sha256": "cf0e87fe5a877e4fdc3a7b97278a34dc7d98cd2bad4769ddec94542a32448ab9",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
+  "xxhash": {
+    "component": "xxhash",
+    "version": "0.8.3",
+    "markers": [],
+    "symbols": "^XXH",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "xxhash-xxhash-NOTICES.txt",
+        "sha256": "6cb38d511f203cca16703124e215f6b1ab6ba904efa3255901e958e10f4f934e",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
+  "OpenXR": {
+    "component": "OpenXR",
+    "version": "pinned deps.manifest",
+    "markers": [
+      "XR_KHR_"
+    ],
+    "symbols": "^(xrCreateInstance|xrGetInstanceProcAddr)$",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "openxr-OpenXR-SDK-NOTICES.txt",
+        "sha256": "f19297dd86fc05fbd5fc4b2a8b8524982047bab47fdfc4d751e74e920580dce0",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
+  "Dear ImGui": {
+    "component": "Dear ImGui",
+    "version": "1.91.9b",
+    "markers": [
+      "Dear ImGui",
+      "imgui.ini"
+    ],
+    "symbols": "^_ZN(5ImGui|K5ImGui)",
+    "evidence": [
+      "1\\.91\\.9b"
+    ],
+    "notices": [
+      {
+        "file": "dear-imgui-LICENSE.txt",
+        "sha256": "55e058cc5899e6077a819ad1005d6d1f4528f65ae100795c9692f9fa6525a8ce",
+        "upstream": "https://github.com/ocornut/imgui/tree/v1.91.9b"
+      },
+      {
+        "file": "ProggyClean-MIT.txt",
+        "sha256": "15b1e028582fcf0313568e48c3b1ae50e33ba52043f70f87d02683b2c16de320",
+        "upstream": "https://github.com/ocornut/imgui/blob/v1.91.9b/imgui_draw.cpp"
+      }
+    ]
+  },
+  "stb_truetype": {
+    "component": "stb_truetype",
+    "version": "vendored recomp-ui",
+    "markers": [],
+    "symbols": "^stbtt_",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "stb-truetype-stb_truetype-LICENSE.txt",
+        "sha256": "323eac668c422203f3c54a24e077fd2e999ac6d79ac1872e619830cb3bcb34fe",
+        "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/src/third_party"
+      }
+    ]
+  },
+  "stb_image_write": {
+    "component": "stb_image_write",
+    "version": "vendored recomp-ui",
+    "markers": [],
+    "symbols": "^stbi_write_",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "stb-image-write-stb_image_write-LICENSE.txt",
+        "sha256": "323eac668c422203f3c54a24e077fd2e999ac6d79ac1872e619830cb3bcb34fe",
+        "upstream": "https://github.com/RetroPortingToolKit/recomp-ui/tree/master/src/third_party"
+      }
+    ]
+  },
+  "fmt": {
+    "component": "fmt",
+    "version": "vendored source",
+    "markers": [
+      "fmt::"
+    ],
+    "symbols": "^_ZN3fmt",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "fmt-LICENSE.rst",
+        "sha256": "825c9324e70f8c839c8ba910543dd4a7daee243b86ef960594c11381a19980b8",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/tree/master"
+      }
+    ]
+  },
+  "ELFIO": {
+    "component": "ELFIO",
+    "version": "vendored source",
+    "markers": [
+      "ELFIO"
+    ],
+    "symbols": "^_ZN5ELFIO",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "elfio-LICENSE.txt",
+        "sha256": "54e2f5ccbae52ada660f9a38658cac957506b3fb94871fc0f056e9916c34aa2f",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/tree/master"
+      }
+    ]
+  },
+  "rabbitizer": {
+    "component": "rabbitizer",
+    "version": "vendored source",
+    "markers": [
+      "Rabbitizer"
+    ],
+    "symbols": "^Rabbitizer",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "rabbitizer-LICENSE",
+        "sha256": "f0df1d4bd58eb60274ae4a8d34e71acd7295903dae9b3b0a4872346ddd87846d",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/tree/master"
+      }
+    ]
+  },
+  "font8x8": {
+    "component": "font8x8",
+    "version": "font8x8_basic printable ASCII subset",
+    "license": "Public Domain",
+    "markers": [
+      "\\x18\\x3c\\x3c\\x18\\x18\\x00\\x18\\x00\\x36\\x36\\x00\\x00\\x00\\x00\\x00\\x00\\x36\\x36\\x7f\\x36\\x7f\\x36\\x36\\x00"
+    ],
+    "symbols": "^FONT8(X8)?$",
+    "evidence": [
+      "\\x18\\x3c\\x3c\\x18\\x18\\x00\\x18\\x00\\x36\\x36\\x00\\x00\\x00\\x00\\x00\\x00\\x36\\x36\\x7f\\x36\\x7f\\x36\\x36\\x00"
+    ],
+    "notices": [
+      {
+        "file": "font8x8-NOTICE.txt",
+        "sha256": "0db88eab93f0df672c348fd2fa95957fe6e6a66f9dc618574ecb0ecd246dac35",
+        "upstream": "https://github.com/dhepper/font8x8/blob/master/font8x8_basic.h"
+      }
+    ]
+  },
+  "recomp-net": {
+    "component": "recomp-net",
+    "version": "vendored source",
+    "markers": [
+      "rnet_"
+    ],
+    "symbols": "^rnet_",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "recomp-net-LICENSE",
+        "sha256": "cc98a0caf9b8279f318a1befb17b530433ad647375d789f211e0223d4697a882",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/tree/master"
+      }
+    ]
+  }
+}

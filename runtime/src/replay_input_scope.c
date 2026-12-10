@@ -1,8 +1,18 @@
 #include "replay_input_scope.h"
 #include "sio.h"
+#include "psx_board_config.h"
 #include <stdio.h>
 
 int replay_sio_input_contract(uint64_t *profile, char *why, size_t cap) {
+#if PSX_BOARD_EXTERNAL
+    /* Arcade input is a fixed digital latch, independent of PS1 serial pad
+     * types/negotiation. The current replay format represents P1 only. */
+    if (sio_get_pad_buttons_slot(1)!=0xFFFFu) {
+        snprintf(why,cap,"Player 2 input is not recorded");return 0;
+    }
+    *profile=0x5a4e320000000001ull;
+    return 1;
+#else
     if (sio_get_multitap() || sio_get_pads_swapped()) {
         snprintf(why, cap, "this controller layout is not supported");
         return 0;
@@ -28,4 +38,5 @@ int replay_sio_input_contract(uint64_t *profile, char *why, size_t cap) {
     }
     *profile = (sio_pad_host_type_generation() << 4) | config;
     return 1;
+#endif
 }

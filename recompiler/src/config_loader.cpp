@@ -331,6 +331,7 @@ int pad_mode_from_settings_string(const std::string& s, int fallback) {
     l.reserve(s.size());
     for (char c : s) l.push_back((char)std::tolower((unsigned char)c));
     if (l == "negcon")  return PAD_MODE_NEGCON;
+    if (l == "analog_hold") return PAD_MODE_ANALOG_HOLD;
     if (l == "hybrid")  return PAD_MODE_ANALOG;
     if (l == "analog")  return PAD_MODE_ANALOG;
     if (l == "digital") return PAD_MODE_DIGITAL;
@@ -342,6 +343,7 @@ const char* pad_mode_to_string(int mode) {
      * persisted as a user preference. */
     switch (mode) {
         case PAD_MODE_NEGCON: return "negcon";
+        case PAD_MODE_ANALOG_HOLD: return "analog_hold";
         case PAD_MODE_DIGITAL: return "digital";
         default:               return "analog";
     }
@@ -1826,16 +1828,25 @@ GameConfig load_game_config(const fs::path& config_path_in) {
                                 ? (int)toml::find<int64_t>(game, "players")
                                 : 1;
 
+    const bool rom_board=cfg.contains("board");
+    std::string board_id;
+    fs::path board_manifest;
+    if (rom_board) {
+        const auto& board=toml::find(cfg,"board");
+        board_id=toml::find<std::string>(board,"id");
+        board_manifest=PSXRecompV4::host_resolve(root,toml::find<std::string>(board,"manifest"));
+        if (board_id.empty() || board_manifest.empty()) throw std::runtime_error("Missing ROM-board identity/manifest");
+    }
     std::string exe_field;
     if (game.contains("exe")) {
         exe_field = toml::find<std::string>(game, "exe");
     } else if (game.contains("rom")) {
         exe_field = toml::find<std::string>(game, "rom");
-    } else {
+    } else if (!rom_board) {
         throw std::runtime_error(
             fmt::format("{}: [game] missing 'exe' or 'rom' field", config_path.string()));
     }
-    const fs::path exe_path = PSXRecompV4::host_resolve(root, exe_field);
+    const fs::path exe_path = exe_field.empty()?fs::path{}:PSXRecompV4::host_resolve(root, exe_field);
 
     // Auto-detect EXE header values for any field not explicitly set in TOML.
     // Parses the PS-X EXE header once and fills in load_address, entry_pc,
@@ -1854,7 +1865,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     const bool need_auto =
     !game.contains("load_address") || !game.contains("entry_pc") ||
     !game.contains("text_size") || !game.contains("stack_base");
-    if (need_auto) {
+    if (need_auto && !rom_board) {
         std::string err;
         if (auto exe = PSXRecomp::PS1ExeParser::parse_file(exe_path, err)) {
             auto_hdr.ok = true;
@@ -1875,7 +1886,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     const uint32_t load_address =
         game.contains("load_address")
             ? parse_hex(toml::find<std::string>(game, "load_address"), "game.load_address")
-            : (auto_hdr.ok ? auto_hdr.load_address : []() -> uint32_t {
+            : (rom_board ? 0u : auto_hdr.ok ? auto_hdr.load_address : []() -> uint32_t {
                 throw std::runtime_error(
                     "game.toml: missing 'load_address' in [game] and could not "
                     "auto-detect from EXE header");
@@ -1887,7 +1898,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     const uint32_t text_size =
         game.contains("text_size")
             ? parse_hex(toml::find<std::string>(game, "text_size"), "game.text_size")
-            : (auto_hdr.ok ? auto_hdr.text_size : []() -> uint32_t {
+            : (rom_board ? 0u : auto_hdr.ok ? auto_hdr.text_size : []() -> uint32_t {
                 throw std::runtime_error(
                     "game.toml: missing 'text_size' in [game] and could not "
                     "auto-detect from EXE header");
@@ -2093,18 +2104,19 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     }
 
     // [recompiler]
-    if (!cfg.contains("recompiler")) {
+    if (!cfg.contains("recompiler") && !rom_board) {
         throw std::runtime_error(
             fmt::format("{}: missing [recompiler] block", config_path.string()));
     }
-    const toml::value& recomp = toml::find(cfg, "recompiler");
+    const toml::value empty_recompiler(toml::table{});
+    const toml::value& recomp = cfg.contains("recompiler")?toml::find(cfg, "recompiler"):empty_recompiler;
 
-    if (!recomp.contains("seeds")) {
+    if (!recomp.contains("seeds") && !rom_board) {
         throw std::runtime_error(
             fmt::format("{}: [recompiler] missing 'seeds' field", config_path.string()));
     }
     const fs::path seeds_path =
-        PSXRecompV4::host_resolve(root, toml::find<std::string>(recomp, "seeds"));
+        recomp.contains("seeds")?PSXRecompV4::host_resolve(root, toml::find<std::string>(recomp, "seeds")):fs::path{};
 
     fs::path bios_thunks_path;
     if (recomp.contains("bios_thunks")) {
@@ -2126,6 +2138,11 @@ GameConfig load_game_config(const fs::path& config_path_in) {
             ? toml::find<std::string>(recomp, "out_dir")
             : std::string{"generated"};
     const fs::path out_dir = PSXRecompV4::host_resolve(root, out_dir_field);
+    fs::path main_codegen_config_path;
+    if (recomp.contains("main_codegen_config")) {
+        main_codegen_config_path = PSXRecompV4::host_resolve(
+            root, toml::find<std::string>(recomp, "main_codegen_config"));
+    }
 
     const bool strict = recomp.contains("strict")
                             ? toml::find<bool>(recomp, "strict")
@@ -3057,6 +3074,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
         /*seeds_path*/       seeds_path,
         /*bios_thunks_path*/ bios_thunks_path,
         /*bios_config_path*/ bios_config_path,
+        /*main_codegen_config_path*/ main_codegen_config_path,
         /*out_dir*/          out_dir,
         /*strict*/           strict,
         /*discovery*/        discovery,
@@ -3181,17 +3199,20 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     }
     reject_quality_presets(cfg, config_path);
     loaded.mod_immediate_sites = parse_mod_immediate_sites(cfg, config_path);
+    loaded.board_id=board_id;loaded.board_manifest=board_manifest;
     return loaded;
 }
 
 // ---- GameOptions (game_options.toml) — the game's own native settings ----
 
-GameOptions load_game_options(const fs::path& path) {
+GameOptions load_game_options(const fs::path& path, const std::string& game_id) {
     GameOptions go;
     std::error_code ec;
     if (path.empty() || !fs::exists(path, ec)) return go;
 
     const toml::value doc = toml::parse(path.string());
+    if (doc.contains("game_id") && toml::find<std::string>(doc, "game_id") != game_id)
+        return go;
     if (!doc.contains("option")) return go;
     const auto& arr = toml::find<toml::array>(doc, "option");
     for (const auto& item : arr) {
@@ -3883,7 +3904,7 @@ bool upsert_game_toml_controller_bool(const std::filesystem::path& path,
     if (!key || !key[0]) return false;
     std::string text;
     {
-        std::ifstream in(path);
+        std::ifstream in(path, std::ios::binary);
         if (in) {
             std::ostringstream ss;
             ss << in.rdbuf();
@@ -3891,82 +3912,76 @@ bool upsert_game_toml_controller_bool(const std::filesystem::path& path,
         }
     }
     const std::string val = value ? "true" : "false";
-    const std::string assign = std::string(key) + " = " + val;
-
-    auto is_section = [](const std::string& line) {
-        size_t i = 0;
-        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
-        return i < line.size() && line[i] == '[';
+    const std::string assign = toml::format_key(std::string(key)) + " = " + val;
+    const std::string newline = text.find("\r\n") == std::string::npos ? "\n" : "\r\n";
+    auto parse = [](const std::string& source) {
+        std::istringstream input(source);
+        return toml::parse(input);
     };
-    auto section_name = [](const std::string& line) -> std::string {
-        size_t a = line.find('[');
-        size_t b = line.find(']');
-        if (a == std::string::npos || b == std::string::npos || b <= a + 1)
-            return {};
-        return line.substr(a + 1, b - a - 1);
-    };
-    auto key_prefix = [&](const std::string& line) {
-        size_t i = 0;
-        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
-        if (i < line.size() && line[i] == '#') return false;
-        const std::string rest = line.substr(i);
-        return rest.rfind(std::string(key) + " =", 0) == 0 ||
-               rest.rfind(std::string(key) + "=", 0) == 0;
+    auto offset = [&](const toml::source_location& location) {
+        size_t start = 0;
+        for (std::uint_least32_t line = 1; line < location.line(); ++line) {
+            start = text.find('\n', start);
+            if (start == std::string::npos) return start;
+            ++start;
+        }
+        const size_t column = location.column() - 1u;
+        return column <= text.size() - start ? start + column : std::string::npos;
     };
 
-    std::istringstream ls(text);
-    std::vector<std::string> lines;
-    std::string line;
-    while (std::getline(ls, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        lines.push_back(line);
-    }
-
-    int ctrl_start = -1, ctrl_end = -1;
-    for (int i = 0; i < (int)lines.size(); ++i) {
-        if (is_section(lines[i]) && section_name(lines[i]) == "controller") {
-            ctrl_start = i;
-            ctrl_end = (int)lines.size();
-            for (int j = i + 1; j < (int)lines.size(); ++j) {
-                if (is_section(lines[j])) {
-                    ctrl_end = j;
-                    break;
+    try {
+        const auto document = parse(text);
+        if (document.contains("controller")) {
+            const auto& controller = toml::find(document, "controller");
+            if (!controller.is_table()) return false;
+            if (controller.contains(key)) {
+                const auto& current = toml::find(controller, key);
+                if (!current.is_boolean()) return false;
+                if (current.as_boolean() == value) return true;
+                // Use the parser's value span, so quoted/escaped identifiers,
+                // whitespace and trailing comments remain exactly as written.
+                const auto location = current.location();
+                const size_t start = offset(location);
+                const std::string previous = current.as_boolean() ? "true" : "false";
+                if (start == std::string::npos || location.region() != previous.size() ||
+                    text.compare(start, previous.size(), previous) != 0) return false;
+                text.replace(start, previous.size(), val);
+            } else {
+                const auto location = controller.location();
+                const size_t start = offset(location);
+                if (start == std::string::npos || start >= text.size()) return false;
+                if (text[start] == '{') {
+                    // Inline tables have a parser-owned span including braces.
+                    const size_t length = location.region();
+                    if (!length || length > text.size() - start ||
+                        text[start + length - 1] != '}') return false;
+                    text.insert(start + length - 1,
+                        (controller.as_table().empty() ? "" : ", ") + assign);
+                } else {
+                    const size_t end = text.find('\n', start);
+                    const auto header = parse(text.substr(start, end - start) + "\n");
+                    if (header.contains("controller") &&
+                        toml::find(header, "controller").is_table() &&
+                        toml::find(header, "controller").as_table().empty()) {
+                        if (end == std::string::npos) text += newline + assign + newline;
+                        else text.insert(end + 1, assign + newline);
+                    } else {
+                        // A controller table can also be implicit in dotted
+                        // keys or child tables. Add a root dotted assignment.
+                        const size_t bom = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+                        text.insert(bom, "controller." + assign + newline);
+                    }
                 }
             }
-            break;
-        }
-    }
-
-    if (ctrl_start < 0) {
-        if (!text.empty() && text.back() != '\n') text.push_back('\n');
-        text += "\n[controller]\n";
-        text += assign;
-        text += "\n";
-    } else {
-        int replace_at = -1;
-        for (int i = ctrl_start + 1; i < ctrl_end; ++i) {
-            if (key_prefix(lines[i])) {
-                replace_at = i;
-                break;
-            }
-        }
-        if (replace_at >= 0) {
-            lines[replace_at] = assign;
         } else {
-            int insert_at = ctrl_end;
-            while (insert_at > ctrl_start + 1 &&
-                   lines[insert_at - 1].find_first_not_of(" \t") ==
-                       std::string::npos)
-                --insert_at;
-            lines.insert(lines.begin() + insert_at, assign);
+            if (!text.empty() && text.back() != '\n') text += newline;
+            text += newline + "[controller]" + newline + assign + newline;
         }
-        std::ostringstream out;
-        for (size_t i = 0; i < lines.size(); ++i) {
-            out << lines[i];
-            if (i + 1 < lines.size() || (!text.empty() && text.back() == '\n'))
-                out << '\n';
-        }
-        text = out.str();
+        // Fail without touching disk if a source form cannot be updated safely.
+        const auto updated = parse(text);
+        if (toml::find<bool>(updated, "controller", key) != value) return false;
+    } catch (const std::exception&) {
+        return false;
     }
 
     std::ofstream f(path, std::ios::binary | std::ios::trunc);

@@ -1,0 +1,18 @@
+{
+  "CC-BY-SA-4.0.txt": {
+    "upstream": "https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt",
+    "sha256": "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
+  },
+  "LatoLatin-OFL-1.1.txt": {
+    "upstream": "https://github.com/hakger/latolatin-webfont/blob/4a7162e18a6a01f2ce87dec05c4e4605d8167eb6/OFL.txt",
+    "sha256": "636351bc82f621d9bb4fe37848513baea767701f679ec015d1140b853b7a16e5"
+  },
+  "Noto-OFL-1.1.txt": {
+    "upstream": "https://github.com/notofonts/symbols/releases/tag/NotoSansSymbols2-v2.008",
+    "sha256": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0"
+  },
+  "ProggyClean-MIT.txt": {
+    "upstream": "https://github.com/ocornut/imgui/blob/v1.91.9b/imgui_draw.cpp",
+    "sha256": "15b1e028582fcf0313568e48c3b1ae50e33ba52043f70f87d02683b2c16de320"
+  }
+}

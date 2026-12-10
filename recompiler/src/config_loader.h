@@ -35,7 +35,11 @@ namespace PSXRecompV4 {
 //   analog  — always present a DualShock/analog pad (id 0x73). The D-pad is
 //             independent from both sticks, matching real hardware. Default.
 //   digital — always present a digital pad (id 0x41); sticks disabled.
-enum PadMode { PAD_MODE_ANALOG = 1, PAD_MODE_DIGITAL = 2, PAD_MODE_NEGCON = 3 };
+/* PAD_MODE_ANALOG_HOLD: a DualShock held in analog mode for one seat -- the
+ * per-seat form of game.toml lock_mode with default_mode = "analog". Stored as
+ * "analog_hold"; "analog"/"digital" keep their meaning (a live DualShock). */
+enum PadMode { PAD_MODE_ANALOG = 1, PAD_MODE_DIGITAL = 2, PAD_MODE_NEGCON = 3,
+               PAD_MODE_ANALOG_HOLD = 4 };
 
 // Renderer IDs shared by game.toml/settings parsing and runtime startup.
 // OpenGL is the default because the Windows software/SDL_Renderer path is slow
@@ -1150,6 +1154,9 @@ struct GameConfig {
     // [recompiler] bios_config — BIOS profile this game builds against
     // (empty = main_psx resolves the SCPH1001 profile default).
     std::filesystem::path bios_config_path;
+    // Optional primary-code-generation profile. Runtime and overlay consumers
+    // keep this config, so overlay addresses need not describe the boot image.
+    std::filesystem::path main_codegen_config_path;
     std::filesystem::path out_dir;
     bool                  strict;
     std::string           discovery;     // "whole-image" (default) or "reachable"
@@ -1571,6 +1578,9 @@ struct GameConfig {
     std::map<uint32_t,std::string> geometry_control_frames;
     // Explicit consumer closure: canonical scratch EA operations are not precision observers.
     std::set<uint32_t> geometry_scratch_frames;
+    // Explicit ROM-board consumer; empty retains the retail PS1 EXE contract.
+    std::string board_id;
+    std::filesystem::path board_manifest;
 };
 
 // Effective clip_edge_width: explicit value, else screen_w_imms[0], else 320.
@@ -1803,7 +1813,9 @@ struct GameOptions {
 // Load game_options.toml ([[option]] array of {name, addr, size}). Returns an
 // empty GameOptions if the file is missing/unreadable; throws on a malformed
 // declared entry (bad addr / size) so a typo is surfaced, not silently dropped.
-GameOptions load_game_options(const std::filesystem::path& path);
+/* An optional game_id in the options data must match the caller's title. */
+GameOptions load_game_options(const std::filesystem::path& path,
+                              const std::string& game_id = {});
 
 // Load settings.toml. Returns an all-defaults (all has_*=false) struct if the
 // file is missing or unreadable. Malformed values are skipped (best-effort:

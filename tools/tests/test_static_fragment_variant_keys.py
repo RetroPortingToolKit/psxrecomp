@@ -67,6 +67,17 @@ class StaticFragmentVariantKeyTests(unittest.TestCase):
                                    (self.ENTRY, self.B),
                                    (self.ENTRY, self.A)])
 
+    def test_partition_boundaries_only_come_from_the_same_image(self):
+        parts = [part(self.A, self.ENTRY, 0xA01F6C00),
+                 part(self.B, 0x801F6D00)]
+        boundaries = compile_overlays.static_partition_boundaries(parts)
+        self.assertEqual(boundaries[self.A], (0x001F6C00, 0x001F6C90))
+        self.assertEqual(boundaries[self.B], (0x001F6D00,))
+        # New isolated fragments must not change the snapshot whose entries
+        # were put in both worker inputs and the fail-memo key.
+        parts.append(part(self.A, 0x801F6E00))
+        self.assertNotIn(0x001F6E00, boundaries[self.A])
+
     def test_capture_job_keys_requests_by_entry_and_image(self):
         # The producer side of the contract: a capture's requested entries
         # come back keyed with its own image crc, so main() can never fold two

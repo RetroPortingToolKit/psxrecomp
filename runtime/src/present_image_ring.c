@@ -19,6 +19,7 @@ static int s_enabled = -1;
 static int s_frozen = 0;
 
 static int ring_ready(void) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) return 0;
     if (s_enabled < 0) {
         const char *e = getenv("PSX_PRESENT_IMAGE_RING");
         s_enabled = (!e || !*e || *e != '0') ? 1 : 0;

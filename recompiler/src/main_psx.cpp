@@ -8,6 +8,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <stdexcept>
 #include <algorithm>
 #include <set>
 #include <vector>
@@ -162,6 +163,10 @@ static int psxrecomp_game_main(int argc, char** argv) {
         fmt::print("                        <dir> instead of the CWD. Required whenever the caller\n");
         fmt::print("                        cannot choose its own CWD — e.g. compile_overlays.py,\n");
         fmt::print("                        which runs us with cwd = dirname(game.toml).\n");
+        fmt::print("  --bios-profile <toml> Use an explicit BIOS address model for board modules.\n");
+        fmt::print("  --raw-module-base <addr> --raw-module-entry <addr>\n");
+        fmt::print("                        Read raw mapped code bytes in --overlay mode; requires\n");
+        fmt::print("                        --bios-profile. Optional --raw-module-guard-bytes <n>.\n");
     };
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -219,6 +224,45 @@ static int psxrecomp_game_main(int argc, char** argv) {
     // framework, so every shard died with "no BIOS profile found" and the whole
     // overlay cache silently failed to build (issue #72).
     std::filesystem::path project_root;
+    std::filesystem::path bios_profile_override;
+    std::optional<uint32_t> raw_module_base, raw_module_entry;
+    uint32_t raw_module_guard = 0;
+    bool raw_module_guard_requested = false;
+    auto require_value = [&](int index, const std::string& flag) -> std::string {
+        if (index + 1 >= argc || std::string(argv[index + 1]).rfind("--", 0) == 0)
+            throw std::runtime_error(flag + " requires a value");
+        return argv[index + 1];
+    };
+    auto parse_address = [](const std::string& value) -> uint32_t {
+        size_t end = 0;
+        const auto number = std::stoull(value, &end, 0);
+        if (end != value.size() || number > UINT32_MAX)
+            throw std::runtime_error("invalid raw-module address/size: " + value);
+        return static_cast<uint32_t>(number);
+    };
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--bios-profile") {
+            bios_profile_override = require_value(i, arg);
+            break;
+        }
+        if (arg.rfind("--bios-profile=", 0) == 0) {
+            bios_profile_override = arg.substr(std::string("--bios-profile=").size());
+            if (bios_profile_override.empty()) throw std::runtime_error("--bios-profile requires a value");
+            break;
+        }
+    }
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--raw-module-base" || arg == "--raw-module-entry" ||
+            arg == "--raw-module-guard-bytes") {
+            const auto value = parse_address(require_value(i, arg));
+            ++i;
+            if (arg == "--raw-module-base") raw_module_base = value;
+            else if (arg == "--raw-module-entry") raw_module_entry = value;
+            else { raw_module_guard = value; raw_module_guard_requested = true; }
+        }
+    }
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--config" && i + 1 < argc) {
@@ -324,7 +368,16 @@ static int psxrecomp_game_main(int argc, char** argv) {
     std::filesystem::path bios_profile_path;   // [recompiler] bios_config
 
     if (!config_path.empty()) {
-        const auto cfg = PSXRecompV4::load_game_config(config_path);
+        auto cfg = PSXRecompV4::load_game_config(config_path);
+        if (!cfg.main_codegen_config_path.empty()) {
+            const auto primary = PSXRecompV4::load_game_config(cfg.main_codegen_config_path);
+            if (!primary.main_codegen_config_path.empty() || primary.id != cfg.id ||
+                primary.exe_path != cfg.exe_path || primary.out_dir != cfg.out_dir) {
+                throw std::runtime_error("main_codegen_config must describe the same title, "
+                                         "executable and output, without another redirect");
+            }
+            cfg = primary;
+        }
         exe_path             = cfg.exe_path;
         configured_text_size = cfg.text_size;
         reachable_discovery  = cfg.discovery == "reachable";
@@ -408,7 +461,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
         try {
             std::filesystem::path go_path =
                 std::filesystem::path(config_path).parent_path() / "game_options.toml";
-            const auto goc = PSXRecompV4::load_game_options(go_path);
+            const auto goc = PSXRecompV4::load_game_options(go_path, cfg.id);
             for (const auto& o : goc.options)
                 if (o.init_store_pc) persist_init_sites.insert(o.init_store_pc);
         } catch (const std::exception& e) {
@@ -439,6 +492,8 @@ static int psxrecomp_game_main(int argc, char** argv) {
                  * needs it before this loop runs). Consume the value here so it
                  * is never mistaken for another flag's argument. */
                 ++i;
+            } else if (arg == "--bios-profile" && i + 1 < argc) {
+                ++i; /* Collected before config loading; applied at the profile probe. */
             } else if (arg == "--overlay") {
                 /* Overlay-compilation contract: this input is a runtime-captured
                  * overlay with execution evidence, so discovery is evidence-scoped
@@ -448,6 +503,12 @@ static int psxrecomp_game_main(int argc, char** argv) {
                 overlay_mode = true;
             }
         }
+    }
+
+    if (raw_module_base || raw_module_entry || raw_module_guard_requested) {
+        if (!raw_module_base || !raw_module_entry || !overlay_mode ||
+            !config_path.empty() || bios_profile_override.empty())
+            throw std::runtime_error("raw modules require base, entry, --overlay and an explicit --bios-profile; --config is not a raw image input");
     }
 
     // --ws-config: merge the [widescreen] site lists from a side config WITHOUT
@@ -533,6 +594,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
      * explicit [recompiler] bios_config; else the SCPH1001 profile in-repo
      * (framework checkout) or under the psxrecomp/ submodule (game repo).
      * No profile -> fatal: there are no built-in windows. */
+    if (!bios_profile_override.empty()) bios_profile_path = bios_profile_override;
     static PSXRecompV4::BiosAddressModel s_bios_model;
     {
         /* The directory the profile probe walks. --project-root when given,
@@ -606,9 +668,34 @@ static int psxrecomp_game_main(int argc, char** argv) {
 
     // Parse the PS1-EXE file
     std::string error_msg;
-    fmt::print("Parsing PS1-EXE: {}\n", exe_path.string());
+    fmt::print("Parsing {}: {}\n", raw_module_base ? "raw native module" : "PS1-EXE", exe_path.string());
 
-    auto exe = PSXRecomp::PS1ExeParser::parse_file(exe_path, error_msg);
+    std::optional<PSXRecomp::PS1Executable> exe;
+    if (raw_module_base) {
+        const uint32_t base = *raw_module_base, entry = *raw_module_entry;
+        const uint64_t size = std::filesystem::file_size(exe_path);
+        if (!PSXRecomp::maps_physical(base) || !PSXRecomp::maps_physical(entry) ||
+            ((base | entry) & 3u) || !size || (size & 3u) ||
+            size > 0x20000000ull - (base & PSXRecomp::kPhysMask) ||
+            (base & PSXRecomp::kSegmentMask) != (entry & PSXRecomp::kSegmentMask) ||
+            raw_module_guard > PSXRecomp::exe_tag::kMaxGuardBytes ||
+            (raw_module_guard & 3u) || raw_module_guard >= size ||
+            entry < base || static_cast<uint64_t>(entry - base) >= size - raw_module_guard)
+            throw std::runtime_error("invalid mapped raw-module bounds, entry segment or analysis guard");
+        PSXRecomp::PS1Executable image{}; /* Shared code-image record, not a retail EXE. */
+        std::copy_n("RAW CODE", 8, image.header.magic);
+        image.header.load_address = base;
+        image.header.initial_pc = entry;
+        image.header.file_size = static_cast<uint32_t>(size);
+        image.analysis_guard_bytes = raw_module_guard;
+        image.code_data.resize(static_cast<size_t>(size));
+        std::ifstream input(exe_path, std::ios::binary);
+        if (!input.read(reinterpret_cast<char*>(image.code_data.data()), static_cast<std::streamsize>(size)))
+            throw std::runtime_error("could not read complete raw module: " + exe_path.string());
+        exe = std::move(image);
+    } else {
+        exe = PSXRecomp::PS1ExeParser::parse_file(exe_path, error_msg);
+    }
 
     if (!exe.has_value()) {
         fmt::print(stderr, "Failed to parse PS1-EXE: {}\n", error_msg);
@@ -646,10 +733,10 @@ static int psxrecomp_game_main(int argc, char** argv) {
     PSXRecompV4::apply_recompiler_patches_to_executable(
         *exe, instruction_patches, overlay_mode);
 
-    fmt::print("✓ Successfully parsed PS1-EXE!\n\n");
+    fmt::print(raw_module_base ? "Successfully parsed raw native module!\n\n" : "✓ Successfully parsed PS1-EXE!\n\n");
 
     // Print header information
-    fmt::print("PS1-EXE Header Info:\n");
+    fmt::print(raw_module_base ? "Raw native module info:\n" : "PS1-EXE Header Info:\n");
     fmt::print("  Entry Point:    0x{:08X}\n", exe->header.initial_pc);
     fmt::print("  Load Address:   0x{:08X}\n", exe->header.load_address);
     fmt::print("  Code Size:      {} bytes ({} KB)\n",
@@ -893,6 +980,11 @@ static int psxrecomp_game_main(int argc, char** argv) {
          * exempt from the overlay-mode boundary re-check below.  Lines of the
          * form `call_root 0xXXXXXXXX` carry the same mechanical trust for a
          * statically proven direct or constant-register call/tail-call target.
+         * Lines of the form `partition_boundary 0xXXXXXXXX` (overlay mode)
+         * name a function another shard of the same region already owns: it
+         * caps the walk of every root below it, as a sibling root would, and
+         * is never walked, absorbed or emitted here. Edges into it compile
+         * as external transfers to the owning shard.
      *
      * Seeds are accepted within the loaded image's own bounds — overlay mode
      * wraps arbitrary regions (kernel RAM at 0x80000000, overlays at
@@ -919,6 +1011,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
     std::set<uint32_t>    trusted_call_root_seeds;
     std::vector<std::pair<uint32_t, uint32_t>> producer_ranges;
     std::set<uint32_t> cross_call_allow;
+    std::set<uint32_t> partition_boundaries;
     if (extra_funcs_path) {
         std::ifstream ef(extra_funcs_path);
         if (ef.is_open()) {
@@ -982,6 +1075,18 @@ static int psxrecomp_game_main(int argc, char** argv) {
                         return 1;
                     }
                     producer_ranges.emplace_back(lo, hi);
+                    continue;
+                }
+                if (line.rfind("partition_boundary", 0) == 0) {
+                    const char* p = line.c_str() + 18;
+                    uint32_t addr = static_cast<uint32_t>(
+                        std::strtoul(p, nullptr, 16));
+                    if (foreign_directive(line, {addr})) return 1;
+                    if (addr < seed_lo || addr >= seed_hi || (addr & 3u)) {
+                        fmt::print(stderr, "ERROR: invalid partition_boundary: {}\n", line);
+                        return 1;
+                    }
+                    partition_boundaries.insert(addr);
                     continue;
                 }
                 if (line.rfind("cross_call_allow", 0) == 0) {
@@ -1156,6 +1261,20 @@ static int psxrecomp_game_main(int argc, char** argv) {
                        trusted_call_root_seeds.size(),
                        producer_ranges.size(), cross_call_allow.size(),
                        extra_funcs_path);
+            if (!partition_boundaries.empty()) {
+                for (uint32_t addr : file_seeds) {
+                    if (partition_boundaries.count(addr)) {
+                        fmt::print(stderr,
+                                   "ERROR: 0x{:08X} is both a requested entry "
+                                   "and a partition_boundary\n", addr);
+                        return 1;
+                    }
+                }
+                fmt::print("  {} partition boundar{} cap the walks (owned by "
+                           "other shards; never emitted here)\n",
+                           partition_boundaries.size(),
+                           partition_boundaries.size() == 1 ? "y" : "ies");
+            }
             if (outside_seeds) {
                 fmt::print("  {} seed(s) lie outside this image (0x{:08X}-0x{:08X}) "
                            "and were not used\n",
@@ -1301,7 +1420,8 @@ static int psxrecomp_game_main(int argc, char** argv) {
             analysis_result = analyzer.analyze_exact_entries(
                 roots_vec, producer_ranges, cross_call_allow,
                 /*no_split_guard=*/overlay_mode,
-                overlay_mode ? trusted_root_seeds : std::set<uint32_t>{});
+                overlay_mode ? trusted_root_seeds : std::set<uint32_t>{},
+                overlay_mode ? partition_boundaries : std::set<uint32_t>{});
         }
 
         std::vector<AliasEntry> alias_entries;
@@ -1904,10 +2024,32 @@ static int psxrecomp_game_main(int argc, char** argv) {
         {
             std::error_code rm_ec;
             std::filesystem::remove(output_filename, rm_ec);
-            for (int stale = shard_index; stale < 256; stale++) {
-                std::filesystem::path stale_shard =
-                    out_dir / fmt::format("{}_full_{:02d}.c", exe_stem, stale);
-                std::filesystem::remove(stale_shard, rm_ec);
+            const std::string shard_prefix = exe_stem + "_full_";
+            for (const auto& entry : std::filesystem::directory_iterator(out_dir)) {
+                if (entry.is_symlink() || !entry.is_regular_file() ||
+                    entry.path().extension() != ".c") continue;
+                const std::string stem = entry.path().stem().string();
+                if (stem.compare(0, shard_prefix.size(), shard_prefix) != 0) continue;
+                const std::string suffix = stem.substr(shard_prefix.size());
+                if (suffix.empty() || suffix.size() > 9 ||
+                    !std::all_of(suffix.begin(), suffix.end(),
+                        [](char c) { return c >= '0' && c <= '9'; })) continue;
+                const auto stale = std::stoul(suffix);
+                if (stale < static_cast<unsigned long>(shard_index)) continue;
+                std::ifstream input(entry.path());
+                std::string marker;
+                std::getline(input, marker);
+                if (!marker.empty() && marker.back() == '\r') marker.pop_back();
+                if (marker != fmt::format(
+                        "/* Generated by PSXRecomp - full.c shard {}. DO NOT EDIT. */",
+                        stale)) continue;
+                input.close();
+                std::filesystem::remove(entry.path(), rm_ec);
+                if (rm_ec) {
+                    fmt::print(stderr, "ERROR: cannot remove stale generated shard {}: {}\n",
+                               entry.path().string(), rm_ec.message());
+                    return 1;
+                }
             }
         }
 

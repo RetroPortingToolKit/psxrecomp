@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Structural guards for the [runtime] overlay_region_floor key and the bundled-toolchain gcc path.
+"""Structural guards for the [runtime] overlay_region_floor key.
 
 - config_loader parses `overlay_region_floor` (hex string or integer) into the runtime config;
-- main.cpp applies it before the PSX_OVERLAY_REGION_FLOOR env override, with the same kernel-window clamp;
-- the bundled overlay_toolchain/ can drive gcc (not only tcc) when a gcc toolchain is on PATH.
+- main.cpp applies it before the PSX_OVERLAY_REGION_FLOOR env override, with the same kernel-window clamp.
+(The bundled runtime overlay toolchain guards were removed with that toolchain in 17d33b4a.)
 """
 from pathlib import Path
 
@@ -28,7 +28,4 @@ assert cfg < env, "config key must be applied before the env override so env sti
 window = MAIN[cfg:cfg + 300]
 assert "0x00010000u" in window, "config floor must keep the kernel-window clamp"
 
-assert "build_toolchain_cmd(\"gcc\")" in MAIN, "bundled toolchain must be able to drive gcc"
-assert "build_toolchain_cmd(\"tcc\")" in MAIN
-assert "(deferred_has_overlay_ac || tk_present)" in MAIN, "gcc availability must count the bundle"
-print("overlay_region_floor config + bundled-gcc guards: OK")
+print("overlay_region_floor config guards: OK")

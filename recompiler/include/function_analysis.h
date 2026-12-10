@@ -182,12 +182,19 @@ public:
     // the enforcement point for walk proofs only this analyzer can make
     // (computed-stride and self-limited jump tables). Off by default so the
     // main-EXE reachable-discovery partition is unchanged.
+    //
+    // `partition_boundaries` (overlay fragments): function entries another
+    // shard of the same region already owns. Each caps every walk that
+    // starts below it, as a sibling root would, but is never walked,
+    // absorbed or emitted here; edges into it compile as external transfers.
+    // Empty by default, so every other partition is unchanged.
     FunctionAnalysisResult analyze_exact_entries(
         const std::vector<uint32_t>& entries,
         const std::vector<std::pair<uint32_t, uint32_t>>& producer_ranges = {},
         const std::set<uint32_t>& cross_call_allow = {},
         bool no_split_guard = false,
-        const std::set<uint32_t>& trusted_entries = {});
+        const std::set<uint32_t>& trusted_entries = {},
+        const std::set<uint32_t>& partition_boundaries = {});
 
     // Add a forced entry point address that is treated as a function start
     // even if it has no standard ADDIU $sp prologue. The function will be

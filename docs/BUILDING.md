@@ -44,7 +44,10 @@ the bundled `tcc` matters only for end-user release packages.
 
 ### Get the source
 
-The recompiler needs no submodules. Runtime features use these dependencies:
+The recompiler and the runtime both need the shared cores under
+`external/shared-cores` (`git submodule update --init -- external/shared-cores`);
+configure fails with `Missing shared component: <name>` without them. Runtime
+features also use these dependencies:
 
 | Dependency | Needed when |
 |---|---|
@@ -52,11 +55,12 @@ The recompiler needs no submodules. Runtime features use these dependencies:
 | `lib/recomp-net` | `-DPSX_NETPLAY=ON` (netplay). |
 | `lib/retcomm-rbengine` | Netplay or `-DPSX_REWIND=ON` (local rewind, enabled by default). An external checkout can be supplied with `-DRECOMP_RBENGINE_ROOT=/path/to/retcomm-rbengine`. |
 
-A plain clone is enough for the recompiler and the minimal runtime command
+The shared cores are enough for the recompiler and the minimal runtime command
 below, which explicitly disables the launcher, netplay and rewind:
 
 ```sh
 git clone https://github.com/RetroPortingToolKit/psxrecomp.git
+git -C psxrecomp submodule update --init -- external/shared-cores
 ```
 
 Add `--recurse-submodules` for netplay or local rewind. Launcher builds also
@@ -112,18 +116,9 @@ Two CMake trees: the recompiler (a tool) and the runtime (the engine).
 cmake -S recompiler -B recompiler/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build recompiler/build
 
-# 2. REQUIRED before the first runtime build: generate a BIOS backend.
-#    Step 3 configures psx-runtime from generated/OpenBIOS_full.c. If generated/
-#    is empty, CMake does NOT fall back -- it fails at configure time with
-#    "Cannot find source file: .../generated/OpenBIOS_full.c" followed by
-#    "No SOURCES given to target: psx-runtime". Re-run this step whenever the
-#    recompiler emitter changes; a stale generated/ raises a fingerprint-mismatch
-#    warning from runtime.cmake.
-#
-#    OpenBIOS can always be regenerated from the tracked image. Regenerating
-#    the retail backend requires your own bios/SCPH1001.BIN dump and is genuinely
-#    optional -- OpenBIOS alone is enough to build and boot.
-bash tools/regen_bios.sh --config bios/OpenBIOS.toml
+# 2. Optional retail backend, from your own dump.
+#    OpenBIOS is generated automatically under the runtime build's generated/bios/
+#    directory. Generated BIOS C and emitter stamps must never be committed.
 bash tools/regen_bios.sh --config bios/SCPH1001.toml   # optional, needs your own dump
 
 # 3. Runtime → produces psx-runtime (BIOS-only for this repo)

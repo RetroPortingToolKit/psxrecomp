@@ -1,3 +1,6 @@
+#if defined(PSX_HAS_SETUP_WIZARD) || defined(PSX_HAS_CODEGEN_SETUP_HOST)
+#error Player-side setup and code generation are retired; build compiled title code.
+#endif
 #include <recomp_input.h>
 #include "audio_sync.h"
 #include "audio_catchup.h"
@@ -9,6 +12,7 @@
  */
 
 #include "cpu_state.h"
+#include "psx_board.h"
 #include "mod_netplay.h"
 #include "netplay_host_startup.hpp"
 #include "mod_memory.h"
@@ -38,7 +42,6 @@
 #include "bios_hle_plan.h"
 #include "psx_bios_known_images.h"
 #include "psx_bios_backend.h"
-#include "psx_bios_module.h"
 #include "psx_cycles.h"
 #include "starvation_ring.h"
 #include "load_accel.h"
@@ -69,6 +72,9 @@ static bool s_replay_terminal_boundary;
 #include "code_provider.h"
 #include "host_span_ring.h"
 #include "headroom_counters.h"
+#include "live_commands.h"
+#include "stderr_async.h"
+#include "input_replay.h"
 #ifdef PSX_HAS_OVERLAY_DISPATCH
 extern "C" void psx_overlay_static_get_stats(uint64_t *, uint64_t *, uint64_t *, uint64_t *);
 #endif
@@ -93,6 +99,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "gpu_sw_renderer.h"
 #include "gpu_render.h"
 #include "gpu_gl_renderer.h"
+#include "presentation_gpu.h"
 #include "render_pass.h"
 /* Declarations only: STB_IMAGE_IMPLEMENTATION lives in psx_window_icon.cpp. */
 #define STBI_NO_STDIO
@@ -144,7 +151,6 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
  * consumes on its own crystal; with no resampling/DRC the queue slowly drifts
  * to underrun (silence gaps). The bridge resamples ~1:1 with a <=+/-0.5% ratio
  * trim to hold the ring near target -- no gaps. See recomp_audio_drc.h. */
-#define RECOMP_AUDIO_DRC_IMPL
 #include "recomp_audio_drc.h"
 #include "memcard.h"
 #include "debug_server.h"
@@ -197,6 +203,11 @@ static constexpr bool kLauncherNativeGuncon=true, kLauncherNegconMode=true;
 #else
 static constexpr bool kLauncherNativeGuncon=false, kLauncherNegconMode=false;
 #endif
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+static constexpr bool kLauncherAnalogHoldMode = true;
+#else
+static constexpr bool kLauncherAnalogHoldMode = false;
+#endif
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
 static constexpr bool kLauncherNativeMouse = true;
 #else
@@ -212,18 +223,6 @@ static constexpr bool kLauncherNativeMouse = false;
 #if defined(PSX_MEMORY_CARD_MANAGER) && defined(RECOMP_LAUNCHER_HAS_CARD_MANAGER)
 #include "psx_card_manager/launcher_service.hpp"
 #endif
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-extern "C" void psx_game_codegen_setup_apply(RecompLauncherCGameInfo* gi);
-extern "C" void psx_game_codegen_relaunch_or_exit(const char* disc_path);
-#endif
-#endif
-/* Setup-host relaunch hook: only exists when a codegen_setup.c-style host was
- * actually linked (PSX_HAS_CODEGEN_SETUP_HOST) — that file depends on
- * recomp-ui/launcher headers a --no-recomp-ui build does not have, so this
- * must NOT be gated on PSX_HAS_GAME_CODEGEN (set for any linked game C) or
- * RECOMP_LAUNCHER alone. */
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-extern "C" void psx_game_codegen_forward_if_built(int argc, char** argv);
 #endif
 #include "psx_sdl.h"
 #include "controller_binding_snapshot.h"
@@ -1282,12 +1281,12 @@ extern "C" void psx_mod_set_texture_filter(int mode) {
  * GameInfo cannot clear: an older recomp-ui still draws it, and the runtime
  * ignores what it returns.) */
 static void psx_launcher_hide_mod_owned_rows(RecompLauncherCGameInfo* gi) {
-    gi->has_frame_interp=g_offer_frame_interpolation?1:0;
+    gi->has_frame_interp = 0; /* Retired generic interpolation; title mods own motion. */
 #ifdef RECOMP_LAUNCHER_HAS_VSYNC_VRR
     gi->has_vsync_vrr = 1;
 #endif
 #ifdef RECOMP_LAUNCHER_HAS_FRAME_GENERATION_HIDDEN
-    gi->frame_generation_hidden = 0; /* Supported host presentation preference. */
+    gi->frame_generation_hidden = 1; /* Retired generic frame generation. */
 #endif
     gi->has_supersampling = 0;       /* Display: Internal resolution (and the
                                       * legacy Supersampling cycle) */
@@ -1635,7 +1634,7 @@ static double        g_host_refresh_hz = 0.0;
 static double        g_host_refresh_max_hz = 0.0;   /* panel maximum (VRR) */
 static constexpr double PSX_FRAME_PERIOD_MS = 1000.0 / 59.94;
 /* PAL host cadence: the guest VBlank rate (psx_video_timing.h), ~49.75 Hz. */
-static constexpr double PSX_PAL_FRAME_HZ = 33868800.0 / PSX_VBLANK_CYCLES_PAL;
+static constexpr double PSX_PAL_FRAME_HZ = (double)PSX_BOARD_CPU_HZ / PSX_VBLANK_CYCLES_PAL;
 static double        g_guest_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static double        g_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static int           g_host_refresh_display_idx = -2;
@@ -2516,7 +2515,9 @@ static void software_present_capture(SDL_Renderer *renderer) {
      * capture misses. Reading back costs a GPU sync, so it only runs when a
      * shot was explicitly requested. */
     char shot_path[512];
-    if (present_shot_take(shot_path, (int)sizeof(shot_path))) {
+    const bool shot_requested = present_shot_take(shot_path, (int)sizeof(shot_path)) != 0;
+    const bool capture_requested = psx_capture_wants_readback() != 0;
+    if (shot_requested || capture_requested) {
         int ow = 0, oh = 0;
         uint8_t *packed = NULL;
 #if defined(PSX_SDL3)
@@ -2560,7 +2561,8 @@ static void software_present_capture(SDL_Renderer *renderer) {
         }
 #endif
         int wrote = 0;
-        if (packed && ow > 0 && oh > 0) {
+        if (capture_requested) psx_capture_store_frame(packed, ow, oh);
+        if (shot_requested && packed && ow > 0 && oh > 0) {
             FILE *pf = std::fopen(shot_path, "wb");
             if (pf) {
                 wrote = png_write_rgb(pf, packed, (uint32_t)ow, (uint32_t)oh);
@@ -2568,7 +2570,7 @@ static void software_present_capture(SDL_Renderer *renderer) {
             }
         }
         std::free(packed);
-        present_shot_done(wrote);
+        if (shot_requested) present_shot_done(wrote);
     }
 }
 #endif
@@ -2826,6 +2828,82 @@ static int16_t       sdl_audio_buf[2048 * 2];
  * SDL_LockAudioDevice; consumer (sdl_drc_callback) runs on the SDL audio
  * thread. */
 static rab_bridge s_drc;
+#if PSX_HAS_DIAGNOSTIC_RINGS
+/* Per-bridge consumer diagnostics. Overflow state is producer-owned; request,
+ * underrun and resume state is consumer-owned. Each event kind logs at most
+ * four times per second, without changing the shared bridge's audio behavior. */
+struct AudioBridgeDiagnostics {
+    double last_pull_ms = 0.0;
+    double last_log_ms[4] = {};
+    double underrun_start_ms = 0.0;
+    double underrun_fill_ms = 0.0;
+    uint64_t pending_drops = 0;
+    uint64_t pending_pushes = 0;
+    unsigned suppressed_gaps = 0;
+    bool in_underrun = false;
+};
+static AudioBridgeDiagnostics s_drc_diagnostics;
+
+static void audio_bridge_diagnostic(void *user, const rap_bridge *bridge,
+                                    const rap_diagnostic_event *event) {
+    auto& d = *static_cast<AudioBridgeDiagnostics *>(user);
+    const double now = static_cast<double>(SDL_GetPerformanceCounter()) * 1000.0 /
+                       static_cast<double>(SDL_GetPerformanceFrequency());
+    const double t = SDL_GetTicks() / 1000.0;
+    double gap = 0.0, silence = 0.0;
+    if (event->kind == RAP_DIAGNOSTIC_PULL) {
+        gap = d.last_pull_ms > 0.0 ? now - d.last_pull_ms : 0.0;
+        d.last_pull_ms = now;
+        const double period = event->frames * 1000.0 / bridge->cfg.host_rate;
+        if (gap <= 30.0 || gap <= 1.5 * period) return;
+        if (now - d.last_log_ms[event->kind] < 250.0) {
+            ++d.suppressed_gaps;
+            return;
+        }
+    } else if (event->kind == RAP_DIAGNOSTIC_OVERFLOW) {
+        d.pending_drops += event->dropped_frames;
+        ++d.pending_pushes;
+    } else if (event->kind == RAP_DIAGNOSTIC_UNDERRUN) {
+        d.in_underrun = true;
+        d.underrun_start_ms = now;
+        d.underrun_fill_ms = event->fill_before_ms;
+    } else if (event->kind == RAP_DIAGNOSTIC_RESUME) {
+        if (!d.in_underrun) return;
+        silence = now - d.underrun_start_ms;
+        d.in_underrun = false;
+    }
+    if (now - d.last_log_ms[event->kind] < 250.0) return;
+    d.last_log_ms[event->kind] = now;
+    switch (event->kind) {
+    case RAP_DIAGNOSTIC_PULL:
+        PSX_DIAGNOSTIC_LOG("[audiodiag] t=%.3fs device request gap=%.1f ms "
+            "fill=%.1f ms request=%d frames primed=%d suppressed_since_last=%u\n",
+            t, gap, event->fill_before_ms, event->frames, bridge->primed,
+            d.suppressed_gaps);
+        d.suppressed_gaps = 0;
+        break;
+    case RAP_DIAGNOSTIC_OVERFLOW:
+        PSX_DIAGNOSTIC_LOG("[audiodiag] t=%.3fs overflow dropped=%llu frames "
+            "in %llu push(es); fill before=%.1f ms after=%.1f ms\n", t,
+            static_cast<unsigned long long>(d.pending_drops),
+            static_cast<unsigned long long>(d.pending_pushes),
+            event->fill_before_ms, event->fill_after_ms);
+        d.pending_drops = d.pending_pushes = 0;
+        break;
+    case RAP_DIAGNOSTIC_UNDERRUN:
+        PSX_DIAGNOSTIC_LOG("[audiodiag] t=%.3fs underrun BEGIN: ring ran dry "
+            "during a %d-frame request; fill at request=%.1f ms\n", t,
+            event->frames, event->fill_before_ms);
+        break;
+    case RAP_DIAGNOSTIC_RESUME:
+        PSX_DIAGNOSTIC_LOG("[audiodiag] t=%.3fs playback resumed after underrun: "
+            "silence=%.1f ms fill at start=%.1f ms fill now=%.1f ms\n", t,
+            silence, d.underrun_fill_ms, event->fill_after_ms);
+        break;
+    }
+    PSX_DIAGNOSTIC_FLUSH();
+}
+#endif
 static bool       s_drc_ready = false;
 
 /* Observability + A/B. PSXRECOMP_AUDIO_LEGACY=1 keeps the historical push model
@@ -2932,6 +3010,22 @@ static void load_host_keymap(const char *argv0) {
  * a Leon exe and a Claire exe) gives each exe its own game config this way,
  * while settings, key binds and saves stay shared. A folder with one program
  * has no such file and uses the build's default config name as before. */
+static const PsxBoardFrontend* s_board_inputs=nullptr;
+static bool board_input_role(int role,PsxBoardInputInfo* out) {
+    if (!s_board_inputs || !out) return false;
+    for (int i=0;i<s_board_inputs->input_count();++i)
+        if (s_board_inputs->input_info(i,out) && out->role==role) return true;
+    return false;
+}
+static bool board_select_input(int role,const char* path,PsxBoardInputInfo* out) {
+    if (!board_input_role(role,out)) return false;
+    if (path && path[0] && std::strcmp(path,out->path)) {
+        s_board_inputs->set_input(out->id,path);
+        board_input_role(role,out);
+    }
+    return out->verified!=0;
+}
+
 static std::filesystem::path exe_specific_game_config(const char* argv0) {
     namespace fs = std::filesystem;
     std::string name;
@@ -3501,16 +3595,6 @@ static const PsxBiosBackend* bios_backend_for_file(const std::filesystem::path& 
 
 /* What a player may supply, for mismatch and picker copy. The bundled image is
  * excluded: it is never something to go and find. */
-/* Directory of the running executable, for the BIOS module cache and
- * toolchain (psx_bios_module.h). Set by resolve_bios_for_runtime before any
- * selection; empty means "unknown", which disables module building. */
-static std::string s_bios_exe_dir;
-
-static bool bios_module_supported_here() {
-    return !s_bios_exe_dir.empty() &&
-           psx_bios_module_supported(s_bios_exe_dir.c_str()) != 0;
-}
-
 static std::string bios_accepted_images() {
     std::string s;
     for (uint32_t i = 0; i < psx_bios_registry_count; i++) {
@@ -3520,16 +3604,6 @@ static std::string bios_accepted_images() {
         s += b->image->image_id;
         s += " (" + std::to_string(b->image->image_size / 1024u) + " KB)";
     }
-    /* A bundled build can also BUILD a backend for any image it ships a
-     * profile for (psx_bios_module.h), so those count as accepted too. */
-    if (bios_module_supported_here()) {
-        for (const PsxKnownBiosImage& k : psx_known_bios_images) {
-            if (s.find(k.id) != std::string::npos) continue;
-            if (!s.empty()) s += ", ";
-            s += k.id;
-            s += " (" + std::to_string(k.size / 1024u) + " KB, built on first use)";
-        }
-    }
     return s.empty() ? std::string("(this build ships its own BIOS)") : s;
 }
 
@@ -3537,32 +3611,13 @@ static std::string bios_accepted_images() {
 static bool validate_bios_for_launch(const std::filesystem::path& path) {
     uint32_t crc = 0; uint64_t size = 0;
     const PsxBiosBackend* b = bios_backend_for_file(path, &crc, &size);
-    if (b) return psx_bios_activate(b) != 0;
-
-    /* Not linked, but this build can build it from the player's dump
-     * (docs/BIOS_SELECTION.md, "player-side backend build"). A cached
-     * module loads silently; a first build is announced, since it can take
-     * a minute with gcc, and its failure explained before falling through
-     * to the ordinary mismatch/fallback path. */
-    if (bios_module_supported_here() &&
-        psx_bios_module_known_id(crc, (uint32_t)size)) {
-        const std::string dump = path.string();
-        char err[256] = {0};
-        if (!psx_bios_module_is_cached(dump.c_str(), s_bios_exe_dir.c_str())) {
-            launcher_info("Preparing your BIOS",
-                std::string(psx_bios_module_known_id(crc, (uint32_t)size)) +
-                " is not part of this build, so it will be compiled from your "
-                "own image now. This happens once and can take a minute; the "
-                "game starts when it finishes.");
+    if (b) {
+        if (!s_openbios_allowed && b->image->image_bundled) {
+            launcher_warning("Retail BIOS required",
+                "This title requires a retail BIOS. Select your matching retail BIOS image in Settings.");
+            return false;
         }
-        const PsxBiosBackend* m = psx_bios_module_acquire(
-            dump.c_str(), s_bios_exe_dir.c_str(), /*allow_build=*/1, err, sizeof(err));
-        if (m) return psx_bios_activate(m) != 0;
-        launcher_warning("BIOS Not Prepared",
-            std::string("Could not build a backend for this BIOS: ") + err +
-            "\n\nSee the log beside the executable. Clear the BIOS field to "
-            "play on the bundled OpenBIOS.");
-        return false;
+        return psx_bios_activate(b) != 0;
     }
 
     char buf[512];
@@ -3594,30 +3649,14 @@ static std::filesystem::path resolve_bios_for_runtime(const char* requested,
                                                       bool requested_is_explicit) {
     const bool openbios_allowed = s_openbios_allowed;
     const PsxBiosBackend* bundled = psx_bios_bundled();
-    s_bios_exe_dir = exe_dir_from_argv(argv0).string();
     const bool player_bios_selectable =
-        psx_bios_has_selectable() != 0 || bios_module_supported_here();
+        psx_bios_has_selectable() != 0;
     const bool bundled_only =
         openbios_allowed && bundled && !player_bios_selectable;
 
-    /* 0. Setup host (CI zip root): no BIOS backends are linked yet, so there
-     * is nothing an image could be validated against — bios_backend_for_file()
-     * rejects every file, including the correct one, and a title with
-     * openbios = false has no fallback to land on. This MUST precede the
-     * explicit-choice branch below: a remembered bios.cfg pick reached
-     * validate_bios_for_launch() first and deadlocked first-run setup — the
-     * player was told their good SCPH-1001 was "not an image this build was
-     * compiled from", and could never supply the BIOS that Generate needs in
-     * order to emit the backend. Play belongs to the product binary under
-     * build-release/ after Generate & rebuild. */
     if (psx_bios_registry_count == 0) {
-        launcher_warning("Setup host — finish Generate & rebuild",
-            "This executable is the first-run setup host (no game/BIOS code "
-            "linked).\n\n"
-            "Use Generate & rebuild in the launcher. After that succeeds, open "
-            "this same shortcut again — it starts the game from build-release/ "
-            "(where bios/, mods/, and settings live).\n\n"
-            "Or run build-release/<game>.exe directly.");
+        launcher_warning("Missing compiled BIOS code",
+            "This installation is incomplete. Install the compiled application again.");
         return {};
     }
 
@@ -3654,37 +3693,15 @@ static std::filesystem::path resolve_bios_for_runtime(const char* requested,
             bundled->image->image_id + "), but the bundled image is missing "
             "or does not match.\n\nExpected next to the executable:\n" +
             (s_bundled_bios_rel.empty() ? "(default path)" : s_bundled_bios_rel) +
-            "\n\nReinstall or rebuild.");
+            "\n\nReinstall the application.");
         return {};
     }
 
-    /* 3. This title requires a retail BIOS: ask for one. */
-    const std::string accepted = bios_accepted_images();
-    launcher_info((s_picker_game_name + " — PlayStation BIOS needed").c_str(),
-        s_picker_game_name + " requires a PlayStation BIOS.\n\n"
-        "Step 1 of 2 — PlayStation BIOS\n\n"
-        "In the next window, select your PlayStation BIOS dump. This build "
-        "requires the exact image it was compiled from: " + accepted + ". "
-        "Usually named " + std::string(psx_expected_bios_label()) +
-        " and exactly 512 KB. Dump from your own "
-        "console or otherwise legally obtain it.\n\n"
-        "(This is NOT the game disc — that is asked for next.)");
-    std::string bios_title =
-        s_picker_game_name + " — Step 1 of 2: select PlayStation BIOS (" +
-        accepted + ")";
-    for (;;) {
-        std::filesystem::path picked;
-        if (!pick_runtime_file(
-                bios_title.c_str(),
-                "PlayStation BIOS (*.bin)\0*.bin\0All Files (*.*)\0*.*\0",
-                picked, "--bios")) {
-            return {};
-        }
-        if (validate_bios_for_launch(picked)) {
-            write_cached_path(argv0, "bios.cfg", picked);
-            return picked;
-        }
-    }
+    launcher_warning("Retail BIOS required",
+        "Select your matching retail BIOS image in Settings before pressing Play. "
+        "This build accepts: " + bios_accepted_images() + ".");
+    return {};
+
 }
 
 static std::filesystem::path resolve_disc_for_runtime(const std::filesystem::path& config_disc,
@@ -3793,27 +3810,8 @@ static std::filesystem::path resolve_bios_path(const char* requested, const char
 static bool retail_bios_file_ok(const std::filesystem::path& path) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) return false;
-    if (psx_bios_registry_count > 0) {
-        uint32_t crc = 0; uint64_t size = 0;
-        const PsxBiosBackend* b = bios_backend_for_file(path, &crc, &size);
-        if (b) return b->image && !b->image->image_bundled;
-        /* Bundled build: a dump this build can compile a backend from. */
-        return bios_module_supported_here() &&
-               psx_bios_module_known_id(crc, (uint32_t)size) != nullptr;
-    }
-    /* Setup host (no backends linked yet): accept the retail image THIS build
-     * pins, from psx_bios_known_images.h. This used to hardcode SCPH-1001, so
-     * a kit pinning anything else refused to seed from a correct dump. An
-     * unknown pinned stem seeds nothing and the player is asked instead. */
-    const PsxKnownBiosImage* want = psx_expected_bios();
-    if (!want) return false;
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f.is_open()) return false;
-    const auto size = static_cast<uint64_t>(f.tellg());
-    if (size != static_cast<uint64_t>(want->size)) return false;
-    std::vector<uint8_t> data(static_cast<size_t>(size));
-    if (!read_at(f, 0, data.data(), data.size())) return false;
-    return crc32_compute(data.data(), data.size()) == want->crc32;
+    const PsxBiosBackend* b = bios_backend_for_file(path, nullptr, nullptr);
+    return b && b->image && !b->image->image_bundled;
 }
 
 static std::filesystem::path discover_retail_bios_near(const char* argv0) {
@@ -4171,6 +4169,84 @@ extern "C" void psx_display_timing_json(char *out, int cap) {
         manual_fast_forward_multiplier(), g_fast_forward_toggle_mode ? 1 : 0, swaps);
 }
 
+/* Vblank lock (OpenGL with the present thread, compositor timing from
+ * host_vblank.h): when the display refresh is a whole multiple of the guest
+ * rate (120 Hz for NTSC 59.94), pace the guest at exactly that multiple of
+ * the measured refresh period, and nudge the pacer's deadline so each native
+ * image is swapped at a fixed phase of the refresh (40 % in), clear of the
+ * boundary. Paced at 59.94 Hz on its own clock, the swaps drifted through
+ * the 120 Hz refresh grid; near the boundary scheduling jitter put two swaps
+ * in one refresh or none in another (measured: about 2.7 per second, each a
+ * visible hitch). The guest runs 0.1 % fast (60.00 Hz), as the existing
+ * matching-panel sync already does. Measured in Tomba at 120 Hz: 3.1 % of
+ * swaps in the wrong refresh with frame interpolation (3.3 % without),
+ * 0.3 % locked. On by default; PSX_VBLANK_LOCK=0 turns it off;
+ * {"cmd":"vblank_lock","mode":0|1} switches it live. Not a multiple, no
+ * compositor timing (Vulkan, SDL renderer, exclusive fullscreen without
+ * DWM) or no present thread: the pacer runs exactly as before. */
+static int g_vblank_lock = -1;   /* -1: not read yet (default on; PSX_VBLANK_LOCK=0 off) */
+static double s_vbl_saved_period_ms = 0.0;
+static double s_vbl_applied_period_ms = 0.0;
+static uint64_t s_vbl_seq = 0;
+static int64_t s_vbl_last_err_us = 0;
+static uint64_t s_vbl_nudges = 0;
+static int s_vbl_engaged = 0;
+
+static void vblank_lock_step(void) {
+    /* A guest video-standard switch or an explicit pacing change owns its
+     * new period. Do not restore a cached period from before that change. */
+    if (s_vbl_engaged && g_frame_period_ms != s_vbl_applied_period_ms)
+        s_vbl_engaged = 0;
+    if (g_vblank_lock < 0) {
+        const char *e = std::getenv("PSX_VBLANK_LOCK");
+        g_vblank_lock = !(e && e[0] == '0');
+    }
+    uint64_t phase = 0, period = 0, seq = 0;
+    const int usable = g_vblank_lock > 0 && g_gl_active && g_present_thread &&
+        g_guest_frame_period_ms > 0.0 &&
+        gl_renderer_native_present_phase(&phase, &period, &seq) && period > 0;
+    int k = 0;
+    double per_ms = 0.0;
+    if (usable) {
+        per_ms = (double)period / 1e6;
+        k = (int)(g_guest_frame_period_ms / per_ms + 0.5);
+        if (k < 1 || std::fabs(k * per_ms - g_guest_frame_period_ms) > g_guest_frame_period_ms * 0.01)
+            k = 0;
+    }
+    if (!k) {
+        if (s_vbl_engaged) {
+            g_frame_period_ms = s_vbl_saved_period_ms;
+            s_vbl_engaged = 0;
+        }
+        return;
+    }
+    if (!s_vbl_engaged) {
+        s_vbl_saved_period_ms = g_frame_period_ms;
+        s_vbl_engaged = 1;
+    }
+    g_frame_period_ms = s_vbl_applied_period_ms = k * per_ms;
+    if (seq == s_vbl_seq) return;
+    s_vbl_seq = seq;
+    int64_t err = (int64_t)phase - (int64_t)((double)period * 0.4);
+    if (err > (int64_t)period / 2) err -= (int64_t)period;
+    else if (err < -(int64_t)period / 2) err += (int64_t)period;
+    s_vbl_last_err_us = err / 1000;
+    int64_t adj = -err / 8;
+    if (adj > 250000) adj = 250000;
+    if (adj < -250000) adj = -250000;
+    frame_pacer_nudge(&s_frame_pacer, adj);
+    ++s_vbl_nudges;
+}
+
+extern "C" void psx_vblank_lock_set(int mode) { if (mode >= 0) g_vblank_lock = mode ? 1 : 0; }
+extern "C" int psx_vblank_lock_json(char *out, int cap) {
+    return std::snprintf(out, (size_t)cap,
+        "\"mode\":%d,\"engaged\":%d,\"period_ms\":%.5f,\"guest_ms\":%.5f,"
+        "\"last_phase_err_us\":%lld,\"nudges\":%llu",
+        g_vblank_lock, s_vbl_engaged, g_frame_period_ms, g_guest_frame_period_ms,
+        (long long)s_vbl_last_err_us, (unsigned long long)s_vbl_nudges);
+}
+
 static int present_should_wall_pace(void) {
     if (psx_capture_requested()) return 0;   /* unpaced: as fast as the host can step */
     /* The single-context temporal-blend path subdivides this same stock frame
@@ -4202,8 +4278,10 @@ static void apply_present_cadence(void) {
     const int interval = present_effective_swap_interval();
     if (g_gl_active)
         gl_renderer_set_swap_interval(interval);
-    if (g_vk_active)
+    if (g_vk_active) {
         vk_renderer_set_present_mode(interval);
+        vk_renderer_set_refresh_hz(g_host_refresh_hz);
+    }
     if (sdl_renderer)
         (void)SDL_RenderSetVSync(sdl_renderer, interval != 0 ? 1 : 0);
     latency_ring_set_present_mode(interval);
@@ -4453,6 +4531,11 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
 }
 
 static void shutdown_runtime(void) {
+    input_replay_shutdown();
+#if PSX_BOARD_EXTERNAL
+    if (!psx_board_flush_saves())
+        std::fprintf(stderr, "psxrecomp: board native saves could not be written; prior files preserved\n");
+#endif
     psx_capture_finish();
     if (s_replay_terminal_boundary)
         replay_session_checkpoint_at_boundary();
@@ -4489,6 +4572,10 @@ static void shutdown_runtime(void) {
 /* Tear down the game window/GL/audio after a lobby soft-return. Leaves SDL
  * subsystems and the lobby WebSocket intact for the next launcher session. */
 static void teardown_game_session_keep_lobby(void) {
+#if PSX_BOARD_EXTERNAL
+    if (!psx_board_flush_saves())
+        std::fprintf(stderr, "psxrecomp: board native saves could not be written; prior files preserved\n");
+#endif
     autocompile_shutdown();
     (void)code_provider_session_end_interpreted();
     netplay_host_present_restore();
@@ -4795,6 +4882,120 @@ static bool runtime_perf_parse_window(const char *text, uint64_t *start,
     return true;
 }
 
+/* ---- PSX_LIVE_FILE live commands (live_commands.h); OFF unless the env var is set ---- */
+extern "C" int gpu_vk_semi_batch_live_set(int on, char *msg, size_t cap);
+
+static int live_set_semi_batch(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return gpu_vk_semi_batch_live_set(on, msg, cap);
+}
+
+/* PSX_X_AUDIO_FAST_RESUME (experimental, OFF by default): after an audio
+ * underrun the bridge normally stays silent until its ring is back at the full
+ * target (180 ms), so a short producer stall costs >= ~200 ms of silence. ON =
+ * resume (with the bridge's usual 3 ms fade-in) once a small reserve exists and
+ * refill toward target while playing. Value: 0/off, 1/on (= 30 ms), or a
+ * reserve in ms (10..1000; >= target means no effect). Live-switchable (only
+ * changes the re-prime threshold the audio callback reads under the lock). */
+static const double kAudioFastResumeDefaultMs = 30.0;
+
+static int audio_fast_resume_parse(const char *value, double *ms) {
+    if (!value || !*value) { *ms = 0.0; return 0; }
+    const int b = psx_live_parse_bool(value);
+    if (b == 0) { *ms = 0.0; return 0; }
+    if (b == 1) { *ms = kAudioFastResumeDefaultMs; return 0; }
+    char *end = nullptr;
+    const double v = std::strtod(value, &end);
+    if (end == value || *end || v < 10.0 || v > 1000.0) return -1;
+    *ms = v;
+    return 0;
+}
+
+static void audio_fast_resume_describe(double ms, double target, char *msg, size_t cap) {
+    if (ms > 0.0 && ms < target)
+        std::snprintf(msg, cap, "ON (after an underrun resume at %.0f ms fill; normal re-prime %.0f ms)", ms, target);
+    else if (ms > 0.0)
+        std::snprintf(msg, cap, "ON but inactive (%.0f ms >= target %.0f ms)", ms, target);
+    else
+        std::snprintf(msg, cap, "OFF (after an underrun re-prime at target %.0f ms)", target);
+}
+
+static int live_set_audio_fast_resume(const char *value, char *msg, size_t cap) {
+    double ms = 0.0;
+    if (audio_fast_resume_parse(value, &ms) != 0) return -1;
+    if (!sdl_audio_device || !s_drc_ready) {
+        std::snprintf(msg, cap, "ignored (no audio bridge)");
+        return 0;
+    }
+    psx_sdl_audio_lock(sdl_audio_device);
+    const double was = s_drc.cfg.fast_resume_ms;
+    s_drc.cfg.fast_resume_ms = ms;
+    const double target = s_drc.cfg.target_ms;
+    psx_sdl_audio_unlock(sdl_audio_device);
+    char now_s[160];
+    audio_fast_resume_describe(ms, target, now_s, sizeof now_s);
+    std::snprintf(msg, cap, "%s (was %.0f ms)", now_s, was);
+    return 0;
+}
+
+extern "C" int gpu_vk_texmix_live_set(int on, char *msg, size_t cap);
+
+static int live_set_present_thread(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return vk_renderer_present_thread_live_set(on, msg, cap);
+}
+
+static int live_set_texmix_batch(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return gpu_vk_texmix_live_set(on, msg, cap);
+}
+
+extern "C" int gpu_vk_onepass_live_set(int on, char *msg, size_t cap);
+
+static int live_set_onepass_blend(const char *value, char *msg, size_t cap) {
+    int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    return gpu_vk_onepass_live_set(on, msg, cap);
+}
+
+static void live_request_quit() {
+    /* Same path as closing the window: drain_host_events() sees SDL_QUIT and
+     * runs shutdown_runtime() before exit. */
+    SDL_Event ev;
+    std::memset(&ev, 0, sizeof ev);
+    ev.type = SDL_QUIT;
+    SDL_PushEvent(&ev);
+}
+
+static int live_set_unlocked(const char *value, char *msg, size_t cap);
+static void unlocked_read_env();
+static int live_ut_dump(const char *value, char *msg, size_t cap) {
+    if (!value || !value[0]) return -1;
+    char *end = nullptr;
+    const long n = std::strtol(value, &end, 10);
+    if (!end || *end || n < 0) return -1;
+    return vk_renderer_ut_dump_request((int)n, msg, cap);
+}
+static void live_commands_tick() {
+    static bool registered = false;
+    if (!registered) {
+        registered = true;
+        psx_live_register("PSX_VK_SEMI_BATCH", live_set_semi_batch);
+        psx_live_register("PSX_X_AUDIO_FAST_RESUME", live_set_audio_fast_resume);
+        psx_live_register("PSX_X_VK_UNLOCKED", live_set_unlocked);
+        unlocked_read_env();
+        psx_live_register("PSX_X_VK_TEXMIX_BATCH", live_set_texmix_batch);
+        psx_live_register("PSX_X_VK_ONEPASS_BLEND", live_set_onepass_blend);
+        psx_live_register("PSX_X_VK_PRESENT_THREAD", live_set_present_thread);
+        psx_live_register("PSX_X_VK_UT_DUMP", live_ut_dump);   /* diag */
+        psx_live_set_quit_handler(live_request_quit);
+    }
+    psx_live_poll((uint64_t)SDL_GetTicks());
+}
+
 static void runtime_perf_init() {
     if (g_runtime_perf.initialized) return;
     g_runtime_perf.initialized = true;
@@ -4935,10 +5136,389 @@ static void runtime_perf_bench_tick(uint64_t now) {
     }
 }
 
+/* ---- Test-build [frameslow] diagnostics (log only) -------------------------
+ * Tracks how far the host has fallen behind real time ("behind" = sum of
+ * (frame interval - frame period), floored at 0: while the pacer can wait,
+ * frames stay on period and it stays ~0). Once behind > 50 ms, prints at most
+ * one line per second breaking the frames since the previous line into:
+ * interval, guest work (everything except present span + pacer wait), the
+ * Geometry Interpolation part of guest work (snapshot + preparation, reported
+ * by the plugin), Vulkan queue waits, present span, pacer wait, texture
+ * flushes. An "end" line closes the episode. Nothing here changes timing. */
+extern "C" {
+extern uint64_t g_diag_vk_wait_us_total;
+extern uint64_t g_diag_vk_tex_flushes_total;
+static std::atomic<uint64_t> g_diag_interp_ns_total{0};
+/* Called by the Geometry Interpolation plugin with the duration of each
+ * snapshot call (which includes its nested preparation on Vulkan). */
+void psx_diag_frame_add_interp_ns(uint64_t ns) { g_diag_interp_ns_total += ns; }
+}
+
+static void frameslow_tick(double t, double c, double p, uint64_t now_ticks) {
+    struct Rec { float t, work, interp, vkw, canon, pacer; uint32_t tex; };
+    static std::vector<Rec> recs;
+    static uint64_t prev_interp = 0, prev_wait = 0, prev_tex = 0;
+    static double behind = 0.0, ep_max = 0.0, ep_start_s = 0.0;
+    static bool in_episode = false;
+    static uint64_t last_print = 0;
+    const uint64_t interp_ns = g_diag_interp_ns_total.load(), wait_us = g_diag_vk_wait_us_total,
+                   tex = g_diag_vk_tex_flushes_total;
+    Rec r;
+    r.t = (float)t; r.canon = (float)c; r.pacer = (float)p; r.work = (float)(t - c - p);
+    r.interp = (float)((interp_ns - prev_interp) / 1.0e6);
+    r.vkw = (float)((wait_us - prev_wait) / 1000.0);
+    r.tex = (uint32_t)(tex - prev_tex);
+    prev_interp = interp_ns; prev_wait = wait_us; prev_tex = tex;
+
+    const double period = g_frame_period_ms > 0.0 ? g_frame_period_ms : PSX_FRAME_PERIOD_MS;
+    behind += t - period;
+    /* The pacer only waits when it is on schedule (after catching up, or after
+     * it forgave a long stall): then the host is not behind. Without this the
+     * sum stayed at the forgiven amount for the rest of the session (user log
+     * 20261207_070442: one "SLOW behind=860ms" line per second for 16 min). */
+    if (p > 0.5) behind = 0.0;
+    if (behind < 0.0) behind = 0.0;
+    if (behind > 1000.0) behind = 1000.0;   /* the pacer forgives beyond ~200 ms anyway */
+    recs.push_back(r);
+    if (recs.size() > 240) recs.erase(recs.begin(), recs.begin() + 120);
+
+    const double now_s = SDL_GetTicks() / 1000.0;
+    const double freq_ms = (double)g_runtime_perf.frequency / 1000.0;
+    if (!in_episode && behind > 50.0) {
+        in_episode = true; ep_max = behind; ep_start_s = now_s; last_print = 0;
+    }
+    if (!in_episode) { if (recs.size() > 120) recs.erase(recs.begin(), recs.end() - 120); return; }
+    if (behind > ep_max) ep_max = behind;
+    const bool ending = behind < 5.0;
+    if (!ending && last_print && (now_ticks - last_print) / freq_ms < 1000.0) return;
+
+    /* summarize the frames since the previous line (up to the last 120) */
+    const size_t n = recs.size() > 120 ? 120 : recs.size();
+    double s_t = 0, s_w = 0, s_i = 0, s_v = 0, s_c = 0, s_p = 0, m_t = 0, m_w = 0, m_i = 0, m_v = 0;
+    uint64_t s_x = 0; uint32_t m_x = 0; size_t over = 0;
+    for (size_t k = recs.size() - n; k < recs.size(); ++k) {
+        const Rec &q = recs[k];
+        s_t += q.t; s_w += q.work; s_i += q.interp; s_v += q.vkw; s_c += q.canon; s_p += q.pacer; s_x += q.tex;
+        if (q.t > m_t) m_t = q.t;
+        if (q.work > m_w) m_w = q.work;
+        if (q.interp > m_i) m_i = q.interp;
+        if (q.vkw > m_v) m_v = q.vkw;
+        if (q.tex > m_x) m_x = q.tex;
+        over += q.t > period + 0.5;
+    }
+    const double dn = (double)(n ? n : 1);
+    std::fprintf(stderr,
+        "[frameslow] t=%.3fs %s behind=%.1fms (episode max %.1f, since t=%.1fs) | %zu frames: interval avg %.2f max %.1f "
+        "(over period %zu) | guest_work avg %.2f max %.1f [of which interp avg %.2f max %.1f -> emu+other %.2f] "
+        "| vk_wait avg %.2f max %.1f | present_span avg %.2f | pacer_wait avg %.2f | tex_flushes avg %.0f max %u\n",
+        now_s, ending ? "END" : "SLOW", behind, ep_max, ep_start_s, n, s_t / dn, m_t, over,
+        s_w / dn, m_w, s_i / dn, m_i, (s_w - s_i) / dn, s_v / dn, m_v, s_c / dn, s_p / dn, (double)s_x / dn, m_x);
+    std::fflush(stderr);
+    recs.clear();
+    last_print = now_ticks;
+    if (ending) in_episode = false;
+}
+
+/* Test-build per-frame split (PSX_RUNTIME_PERF_DIAG=1): the 5 s averages hide
+ * alternating long/short frames, so keep per-frame guest work, present span
+ * and pacer wait and print p50/p90/max per window on stderr ([frametime]). */
+static void frametime_window_tick(uint64_t now) {
+    static uint64_t prev_begin = 0, prev_canon = 0, prev_pacer = 0, win_start = 0;
+    static std::vector<float> work, canon, pacer, total;
+    const double f = (double)g_runtime_perf.frequency / 1000.0;
+    if (prev_begin) {
+        const double t = (now - prev_begin) / f;
+        const double c = (g_runtime_perf.canonical_ticks - prev_canon) / f;
+        const double p = (g_runtime_perf.pacer_ticks - prev_pacer) / f;
+        total.push_back((float)t); canon.push_back((float)c); pacer.push_back((float)p);
+        work.push_back((float)(t - c - p));
+        frameslow_tick(t, c, p, now);   /* [frameslow] diagnostics, log only */
+    }
+    prev_begin = now; prev_canon = g_runtime_perf.canonical_ticks; prev_pacer = g_runtime_perf.pacer_ticks;
+    if (!win_start) win_start = now;
+    if ((now - win_start) / f < 5000.0 || total.empty()) return;
+    auto stat = [](std::vector<float> &v, double out[3]) {
+        std::sort(v.begin(), v.end());
+        out[0] = v[v.size() / 2]; out[1] = v[v.size() * 9 / 10]; out[2] = v.back();
+    };
+    size_t over20 = 0, over25 = 0, over34 = 0;
+    for (float t : total) { over20 += t > 20.f; over25 += t > 25.f; over34 += t > 34.f; }
+    double a[3], b[3], c[3], d[3];
+    const size_t n = total.size();
+    stat(total, a); stat(work, b); stat(canon, c); stat(pacer, d);
+    std::fprintf(stderr, "[frametime] t=%.1fs frames=%zu interval p50/p90/max=%.1f/%.1f/%.1f >20ms=%zu >25ms=%zu >34ms=%zu | "
+        "guest_work %.1f/%.1f/%.1f | present_span %.1f/%.1f/%.1f | pacer_wait %.1f/%.1f/%.1f\n",
+        SDL_GetTicks() / 1000.0, n, a[0], a[1], a[2], over20, over25, over34,
+        b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]);
+    std::fflush(stderr);
+    total.clear(); work.clear(); canon.clear(); pacer.clear(); win_start = now;
+}
+
+/* ---- PSX_X_VK_UNLOCKED: unlocked presentation rate on Vulkan ---------------
+ * OFF by default. Env PSX_X_VK_UNLOCKED=1 (or live key PSX_X_VK_UNLOCKED=0|1);
+ * PSX_X_VK_UNLOCKED_DIV=N forces the divisor (1 = every refresh) instead of the
+ * automatic choice (pace_pick_divisor). Logged ON/OFF at boot and on change.
+ *
+ * Geometry interpolation presents one in-between frame per 30 Hz game frame
+ * at the repeated guest vblank (60 FPS). On OpenGL extra samples come from the
+ * render thread (PSX_GEOMETRY_DISPLAY_RATE); on Vulkan the display-rate
+ * callback was never driven. Here the emulation thread's pacer wait (time left
+ * before the next guest vblank present) presents extra samples at evenly
+ * spaced slots: k = (refreshes per guest frame) / divisor presents per guest
+ * frame, sample alpha = position of the slot in the 2-vblank interpolation
+ * window (0..0.5 before the midpoint vblank, 0.5..1 after it). Slots that the
+ * emulation thread cannot reach (guest work still running) are skipped; the
+ * divisor follows the measured busy time so the rate settles on a steady
+ * 240/120/60 instead of mixing. */
+extern "C" uint64_t psx_presentation_vk_prepare(double alpha);
+extern "C" int psx_presentation_vk_available(void);
+
+static struct {
+    int env_read, on, forced_div, div;
+    double cost[64]; int cost_n, cost_head;
+    double est_render_ms, est_present_ms;
+    uint64_t extras, missed, refused, rerender, periods, active_periods;
+    uint64_t win_start_ms;
+    int div_changes;
+    uint64_t last_own;
+} s_ul = { 0, 0, 0, 0, {0}, 0, 0, 3.0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+/* PSX_X_VK_UNLOCKED_HOLD=1: divisor via pace_hold_step (frame_pacing.h); the
+ * cost of EVERY guest period is recorded, also those whose guest work overran
+ * the deadline (the original path returned before recording them, so the p90
+ * saw only light periods and picked 120 Hz that the heavy period cannot hold).
+ * PSX_X_VK_UNLOCKED_FENCE=1: before each unlocked sample render wait (bounded)
+ * for the previous geometry render's fence; vk_geometry_render refuses while it
+ * is pending ("GPU render"), which made every alpha-0.5 re-render after a
+ * first-half extra fail and the midpoint vblank show the extra again. If the
+ * re-render still fails, the midpoint is NOT aliased to the extra (the vblank
+ * falls back to its native frame instead of showing a wrong-time sample).
+ * Both OFF by default; env only; logged at boot. */
+static struct {
+    int env_read, hold, fence;
+    PaceHold ph;
+    double lin[PACE_HOLD_WINDOW]; int lin_n;
+    uint64_t overrun_periods, fence_waited, fence_timeouts, rerender_fail, alias_skipped;
+    double fence_wait_max_ms;
+} s_ul2;
+
+static void unlocked2_read_env() {
+    if (s_ul2.env_read) return;
+    s_ul2.env_read = 1;
+    const char *h = std::getenv("PSX_X_VK_UNLOCKED_HOLD");
+    const char *f = std::getenv("PSX_X_VK_UNLOCKED_FENCE");
+    s_ul2.hold = h && h[0] && std::strcmp(h, "0") != 0;
+    s_ul2.fence = f && f[0] && std::strcmp(f, "0") != 0;
+    pace_hold_reset(&s_ul2.ph);
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED_HOLD=%s (divisor hold: every period costed, up after %d fits, back-off %d..%d)\n",
+                 s_ul2.hold ? "ON" : "OFF", (int)PACE_HOLD_STREAK, (int)PACE_HOLD_BACKOFF_MIN, (int)PACE_HOLD_BACKOFF_MAX);
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED_FENCE=%s (wait for geometry fence before unlocked samples)\n",
+                 s_ul2.fence ? "ON" : "OFF");
+    std::fflush(stderr);
+}
+
+static void unlocked2_cost(double ms) {
+    if (s_ul2.lin_n < PACE_HOLD_WINDOW) { s_ul2.lin[s_ul2.lin_n++] = ms; return; }
+    std::memmove(s_ul2.lin, s_ul2.lin + 1, sizeof(double) * (PACE_HOLD_WINDOW - 1));
+    s_ul2.lin[PACE_HOLD_WINDOW - 1] = ms;
+}
+
+/* HOLD/FENCE: render/present estimates were only updated by a render or a
+ * present, so one slow present (e.g. 6 ms during a load) made every later slot
+ * "missed" and the estimate never came back (forced div 2 run: 0 extras for
+ * 60 s). Age them back toward small floors on every missed slot. */
+static void unlocked2_age(void) {
+    if (!s_ul2.hold && !s_ul2.fence) return;
+    s_ul.est_render_ms = std::max(0.5, s_ul.est_render_ms * 7.0 / 8.0);
+    s_ul.est_present_ms = std::max(0.2, s_ul.est_present_ms * 7.0 / 8.0);
+}
+
+/* 1 = render may go ahead (fence done or switch OFF). */
+static int unlocked2_fence(void) {
+    if (!s_ul2.fence) return 1;
+    const uint64_t f = SDL_GetPerformanceFrequency(), t0 = SDL_GetPerformanceCounter();
+    const int r = vk_renderer_geometry_wait(8000000ull);   /* 8 ms bound */
+    if (r == 2) {
+        s_ul2.fence_waited++;
+        const double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)f;
+        if (ms > s_ul2.fence_wait_max_ms) s_ul2.fence_wait_max_ms = ms;
+    }
+    if (!r) s_ul2.fence_timeouts++;
+    return r != 0;
+}
+
+static void unlocked_read_env() {
+    if (s_ul.env_read) return;
+    s_ul.env_read = 1;
+    const char *e = std::getenv("PSX_X_VK_UNLOCKED");
+    s_ul.on = e && e[0] && std::strcmp(e, "0") != 0;
+    const char *d = std::getenv("PSX_X_VK_UNLOCKED_DIV");
+    s_ul.forced_div = d ? std::atoi(d) : 0;
+    if (s_ul.forced_div < 0) s_ul.forced_div = 0;
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED=%s (divisor %s%d)\n", s_ul.on ? "ON" : "OFF",
+                 s_ul.forced_div ? "forced " : "auto", s_ul.forced_div);
+    std::fflush(stderr);
+}
+
+static int live_set_unlocked(const char *value, char *msg, size_t cap) {
+    const int on = psx_live_parse_bool(value);
+    if (on < 0) return -1;
+    unlocked_read_env();
+    const int was = s_ul.on;
+    s_ul.on = on;
+    s_ul.div = 0; s_ul.cost_n = 0; s_ul.cost_head = 0;
+    pace_hold_reset(&s_ul2.ph); s_ul2.lin_n = 0;
+    std::snprintf(msg, cap, "PSX_X_VK_UNLOCKED %s (was %s)", on ? "ON" : "OFF", was ? "ON" : "OFF");
+    std::fprintf(stderr, "[x] PSX_X_VK_UNLOCKED=%s (live)\n", on ? "ON" : "OFF");
+    return 0;
+}
+
+static double ul_ms(uint64_t ticks, uint64_t freq) { return freq ? (double)ticks * 1000.0 / (double)freq : 0.0; }
+
+static void unlocked_report(void) {
+    if (!g_runtime_perf.enabled) return;
+    const uint64_t now_ms = SDL_GetTicks();
+    if (!s_ul.win_start_ms) s_ul.win_start_ms = now_ms;
+    if (now_ms - s_ul.win_start_ms < 5000) return;
+    double c[64]; int n = s_ul.cost_n;
+    for (int i = 0; i < n; i++) c[i] = s_ul.cost[i];
+    std::sort(c, c + n);
+    std::fprintf(stderr, "[unlocked] t=%.1fs div=%d periods=%llu active=%llu extras=%llu missed=%llu refused=%llu "
+        "rerender=%llu div_changes=%d cost p50/p90=%.2f/%.2fms est render/present=%.2f/%.2fms\n",
+        now_ms / 1000.0, s_ul.div, (unsigned long long)s_ul.periods, (unsigned long long)s_ul.active_periods,
+        (unsigned long long)s_ul.extras, (unsigned long long)s_ul.missed, (unsigned long long)s_ul.refused,
+        (unsigned long long)s_ul.rerender, s_ul.div_changes, n ? c[n / 2] : 0.0, n ? c[(n * 9) / 10 < n ? (n * 9) / 10 : n - 1] : 0.0,
+        s_ul.est_render_ms, s_ul.est_present_ms);
+    if (s_ul2.hold || s_ul2.fence) {
+        std::fprintf(stderr, "[unlocked2] t=%.1fs hold=%d fence=%d overrun_periods=%llu downs=%d ups=%d cooldown=%u "
+            "fence_waited=%llu wait_max=%.2fms timeouts=%llu rerender_fail=%llu alias_skipped=%llu\n",
+            now_ms / 1000.0, s_ul2.hold, s_ul2.fence, (unsigned long long)s_ul2.overrun_periods,
+            s_ul2.ph.downs, s_ul2.ph.ups, s_ul2.ph.cooldown, (unsigned long long)s_ul2.fence_waited,
+            s_ul2.fence_wait_max_ms, (unsigned long long)s_ul2.fence_timeouts,
+            (unsigned long long)s_ul2.rerender_fail, (unsigned long long)s_ul2.alias_skipped);
+        s_ul2.overrun_periods = s_ul2.fence_waited = s_ul2.fence_timeouts = 0;
+        s_ul2.rerender_fail = s_ul2.alias_skipped = 0;
+        s_ul2.fence_wait_max_ms = 0.0;
+    }
+    std::fflush(stderr);
+    s_ul.extras = s_ul.missed = s_ul.refused = s_ul.rerender = s_ul.periods = s_ul.active_periods = 0;
+    s_ul.div_changes = 0;
+    s_ul.win_start_ms = now_ms;
+}
+
+/* Called instead of frame_pacer_wait() in the offline pacing branch. */
+static void unlocked_pacer_wait(void) {
+    unlocked_read_env();
+    unlocked2_read_env();
+    if (g_vk_active) vk_renderer_set_refresh_hz(g_host_refresh_hz);   /* [vkcadence]; cheap store */
+    /* PSX_X_VK_UNLOCKED_THREAD: the sampler thread presents in-between frames;
+     * no emulation-thread extras. */
+    if (g_vk_active && vk_renderer_ut_active()) {
+        frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+        return;
+    }
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    const uint64_t D = s_frame_pacer.next_deadline;
+    const uint64_t P = (uint64_t)((double)freq * (g_frame_period_ms / 1000.0));
+    uint64_t now = SDL_GetPerformanceCounter();
+    /* HOLD: an overrun period (guest work past the deadline) is a period the
+     * current/faster rate could not serve: record it before the early return. */
+    if (s_ul2.hold && s_ul.on && g_vk_active && D && P && now >= D && g_host_refresh_hz > 0.0 &&
+        psx_presentation_vk_available()) {
+        s_ul2.overrun_periods++;
+        unlocked2_cost(ul_ms(now - (D - P), freq) + s_ul.est_render_ms + s_ul.est_present_ms);
+        const double ghz = 1000.0 / g_frame_period_ms;
+        const int d = s_ul.forced_div ? std::min(s_ul.forced_div, pace_max_divisor(g_host_refresh_hz, ghz))
+                                      : pace_hold_step(&s_ul2.ph, g_host_refresh_hz, ghz, s_ul2.lin, s_ul2.lin_n);
+        if (d != s_ul.div) { s_ul.div_changes++; s_ul.div = d; }
+    }
+    if (!s_ul.on || !g_vk_active || !D || !P || now >= D || g_host_refresh_hz <= 0.0 ||
+        !psx_presentation_vk_available()) {
+        frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+        return;
+    }
+    s_ul.periods++;
+    const uint64_t prev = D - P;   /* the last guest vblank present's deadline */
+    const double guest_hz = 1000.0 / g_frame_period_ms;
+    const double busy = now > prev ? ul_ms(now - prev, freq) : 0.0;
+    s_ul.cost[s_ul.cost_head] = busy + s_ul.est_render_ms + s_ul.est_present_ms;
+    s_ul.cost_head = (s_ul.cost_head + 1) % 64;
+    if (s_ul.cost_n < 64) s_ul.cost_n++;
+    /* ring -> oldest-first order is not needed: p90 is order-free */
+    const int m = pace_max_divisor(g_host_refresh_hz, guest_hz);
+    if (s_ul2.hold) unlocked2_cost(busy + s_ul.est_render_ms + s_ul.est_present_ms);
+    int div = s_ul.forced_div ? std::min(s_ul.forced_div, m)
+            : s_ul2.hold ? pace_hold_step(&s_ul2.ph, g_host_refresh_hz, guest_hz, s_ul2.lin, s_ul2.lin_n)
+                         : pace_pick_divisor(g_host_refresh_hz, guest_hz, s_ul.cost, s_ul.cost_n, s_ul.div);
+    if (div != s_ul.div) { s_ul.div_changes++; s_ul.div = div; }
+    const int k = std::max(1, m / std::max(1, div));
+    if (k >= 2) {
+        const int last_generated = vk_renderer_last_present_generated();
+        const double base = last_generated ? 0.5 : 0.0;
+        const uint64_t tol = freq / 2000;   /* 0.5 ms late is still on time */
+        /* Before the midpoint vblank: the title's prepared midpoint output (to be
+         * re-rendered after the extras, then aliased). After it: the output that
+         * vblank showed; a different current output means the title prepared a
+         * new pair meanwhile, so the window is over. */
+        uint64_t mid = last_generated ? 0 : vk_renderer_geometry_output();
+        /* fresh only: a pair whose midpoint was already shown (output = that
+         * vblank's or one of our samples) must not be replayed from alpha 0 */
+        if (mid && (mid == vk_renderer_last_generated_version() || mid == s_ul.last_own)) mid = 0;
+        uint64_t mine = last_generated ? vk_renderer_last_generated_version() : 0;
+        int any = 0;
+        s_ul.active_periods++;
+        if (last_generated || mid) for (int j = 1; j < k; j++) {
+            const uint64_t t = prev + (P * (uint64_t)j) / (uint64_t)k;
+            const uint64_t lead = (uint64_t)(s_ul.est_render_ms * (double)freq / 1000.0);
+            const uint64_t pres = (uint64_t)(s_ul.est_present_ms * (double)freq / 1000.0);
+            now = SDL_GetPerformanceCounter();
+            if (now + lead > t + tol) { s_ul.missed++; unlocked2_age(); continue; }
+            /* first half: leave time to re-render the midpoint before D */
+            if (!last_generated && t + pres + lead + tol >= D) { s_ul.missed++; unlocked2_age(); break; }
+            if (last_generated && vk_renderer_geometry_output() != mine) { s_ul.refused++; break; }
+            frame_pacer_wait_until(t - lead, g_frame_period_ms);
+            if (!unlocked2_fence()) { s_ul.refused++; break; }
+            const uint64_t r0 = SDL_GetPerformanceCounter();
+            const uint64_t v = psx_presentation_vk_prepare(base + 0.5 * (double)j / (double)k);
+            const uint64_t r1 = SDL_GetPerformanceCounter();
+            const double rms = ul_ms(r1 - r0, freq);
+            /* follow spikes at once, age back slowly */
+            s_ul.est_render_ms = rms > s_ul.est_render_ms ? rms : (s_ul.est_render_ms * 7.0 + rms) / 8.0;
+            if (!v) { s_ul.refused++; break; }
+            mine = v; s_ul.last_own = v;
+            frame_pacer_wait_until(t, g_frame_period_ms);
+            const uint64_t p0 = SDL_GetPerformanceCounter();
+            vk_renderer_set_present_target(t);   /* PSX_X_VK_PRESENT_THREAD */
+            if (vk_renderer_present_geometry_extra(v)) { s_ul.extras++; any = 1; }
+            const double pms = ul_ms(SDL_GetPerformanceCounter() - p0, freq);
+            s_ul.est_present_ms = pms > s_ul.est_present_ms ? pms : (s_ul.est_present_ms * 7.0 + pms) / 8.0;
+        }
+        /* The extras replaced the prepared midpoint: render alpha 0.5 again and
+         * let the title's prepared version resolve to it (or, if that fails, to
+         * the last extra, so the midpoint vblank never steps back to native). */
+        if (mid && mine) {
+            const uint64_t v = unlocked2_fence() ? psx_presentation_vk_prepare(0.5) : 0;
+            if (v) { s_ul.rerender++; mine = v; s_ul.last_own = v; }
+            else s_ul2.rerender_fail++;
+            /* FENCE: never let the midpoint vblank show a wrong-time extra. */
+            if (v || !s_ul2.fence) vk_renderer_geometry_alias(mid, mine);
+            else s_ul2.alias_skipped++;
+        }
+        /* FENCE: the title's next prepare_live render must not meet our
+         * sample's pending fence (it would fail with "GPU render"): wait now,
+         * in the idle time before the guest vblank deadline. */
+        if (s_ul2.fence && (mine || any)) (void)unlocked2_fence();
+        (void)any;
+    }
+    unlocked_report();
+    frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+}
+
 static void runtime_perf_frame_begin() {
     runtime_perf_init();
     if (!g_runtime_perf.enabled) return;
     uint64_t now = SDL_GetPerformanceCounter();
+    frametime_window_tick(now);
     if (g_runtime_perf.last_frame_exit_counter &&
         now >= g_runtime_perf.last_frame_exit_counter) {
         g_runtime_perf.guest_work_ticks +=
@@ -6176,7 +6756,8 @@ static void update_controller_rumble(void) {
 /* Initial wire mode at boot/hotplug. Configuration capability is selected
  * separately, so a DualShock can start digital without becoming a plain pad. */
 static int pad_mode_boot_analog(int mode) {
-    return mode == PSXRecompV4::PAD_MODE_ANALOG ? 1 : 0;
+    return (mode == PSXRecompV4::PAD_MODE_ANALOG ||
+            mode == PSXRecompV4::PAD_MODE_ANALOG_HOLD) ? 1 : 0;
 }
 
 static int pad_type_boot(const PlayerInput& p, int mode) {
@@ -6196,7 +6777,10 @@ static int pad_type_boot_for_slot(int s, const PlayerInput& p, int mode) {
  * mode, including analog-only title locks; multitap policy belongs to the
  * SIO seat below and applies equally to keyboards and physical controllers. */
 static int effective_player_mode(const PlayerInput& p) {
-    return p.mode;
+    /* A held-analog seat presents an analog DualShock like an analog-locked
+     * title; live_pad_mode keeps the Analog button and auto mode off for it. */
+    return p.mode == PSXRecompV4::PAD_MODE_ANALOG_HOLD
+        ? (int)PSXRecompV4::PAD_MODE_ANALOG : p.mode;
 }
 
 /* Local DualShock mode changes are owned by the controller. Explicit title
@@ -6207,7 +6791,8 @@ static bool live_pad_mode(int s) {
 #ifndef PSX_NO_DEBUG_TOOLS
     if (debug_server_get_pad_type_override() >= 0) return false;
 #endif
-    return !g_controller_mode_locked && p.mode != PSXRecompV4::PAD_MODE_NEGCON && !p.steering_wheel &&
+    return !g_controller_mode_locked && p.mode != PSXRecompV4::PAD_MODE_NEGCON &&
+        p.mode != PSXRecompV4::PAD_MODE_ANALOG_HOLD && !p.steering_wheel &&
         !g_mod_controller_policy[s].callback &&
         g_mod_controller_mode_override[s] < 0 &&
         !mod_controller_source_present((uint32_t)s) &&
@@ -6936,31 +7521,53 @@ static int savestate_input_guard_active(void) {
  * the resolved type goes through the same coherent request channel as real
  * sampling — never slammed mid-
  * handshake (the v0.5.0 phantom-input lesson). */
-#ifndef PSX_NO_DEBUG_TOOLS
+/* Debug-server set_input stick axes, pad_type and connected: always on in
+ * debug-tools builds. Lean (PSX_NO_DEBUG_TOOLS) builds keep only the button
+ * word unless PSX_X_INPUT_INJECT_FULL=1 (one boot line says ON/OFF), so
+ * scripted runs on a release-style build can drive the analog sticks and plug
+ * port 1 on a copy with no host pad. */
+#ifdef PSX_NO_DEBUG_TOOLS
+static bool inject_full_enabled() {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = std::getenv("PSX_X_INPUT_INJECT_FULL");
+        on = (e && e[0] == '1') ? 1 : 0;
+        std::fprintf(stderr, "[inject] debug-server stick/type/connected injection %s (PSX_X_INPUT_INJECT_FULL)\n",
+                     on ? "ON" : "OFF");
+    }
+    return on != 0;
+}
+#else
+static bool inject_full_enabled() { return true; }
+#endif
+static int inject_axis_override(uint8_t st[4]) {
+    return inject_full_enabled() ? debug_server_get_axis_override(st) : 0;
+}
+static int inject_pad_type_override() {
+    return inject_full_enabled() ? debug_server_get_pad_type_override() : -1;
+}
+static int inject_pad_connected_override(int slot) {
+    return inject_full_enabled() ? debug_server_get_pad_connected_override(slot) : -1;
+}
 static bool s_debug_profile_injected[2]{};
 static void restore_input_override_profile(int slot) {
     if (!s_debug_profile_injected[slot]) return;
     assert_sio_pad_profile(slot, slot == 0 && dev_any_input_enabled());
     s_debug_profile_injected[slot] = false;
 }
-#endif
 static void apply_input_override_to_sio(int override_word) {
-#ifndef PSX_NO_DEBUG_TOOLS
-    if (debug_server_get_pad_type_override() < 0 &&
-        debug_server_get_pad_connected_override(0) < 0)
+    if (inject_pad_type_override() < 0 &&
+        inject_pad_connected_override(0) < 0)
         restore_input_override_profile(0);
     else
         s_debug_profile_injected[0] = true;
-#endif
     PlayerInput& p = g_players[0];
     const uint16_t w = (uint16_t)override_word;
     sio_set_pad_state_slot(0, w);
 
     uint8_t st[4] = { 0x80, 0x80, 0x80, 0x80 };
     int axes = 0;
-#ifndef PSX_NO_DEBUG_TOOLS
-    axes = debug_server_get_axis_override(st);
-#endif
+    axes = inject_axis_override(st);
     const bool stick_live = axes != 0 && (st[0] != 0x80 || st[1] != 0x80 ||
                                           st[2] != 0x80 || st[3] != 0x80);
     const bool dpad_live  = ((uint16_t)~w & 0x00F0u) != 0;   /* up/right/down/left */
@@ -6974,24 +7581,20 @@ static void apply_input_override_to_sio(int override_word) {
      * so scripted input never presents ID 0x73 before the game asked for it
      * (the BIOS shell ignores such a pad). */
     bool game_owned_type = live_pad_mode(0);
-#ifndef PSX_NO_DEBUG_TOOLS
-    game_owned_type = game_owned_type && debug_server_get_pad_type_override() < 0;
-#endif
+    game_owned_type = game_owned_type && inject_pad_type_override() < 0;
     int mode;
     if (game_owned_type)              mode = sampled_pad_mode(0);
     else if (p.kind != 0)             mode = effective_player_mode(p);
     else if (dev_any_input_enabled()) mode = (int)PSXRecompV4::PAD_MODE_ANALOG;
-    else                              mode = p.mode;
+    else                              mode = effective_player_mode(p);
 
     const int effective_mode = controller_policy_resolve_override_mode(
         0, 1, mode, w, st, stick_live, dpad_live);
     int eff_analog =
         effective_mode == (int)PSXRecompV4::PAD_MODE_ANALOG ? 1 : 0;
-#ifndef PSX_NO_DEBUG_TOOLS
-    const int debug_type = debug_server_get_pad_type_override();
+    const int debug_type = inject_pad_type_override();
     if (debug_type == SIO_PAD_DUALSHOCK || debug_type == SIO_PAD_JOGCON)
         eff_analog = 1;
-#endif
     /* Injected input only (set_input / dev routing): fold the injected D-pad
      * word onto the left stick so stick-only menu/move paths respond to a
      * button-bit injection that has no physical stick behind it.
@@ -7014,17 +7617,13 @@ static void apply_input_override_to_sio(int override_word) {
     int injected_type = p.steering_wheel ? SIO_PAD_JOGCON
                                          : (eff_analog ? SIO_PAD_DUALSHOCK
                                                        : SIO_PAD_DIGITAL);
-#ifndef PSX_NO_DEBUG_TOOLS
     if (debug_type >= SIO_PAD_DIGITAL && debug_type <= SIO_PAD_JOGCON) {
         injected_type = debug_type;
         sio_set_pad_config_capable(0, injected_type != SIO_PAD_DIGITAL);
     }
-#endif
     if (!game_owned_type) sio_request_pad_type(0, injected_type);
-#ifndef PSX_NO_DEBUG_TOOLS
-    const int debug_connected = debug_server_get_pad_connected_override(0);
+    const int debug_connected = inject_pad_connected_override(0);
     if (debug_connected >= 0) sio_set_pad_connected(0, debug_connected);
-#endif
     psx_selfcheck_note_pad(0, w, st[0], st[1], st[2], st[3],
                            (uint8_t)injected_type);
 }
@@ -7505,7 +8104,7 @@ static void capture_override_pad(int override_word, PsxNetPad* out) {
     int mode;
     if (p.kind != 0)                  mode = effective_player_mode(p);
     else if (dev_any_input_enabled()) mode = (int)PSXRecompV4::PAD_MODE_ANALOG;
-    else                              mode = p.mode;
+    else                              mode = effective_player_mode(p);
 
     const int effective_mode = controller_policy_resolve_override_mode(
         0, 1, mode, w, st, stick_live, dpad_live);
@@ -8153,9 +8752,7 @@ static void apply_input_override_port2(int override_word) {
     static int s_was_driven;
     if (replay_session_owns_p1()) return;
     if (override_word < 0) {
-#ifndef PSX_NO_DEBUG_TOOLS
         restore_input_override_profile(1);
-#endif
         /* Ending an injection releases its buttons: with no device in the
          * port, nothing else would write the word again. A real device in
          * port 2 is resampled each frame anyway. */
@@ -8169,13 +8766,11 @@ static void apply_input_override_port2(int override_word) {
         sio_set_pad_analog(1, 0, 0x80, 0x80, 0x80, 0x80);
     }
     sio_set_pad_state_slot(1, (uint16_t)override_word);
-#ifndef PSX_NO_DEBUG_TOOLS
-    const int debug_connected = debug_server_get_pad_connected_override(1);
+    const int debug_connected = inject_pad_connected_override(1);
     if (debug_connected >= 0) {
         s_debug_profile_injected[1] = true;
         sio_set_pad_connected(1, debug_connected);
     }
-#endif
 }
 
 static void sample_mouse_ports(void);
@@ -8201,9 +8796,31 @@ static void controller_port_swap_sync(void) {
     sio_set_pads_swapped(g_controller_ports_swapped && controller_port_swap_available());
 }
 
+/* Input replay (input_replay.h) owns port 1: keep it a connected pad of the
+ * recorded type even with no host device; sio.c substitutes the values the
+ * game reads. Returns true when it handled port 1. */
+static bool replay_pad_into_sio(void) {
+    uint8_t type = 0;
+    if (input_replay_recording()) {
+        /* Recording: port 1 stays plugged as in the replay (no host pad on
+         * test copies); host input still drives it. */
+        sio_set_pad_connected(0, 1);
+        return false;
+    }
+    if (!input_replay_playing(&type)) return false;
+    sio_set_pad_connected(0, 1);
+    if (type != SIO_PAD_DIGITAL) sio_set_pad_config_capable(0, 1);
+    sio_request_pad_type(0, type);
+    return true;
+}
+
 static void sample_pad_into_sio(int override) {
     controller_port_swap_sync();
     if (replay_session_owns_p1()) { apply_replay_p1_to_sio(); return; }
+    if (replay_pad_into_sio()) {
+        psx_local_mouse_reset();
+        return;
+    }
     /* Selfcheck fighter mash owns P1 when enabled (headless-safe). */
     if (override < 0) {
         uint16_t mash = 0xFFFFu;
@@ -8215,9 +8832,7 @@ static void sample_pad_into_sio(int override) {
         apply_input_override_to_sio(override);
         return;
     }
-#ifndef PSX_NO_DEBUG_TOOLS
     restore_input_override_profile(0);
-#endif
     int n = g_offline_pad_count;
     if(mouse_seat_configured() && n<2) n=2;
     if (n < 1) n = 1;
@@ -8271,6 +8886,7 @@ static void env_pad_hold_apply(void) {
 
 static void sample_headless_pad_into_sio(int override) {
     if (replay_session_owns_p1()) { apply_replay_p1_to_sio(); return; }
+    if (replay_pad_into_sio()) return;
     if (override < 0) {
         uint16_t mash = 0xFFFFu;
         if (psx_selfcheck_mash_override(&mash))
@@ -8280,9 +8896,7 @@ static void sample_headless_pad_into_sio(int override) {
         apply_input_override_to_sio(override);
         return;
     }
-#ifndef PSX_NO_DEBUG_TOOLS
     restore_input_override_profile(0);
-#endif
     if (host_pad_layer(nullptr, nullptr, nullptr, nullptr)) {
         /* Debug host layer: P1 goes through the full offline resolution
          * (source, title transform) exactly as a windowed gamepad would. */
@@ -8468,7 +9082,7 @@ extern "C" int stack_profile_json(char *out, int cap) {
  * A native-wide present that silently falls back to the canonical width is
  * indistinguishable on screen from a deliberate stretch, so the decision
  * has to live in a queryable ring rather than be re-derived after the fact. */
-#define PRES_RING_CAP 4096u   /* power of two; ~68 s at 60 Hz */
+#define PRES_RING_CAP PSX_DIAGNOSTIC_RING_CAP(4096u)   /* power of two; ~68 s at 60 Hz */
 static PresRingEntry s_pres_ring[PRES_RING_CAP];
 static uint64_t      s_pres_ring_total = 0;
 
@@ -8484,6 +9098,11 @@ extern "C" int present_ring_get(uint64_t seq, PresRingEntry* out) {
  * software wide-fallback (the only post-decision mutation) can amend it. */
 static PresRingEntry* present_ring_commit(uint8_t path, uint16_t disp_w,
                                           uint16_t disp_h, uint16_t present_w) {
+    /* Without rings the caller's amendment lands in the single inert slot. */
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) {
+        (void)path; (void)disp_w; (void)disp_h; (void)present_w;
+        return &s_pres_ring[0];
+    }
     GpuWsDebug ws;
     gpu_ws_get_debug(&ws);
     PresRingEntry* e = &s_pres_ring[s_pres_ring_total & (PRES_RING_CAP - 1u)];
@@ -10262,10 +10881,14 @@ extern "C" void replay_host_settings_capture(char *out, size_t cap) {
 }
 extern "C" int replay_host_cards_capture(uint8_t *images, uint32_t *mask) {
     *mask = 0;
+#if PSX_BOARD_EXTERNAL
+    (void)images;return 1; /* Board-native NVRAM belongs to the required snapshot. */
+#else
     for (int card = 0; card < 2; ++card)
         if (memcard_export_raw(card, images + (size_t)card * MEMCARD_SIZE) == 0)
             *mask |= 1u << card;
     return 1;
+#endif
 }
 
 /* <save root>/replays/<serial>-boot-<UTC time>.psxrpl; empty when there is
@@ -10335,6 +10958,7 @@ extern "C" void replay_host_exit(int status, const char *origin) { replay_exit(s
 static void replay_frame_boundary(int override) {
     if (!replay_frontend_configured()) {
         ReplayFrontendConfig c{};
+        c.record_boot_anchor = PSX_BOARD_EXTERNAL ? 1 : 0;
         c.play_path = g_replay_cli_path ? g_replay_cli_path : std::getenv("PSX_REPLAY_FILE");
         c.verdict_path = g_replay_cli_verdict ? g_replay_cli_verdict : std::getenv("PSX_REPLAY_VERDICT");
         c.record_path = std::getenv("PSX_REPLAY_RECORD_FILE");
@@ -10405,6 +11029,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     } probe_scope{&probe_turbo, &probe_reached};
 
     /* Passive history uses the same established FMV quiet window in both builds. */
+    /* PSX_X_DEBUG_PAUSE=1 pause/step gate (no-op unless paused). */
+    debug_server_pause_gate_vblank();
     debug_server_set_fmv_quiet(mdec_recently_active(2));
 #ifndef PSX_NO_DEBUG_TOOLS
     /* Debug server: pause gate, poll commands, record frame, check watchpoints. */
@@ -10463,6 +11089,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         openxr_ready_report_tick(s_frame_count);
         frame_report_tick(s_frame_count);
     }
+    live_commands_tick();
     runtime_perf_frame_begin();
     RuntimePerfFrameScope runtime_perf_frame_scope;
     runtime_perf_diag_tick();
@@ -11021,8 +11648,25 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     if (!psx_netplay_active() && !psx_selfcheck_resim_active()) {
         uint64_t perf_start = runtime_perf_section_begin();
         if (!manual_turbo_active && !turbo_load_paced && present_should_wall_pace()) {
+            /* Publish and wake before sleeping to the deadline: the frame's
+             * last records (fewer than the ring's wake batch) would otherwise
+             * wait the whole sleep and be drawn at the deadline, in front of
+             * this frame's present. */
+            rt_kick();
+            vblank_lock_step();
             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
-            frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
+            unlocked_pacer_wait();   /* = frame_pacer_wait unless PSX_X_VK_UNLOCKED */
+            /* PSX_X_VK_PRESENT_THREAD: this vblank's present deadline (the pacer has
+             * advanced past it; re-anchored = now). Ignored when the switch is OFF
+             * except for the [vkpresent] lateness diag. */
+            if (g_vk_active && s_frame_pacer.next_deadline && g_frame_period_ms > 0.0) {
+                const uint64_t period_ticks =
+                    (uint64_t)((double)SDL_GetPerformanceFrequency() * (g_frame_period_ms / 1000.0));
+                vk_renderer_set_present_target(s_frame_pacer.next_deadline - period_ticks);
+                /* PSX_X_VK_UNLOCKED_THREAD: the guest work that follows leads to the
+                 * present at next_deadline; a pair it publishes starts there. */
+                vk_renderer_ut_note_guest_deadline(s_frame_pacer.next_deadline, period_ticks);
+            }
             const uint64_t waited = SDL_GetPerformanceCounter() - dyn_t0;
             if (g_dynres.active) g_dynres.pacer_ticks += waited;
             g_frame_report_wait_ticks += waited;
@@ -11264,6 +11908,53 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         }
         if (g_gl_active && g_gl_fbo_present && !di.depth24 &&
             (!local_viewport_crop || local_viewport_wide) && !game_view) {
+            if (!wide_present || psx_presentation_gpu_wide_display_rate_requested()) {
+                /* The guest deadline this frame was paced to: the render
+                 * thread shows the native image on that schedule
+                 * (gl_present_swap), not whenever its replay finishes. */
+                if (g_render_thread && g_present_thread && !manual_turbo_active &&
+                    !turbo_load_paced && !psx_netplay_active() &&
+                    !psx_selfcheck_resim_active() && present_should_wall_pace() &&
+                    g_frame_period_ms > 0.0) {
+                    const uint64_t counter = SDL_GetPerformanceCounter();
+                    const uint64_t frequency = SDL_GetPerformanceFrequency();
+                    const uint64_t next = s_frame_pacer.next_deadline;
+                    const auto period_ns = (uint64_t)(g_frame_period_ms * 1e6);
+                    if (frequency && next > counter) {
+                        const auto remaining = (uint64_t)((double)(next - counter) * 1e9 / frequency);
+                        const uint64_t now = rt_now_ns();
+                        if (remaining <= period_ns && now + remaining >= period_ns)
+                            gl_renderer_set_present_deadline(now + remaining - period_ns);
+                    }
+                }
+                static const bool display_rate = [] {
+                    const char *value = std::getenv("PSX_GEOMETRY_DISPLAY_RATE");
+                    return value && std::strcmp(value, "1") == 0;
+                }();
+                const int target_fps = psx_presentation_gpu_target_fps();
+                const double presentation_hz = target_fps > 0
+                    ? (double)target_fps : g_host_refresh_hz;
+                /* Nominal 60 Hz keeps an NTSC 59.94 Hz title's native images;
+                 * that rounding difference must not create rare extra slots. */
+                if ((display_rate || psx_presentation_gpu_display_rate_requested()) &&
+                    g_render_thread && g_present_thread && !manual_turbo_active &&
+                    !turbo_load_paced && !fmv_frame && !psx_netplay_active() &&
+                    !psx_selfcheck_resim_active() && present_should_wall_pace() &&
+                    g_frame_period_ms > 0.0 && std::isfinite(presentation_hz) &&
+                    presentation_hz > 1000.0 / g_frame_period_ms + 0.5) {
+                    const uint64_t counter = SDL_GetPerformanceCounter();
+                    const uint64_t frequency = SDL_GetPerformanceFrequency();
+                    const uint64_t next = s_frame_pacer.next_deadline;
+                    const auto period_ns = (uint64_t)(g_frame_period_ms * 1e6);
+                    if (frequency && next > counter) {
+                        const auto remaining = (uint64_t)((double)(next - counter) * 1e9 / frequency);
+                        const uint64_t now = rt_now_ns();
+                        if (remaining <= period_ns && now >= period_ns)
+                            gl_renderer_set_display_rate_timing(now + remaining - period_ns,
+                                now + remaining, (uint64_t)(1e9 / presentation_hz));
+                    }
+                }
+            }
             if (wide_present) {
                 /* GPU-direct native-wide present: blit the displayed buffer's
                  * wide FBO straight to the window (GPU-side, like the canonical
@@ -11280,27 +11971,6 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                     return ep;
                 }
             } else {
-                static const bool display_rate = [] {
-                    const char *value = std::getenv("PSX_GEOMETRY_DISPLAY_RATE");
-                    return value && std::strcmp(value, "1") == 0;
-                }();
-                if (display_rate && g_render_thread && g_present_thread && !manual_turbo_active &&
-                    !turbo_load_paced && !fmv_frame && !psx_netplay_active() &&
-                    !psx_selfcheck_resim_active() && present_should_wall_pace() &&
-                    g_frame_period_ms > 0.0 && g_host_refresh_hz > 0.0 &&
-                    g_host_refresh_hz * g_frame_period_ms > 1000.0) {
-                    const uint64_t counter = SDL_GetPerformanceCounter();
-                    const uint64_t frequency = SDL_GetPerformanceFrequency();
-                    const uint64_t next = s_frame_pacer.next_deadline;
-                    const auto period_ns = (uint64_t)(g_frame_period_ms * 1e6);
-                    if (frequency && next > counter) {
-                        const auto remaining = (uint64_t)((double)(next - counter) * 1e9 / frequency);
-                        const uint64_t now = rt_now_ns();
-                        if (remaining <= period_ns && now >= period_ns)
-                            gl_renderer_set_display_rate_timing(now + remaining - period_ns,
-                                now + remaining, (uint64_t)(1e9 / g_host_refresh_hz));
-                    }
-                }
                 gl_renderer_present_vram((int)di.display_x, (int)di.display_y,
                                          (int)present_w, (int)h, g_video_aa ? 1 : 0,
                                          (fmv_frame || nw_pin) ? 1 : 0);
@@ -12490,273 +13160,73 @@ namespace {
      * backend: the codegen host wired Generate (dev tree / setup kit), or
      * nothing is linked yet (setup host). A shipped bundled build is neither,
      * and must never answer a BIOS pick with "Generate & rebuild". */
-    bool        g_lnch_can_regen     = false;
+
+#if PSX_BOARD_EXTERNAL
+#ifndef RECOMP_LAUNCHER_HAS_SYSTEM_FILES
+#error External board setup requires recomp-ui system-file support
+#endif
+    static int board_aux_count(void*) {
+        int count=0;PsxBoardInputInfo input{};
+        if (s_board_inputs) for (int i=0;i<s_board_inputs->input_count();++i)
+            if (s_board_inputs->input_info(i,&input) && input.role==PSX_BOARD_INPUT_AUX) ++count;
+        return count;
+    }
+    static int board_aux_get(void*,int index,RecompLauncherCSystemFile* out) {
+        PsxBoardInputInfo input{};
+        if (!out || index<0 || !s_board_inputs) return 0;
+        for (int i=0;i<s_board_inputs->input_count();++i)
+            if (s_board_inputs->input_info(i,&input) && input.role==PSX_BOARD_INPUT_AUX && index--==0) {
+                std::memset(out,0,sizeof *out);
+                std::snprintf(out->id,sizeof out->id,"%s",input.id);
+                std::snprintf(out->label,sizeof out->label,"%s",input.label);
+                std::snprintf(out->path,sizeof out->path,"%s",input.path);
+                std::snprintf(out->status,sizeof out->status,"%s",input.status);
+                std::snprintf(out->file_patterns,sizeof out->file_patterns,"%s",input.patterns);
+                out->required=1;out->verified=input.verified;return 1;
+            }
+        return 0;
+    }
+    static int board_aux_set(void*,const char* id,const char* path) {
+        return s_board_inputs?s_board_inputs->set_input(id,path):0;
+    }
+    static const RecompLauncherCSystemFiles board_aux_files={nullptr,board_aux_count,board_aux_get,board_aux_set};
+
+#endif
 
     int ae_bios_verify(const char* bios_path, RecompLauncherCBiosVerify* out) {
         if (!out) return 0;
         std::memset(out, 0, sizeof(*out));
-        /* What this row says goes into the run report at every way out: a
-         * launcher that blocks Play ends as "launcher closed". */
-        struct RowNote {
-            const RecompLauncherCBiosVerify* row;
-            ~RowNote() { psx_start_note_launcher("bios", row->detail); }
-        } row_note{out};
-        /* Empty path = use bundled OpenBIOS when this title allows it.
-         * Never needs_regen: switching to OpenBIOS is always a hot-swap. */
-        if (!bios_path || !bios_path[0]) {
-            out->needs_regen = 0;
-            if (s_openbios_allowed && psx_bios_bundled()) {
-                out->ok = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "Using bundled OpenBIOS.");
-                return 1;
-            }
-            /* Setup host: no BIOS backends linked yet — first Generate for
-             * game C will also emit OpenBIOS from redistributable openbios.bin.
-             * Selecting OpenBIOS itself still does not require a BIOS regen. */
-            if (s_openbios_allowed && psx_bios_registry_count == 0) {
-                /* Wizard may Continue; Play is blocked in resolve_bios_for_runtime
-                 * until the product build under build-release/ is linked. */
-                out->ok = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "OpenBIOS will be emitted on Generate & rebuild "
-                              "(optional: pick %s). Play uses "
-                              "build-release/ after rebuild.",
-                              psx_expected_bios_label());
-                return 1;
-            }
+        if (s_board_inputs) {
+            PsxBoardInputInfo input{};
+            out->ok=board_select_input(PSX_BOARD_INPUT_BIOS,bios_path,&input)?1:0;
+            std::snprintf(out->detail,sizeof(out->detail),"%s",input.status?input.status:"");return 1;
+        }
+        const bool explicit_image = bios_path && bios_path[0];
+        if (!explicit_image && !s_openbios_allowed) {
             std::snprintf(out->detail, sizeof(out->detail),
-                          "PlayStation BIOS required (%s).",
-                          psx_expected_bios_label());
+                          "Select your retail BIOS image in Settings (%s).",
+                          bios_accepted_images().c_str());
             return 1;
         }
-        /* Bundled build with only its shipped backend and no way to compile
-         * another: a retail image can never be used here, whatever its CRC.
-         * Say so before the identity checks, whose "this build expects
-         * SCPH-1001" wording describes the pinned stem, not a linked backend.
-         * (With the toolchain present a module CAN be built; that case falls
-         * through to the identity check and the module branch below.) */
-        const bool lnch_module_ok =
-            psx_bios_module_supported(exe_dir_from_argv(
-                g_lnch_argv0 ? g_lnch_argv0 : "").string().c_str()) != 0;
-        if (!g_lnch_can_regen && !lnch_module_ok && psx_bios_registry_count > 0 &&
-            !psx_bios_has_selectable()) {
-            out->ok = 0;
-            out->needs_regen = 0;
-            std::snprintf(out->detail, sizeof(out->detail),
-                          "This build runs its bundled OpenBIOS only; a retail "
-                          "BIOS cannot be selected. Clear the BIOS field to play.");
-            return 1;
-        }
-        /* Match runtime resolve: relative picks like bios/SCPH1001.BIN must not
-         * depend on process cwd (build/ vs project root). Guard filesystem
-         * exceptions so a bad picker path cannot take down the setup wizard. */
         try {
-            std::filesystem::path resolved =
-                resolve_bios_path(bios_path, g_lnch_argv0 ? g_lnch_argv0 : "");
-            const std::string open_path =
-                (!resolved.empty() ? resolved : std::filesystem::path(bios_path))
-                    .string();
-            std::ifstream f(open_path, std::ios::binary | std::ios::ate);
-            if (!f.is_open()) {
+            const char* requested = explicit_image ? bios_path : s_bundled_bios_rel.c_str();
+            const auto image = resolve_bios_path(requested, g_lnch_argv0 ? g_lnch_argv0 : "");
+            const auto* backend = bios_backend_for_file(image, nullptr, nullptr);
+            if (backend && !s_openbios_allowed && backend->image->image_bundled) {
                 std::snprintf(out->detail, sizeof(out->detail),
-                              "BIOS file not found.");
-                return 1;
-            }
-            const PsxKnownBiosImage* want = psx_expected_bios();
-            const std::streamoff want_size =
-                want ? (std::streamoff)want->size : (std::streamoff)(512 * 1024);
-            const std::streamoff size = f.tellg();
-            if (size != want_size) {
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "BIOS must be exactly %lld bytes (got %lld). Use "
-                              "%s.",
-                              (long long)want_size, (long long)size,
-                              psx_expected_bios_label());
-                return 1;
-            }
-            std::vector<uint8_t> data((size_t)size);
-            if (!read_at(f, 0, data.data(), data.size())) {
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "Failed to read BIOS file.");
-                return 1;
-            }
-            const uint32_t crc = crc32_compute(data.data(), data.size());
-            if (want && crc != want->crc32) {
-                out->warn = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "CRC32 %08X (this build expects %s, CRC32 %08X).",
-                              crc, want->id, want->crc32);
-            } else if (!want) {
-                out->warn = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "CRC32 %08X (this build pins %s, whose identity "
-                              "is not recorded here).",
-                              crc, PSX_EXPECTED_BIOS_STEM);
-            } else {
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "%s (CRC OK).", psx_expected_bios_label());
-            }
-            /* Setup host (no backends yet): file is fine for first Generate. */
-            if (psx_bios_registry_count == 0) {
+                    "This title requires a retail BIOS. Select your matching retail BIOS image in Settings.");
+            } else if (backend && (explicit_image || backend == psx_bios_bundled())) {
                 out->ok = 1;
-                return 1;
-            }
-            /* Built host: only accept images that have a linked backend.
-             * Otherwise Play would load mismatched dispatch and crash. */
-            uint32_t match_crc = 0;
-            uint64_t match_size = 0;
-            if (bios_backend_for_file(open_path, &match_crc, &match_size)) {
-                out->ok = 1;
-                return 1;
-            }
-            out->ok = 0;
-            if (lnch_module_ok && psx_bios_module_known_id(crc, (uint32_t)size)) {
-                /* Buildable from this dump: usable, no Generate & rebuild.
-                 * The build itself runs at launch (validate_bios_for_launch). */
-                const std::string exe_dir =
-                    exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "").string();
-                const bool cached =
-                    psx_bios_module_is_cached(open_path.c_str(), exe_dir.c_str()) != 0;
-                out->warn = 0;
-                if (cached) {
-                    out->ok = 1;
-                    out->needs_regen = 0;
-                    std::snprintf(out->detail, sizeof(out->detail), "%s (CRC OK, ready).",
-                                  psx_bios_module_known_id(crc, (uint32_t)size));
-                } else {
-                    /* needs_regen + gi.bios_prepare_with_progress: the launcher
-                     * runs the build as a progress job (wizard or Play prompt)
-                     * and re-verifies; it never offers Generate & rebuild. */
-                    out->ok = 0;
-                    out->needs_regen = 1;
-                    std::snprintf(out->detail, sizeof(out->detail),
-                                  "%s (CRC OK). Prepare it once for this build "
-                                  "(about a minute); then it is ready every launch.",
-                                  psx_bios_module_known_id(crc, (uint32_t)size));
-                }
-            } else if (g_lnch_can_regen) {
-                out->needs_regen = 1;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "This BIOS is not compiled into the current build. "
-                              "Generate & rebuild to switch (or use OpenBIOS).");
+                std::snprintf(out->detail, sizeof(out->detail), "%s (ready).",
+                              backend->image->image_id);
             } else {
-                out->needs_regen = 0;
-                std::snprintf(out->detail, sizeof(out->detail),
-                              "This BIOS is not compiled into this build and "
-                              "cannot be added to it. Use one this build accepts, "
-                              "or clear the field for OpenBIOS.");
+                std::snprintf(out->detail, sizeof(out->detail), "%s",
+                    explicit_image ? "Choose a BIOS image supported by this compiled build."
+                                   : "Bundled OpenBIOS data is missing or does not match. Reinstall the application.");
             }
-            return 1;
-        } catch (const std::exception& e) {
-            std::snprintf(out->detail, sizeof(out->detail),
-                          "BIOS check failed: %s", e.what());
-            return 1;
-        } catch (...) {
-            std::snprintf(out->detail, sizeof(out->detail),
-                          "BIOS check failed.");
-            return 1;
+        } catch (const std::exception& error) {
+            std::snprintf(out->detail, sizeof(out->detail), "BIOS image could not be read: %s", error.what());
         }
-    }
-
-    /* Launcher BIOS prepare job (recomp-ui bios_prepare_with_progress): build
-     * the module for the staged dump with progress, on the worker thread. The
-     * launcher re-verifies afterwards; validate_bios_for_launch then finds the
-     * cached module at Play. */
-    struct AeBiosPrepareCtx { RecompLauncherCPrepareProgressFn fn; void* ctx; };
-    void ae_bios_prepare_progress(void* ctx, float pct, const char* msg) {
-        AeBiosPrepareCtx* c = (AeBiosPrepareCtx*)ctx;
-        if (c && c->fn) c->fn(c->ctx, pct, msg);
-    }
-    int ae_bios_prepare(const char* bios_path, char* err_msg, size_t err_cap,
-                        RecompLauncherCPrepareProgressFn on_progress, void* progress_ctx) {
-        if (err_msg && err_cap) err_msg[0] = '\0';
-        if (!bios_path || !bios_path[0]) {
-            if (err_msg && err_cap) std::snprintf(err_msg, err_cap, "No BIOS selected.");
-            return 0;
-        }
-        const std::string exe_dir =
-            exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "").string();
-        std::filesystem::path resolved =
-            resolve_bios_path(bios_path, g_lnch_argv0 ? g_lnch_argv0 : "");
-        const std::string dump = (!resolved.empty() ? resolved : std::filesystem::path(bios_path)).string();
-        AeBiosPrepareCtx c{on_progress, progress_ctx};
-        psx_bios_module_set_progress(ae_bios_prepare_progress, &c);
-        char err[256] = {0};
-        const PsxBiosBackend* m = psx_bios_module_acquire(
-            dump.c_str(), exe_dir.c_str(), /*allow_build=*/1, err, sizeof(err));
-        psx_bios_module_set_progress(nullptr, nullptr);
-        if (!m) {
-            if (err_msg && err_cap) std::snprintf(err_msg, err_cap, "%s", err);
-            return 0;
-        }
-        if (on_progress) on_progress(progress_ctx, 1.0f, "BIOS ready.");
-        return 1;
-    }
-
-    int ae_prepare_disc(const char* source_path, char* out_disc_path, size_t out_cap,
-                        char* err_msg, size_t err_cap) {
-        if (!source_path || !source_path[0] || !out_disc_path || out_cap == 0) return 0;
-        out_disc_path[0] = '\0';
-        if (err_msg && err_cap) err_msg[0] = '\0';
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        if (!fs::is_regular_file(source_path, ec)) {
-            if (err_msg && err_cap)
-                std::snprintf(err_msg, err_cap, "Source dump not found.");
-            return 0;
-        }
-        const fs::path exe_dir = exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "");
-        const fs::path root = find_upward(exe_dir, "tools/prepare_disc.py");
-        if (root.empty()) {
-            if (err_msg && err_cap)
-                std::snprintf(err_msg, err_cap,
-                              "tools/prepare_disc.py not found near the executable.");
-            return 0;
-        }
-        const fs::path script = root / "tools" / "prepare_disc.py";
-        const fs::path out_dir = root / "motk";
-        fs::create_directories(out_dir, ec);
-        /* Prefer python3; fall back to python (Windows). */
-        const char* py = "python3";
-#if defined(_WIN32)
-        /* On Windows `python` is the usual launcher; python3 may be absent. */
-        py = "python";
-#endif
-        std::string cmd = std::string(py) + " \"" + script.string() + "\" \"" +
-                          source_path + "\" --out-dir \"" + out_dir.string() + "\"";
-#if !defined(_WIN32)
-        /* If python3 missing, retry with python. */
-        int rc = std::system(cmd.c_str());
-        if (rc != 0) {
-            cmd = std::string("python \"") + script.string() + "\" \"" + source_path +
-                  "\" --out-dir \"" + out_dir.string() + "\"";
-            rc = std::system(cmd.c_str());
-        }
-#else
-        int rc = std::system(cmd.c_str());
-#endif
-        if (rc != 0) {
-            if (err_msg && err_cap)
-                std::snprintf(err_msg, err_cap,
-                              "prepare_disc.py failed (exit %d). Check the dump is "
-                              "2448 bytes/sector.",
-                              rc);
-            return 0;
-        }
-        const fs::path cue =
-            out_dir / "Star Wars - Masters of Teras Kasi (USA).cue";
-        const fs::path bin =
-            out_dir / "Star Wars - Masters of Teras Kasi (USA).bin";
-        fs::path playable = fs::exists(cue, ec) ? cue : bin;
-        if (!fs::exists(playable, ec)) {
-            if (err_msg && err_cap)
-                std::snprintf(err_msg, err_cap,
-                              "prepare_disc finished but no .cue/.bin was written.");
-            return 0;
-        }
-        playable = normalize_disc_path_for_launch(playable);
-        std::snprintf(out_disc_path, out_cap, "%s", playable.string().c_str());
         return 1;
     }
 
@@ -12781,6 +13251,13 @@ namespace {
         if (!disc_path || !disc_path[0] || !out) return 0;
         g_launcher_disc_path = disc_path;
         std::memset(out, 0, sizeof(*out));
+        if (s_board_inputs) {
+            PsxBoardInputInfo input{};
+            out->verdict=board_select_input(PSX_BOARD_INPUT_GAME,disc_path,&input)?1:3;
+            out->iso_ok=out->verdict==1;
+            std::snprintf(out->netplay_detail,sizeof(out->netplay_detail),"%s",input.status?input.status:"");
+            return 1;
+        }
         const int profile_route = fntrace_is_game_started() ? 0 : PSXRecompV4::regional::picked(disc_path);
         if (profile_route != 0) {
             out->verdict = profile_route > 0 ? 1 : 3;
@@ -18290,6 +18767,9 @@ namespace {
         gi->has_native_mouse = 1;
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
         gi->has_native_guncon=1; gi->has_native_negcon=1;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+        gi->has_analog_hold_mode=1;
+#endif
 #endif
 #endif
         psx_launcher_hide_mod_owned_rows(gi);
@@ -18323,7 +18803,8 @@ namespace {
 #endif
         gi->msu1_supported = 0;
         gi->sram_path = nullptr;
-        gi->has_bios = psx_bios_has_selectable();
+        gi->has_bios = psx_bios_has_selectable() || !s_openbios_allowed;
+        gi->bios_name = "PlayStation BIOS";
         gi->pad_mode_selectable = ctrl_lock_mode_b ? 0 : 1;
         gi->locked_pad_mode = locked_pad_mode_i;
         gi->lock_device = ctrl_lock_device_b ? 1 : 0;
@@ -18384,6 +18865,28 @@ namespace {
 #endif
         gi->mods = player_settings_provider(PSXRecompV4::mod_runtime_launcher_provider());
         gi->bios_verify = ae_bios_verify;
+#if PSX_BOARD_EXTERNAL
+        if (s_board_inputs) {
+            static const char* archives[]={"*.zip"};
+            PsxBoardInputInfo bios{};
+            board_input_role(PSX_BOARD_INPUT_BIOS,&bios);
+            gi->platform="CAPCOM ZN-2";gi->rom_noun="Game archive";
+            gi->rom_patterns=archives;gi->num_rom_patterns=1;gi->rom_filter_desc="Original game ZIP archive";
+            gi->bios_name=bios.label;gi->bios_patterns=archives;gi->num_bios_patterns=1;
+            gi->bios_filter_desc="Original BIOS ZIP archive";
+            gi->has_bios=1;gi->has_turbo_loads=0;gi->has_renderer=0;
+            gi->pad_mode_supported=0;
+#if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
+            gi->has_native_mouse=0;
+#endif
+            gi->setup_wizard_supported=0;gi->host_persists_paths=1;
+            gi->system_files=&board_aux_files;
+#if defined(RECOMP_LAUNCHER_HAS_SBI_STATUS)
+            gi->import_sbi=nullptr;
+#endif
+        }
+
+#endif
         /* Launcher window icon: the SAME file psx_apply_window_icon() puts on
          * the game window (assets/psxrecomp.png beside the exe, which
          * runtime.cmake stages from APP_ICON's directory). Resolved through
@@ -18759,6 +19262,9 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
     gi.has_native_mouse = 1;
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
         gi.has_native_guncon=1; gi.has_native_negcon=1;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+        gi.has_analog_hold_mode=1;
+#endif
 #endif
 #endif
     psx_launcher_hide_mod_owned_rows(&gi);
@@ -19480,6 +19986,7 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
     std::setvbuf(stderr, nullptr, _IOLBF, BUFSIZ);
     std::fprintf(stderr, "psxrecomp: main() entered\n");
+    psx_stderr_async_init();   /* PSX_X_LOG_ASYNC (OFF by default) */
 #ifdef _WIN32
     /* The embedded manifest's UTF-8 code page needs Windows 10 1903+. Say so
      * when it is not in effect: narrow file calls then disagree with the
@@ -19526,11 +20033,6 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
 
-    /* Setup-host zip-root exe: after Generate & rebuild, hand off to the
-     * product binary under build-release/ (bios/, mods/, assets/, settings). */
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-    psx_game_codegen_forward_if_built(argc, argv);
-#endif
 
     /* Install crash handlers early so they catch issues during init too.
      * Writes psx_last_run_report.json on signal/SEH/atexit/fail-fast. */
@@ -19543,6 +20045,11 @@ int main(int argc, char** argv) {
 
     const char* bios_path = PSX_DEFAULT_BIOS_PATH;
     const char* game_config_path = nullptr;
+    std::vector<std::pair<std::string,std::string>> board_cli_inputs;
+    std::string board_manifest_path;
+    std::string board_bios_original;
+    std::string board_bios_runtime;
+    bool        bios_only = false;  /* Explicit firmware diagnostic; no title config. */
     const char* disc_override_path = nullptr;
     bool        bios_from_cli = false;  /* CLI --bios/positional wins over settings.toml */
     /* Did the PLAYER choose this BIOS (CLI or settings), as opposed to it
@@ -19628,6 +20135,15 @@ int main(int argc, char** argv) {
             g_replay_cli_verdict = argv[++i];
         } else if (std::strcmp(argv[i], "--replay-fast") == 0) {
             g_replay_cli_fast = true;
+        } else if (PSX_BOARD_EXTERNAL && std::strcmp(argv[i], "--board-input") == 0 && i+1<argc) {
+            std::string value=argv[++i];const auto equals=value.find('=');
+            if (equals==std::string::npos || !equals || equals+1==value.size()) {
+                std::fprintf(stderr,"--board-input requires id=original-path\n");return 2;
+            }
+            board_cli_inputs.emplace_back(value.substr(0,equals),value.substr(equals+1));
+        } else if (PSX_BOARD_EXTERNAL && std::strcmp(argv[i], "--bios-only") == 0) {
+            bios_only = true;
+            force_no_launcher = true;
         } else if (std::strcmp(argv[i], "--bios") == 0 && i + 1 < argc) {
             bios_path = consume_path_arg(i);
             bios_from_cli = true;
@@ -19637,7 +20153,12 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--disc") == 0 && i + 1 < argc) {
             disc_override_path = consume_path_arg(i);
         } else if (std::strcmp(argv[i], "--debug-port") == 0 && i + 1 < argc) {
+#if PSX_HAS_TCP_DEBUG
             cli_debug_port = std::atoi(argv[++i]);
+#else
+            std::fprintf(stderr, "TCP debugging is unavailable in this player build. Use a development build.\n");
+            return 2;
+#endif
         } else if (std::strcmp(argv[i], "--memcard-dir") == 0 && i + 1 < argc) {
             cli_memcard_dir = consume_path_arg(i);
         } else if (std::strcmp(argv[i], "--renderer") == 0 && i + 1 < argc) {
@@ -19730,6 +20251,10 @@ int main(int argc, char** argv) {
         g_hidden_window = 1;
         force_no_launcher = true;
         if (cli_renderer < 0) cli_renderer = 1;
+        if (cli_renderer == 2) {
+            std::fprintf(stderr, "psxrecomp: unattended Vulkan capture is unavailable; select software or OpenGL\n");
+            return 2;
+        }
     }
     /* The settings file is not read yet; its skip_launcher is added below. */
     s_start_interactive =
@@ -19742,41 +20267,47 @@ int main(int argc, char** argv) {
     }
 
     std::string default_game_config_storage;
-    if (!disc_override_path && !PSXRecompV4::regional::selected_disc.empty())
-        disc_override_path = PSXRecompV4::regional::selected_disc.c_str();
-    if (!game_config_path) {
-        /* A catalog backend must own its config. Never inherit another
-         * regional profile from cwd or a parent if its config is missing. */
-        if (!PSXRecompV4::regional::profiles.empty()) {
-            const auto own = PSXRecompV4::regional::self.parent_path() / "game.toml";
-            if (!std::filesystem::is_regular_file(own)) {
-                std::fprintf(stderr, "Missing regional backend game.toml\n");
-                return 1;
-            }
-            default_game_config_storage = own.string();
-            game_config_path = default_game_config_storage.c_str();
-        }
+    if (bios_only && (game_config_path || disc_override_path)) {
+        std::fprintf(stderr, "--bios-only cannot be combined with --game or --disc\n");
+        return 2;
     }
-    if (!game_config_path) {
-        /* This exe's own config wins over the build's default name. */
-        std::filesystem::path default_game_config = exe_specific_game_config(argv[0]);
-        if (default_game_config.empty())
-            default_game_config =
-                resolve_existing_runtime_path(PSX_DEFAULT_GAME_CONFIG_PATH, argv[0]);
-        if (!default_game_config.empty()) {
-            default_game_config_storage = default_game_config.string();
-            game_config_path = default_game_config_storage.c_str();
+    if (!bios_only) {
+        if (!disc_override_path && !PSXRecompV4::regional::selected_disc.empty())
+            disc_override_path = PSXRecompV4::regional::selected_disc.c_str();
+        if (!game_config_path) {
+            /* A catalog backend must own its config. Never inherit another
+             * regional profile from cwd or a parent if its config is missing. */
+            if (!PSXRecompV4::regional::profiles.empty()) {
+                const auto own = PSXRecompV4::regional::self.parent_path() / "game.toml";
+                if (!std::filesystem::is_regular_file(own)) {
+                    std::fprintf(stderr, "Missing regional backend game.toml\n");
+                    return 1;
+                }
+                default_game_config_storage = own.string();
+                game_config_path = default_game_config_storage.c_str();
+            }
         }
-    } else if (!PSXRecompV4::host_path_is_absolute(std::filesystem::path(game_config_path))) {
-        // An explicit --game with a relative path must ALSO anchor on the exe
-        // dir, never cwd — otherwise the disc / memcard_dir / game_options.toml
-        // that resolve against this file's parent silently point at cwd. Resolve
-        // it the same way the default path is resolved.
-        std::filesystem::path resolved =
-            resolve_existing_runtime_path(game_config_path, argv[0]);
-        if (!resolved.empty()) {
-            default_game_config_storage = resolved.string();
-            game_config_path = default_game_config_storage.c_str();
+        if (!game_config_path) {
+            /* This exe's own config wins over the build's default name. */
+            std::filesystem::path default_game_config = exe_specific_game_config(argv[0]);
+            if (default_game_config.empty())
+                default_game_config =
+                    resolve_existing_runtime_path(PSX_DEFAULT_GAME_CONFIG_PATH, argv[0]);
+            if (!default_game_config.empty()) {
+                default_game_config_storage = default_game_config.string();
+                game_config_path = default_game_config_storage.c_str();
+            }
+        } else if (!PSXRecompV4::host_path_is_absolute(std::filesystem::path(game_config_path))) {
+            // An explicit --game with a relative path must ALSO anchor on the exe
+            // dir, never cwd — otherwise the disc / memcard_dir / game_options.toml
+            // that resolve against this file's parent silently point at cwd. Resolve
+            // it the same way the default path is resolved.
+            std::filesystem::path resolved =
+                resolve_existing_runtime_path(game_config_path, argv[0]);
+            if (!resolved.empty()) {
+                default_game_config_storage = resolved.string();
+                game_config_path = default_game_config_storage.c_str();
+            }
         }
     }
     /* Record the resolved config path for the TCP fmv_state report (observability:
@@ -19858,6 +20389,13 @@ int main(int argc, char** argv) {
     int        instant_rate  = 0;   /* 0 = cdrom.c built-in default */
     std::vector<PSXRecompV4::RuntimeConfig::WarmCdRoute> warm_cd_routes;
     uint32_t   game_entry_pc = 0;
+#if PSX_BOARD_EXTERNAL && defined(PSX_BOARD_GAME_ENTRY_PC)
+    /* ROM-board consumers supply title identity without inventing a PS1 disc
+     * executable. The original BIOS still loads and enters the game. */
+    game_entry_pc = PSX_BOARD_GAME_ENTRY_PC;
+    game_id = PSX_BOARD_GAME_ID;
+    game_name = PSX_BOARD_GAME_NAME;
+#endif
     bool       fast_boot     = false;  /* DEPRECATED alias: HLE boot-skip only */
     bool       bios_hle      = false;  /* HLE kernel-service tier (bios_hle.c) */
     bool       bios_hle_keep_intro = false;
@@ -19893,6 +20431,13 @@ int main(int argc, char** argv) {
     if (game_config_path) {
         try {
             auto gc = PSXRecompV4::load_game_config(game_config_path);
+            if (!gc.board_id.empty()) {
+                if (!PSX_BOARD_EXTERNAL || gc.board_id!=PSX_BOARD_ID)
+                    throw std::runtime_error("The game config requires a different compiled board");
+                board_manifest_path=gc.board_manifest.string();
+            } else if (PSX_BOARD_EXTERNAL) {
+                throw std::runtime_error("This ROM-board build requires an explicit [board] manifest");
+            }
             game_name = gc.name;
             game_id   = gc.id;
             game_region = gc.region;
@@ -20596,7 +21141,6 @@ int main(int argc, char** argv) {
     std::string settings_bios_storage;  /* must outlive resolve_bios_for_runtime */
     std::string netplay_player_name;     /* [netplay] player_name from settings.toml */
     bool has_netplay_player_name = false;
-    bool user_settings_has_renderer = false;
     {
         std::filesystem::path settings_path =
             exe_dir_from_argv(argv[0]) / "settings.toml";
@@ -20618,7 +21162,6 @@ int main(int argc, char** argv) {
         PSXRecompV4::UserSettings us =
             PSXRecompV4::load_user_settings(settings_path);
         if (us.has_volume) host_volume_set(us.volume);
-        user_settings_has_renderer = us.has_renderer;
         g_player_title_select_allowed=g_title_select_shortcuts;
         apply_extra_player_settings(us,bios_hle_keep_intro,resolved_audio_buffer_ms);
         if (us.parse_error) {
@@ -20957,6 +21500,26 @@ int main(int argc, char** argv) {
      * the launcher can introspect the real card files. The same default is used
      * by the runtime below. */
     if (memcard_dir.empty()) memcard_dir = default_memcard_dir(argv[0]);
+    if (!board_manifest_path.empty()) {
+        s_board_inputs=psx_board_get()->frontend;
+        const auto input_directory=memcard_dir/".inputs";
+        if (!s_board_inputs || !s_board_inputs->configure(board_manifest_path.c_str(),psx_path::utf8(input_directory).c_str())) {
+            std::fprintf(stderr,"board input configuration failed: %s\n",s_board_inputs?s_board_inputs->error():"missing provider");return 1;
+        }
+        for (const auto& input:board_cli_inputs)
+            if (!s_board_inputs->set_input(input.first.c_str(),input.second.c_str())) {
+                std::fprintf(stderr,"board input refused: %s\n",s_board_inputs->error());return 1;
+            }
+        PsxBoardInputInfo selected{};
+        if (board_input_role(PSX_BOARD_INPUT_GAME,&selected) && selected.path[0])
+            resolved_disc=std::filesystem::u8path(selected.path);
+        if (board_input_role(PSX_BOARD_INPUT_BIOS,&selected) && selected.path[0]) {
+            board_bios_original=selected.path;bios_path=board_bios_original.c_str();bios_explicit=true;
+        }
+    } else if (!board_cli_inputs.empty()) {
+        std::fprintf(stderr,"--board-input requires a ROM-board game config\n");return 2;
+    }
+
 
     /* The game's OWN native OPTION settings (game_options.toml, next to
      * game.toml) — persisted across launches, kept separate from game.toml
@@ -20967,7 +21530,7 @@ int main(int argc, char** argv) {
         try {
             std::filesystem::path go_path =
                 std::filesystem::path(game_config_path).parent_path() / "game_options.toml";
-            const PSXRecompV4::GameOptions go = PSXRecompV4::load_game_options(go_path);
+            const PSXRecompV4::GameOptions go = PSXRecompV4::load_game_options(go_path, game_id);
             if (!go.options.empty()) {
                 std::vector<uint32_t>    go_addrs;
                 std::vector<uint8_t>     go_sizes;
@@ -21069,157 +21632,11 @@ int main(int argc, char** argv) {
         overlay_autocapture_set_enabled(0);
         const char *cfg_backend = deferred_overlay_backend.empty()
                 ? nullptr : deferred_overlay_backend.c_str();
-        /* The bundled overlay_toolchain/ (embedded Python + compile_overlays.py +
-         * recompiler + headers + tcc) can drive EITHER compiler: tcc from the
-         * bundle, or a real gcc when one is on PATH. So a gcc toolchain counts
-         * as available when there is a configured gcc command OR the bundle is
-         * present to build one - the same package then yields gcc shards on a
-         * dev box and tcc shards on a toolchain-less player box. */
-        extern int g_psx_cps_mode;
-        const std::filesystem::path tk_xd = exe_dir_from_argv(argv[0]);
-        const std::filesystem::path tk_dir = tk_xd / "overlay_toolchain";
-        /* The bundle's layout is identical on every platform; only the file
-         * NAMES differ. These were hardcoded to the Windows spellings
-         * ("python/python.exe", "psxrecomp-game.exe", "tcc/tcc.exe"), so on
-         * Linux the gate below could never be true no matter what a packager
-         * staged — a bundled Linux toolchain would have been dead weight the
-         * runtime never looked at. (No Linux packager staged one either, so
-         * this had no observable symptom to report: measured 2026-09-02,
-         * `grep -c overlay_toolchain` was 0 in all three forked
-         * tools/package_appimage.sh. Bead beads-eio.3.102.)
-         *
-         * python-build-standalone, the pinned relocatable CPython that
-         * tools/release_stage.py stages on Linux, puts the interpreter at
-         * python/bin/python3; python.org's embeddable zip puts it at
-         * python/python.exe. Keep these in lockstep with
-         * release_stage.TOOLCHAIN_PY_REL / TOOLCHAIN_RECOMPILER. */
-#ifdef _WIN32
-        const std::filesystem::path tk_py =
-            tk_dir / "python" / "python.exe";
-        const char *tk_recompiler = "psxrecomp-game.exe";
-        const char *tk_tcc        = "tcc.exe";
-#else
-        const std::filesystem::path tk_py =
-            tk_dir / "python" / "bin" / "python3";
-        const char *tk_recompiler = "psxrecomp-game";
-        const char *tk_tcc        = "tcc";
-#endif
-        bool tk_present = std::filesystem::exists(tk_py);
-        /* A toolchain staged from a different emitter than this runtime writes shards under its
-         * own codegen hash, a cache directory the loader never reads (LoD playtest 2026-10-12:
-         * 27 compile runs, no shard ever loaded, everything interpreted). Refuse it loudly:
-         * autocompile_status reports degraded_reason. An explicit overlay_autocompile_cmd in the
-         * game config, or PSX_OVERLAY_AUTOCOMPILE_CMD, is the author's own choice and stays, and
-         * PSX_OVERLAY_ALLOW_STALE_TOOLCHAIN=1 reproduces the stale-toolchain condition on purpose
-         * (A/B measurements). */
-        const char *allow_stale_tk = std::getenv("PSX_OVERLAY_ALLOW_STALE_TOOLCHAIN");
-        if (tk_present && !(allow_stale_tk && allow_stale_tk[0] && allow_stale_tk[0] != '0') &&
-            !autocompile_check_toolchain_hash((tk_dir / "include").string().c_str(),
-                                              (uint32_t)overlay_loader_codegen_hash()))
-            tk_present = false;
-        /* Wave-5 F2: the CLI names the compiler it already has (the wizard's pack on
-         * Windows, the native cc on POSIX) in overlay_toolchain/compiler.txt, so a player
-         * with nothing on PATH still gets optimised shards instead of tcc's. */
-        std::string tk_compiler;
-        {
-            std::ifstream cf(tk_dir / "compiler.txt");
-            std::string line;
-            if (cf.is_open() && std::getline(cf, line)) {
-                while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' '))
-                    line.pop_back();
-            }
-            tk_compiler = resolve_overlay_compiler_path(tk_dir, line).string();
-            if (!line.empty() && std::filesystem::path(line).is_relative() && tk_compiler.empty()) {
-                throw std::runtime_error("bundled overlay compiler is missing: " +
-                                         (tk_dir / line).string());
-            }
-        }
-        auto build_toolchain_cmd = [&](const char *compiler) {
-            auto cmd_quote = [](const std::string& s) {
-                return std::string("\"") + s + "\"";
-            };
-            std::string c =
-                cmd_quote(tk_py.string()) + " " +
-                cmd_quote((tk_dir / "compile_overlays.py").string()) +
-                " --captures " + cmd_quote(captures_path.string()) +
-                " --game-toml " + cmd_quote(std::string(
-                    game_config_path ? game_config_path : "game.toml")) +
-                " --recompiler " + cmd_quote((tk_dir / tk_recompiler).string()) +
-                " --runtime-include " + cmd_quote((tk_dir / "include").string()) +
-                " --project-root " + cmd_quote(tk_dir.string()) +
-                " --out-dir " + cmd_quote((tk_xd / "cache").string()) +
-                (g_psx_cps_mode ? " --cps" : "") +
-                " --compiler " + compiler;
-            if (std::string(compiler) == "gcc" && !tk_compiler.empty())
-                c += " --gcc " + cmd_quote(tk_compiler);
-            if (std::string(compiler) == "tcc")
-                c += " --tcc " + cmd_quote((tk_dir / "tcc" / tk_tcc).string());
-            return c;
-        };
-        int gcc_avail = (deferred_has_overlay_ac || tk_present)
-                        && (autocompile_toolchain_available() || !tk_compiler.empty());
-        OverlayBackend eff = overlay_backend_resolve(cfg_backend, gcc_avail);
-        std::string built_tcc_cmd;
-        std::string built_gcc_cmd;
-        std::string env_ac_cmd;
-        const std::string *ac_cmd = nullptr;
-        if (eff == OVERLAY_BACKEND_TCC) {
-            if (deferred_has_overlay_ac_tcc) {
-                ac_cmd = &deferred_overlay_ac_tcc;
-            } else if (tk_present) {
-                built_tcc_cmd = build_toolchain_cmd("tcc");
-                ac_cmd = &built_tcc_cmd;
-                std::fprintf(stdout,
-                    "psxrecomp: tcc tier using bundled toolchain (%s)\n",
-                    tk_dir.string().c_str());
-            } else {
-                std::fprintf(stdout,
-                    "psxrecomp: tcc tier active but no bundled toolchain at %s "
-                    "(overlay gaps -> interpreter)\n", tk_dir.string().c_str());
-            }
-        } else {
-            if (deferred_has_overlay_ac) {
-                ac_cmd = &deferred_overlay_ac;
-            } else if (tk_present) {
-                /* gcc on PATH + bundled toolchain: gcc shards from the same bundle. */
-                built_gcc_cmd = build_toolchain_cmd("gcc");
-                ac_cmd = &built_gcc_cmd;
-                std::fprintf(stdout,
-                    "psxrecomp: gcc tier using bundled toolchain (%s) with %s\n",
-                    tk_dir.string().c_str(),
-                    tk_compiler.empty() ? "gcc from PATH" : tk_compiler.c_str());
-            }
-        }
-        if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_CMD")) {
-            if (e[0]) {
-                env_ac_cmd = e;
-                ac_cmd = &env_ac_cmd;
-                std::fprintf(stdout,
-                    "psxrecomp: overlay autocompile command overridden by environment\n");
-            }
-        }
-        if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_OFF")) {
-            if (e[0] && e[0] != '0') {
-                ac_cmd = nullptr;
-                std::fprintf(stdout,
-                    "psxrecomp: overlay autocompile disabled by environment\n");
-            }
-        }
-        if (ac_cmd) {
-            autocompile_set_cache_paths(cache_dir.c_str(),
-                                        captures_path.string().c_str());
-            std::string ac_cwd = deferred_overlay_project_root.string();
-            if (const char *e = std::getenv("PSX_OVERLAY_AUTOCOMPILE_CWD")) {
-                if (e[0]) ac_cwd = e;
-            }
-            autocompile_configure(ac_cmd->c_str(), ac_cwd.c_str());
-            overlay_autocapture_set_enabled(1);
-            std::fprintf(stdout,
-                "psxrecomp: overlay autocompile enabled (%s); cache=%s; captures=%s\n",
-                overlay_backend_name(eff), cache_dir.c_str(),
-                captures_path.string().c_str());
-        }
-        code_provider_init(cfg_backend, gcc_avail);
+        /* Load only native overlays already prepared by the developer.
+         * Compiler discovery and runtime compilation are not player features.
+         * Cache loading is independent of compilation-provider readiness.
+         */
+        code_provider_init(cfg_backend, 0);
         timing.success();
     };
 
@@ -21317,9 +21734,7 @@ int main(int argc, char** argv) {
             recomp_launcher_set_preserve_sdl(1);
             int lr = 2; /* 0 = launch, 1 = quit, 2 = unavailable */
             const bool bios_choice_supported =
-                psx_bios_has_selectable() != 0 || psx_bios_registry_count == 0 ||
-                psx_bios_module_supported(
-                    exe_dir_from_argv(argv[0]).string().c_str()) != 0;
+                psx_bios_has_selectable() != 0 || psx_bios_registry_count == 0;
             PSXRecompV4::UserSettings seed;
             /* Netplay session BIOS is match-only; never overwrite seed/bios.cfg. */
             std::filesystem::path match_session_bios_path;
@@ -21401,24 +21816,8 @@ int main(int argc, char** argv) {
                     seed.has_bios_path = false;
                 }
             }
-            /* First-run setup: if nothing remembered, adopt a retail dump next
-             * to the install (SCPH1001…). Missing → leave empty (OpenBIOS).
-             * Never override an existing bios.cfg (including cleared OpenBIOS). */
-            if (bios_choice_supported && !seed.has_bios_path) {
-                std::error_code ec;
-                const auto cfg = sidecar_cfg_path(argv[0], "bios.cfg");
-                if (!std::filesystem::exists(cfg, ec)) {
-                    std::filesystem::path found = discover_retail_bios_near(argv[0]);
-                    if (!found.empty()) {
-                        seed.bios_path = found;
-                        seed.has_bios_path = true;
-                        write_cached_path(argv[0], "bios.cfg", found);
-                        std::fprintf(stderr,
-                                     "psxrecomp: setup adopted retail BIOS %s\n",
-                                     found.string().c_str());
-                    }
-                }
-            }
+            /* No implicit retail discovery: OpenBIOS remains the configured
+             * default until the player makes an explicit Settings choice. */
             if (!resolved_disc.empty())    { seed.disc_path = resolved_disc; seed.has_disc_path = true; }
             seed.memcard_dir = memcard_dir;          seed.has_memcard_dir = true;
             seed.memcard1_enabled = memcard1_enabled; seed.has_memcard1_enabled = true;
@@ -21498,7 +21897,7 @@ int main(int argc, char** argv) {
                      * and the launcher then handed the lie back for us to
                      * persist. The keyboard's runtime behaviour does not
                      * depend on this value (effective_player_mode). */
-                    ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode);
+                    ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode);
                     ls.player_gamepad_guid[i][0] = '\0';
                     if (ls.player_src[i] == 2 && !d.empty() && d != "auto" &&
                         d != "gamepad" && d != "controller") {
@@ -21521,12 +21920,9 @@ int main(int argc, char** argv) {
              * below). Sourced 1:1 from PSXRecompV4::UserSettings (config_loader.h). */
             ls.window_width      = seed.window_width;
             ls.renderer           = seed.renderer;
-            /* Fresh / invalid seed → OpenGL (DEFAULT_VIDEO_RENDERER), never
-             * Software — unless the user explicitly saved software. */
+            /* Preserve valid selections from the title, CLI or player file.
+             * Fresh profiles already start with DEFAULT_VIDEO_RENDERER. */
             if (ls.renderer < 0 || ls.renderer > (vulkan_offered ? 2 : 1))
-                ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
-            if (ls.renderer == 0 && !user_settings_has_renderer &&
-                PSXRecompV4::DEFAULT_VIDEO_RENDERER != 0)
                 ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
 #if defined(RECOMP_LAUNCHER_HAS_RENDER_PIPELINE)
             ls.render_thread    = seed.render_thread ? 1 : 0;
@@ -21650,6 +22046,9 @@ int main(int argc, char** argv) {
         gi.has_native_mouse = 1;
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
         gi.has_native_guncon=1; gi.has_native_negcon=1;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+        gi.has_analog_hold_mode=1;
+#endif
 #endif
 #endif
             ae_fill_psx_launcher_game_info(
@@ -21670,90 +22069,6 @@ int main(int argc, char** argv) {
                 /*resume_netplay_room=*/0);
             gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
             gi.num_discs = (int)rui_discs.size();
-#if defined(PSX_HAS_SETUP_WIZARD)
-            /* MotK ships tools/prepare_disc.py (2448→2352). Offer it in the
-             * first-run wizard so players need not run the script by hand. */
-            {
-                const auto root = find_upward(exe_dir_from_argv(argv[0]),
-                                              "tools/prepare_disc.py");
-                if (!root.empty()) {
-                    gi.prepare_disc = ae_prepare_disc;
-                    gi.prepare_disc_label = "Convert 2448-byte dump…";
-                    gi.prepare_disc_note =
-                        "If you have a 2448-byte/sector MotK ISO dump, convert it "
-                        "to a MODE2/2352 .bin/.cue under motk/ (same as "
-                        "tools/prepare_disc.py).";
-                }
-            }
-            /* Quiet first-run detection: missing/unreadable BIOS or disc opens
-             * the setup wizard inside recomp-ui (cross-platform file pickers). */
-            {
-                bool bios_ok = false;
-                RecompLauncherCBiosVerify bv{};
-                if (ls.bios_path[0]) {
-                    if (ae_bios_verify(ls.bios_path, &bv) && bv.ok) {
-                        bios_ok = true;
-                        /* Keep an absolute path in the model / settings writeback. */
-                        std::filesystem::path resolved =
-                            resolve_bios_path(ls.bios_path, argv[0]);
-                        std::error_code ec;
-                        if (!resolved.empty() &&
-                            std::filesystem::exists(resolved, ec)) {
-                            auto abs = std::filesystem::weakly_canonical(resolved, ec);
-                            if (ec) abs = PSXRecompV4::host_absolute(resolved, ec);
-                            std::snprintf(ls.bios_path, sizeof(ls.bios_path), "%s",
-                                          abs.string().c_str());
-                        }
-                    } else {
-                        ls.bios_path[0] = '\0';
-                    }
-                }
-                if (!bios_ok) {
-                    if (ae_bios_verify("", &bv) && bv.ok) bios_ok = true;
-                }
-                bool disc_ok = false;
-                if (!rui_initial_disc.empty()) {
-                    std::error_code ec;
-                    if (std::filesystem::exists(rui_initial_disc, ec)) {
-                        const DiscValidation dv =
-                            validate_disc_image(rui_initial_disc, game_id);
-                        disc_ok = dv.opened && dv.has_header;
-                    }
-                    if (!disc_ok) rui_initial_disc.clear();
-                }
-                gi.needs_setup = (!bios_ok || !disc_ok) ? 1 : 0;
-            }
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-            /* Local codegen: missing generated/ or MOTK_FORCE_SETUP opens the
-             * generate & rebuild wizard (may also set prepare_required). */
-            psx_game_codegen_setup_apply(&gi);
-            /* The BIOS row exists when a choice can mean something: a retail
-             * backend is linked, nothing is linked yet (setup host), or the
-             * host wired Generate so a dump can be ingested and compiled in.
-             * A shipped bundled build is none of these; forcing the row there
-             * offered "Generate & rebuild" with no CLI or toolchain to run it. */
-            g_lnch_can_regen = gi.prepare_with_progress != nullptr ||
-                               psx_bios_registry_count == 0;
-            {
-                const bool module_ok = psx_bios_module_supported(
-                    exe_dir_from_argv(argv[0]).string().c_str()) != 0;
-                gi.has_bios = (psx_bios_has_selectable() || g_lnch_can_regen || module_ok) ? 1 : 0;
-                /* The launcher resolves a buildable dump with this job instead
-                 * of Generate & rebuild (which a bundled build does not have). */
-                if (module_ok && !gi.prepare_with_progress) {
-                    gi.bios_prepare_with_progress = ae_bios_prepare;
-                    gi.bios_prepare_title = "Prepare this BIOS";
-                    gi.bios_prepare_note =
-                        "This BIOS is not part of the build yet. Preparing it compiles "
-                        "a backend from your own image on this machine, once (about a "
-                        "minute); no disc or rebuild is needed. Or use OpenBIOS to play now.";
-                    gi.bios_prepare_button = "Prepare BIOS";
-                    gi.bios_prepare_busy_status = "Compiling your BIOS for this build…";
-                    gi.bios_prepare_success_status = "BIOS ready — continue to the launcher.";
-                }
-            }
-#endif
-#endif /* PSX_HAS_SETUP_WIZARD */
             launcher_boot_timing_mark("host:setup_checks_done");
 #if defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
             g_lnch_netplay_game_name = game_name.empty() ? "PSX" : game_name;
@@ -21860,7 +22175,7 @@ int main(int argc, char** argv) {
                          * depend on that to boot the declared pad type. */
                         player_mode[i] =
                             PSXRecompV4::resolve_player_mode_after_launcher(
-                                PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode), ctrl_lock_mode,
+                                PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode), ctrl_lock_mode,
                                 ctrl_locked_mode[i],
                                 g_mod_controller_mode_override[i]);
                         player_deadzone[i] = ls.deadzone[i] * 32767 / 100;
@@ -22078,24 +22393,6 @@ int main(int argc, char** argv) {
                 SDL_Quit();
                 return 0;
             }
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-            if (lr == RECOMP_LAUNCHER_RESULT_RELAUNCH) {
-                const char* disc_for_relaunch =
-                    rui_out_disc[0] ? rui_out_disc
-                                    : (rui_initial_disc.empty()
-                                           ? ""
-                                           : rui_initial_disc.c_str());
-                std::fprintf(stdout,
-                             "psxrecomp: relaunch after generate/rebuild\n");
-                psx_crash_trace_set_exit_origin("setup_relaunch");
-                if (overlay_init_thread.joinable())
-                    overlay_init_thread.join();
-                psx_game_codegen_relaunch_or_exit(disc_for_relaunch);
-                /* Does not return on success. */
-                SDL_Quit();
-                return 1;
-            }
-#endif
             if (lr == 0) {
                 if (ls.netplay_launch.enabled) {
                     net_cfg.enabled = 1;
@@ -22270,7 +22567,15 @@ int main(int argc, char** argv) {
         timing.success();
     }
 
-    if (game_config_path || disc_override_path || !resolved_disc.empty()) {
+    if (s_board_inputs) {
+        PsxBoardInputInfo selected{};
+        if (!board_select_input(PSX_BOARD_INPUT_GAME,resolved_disc.string().c_str(),&selected) ||
+            !s_board_inputs->prepare()) {
+            return refuse_start("board_inputs","Original inputs required",s_board_inputs->error());
+        }
+        board_bios_runtime=s_board_inputs->bios_path();
+        bios_path=board_bios_runtime.c_str();bios_explicit=true;
+    } else if (game_config_path || disc_override_path || !resolved_disc.empty()) {
         /* The disc check shows its own box for an image it cannot open or
          * that lacks its .sbi; a cancelled picker shows none. */
         const unsigned disc_messages = s_player_message_seq;
@@ -22444,7 +22749,7 @@ int main(int argc, char** argv) {
     if (cli_renderer   >= 0) g_video_renderer = cli_renderer;
     if (psx_capture_requested()) {
         /* Deterministic single-thread presentation, driver vsync off. */
-        g_video_renderer = 1;
+        /* The capture default is GL; an explicit software selection wins. */
         g_render_thread = 0;
         g_present_thread = 0;
         g_present_thread_pref = 0;
@@ -22480,7 +22785,7 @@ int main(int argc, char** argv) {
 
     std::string bios_path_str    = resolved_bios.string();
     std::string memcard_dir_str  = memcard_dir.string();
-    std::string disc_path_str = session_disc_path(resolved_disc);
+    std::string disc_path_str = s_board_inputs?std::string{}:session_disc_path(resolved_disc);
 
     struct DiscMenuSession {
         int *selected;
@@ -22573,6 +22878,16 @@ session_reboot:
         std::fflush(stdout);
     }
     memory_init(bios_path_str.c_str());
+#if PSX_BOARD_EXTERNAL
+    {
+        std::error_code board_save_ec;
+        std::filesystem::create_directories(memcard_dir, board_save_ec);
+        if (board_save_ec || !psx_board_bind_save_directory(psx_path::utf8(memcard_dir).c_str()))
+            return refuse_start("board_native_save", "Game saves unavailable",
+                "The game's native save file could not be loaded. Check the saves folder. "
+                "Existing files have been preserved.", s_player_message_seq);
+    }
+#endif
     if (g_headless_opengl) g_video_renderer = 1;
     if (net_cfg.enabled && !psx_mod_netplay_renderer_allowed(g_video_renderer)) {
         std::fprintf(stderr, "psxrecomp: this title's netplay profile requires OpenGL "
@@ -23073,11 +23388,22 @@ session_reboot:
         s_replay_product_hashed = s_replay_bios_crc_ok = false;
         s_replay_exe_sha256.clear();
     }
+#if PSX_BOARD_EXTERNAL
+    {
+        uint8_t digest[32];const auto* board=psx_board_get();
+        if (!board->input_digest || !board->input_digest(digest) ||
+            !replay_identity_set_board(board->id,game_id.c_str(),bios_path_str.c_str(),digest))
+            return refuse_start("board_identity","Board input identity unavailable","Original board inputs could not be identified");
+        s_replay_serial=std::string(board->id)+":"+game_id;
+        s_replay_bios_file=bios_path_str;
+        s_replay_product_hashed=s_replay_bios_crc_ok=false;s_replay_exe_sha256.clear();
+    }
+#endif
     gpu_set_power_on_video_mode(power_on_pal);
     sync_guest_cadence_to_video_standard();
     /* Arm the text-image guard now that both possible sources are resolved:
      * the local EXE file (dev checkouts) and the disc image (every install). */
-    if (game_config_path)
+    if (game_config_path && !PSX_BOARD_EXTERNAL)
         arm_text_image_guard(text_guard_exe_path, text_guard_load_addr,
                              disc_path_str);
     /* Executable/overlay patches from enabled mods, applied once the guard is
@@ -23135,8 +23461,8 @@ session_reboot:
          * whatever settings.toml or the launcher stored. */
         const bool slot2_on = memcard2_enabled && PSX_MEMCARD_SLOTS >= 2;
         const MemcardSlotConfig slots[2] = {
-            { mc1.empty() ? nullptr : mc1.c_str(), memcard1_enabled ? 1 : 0 },
-            { mc2.empty() ? nullptr : mc2.c_str(), slot2_on ? 1 : 0 },
+            { mc1.empty() ? nullptr : mc1.c_str(), !PSX_BOARD_EXTERNAL && memcard1_enabled ? 1 : 0 },
+            { mc2.empty() ? nullptr : mc2.c_str(), !PSX_BOARD_EXTERNAL && slot2_on ? 1 : 0 },
         };
         memcard_init_slots(memcard_dir_str.c_str(), slots);
     }
@@ -23148,7 +23474,7 @@ session_reboot:
          * suspenders; save-on-change already persists them live). No-op if not yet
          * armed, so it can't overwrite the saved file with boot defaults. */
         std::atexit(game_options_save_now);
-        host_sampler_start();   /* always-on history, including Release */
+        host_sampler_start();   /* diagnostic history; a no-op without rings */
 #ifdef PSX_COSIM
         cosim_init();  /* first-divergence oracle server */
 #endif
@@ -23309,6 +23635,26 @@ session_reboot:
                 cfg.source_rate = 44100.0;            /* SPU render rate */
                 cfg.host_rate   = (double)have.freq;  /* actual device rate */
                 cfg.target_ms   = (double)resolved_audio_buffer_ms;
+#if PSX_HAS_DIAGNOSTIC_RINGS
+                s_drc_diagnostics = {};
+                for (double& last : s_drc_diagnostics.last_log_ms) last = -1.0e9;
+                cfg.diagnostic = audio_bridge_diagnostic;
+                cfg.diagnostic_user = &s_drc_diagnostics;
+                spu_shadow_clock_s = []() -> double { return SDL_GetTicks() / 1000.0; };
+                PSX_DIAGNOSTIC_LOG("[audiodiag] bridge init: device %d Hz, %d frames/request, target %.0f ms\n",
+                                   have.freq, (int)have.samples, cfg.target_ms);
+#endif
+                {
+                    const char *fr = getenv("PSX_X_AUDIO_FAST_RESUME");
+                    double ms = 0.0;
+                    const bool bad = audio_fast_resume_parse(fr, &ms) != 0;
+                    if (bad) ms = 0.0;
+                    cfg.fast_resume_ms = ms;
+                    char desc[160];
+                    audio_fast_resume_describe(ms, cfg.target_ms, desc, sizeof desc);
+                    fprintf(stderr, "[audio] PSX_X_AUDIO_FAST_RESUME %s%s\n", desc,
+                            bad ? " - bad value ignored" : "");
+                }
                 if (rab_init(&s_drc, &cfg) == 0) { s_drc_ready = true; ++audio_bridge_inits; }
             }
             g_audio_host_rate = have.freq;
@@ -23902,6 +24248,10 @@ session_reboot:
         savestate_bios_token_for_image(psx_bios_image.image_id,
                                        psx_bios_image.image_bundled,
                                        bios_token, sizeof(bios_token));
+#if PSX_BOARD_EXTERNAL
+        std::snprintf(bios_token, sizeof(bios_token), "%s",
+            psx_bios_image.image_id ? psx_bios_image.image_id : PSX_BOARD_ID);
+#endif
         uint32_t openbios_ws = 0;
         if (const PsxBiosBackend* bundled = psx_bios_bundled()) {
             if (bundled->image)
@@ -23927,6 +24277,10 @@ session_reboot:
         savestate_configure(memcard_dir.string().c_str(),
                             memory_get_bios_checksum(), game_entry_pc,
                             bios_token, openbios_ws);
+        /* PSX_X_INPUT_RECORD / PSX_X_INPUT_REPLAY: before any state load. */
+        input_replay_init();
+        input_replay_set_quit_handler(live_request_quit);
+        (void)inject_full_enabled();   /* its boot line */
         psx_rewind_set_enabled(g_rewind_enabled);
         psx_rewind_set_depth((uint32_t)g_rewind_depth);
         psx_rewind_set_interval((uint32_t)g_rewind_interval);
@@ -24472,7 +24826,7 @@ soft_return_lobby:
                 ls.deadzone[i] =
                     (player_deadzone[i] * 100 + 32767 / 2) / 32767;
                 /* Verbatim, as in the first launcher entry above. */
-                ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode);
+                ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode);
                 ls.player_gamepad_guid[i][0] = '\0';
                 if (ls.player_src[i] == 2 && !d.empty() && d != "auto" &&
                     d != "gamepad" && d != "controller") {
@@ -24509,6 +24863,9 @@ soft_return_lobby:
         gi.has_native_mouse = 1;
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
         gi.has_native_guncon=1; gi.has_native_negcon=1;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+        gi.has_analog_hold_mode=1;
+#endif
 #endif
 #endif
         ae_fill_psx_launcher_game_info(
@@ -24529,27 +24886,6 @@ soft_return_lobby:
             /*resume_netplay_room=*/rui_resume_room);
         gi.discs = rui_discs.empty() ? nullptr : rui_discs.data();
         gi.num_discs = (int)rui_discs.size();
-#if defined(PSX_HAS_SETUP_WIZARD) && defined(PSX_HAS_CODEGEN_SETUP_HOST)
-        psx_game_codegen_setup_apply(&gi);
-        g_lnch_can_regen = gi.prepare_with_progress != nullptr ||
-                           psx_bios_registry_count == 0;
-        {
-            const bool module_ok = psx_bios_module_supported(
-                exe_dir_from_argv(argv[0]).string().c_str()) != 0;
-            gi.has_bios = (psx_bios_has_selectable() || g_lnch_can_regen || module_ok) ? 1 : 0;
-            if (module_ok && !gi.prepare_with_progress) {
-                gi.bios_prepare_with_progress = ae_bios_prepare;
-                gi.bios_prepare_title = "Prepare this BIOS";
-                gi.bios_prepare_note =
-                    "This BIOS is not part of the build yet. Preparing it compiles "
-                    "a backend from your own image on this machine, once (about a "
-                    "minute); no disc or rebuild is needed. Or use OpenBIOS to play now.";
-                gi.bios_prepare_button = "Prepare BIOS";
-                gi.bios_prepare_busy_status = "Compiling your BIOS for this build…";
-                gi.bios_prepare_success_status = "BIOS ready — continue to the launcher.";
-            }
-        }
-#endif
 
         char rui_out_disc[1024] = {0};
         recomp_launcher_set_preserve_sdl(1);
@@ -24567,20 +24903,6 @@ soft_return_lobby:
             SDL_Quit();
             return 0;
         }
-#if defined(PSX_HAS_CODEGEN_SETUP_HOST)
-        if (rui_rc == RECOMP_LAUNCHER_RESULT_RELAUNCH) {
-            const char* disc_for_relaunch =
-                rui_out_disc[0] ? rui_out_disc
-                                : (rui_initial_disc.empty()
-                                       ? ""
-                                       : rui_initial_disc.c_str());
-            std::fprintf(stdout,
-                         "psxrecomp: relaunch after generate/rebuild\n");
-            psx_game_codegen_relaunch_or_exit(disc_for_relaunch);
-            SDL_Quit();
-            return 1;
-        }
-#endif
 
         if (rui_rc == 0) {
             /* The rematch launcher can rebind keys just like the first-boot
@@ -24678,7 +25000,7 @@ soft_return_lobby:
                      * and applies the new session's override over this. */
                     player_mode[i] =
                         PSXRecompV4::resolve_player_mode_after_launcher(
-                            PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode), ctrl_lock_mode,
+                            PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode), ctrl_lock_mode,
                             ctrl_locked_mode[i],
                             g_mod_controller_mode_override[i]);
                     player_deadzone[i] = ls.deadzone[i] * 32767 / 100;
