@@ -15,8 +15,11 @@
  * frame on the period is exactly the new standard's. No extra state is
  * needed across savestates: the GPU snapshot carries the mode bit.
  *
- * The periods keep the framework's round 60/50 Hz constants so NTSC timing
- * is bit-identical to the region-only model this replaces. */
+ * The NTSC period keeps the framework's round 60 Hz constant so NTSC timing
+ * is bit-identical to the region-only model this replaces. The PAL period is
+ * the hardware frame: 314 lines x 3406 GPU dots at 53.203425 MHz is 680823
+ * CPU cycles (49.75 Hz). SPU and CD-ROM run on the CPU clock, so a round
+ * 50 Hz PAL VBlank ran 0.5% fast against audio. */
 
 #include <stdint.h>
 #include "psx_board_config.h"
@@ -32,12 +35,12 @@ extern "C" {
 #define PSX_VBLANK_CYCLES_PAL    (PSX_BOARD_CPU_HZ / 50u)
 #else
 #define PSX_VBLANK_CYCLES_NTSC   564480u  /* 33.8688 MHz / 60 Hz */
-#define PSX_VBLANK_CYCLES_PAL    677376u  /* 33.8688 MHz / 50 Hz */
+#define PSX_VBLANK_CYCLES_PAL    680823u  /* 33.8688 MHz * 314 * 3406 / 53.203425 MHz */
 #endif
 #define PSX_LINES_PER_FRAME_NTSC 263u
 #define PSX_LINES_PER_FRAME_PAL  314u
 /* Timer 1 HBlank clock: one frame's cycles spread over its scanlines,
- * truncated (NTSC 564480 / 263 = 2146, PAL 677376 / 314 = 2157). */
+ * truncated (NTSC 564480 / 263 = 2146, PAL 680823 / 314 = 2168). */
 #define PSX_HBLANK_CYCLES_NTSC   (PSX_VBLANK_CYCLES_NTSC / PSX_LINES_PER_FRAME_NTSC)
 #define PSX_HBLANK_CYCLES_PAL    (PSX_VBLANK_CYCLES_PAL / PSX_LINES_PER_FRAME_PAL)
 
