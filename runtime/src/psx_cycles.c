@@ -845,11 +845,22 @@ enum { IDLE_EDGES_MAX = 8, IDLE_SITES_MAX = 16 };
 static uint32_t s_idle_sites[IDLE_SITES_MAX];
 static int      s_idle_site_count = 0;
 static int      s_idle_audited_only = 0;
+/* 1024-bit filter over every listed site (store-counter and poll), keyed by
+ * word address. Overlay code asks psx_idle_skip_watches() at each edge with
+ * no interrupt pending, so an unlisted PC must be rejected without scanning
+ * the lists. Rebuilt whenever either list changes. */
+static uint32_t s_site_filter[32];
+static void site_filter_rebuild(void);
+static inline int site_filter_hit(uint32_t pc) {
+    const uint32_t b = (pc >> 2) & 1023u;
+    return (int)((s_site_filter[b >> 5] >> (b & 31u)) & 1u);
+}
 void psx_idle_skip_set_store_counter_sites(const uint32_t *pcs, int n) {
     if (n < 0 || !pcs) n = 0;
     if (n > IDLE_SITES_MAX) n = IDLE_SITES_MAX;
     for (int i = 0; i < n; i++) s_idle_sites[i] = pcs[i];
     s_idle_site_count = n;
+    site_filter_rebuild();
 }
 static int idle_site_listed(uint32_t pc) {
     for (int i = 0; i < s_idle_site_count; i++)
@@ -896,11 +907,21 @@ void psx_idle_skip_set_poll_sites(const uint32_t *pcs, int n) {
     if (n > IDLE_SITES_MAX) n = IDLE_SITES_MAX;
     for (int i = 0; i < n; i++) s_poll_sites[i] = pcs[i];
     s_poll_site_count = n;
+    site_filter_rebuild();
 }
 static int poll_site_listed(uint32_t pc) {
     for (int i = 0; i < s_poll_site_count; i++)
         if (s_poll_sites[i] == pc) return 1;
     return 0;
+}
+static void site_filter_rebuild(void) {
+    memset(s_site_filter, 0, sizeof s_site_filter);
+    for (int i = 0; i < s_idle_site_count + s_poll_site_count; i++) {
+        const uint32_t pc = i < s_idle_site_count ? s_idle_sites[i]
+                                                  : s_poll_sites[i - s_idle_site_count];
+        const uint32_t b = (pc >> 2) & 1023u;
+        s_site_filter[b >> 5] |= 1u << (b & 31u);
+    }
 }
 /* memory.c's count of side-effect-free MMIO reads (installed by the runtime;
  * without it every MMIO access counts as a side effect, as before). */
@@ -942,10 +963,12 @@ void psx_idle_skip_detector_state(uint32_t *pc, uint32_t *streak, uint32_t *quan
     *shape = s_idle_poll ? 2 : (s_idle_mem_progress ? 1 : 0);
 }
 
+static int site_listed(uint32_t pc) {
+    return site_filter_hit(pc) && (idle_site_listed(pc) || poll_site_listed(pc));
+}
 int psx_idle_skip_watches(uint32_t pc) {
     if (g_idle_skip_enabled <= 0) return 0;
-    if (idle_site_listed(pc) || poll_site_listed(pc)) return 1;
-    return s_idle_pc != 0 && (idle_site_listed(s_idle_pc) || poll_site_listed(s_idle_pc));
+    return site_listed(pc) || (s_idle_pc != 0 && site_listed(s_idle_pc));
 }
 
 /* Stores since the last edge: 0, or (extension) one word store to RAM or

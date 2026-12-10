@@ -167,6 +167,9 @@ int main(void) {
 
     check(run(UNLISTED, 64) == 0, "the same loop at an unlisted site: no skip");
     check(!psx_idle_skip_watches(0x80099990u), "an edge outside any audited loop is not watched");
+    check(psx_idle_skip_watches(0x80012340u), "the listed site of that run is watched");
+    check(!psx_idle_skip_watches(0x80012340u + 4096u),
+          "an unlisted edge that shares the site filter's bucket is not watched");
     check(run(SIDE_EFFECT, 64) == 0, "an MMIO access with a side effect: no skip");
     check(run(VALUE_CHANGES, 64) == 0, "the spilled value changes each pass: no skip");
     check(run(EXTRA_STORE, 64) == 0, "the store count changes between passes: no skip");
