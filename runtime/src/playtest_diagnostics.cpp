@@ -104,6 +104,10 @@ std::filesystem::path application_directory() {
     if (!root.empty() && root.has_parent_path()) return root.parent_path();
     return psx_playtest_diagnostic_application_directory();
 }
+// The runtime's own root; a test names its own application_directory().
+constexpr bool runtime_root = true;
+#else
+constexpr bool runtime_root = false;
 #endif
 
 void recording_location(const std::string& message) {
@@ -317,7 +321,8 @@ void begin_recording() {
         auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         const auto folder = psx_playtest_diagnostic_session_directory(
-            application_directory(), PSX_DIAGNOSTIC_GAME_ID, "session-" + std::to_string(stamp));
+            application_directory(), PSX_DIAGNOSTIC_GAME_ID, "session-" + std::to_string(stamp),
+            runtime_root);
         recording_folder = folder;
         recording.open(folder / "inputs.csv", std::string("# " PSX_DIAGNOSTIC_INPUT_FORMAT "\n# execution ") +
             PSX_EXECUTION_ID + "\n# plan " + plan_identity() + "\n# build " + build_identity() + "\n");
