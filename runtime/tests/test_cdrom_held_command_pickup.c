@@ -4,9 +4,13 @@
  * held ReadN executed inline restarted the read and emptied the sector buffer
  * before the ISR's BFRD, so PsyQ CD_getsector polled DRQSTS forever. */
 #include "../src/cdrom.c"
-/* Byte size of the trailing CDF7 snapshot section (tag + held flag, see
- * cdrom_snap_emit); the CDF6 pickup window ends just before it. */
+#include "cdrom_test_latency.h"
+/* Byte sizes of the trailing snapshot sections (see cdrom_snap_emit): CDF7
+ * (tag + held flag), CDF8 (tag + command latency) and CDF9 (tag + pickup
+ * position + pause flag). The CDF6 pickup window ends just before them. */
 #define CDROM_SNAP_CDF7_BYTES 5u
+#define CDROM_SNAP_CDF8_BYTES 8u
+#define CDROM_SNAP_CDF9_BYTES 9u
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -52,11 +56,13 @@ static void drain(unsigned lba, int words) {
         CHECK(cdrom_dma_read() == lba * 0x01010101u);
     }
 }
-/* The guest writes a command register while the previous INT is unacked. */
+/* The guest writes a command register while the previous INT is unacked,
+ * long enough before the ack that only the pickup deadline is left. */
 static void hold_readn(void) {
     cdrom_write(0x1f801800, 0);
     cdrom_write(0x1f801801, 0x06);
     CHECK(queued_cmd.pending && queued_cmd.cmd == 0x06);
+    psx_cycle_count += CDROM_CMD_LATENCY_CYCLES;
 }
 
 /* Move the destination without consuming the current stream's next sector.
@@ -68,6 +74,7 @@ static void set_future_location(void) {
     cdrom_write(0x1f801802, 0x05);
     cdrom_write(0x1f801802, 0x00); /* LBA 225, distinct from current stream */
     cdrom_write(0x1f801801, 0x02);
+    finish_command_latency();
     ack();
 }
 
@@ -169,20 +176,77 @@ static void snapshot_keeps_pickup_relative(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* An impossible window is rejected before the controller changes. */
-    memset(wire + size - CDROM_SNAP_CDF7_BYTES - 4, 0x7f, 4);
+    memset(wire + size - CDROM_SNAP_CDF9_BYTES - CDROM_SNAP_CDF8_BYTES -
+           CDROM_SNAP_CDF7_BYTES - 4, 0x7f, 4);
     CHECK(!cdrom_snapshot_validate(wire, size));
     CHECK(!cdrom_snapshot_read(wire, size));
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
     free(wire); free(after);
 }
 
+/* Beetle PS_CDC::Write register 0 / PS_CDC::Update: a written command keeps
+ * BUSYSTS set and raises nothing until its latency (plus 1815 cycles per
+ * parameter byte) has elapsed, and the deadline is reported to the scheduler. */
+static void command_waits_for_its_latency(void) {
+    setup(); reading = 0; irq_enable = 0;
+    const uint64_t written = psx_cycle_count;
+    cdrom_write(0x1f801800, 0);
+    cdrom_write(0x1f801802, 0x80);            /* one parameter byte */
+    cdrom_write(0x1f801801, 0x0E);            /* Setmode */
+    const uint64_t due = written + CDROM_CMD_LATENCY_CYCLES +
+                         CDROM_CMD_PARAM_LATENCY_CYCLES;
+    CHECK(queued_cmd.pending && queued_due_cyc == due);
+    CHECK(cdrom_read(0x1f801800) & 0x80);     /* BUSYSTS */
+    CHECK(irq_flag == 0);                     /* nothing for a poll to see */
+    CHECK(cdrom_cycles_to_internal_event() == due - written);
+    CHECK(cdrom_cycles_to_irq(1u << 2) == due - written);
+    psx_cycle_count = due - 1;
+    cdrom_advance(0);
+    CHECK(queued_cmd.pending && irq_flag == 0);
+    psx_cycle_count = due;
+    cdrom_advance(0);
+    CHECK(!queued_cmd.pending && queued_due_cyc == 0 && irq_flag == CDIRQ_ACK);
+    CHECK(!(cdrom_read(0x1f801800) & 0x80));
+}
+
+static void snapshot_keeps_command_latency(void) {
+    setup(); reading = 0; irq_enable = 0;
+    cdrom_write(0x1f801800, 0);
+    cdrom_write(0x1f801801, 0x01);            /* GetStat */
+    psx_cycle_count += 1000;
+    const uint32_t size = cdrom_snapshot_bytes();
+    uint8_t *wire = malloc(size), *after = malloc(size);
+    CHECK(wire && after);
+    cdrom_snapshot_write(wire);
+    memcpy(after, wire, size);
+
+    setup();
+    psx_cycle_count = 0;                      /* restore at another cycle origin */
+    CHECK(cdrom_snapshot_read(wire, size));
+    CHECK(queued_cmd.pending && queued_due_cyc == CDROM_CMD_LATENCY_CYCLES - 1000);
+    psx_cycle_count = queued_due_cyc - 1;
+    cdrom_advance(0);
+    CHECK(queued_cmd.pending && irq_flag == 0);
+    psx_cycle_count++;
+    cdrom_advance(0);
+    CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
+
+    /* A latency longer than any command's is rejected. */
+    memset(wire + size - CDROM_SNAP_CDF9_BYTES - 4, 0x7f, 4);
+    CHECK(!cdrom_snapshot_validate(wire, size));
+
+    free(wire); free(after);
+}
+
 int main(void) {
+    command_waits_for_its_latency();
+    snapshot_keeps_command_latency();
     held_command_picked_up_after_ack();
     every_full_ack_restarts_the_pickup();
     parameter_fifo_reset_does_not_restart_pickup();
     blocked_pickup_is_not_a_runnable_deadline();
     snapshot_keeps_pickup_relative();
-    puts("PASS: held CD command is picked up after the acknowledge");
+    puts("PASS: CD command latency, and a held command is picked up after the acknowledge");
     return 0;
 }
 

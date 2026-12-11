@@ -3,6 +3,7 @@
  * entire synthetic disc. All commands and advancement use its real MMIO API.
  */
 #include "../src/cdrom.c"
+#include "cdrom_test_latency.h"
 
 uint64_t psx_cycle_count, s_frame_count;
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -48,6 +49,7 @@ int main(void) {
         /* Invalid SBI Q leaves the previous valid twelve-byte Q intact. */
         supplied_valid=!pass;
         cdrom_write(0x1f801800,0);cdrom_write(0x1f801801,0x11);
+        finish_command_latency();
         if(irq_flag!=CDIRQ_ACK || response_count-response_read!=8) {
             fprintf(stderr,"FAIL pass %d: GetlocP is not an eight-byte INT3\n",pass);return 1;
         }
