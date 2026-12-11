@@ -2617,6 +2617,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_compile_features(disc_roster_test PRIVATE cxx_std_17)
     add_test(NAME disc_roster_test COMMAND disc_roster_test)
 
+    add_executable(cdrom_xa_resample_test tests/test_cdrom_xa_resample.c)
+    target_include_directories(cdrom_xa_resample_test PRIVATE src)
+    add_test(NAME cdrom_xa_resample_test COMMAND cdrom_xa_resample_test)
+
     add_executable(cdrom_irq_mask_test tests/test_cdrom_irq_mask.c)
     target_include_directories(cdrom_irq_mask_test PRIVATE src)
     add_test(NAME cdrom_irq_mask_test COMMAND cdrom_irq_mask_test)
