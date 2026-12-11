@@ -424,7 +424,7 @@ static void verify_wide_overlay_order(void) {
  if(textured) {
   glb_draw_shaded_textured_triangle(200,320,0,0,0x808080,400,320,0,0,0x808080,300,440,0,0,0x808080,0,0,0x108,1);
   check(s_tb_n>0,"textured predecessor is queued");
- }else glb_draw_gouraud_triangle(200,320,0x001f,400,320,0x001f,300,440,0x001f);
+ }else glb_draw_gouraud_triangle(200,320,0x0000f8,400,320,0x0000f8,300,440,0x0000f8);
  glb_set_semi_transparency(1,0);
  glb_draw_flat_rect(0,340,320,1,0x7fff);
  flush_flat_batch();

@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 VRAM_W, VRAM_H = 1024, 512
+VERSION = 2  # GRR_VERSION in gpu_render_record.h
 OPS = {name: index for index, name in enumerate(
     "END SET_SCALE SET_TEXTURE_FILTER SET_SEMI SET_MASK SET_TEXWIN SET_COLOR_MOD "
     "SET_PRECISE SET_PERSPECTIVE FILL COPY FLAT_TRI GOURAUD_TRI TEX_TRI "
@@ -57,6 +58,10 @@ class Recording:
     def color(self):
         return self.rng.getrandbits(16)
 
+    def color24(self):
+        # GOURAUD_TRI and SHADED_LINE take 24-bit 0x00BBGGRR (version 2).
+        return self.rng.getrandbits(24)
+
     def texture(self):
         rng = self.rng
         texpage = rng.getrandbits(7) | (rng.randint(0, 2) << 7)
@@ -67,7 +72,7 @@ def recording(seed):
     rng = random.Random(seed)
     scale = rng.choice((1, 2, 4))
     out = Recording(rng)
-    out.data += b"PSXGRR1\0" + struct.pack("<I", 1)
+    out.data += b"PSXGRR1\0" + struct.pack("<I", VERSION)
     opening = state(rng, scale)
     out.data += struct.pack("<I", len(opening)) + opening
     for _ in range(rng.randint(150, 400)):
@@ -106,8 +111,8 @@ def recording(seed):
         elif kind in (11, 12, 13):
             out.op("FLAT_TRI", c(), c(), c(), c(), c(), c(), out.color())
         elif kind in (14, 15):
-            out.op("GOURAUD_TRI", c(), c(), out.color(), c(), c(), out.color(),
-                   c(), c(), out.color())
+            out.op("GOURAUD_TRI", c(), c(), out.color24(), c(), c(), out.color24(),
+                   c(), c(), out.color24())
         elif kind == 16:
             uv = [rng.randrange(256) for _ in range(6)]
             out.op("TEX_TRI", c(), c(), uv[0], uv[1], c(), c(), uv[2], uv[3],
@@ -133,7 +138,7 @@ def recording(seed):
             if rng.getrandbits(1):
                 out.op("LINE", c(), c(), c(), c(), out.color())
             else:
-                out.op("SHADED_LINE", c(), c(), out.color(), c(), c(), out.color())
+                out.op("SHADED_LINE", c(), c(), out.color24(), c(), c(), out.color24())
         elif kind == 24:
             w, h = rng.randint(1, 48), rng.randint(1, 48)
             x, y = rng.randrange(VRAM_W - w), rng.randrange(VRAM_H - h)
@@ -168,11 +173,14 @@ def recording(seed):
 
 def check_closing_snapshot(replay, directory):
     opening = state(random.Random(0), 1)
-    prefix = b"PSXGRR1\0" + struct.pack("<II", 1, len(opening)) + opening
+    prefix = b"PSXGRR1\0" + struct.pack("<II", VERSION, len(opening)) + opening
     empty = prefix + struct.pack("<BI", OPS["END"], 0)
     complete = prefix + struct.pack("<BI", OPS["END"], len(opening)) + opening
+    # Version 1 held 15-bit Gouraud colours: replay must refuse it.
+    old = b"PSXGRR1\0" + struct.pack("<I", VERSION - 1) + complete[12:]
     cases = (
         ("complete", complete, [], 0),
+        ("old-version", old, [], 1),
         ("missing", empty, [], 1),
         ("synthetic", empty, ["--compare-only"], 0),
         ("trailing", complete + b"extra", [], 1),

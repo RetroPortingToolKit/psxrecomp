@@ -209,7 +209,7 @@ static void scene(void) {
 
     glb_fill_rect(0, 0, FRAME_W, FRAME_H, 0x1084);
     glb_draw_flat_rect(10, 10, 100, 60, 0x03e0);
-    glb_draw_gouraud_triangle(20, 100, 0x001f, 180, 120, 0x7c00, 60, 230, 0x03ff);
+    glb_draw_gouraud_triangle(20, 100, 0x0000f8, 180, 120, 0xf80000, 60, 230, 0x00f8f8);
     glb_draw_flat_triangle(200, 20, 310, 90, 230, 200, 0x5294);
     /* Textured rect (4-bit, CLUT at 512,256) and a textured triangle. */
     glb_draw_textured_rect(120, 12, 64, 48, 0, 0, 512, 256, 0x0008);
@@ -250,7 +250,7 @@ static void scene(void) {
     glb_fill_rect(LINE_X0, LINE_Y0, LINE_X1 - LINE_X0, LINE_Y1 - LINE_Y0, 0);
     glb_draw_line(LINE_X0 + 5, LINE_Y0 + 10, LINE_X0 + 80, LINE_Y0 + 10, 0x7fff);   /* horizontal */
     glb_draw_line(LINE_X0 + 5, LINE_Y0 + 20, LINE_X0 + 45, LINE_Y0 + 35, 0x03ff);   /* diagonal */
-    glb_draw_shaded_line(LINE_X0 + 90, LINE_Y0 + 2, 0x001f, LINE_X0 + 92, LINE_Y0 + 38, 0x7c00); /* steep */
+    glb_draw_shaded_line(LINE_X0 + 90, LINE_Y0 + 2, 0x0000f8, LINE_X0 + 92, LINE_Y0 + 38, 0xf80000); /* steep */
 }
 
 /* ---- mode "sbs": side-by-side 512-wide double buffering ----------------- */
@@ -291,8 +291,8 @@ static void sbs_frame(int base, int k) {
     glb_set_semi_transparency(0, 0);
     glb_set_mask_bits(0, 0);
     glb_fill_rect(base, 0, SBS_W, SBS_H, (uint16_t)(0x0c63 + k * 0x0421));
-    glb_draw_gouraud_triangle(base + 20 + k * 7, 30, 0x001f, base + 480, 60 + k * 5, 0x7c00,
-                              base + 100, 190, 0x03ff);
+    glb_draw_gouraud_triangle(base + 20 + k * 7, 30, 0x0000f8, base + 480, 60 + k * 5, 0xf80000,
+                              base + 100, 190, 0x00f8f8);
     glb_draw_flat_triangle(base + 300, 10, base + 505, 100 + k * 3, base + 350, 195, 0x5294);
     glb_draw_textured_rect(base + 200 + k, 110, 64, 48, 0, 0, SBS_CLUT_X, SBS_CLUT_Y, SBS_TPAGE);
     glb_draw_shaded_textured_triangle(base + 60, 120, 0, 0, 0x808080,
@@ -311,7 +311,7 @@ static void sbs_frame(int base, int k) {
     glb_draw_flat_rect(base + 470, 60, 100, 20, 0x3def);
     glb_fill_rect(base, SBS_LINE_Y0, SBS_W, SBS_LINE_Y1 - SBS_LINE_Y0, 0);
     glb_draw_line(base + 10, SBS_LINE_Y0 + 8, base + 500, SBS_LINE_Y0 + 20, 0x7fff);
-    glb_draw_shaded_line(base + 400, SBS_LINE_Y0 + 2, 0x001f, base + 404, SBS_LINE_Y1 - 2, 0x7c00);
+    glb_draw_shaded_line(base + 400, SBS_LINE_Y0 + 2, 0x0000f8, base + 404, SBS_LINE_Y1 - 2, 0xf80000);
 }
 
 /* ---- mode "lines": lines batched with triangles --------------------------- */
@@ -330,7 +330,7 @@ static int lines_main(int scale, int window) {
     glb_draw_line(10, 30, 200, 30, 0x7fff);
     glb_draw_line(20, 40, 180, 90, 0x03ff);
     glb_draw_flat_triangle(50, 25, 150, 25, 100, 80, 0x7c00);
-    glb_draw_shaded_line(90, 22, 0x001f, 110, 110, 0x7c1f);
+    glb_draw_shaded_line(90, 22, 0x0000f8, 110, 110, 0xf800f8);
     glb_draw_line(-40, 60, 360, 70, 0x5ef7);
     if (scale > 1) {
         if (s_fb_n != 4 * 6 + 3 || s_fbl_n != (window ? 4 : 0))
@@ -343,7 +343,7 @@ static int lines_main(int scale, int window) {
     glb_draw_line(30, 100, 290, 100, 0x7fff);
     glb_draw_flat_triangle(200, 50, 300, 60, 250, 115, 0x03e0);
     glb_draw_line(250, 40, 260, 118, 0x001f);
-    glb_draw_shaded_line(240, 118, 0x7c00, 180, 20, 0x03e0);
+    glb_draw_shaded_line(240, 118, 0xf80000, 180, 20, 0x00f800);
     glb_set_semi_transparency(0, 0);
     glb_draw_line(300, 140, 400, 150, 0x7fff);
     glb_draw_flat_triangle(10, 150, 80, 150, 40, 200, 0x5294);
@@ -716,7 +716,7 @@ static int wmask_main(int scale, int window, int fast) {
         glb_set_mask_bits(1, 0);
         glb_draw_flat_rect(-40, y + 10, 100, 40, 0x001f);
         glb_draw_textured_rect(290, y + 20, 64, 30, 0, 0, 512, 256, 0x0008);
-        glb_draw_gouraud_triangle(-30, y + 60, 0x001f, 60, y + 55, 0x7c00, 10, y + 100, 0x03e0);
+        glb_draw_gouraud_triangle(-30, y + 60, 0x0000f8, 60, y + 55, 0xf80000, 10, y + 100, 0x00f800);
         /* Unchecked opaque draws over part of them: stencil behind alpha. */
         glb_set_mask_bits(0, 0);
         glb_draw_flat_rect(-50, y + 30, 60, 10, 0x03e0);
@@ -847,15 +847,15 @@ static int sbs_main(int scale) {
      * rect across x=512), then copies 1000 px wide: past the columns one
      * GPU-limit-wide staging can hold at 16x and up. One moves right to left
      * over itself (shift -6, overlapping rows too). */
-    glb_draw_gouraud_triangle(0, 400, 0x7c1f, 511, 404, 0x03e0, 256, 470, 0x001f);
-    glb_draw_gouraud_triangle(512, 402, 0x03e0, 1023, 400, 0x7c1f, 700, 468, 0x7fff);
+    glb_draw_gouraud_triangle(0, 400, 0xf800f8, 511, 404, 0x00f800, 256, 470, 0x0000f8);
+    glb_draw_gouraud_triangle(512, 402, 0x00f800, 1023, 400, 0xf800f8, 700, 468, 0xf8f8f8);
     glb_draw_flat_triangle(0, 470, 511, 430, 200, 405, 0x2d6b);
     glb_draw_flat_triangle(512, 405, 1023, 470, 600, 440, 0x5ad6);
     glb_draw_flat_rect(300, 404, 500, 30, 0x1f3c);
     glb_copy_rect(8, 400, 0, 420, 1000, 16);
     glb_copy_rect(0, 440, 6, 444, 1000, 20);
     /* The band across both tiles (see the header). */
-    glb_draw_gouraud_triangle(0, 482, 0x7c00, 1023, 486, 0x001f, 512, 509, 0x03e0);
+    glb_draw_gouraud_triangle(0, 482, 0xf80000, 1023, 486, 0x0000f8, 512, 509, 0x00f800);
     sbs_show(0);
     sbs_show(SBS_W);
     gl_renderer_sync_cpu();
@@ -936,7 +936,7 @@ static void steps_wide_part(void) {
     glb_wide_set_target(0);
     glb_set_draw_area(0, 0, 319, 239);
     glb_draw_flat_rect(-40, 20, 90, 30, 0x5ad6);
-    glb_draw_gouraud_triangle(250, 60, 0x001f, 372, 90, 0x7c00, 280, 150, 0x03e0);
+    glb_draw_gouraud_triangle(250, 60, 0x0000f8, 372, 90, 0xf80000, 280, 150, 0x00f800);
     glb_draw_textured_rect(300, 160, 64, 40, 0, 0, 512, 256, 0x0008);
     glb_draw_line(-30, 225, 350, 225, 0x7fff);
     glb_set_draw_area(0, 0, 1023, 511);
@@ -1042,9 +1042,9 @@ static int composite_steps_main(int ceiling, int window) {
          * Keep both banks distinct and cover the held rows, including margins. */
         glb_wide_clear(base, 0, 512, bank ? 0x4210 : 0x2d6b);
         glb_wide_set_target(base);
-        glb_draw_gouraud_triangle(base - 40, 20, 0x001f,
-                                  base + 360, 50, 0x7c00,
-                                  base + 100, 220, 0x03ff);
+        glb_draw_gouraud_triangle(base - 40, 20, 0x0000f8,
+                                  base + 360, 50, 0xf80000,
+                                  base + 100, 220, 0x00f8f8);
         glb_draw_flat_rect(base + 90, 80, 90, 50, bank ? 0x7c1f : 0x7fff);
     }
     gl_renderer_sync_cpu();
@@ -1149,15 +1149,15 @@ static int steps_main(int ceiling, int window, const char *chain, int fresh) {
     glb_set_draw_area(0, STEPS_BACK_Y, FRAME_W - 1, STEPS_BACK_Y + FRAME_H - 1);
     glb_wide_disable_target();
     glb_fill_rect(0, STEPS_BACK_Y, FRAME_W, FRAME_H, 0x0c63);
-    glb_draw_gouraud_triangle(10, STEPS_BACK_Y + 10, 0x7c00, 300, STEPS_BACK_Y + 40, 0x03e0,
-                              120, STEPS_BACK_Y + 220, 0x001f);
+    glb_draw_gouraud_triangle(10, STEPS_BACK_Y + 10, 0xf80000, 300, STEPS_BACK_Y + 40, 0x00f800,
+                              120, STEPS_BACK_Y + 220, 0x0000f8);
     glb_draw_textured_rect(180, STEPS_BACK_Y + 100, 64, 48, 0, 0, 512, 256, 0x0008);
     /* Outside both rects, with detail below one native pixel (sloped edges,
      * shading): a step keeps only each block's top-left sample there. */
     const int OX = 680, OY = 280, OW = 256, OH = 192;
     glb_set_draw_area(0, 0, 1023, 511);
-    glb_draw_gouraud_triangle(OX + 10, OY + 5, 0x7c1f, OX + 250, OY + 60, 0x03ff,
-                              OX + 60, OY + 185, 0x7fe0);
+    glb_draw_gouraud_triangle(OX + 10, OY + 5, 0xf800f8, OX + 250, OY + 60, 0x00f8f8,
+                              OX + 60, OY + 185, 0xf8f800);
     glb_draw_flat_triangle(OX + 120, OY + 20, OX + 240, OY + 170, OX + 20, OY + 120, 0x2d6b);
     glb_set_draw_area(0, STEPS_BACK_Y, FRAME_W - 1, STEPS_BACK_Y + FRAME_H - 1);
     glb_wide_set_target(0);
@@ -1298,7 +1298,7 @@ static int backdrop_lines_main(int scale) {
         if (order) glb_draw_flat_triangle(4, 4, 20, 4, 4, 12, 0x4210);
         if (order == 2) gl_renderer_sync_cpu();
         glb_draw_line(64, 20, 64, 100, 0x7fff);
-        glb_draw_shaded_line(100, 20, 0x7fff, 100, 100, 0x7fff);
+        glb_draw_shaded_line(100, 20, 0xf8f8f8, 100, 100, 0xf8f8f8);
         test_backdrop_phase = 0;
         uint16_t texels[64];
         for (int i = 0; i < 64; ++i) texels[i] = 0x7c00;
@@ -1498,7 +1498,7 @@ int main(int argc, char **argv) {
     glb_wide_set_target(0);
     glb_set_draw_area(0, 0, 319, 239);
     glb_draw_flat_rect(-40, 20, 90, 30, 0x5ad6);                      /* into the left margin */
-    glb_draw_gouraud_triangle(250, 60, 0x001f, 372, 90, 0x7c00, 280, 150, 0x03e0); /* right */
+    glb_draw_gouraud_triangle(250, 60, 0x0000f8, 372, 90, 0xf80000, 280, 150, 0x00f800); /* right */
     glb_draw_textured_rect(300, 160, 64, 40, 0, 0, 512, 256, 0x0008);  /* textured, right */
     glb_draw_line(-30, 225, 350, 225, 0x7fff);                         /* line across both */
     glb_set_draw_area(0, 0, 1023, 511);
