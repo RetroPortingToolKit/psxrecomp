@@ -5,6 +5,7 @@
 #define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
 #define CDROM_SNAP_CDF6_BYTES 8u
 #define CDROM_SNAP_CDF7_BYTES 5u
+#define CDROM_SNAP_CDF8_BYTES 8u /* tag + command latency */
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -339,7 +340,7 @@ static void snapshot_setloc_and_paused_head(void) {
     CHECK(cdrom_snapshot_read(wire,size) && !setloc_pending);
     exec_command(0x1B);ack();
     CHECK(msf_to_lba(read_min,read_sec,read_sect)==151);
-    wire[size-1-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]=2;CHECK(!cdrom_snapshot_validate(wire,size));
+    wire[size-1-CDROM_SNAP_CDF8_BYTES-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]=2;CHECK(!cdrom_snapshot_validate(wire,size));
     free(wire);
 }
 static void snapshot_stream_identity(void) {
@@ -402,7 +403,7 @@ static void snapshot_cd_volume(void) {
     memcpy(cd_pending_vol,identity,4); memcpy(cd_decode_vol,identity,4);
     CHECK(cdrom_snapshot_read(wire,size));
     CHECK(!memcmp(cd_pending_vol,pending,4) && !memcmp(cd_decode_vol,applied,4));
-    wire[size-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]^=1; CHECK(!cdrom_snapshot_validate(wire,size));
+    wire[size-CDROM_SNAP_CDF8_BYTES-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]^=1; CHECK(!cdrom_snapshot_validate(wire,size));
     memcpy(cd_pending_vol,identity,4); memcpy(cd_decode_vol,identity,4);
     free(wire);
 }
