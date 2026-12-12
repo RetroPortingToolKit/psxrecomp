@@ -89,6 +89,7 @@ and testing limits; source projects do not all provide finished downloads.
 | *Xenogears — community* | [xenogears-recomp](https://github.com/OpokXeno/xenogears-recomp) | Independent development project; also contributed widescreen cull-site work upstream. |
 | *Gran Turismo 2 (Arcade Mode) — community* | [GranTurismo2Recomp](https://github.com/VuloB1/GranTurismo2Recomp) | Early: menus through a race. Experimental 16:9, analog pad, optional PGXP; no release builds yet. |
 | *Gran Turismo 2 (Simulation Mode) — community* | [GranTurismo2SimRecomp](https://github.com/VuloB1/GranTurismo2SimRecomp) | Separate Simulation-disc program. Builds; not yet tested in play. |
+| *Micro Machines V3 — community* | [MicroMachinesV3Recomp](https://github.com/BenGlut/MicroMachinesV3Recomp) | PAL disc. Races compiled ahead of time in all five languages (full speed in the tested English race); optional widescreen and netplay. Front ends other than German still run interpreted ([#1130](https://github.com/RetroPortingToolKit/psxrecomp/issues/1130)). Source project on a psxrecomp fork carrying open PRs; no release builds yet. |
 
 <p align="center">
   <img src="docs/assets/games/final-bout-ultrawide.png" alt="Dragon Ball GT Final Bout combat with additional stage scenery and edge-positioned HUD" width="800">
