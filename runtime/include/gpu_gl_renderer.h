@@ -251,6 +251,13 @@ int gl_renderer_present_hold_last(void);
  * packed RGB888 MDEC bytes in the CPU mirror (use flush_cpu_uploads instead). */
 void gl_renderer_sync_cpu(void);
 
+/* GPU sync stats, running totals (take deltas): [0] guest-visible VRAM
+ * readbacks that made the emulation thread wait on the GPU, [1] microseconds
+ * spent in them, [2] pack passes (hi-res -> native mirror), [3] native
+ * pixels those packed. Any thread. */
+#define GL_RENDERER_HAS_SYNC_STATS 1
+void gl_renderer_sync_stats(uint64_t out[4]);
+
 /* Land pending CPU→VRAM uploads into the FBO without reading the FBO back.
  * Safe before 24-bit (FMV) CPU scanout of the mirror. */
 void gl_renderer_flush_cpu_uploads(void);

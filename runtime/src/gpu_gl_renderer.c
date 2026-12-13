@@ -97,6 +97,8 @@
 #include "psx_savestate_menu.h"
 #include "psx_host_menu.h"
 #include "host_time.h"
+#include "host_span_ring.h"   /* host_clock_us: GPU sync stats */
+#include <stdatomic.h>
 #include "latency_ring.h"
 #include "gpu_timeline.h"
 #include "frame_pacing.h"
@@ -3197,8 +3199,18 @@ static int raw_upload_pbo_on(void) {
     if (!s_raw_pbo) p_glGenBuffers(1, &s_raw_pbo);
     return s_raw_pbo != 0;
 }
+/* GPU sync stats (gl_renderer_sync_stats): how often the emulation thread
+ * waited on the GPU to read VRAM back, and for how long; and how many pack
+ * passes (hi-res -> native VRAM mirror) ran. Running totals; callers take
+ * deltas. Cheap: two atomic adds per event, a clock read per readback. */
+static _Atomic uint64_t s_sync_readbacks, s_sync_readback_us, s_sync_packs, s_sync_pack_pixels;
+
 static void pack_flush(void) {
     if (!s_raster_ok || !s_pack_dirty.set) return;
+    atomic_fetch_add_explicit(&s_sync_packs, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_sync_pack_pixels,
+        (uint64_t)(s_pack_dirty.x1 - s_pack_dirty.x0 + 1) * (uint64_t)(s_pack_dirty.y1 - s_pack_dirty.y0 + 1),
+        memory_order_relaxed);
     /* A generated frame draws into its own surfaces: the raw mirror keeps
      * the real VRAM (its pack dirt is restored afterwards). */
     if (0) return;
@@ -3290,7 +3302,23 @@ static int cpu_vram_authoritative(void) {
     return s_cpu_auth_dual || s_hd_native_authority || s_depth24_skip_up;
 }
 
+static void ensure_cpu_now(void);
 static void ensure_cpu(void) {
+    if (!s_raster_ok || !s_gpu_dirty) return;
+    const uint64_t t0 = host_clock_us();
+    ensure_cpu_now();
+    atomic_fetch_add_explicit(&s_sync_readbacks, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&s_sync_readback_us, host_clock_us() - t0, memory_order_relaxed);
+}
+
+void gl_renderer_sync_stats(uint64_t out[4]) {
+    out[0] = atomic_load_explicit(&s_sync_readbacks, memory_order_relaxed);
+    out[1] = atomic_load_explicit(&s_sync_readback_us, memory_order_relaxed);
+    out[2] = atomic_load_explicit(&s_sync_packs, memory_order_relaxed);
+    out[3] = atomic_load_explicit(&s_sync_pack_pixels, memory_order_relaxed);
+}
+
+static void ensure_cpu_now(void) {
     extern int psx_netplay_active(void);
     if (!s_raster_ok || !s_gpu_dirty) return;
     /* Guest-visible readbacks run on the emulation thread under a sync point
