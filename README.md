@@ -89,6 +89,8 @@ and testing limits; source projects do not all provide finished downloads.
 | *Xenogears — community* | [xenogears-recomp](https://github.com/OpokXeno/xenogears-recomp) | Independent development project; also contributed widescreen cull-site work upstream. |
 | *Gran Turismo 2 (Arcade Mode) — community* | [GranTurismo2Recomp](https://github.com/VuloB1/GranTurismo2Recomp) | Early: menus through a race. Experimental 16:9, analog pad, optional PGXP; no release builds yet. |
 | *Gran Turismo 2 (Simulation Mode) — community* | [GranTurismo2SimRecomp](https://github.com/VuloB1/GranTurismo2SimRecomp) | Separate Simulation-disc program. Builds; not yet tested in play. |
+| *FIFA: Road to World Cup 98 — community* | [fifa98-recomp](https://github.com/fsegouin/fifa98-recomp) | Europe disc (SLES-00914). 16:9 or Fit to Window widescreen in matches (menus and videos stay 4:3) and display-resolution rendering with PGXP. Runs on Apple Silicon Macs; no release builds yet. |
+| *FIFA 2000 — community* | [fifa2000-recomp](https://github.com/fsegouin/fifa2000-recomp) | Europe Rev 1 disc (SLES-02315). 16:9 or Fit to Window widescreen in matches (menus and videos stay 4:3), display-resolution rendering with PGXP, memory-card saves and two-player LAN or Direct IP online play. Runs on Apple Silicon Macs; no release builds yet. |
 
 <p align="center">
   <img src="docs/assets/games/final-bout-ultrawide.png" alt="Dragon Ball GT Final Bout combat with additional stage scenery and edge-positioned HUD" width="800">
