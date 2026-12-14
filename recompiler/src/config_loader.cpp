@@ -1337,6 +1337,27 @@ static RuntimeConfig parse_runtime_block(const toml::value& cfg, const fs::path&
             rt.anti_deadzone = static_cast<int>(n);
             rt.has_anti_deadzone = true;
         }
+        if (ct.contains("special_devices")) {
+            for (const auto& name :
+                 toml::find<std::vector<std::string>>(ct, "special_devices")) {
+                const unsigned device = special_device_from_name(name);
+                if (!device)
+                    throw std::runtime_error(fmt::format(
+                        "[controller] special_devices: unknown device '{}' "
+                        "(mouse, guncon, negcon or jogcon)", name));
+                rt.controller_special_devices |= device;
+            }
+        }
+        // A title default device is a player choice the title makes; it must
+        // name a device the title offers.
+        for (const std::string* device :
+             {&rt.default_p1_device, &rt.default_p2_device}) {
+            const unsigned special = special_device_of_player_device(*device);
+            if (special && !special_device_offered(rt.controller_special_devices, special))
+                throw std::runtime_error(fmt::format(
+                    "[controller] default device '{}' needs special_devices "
+                    "to list it", *device));
+        }
     }
 
     return rt;

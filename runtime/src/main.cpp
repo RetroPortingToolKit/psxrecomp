@@ -199,9 +199,9 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #if defined(RECOMP_LAUNCHER)
 #include "recomp_launcher.h"   /* shared recomp-ui Dear ImGui launcher */
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
-static constexpr bool kLauncherNativeGuncon=true, kLauncherNegconMode=true;
+static constexpr bool kLauncherNativeGunconCap=true, kLauncherNegconModeCap=true;
 #else
-static constexpr bool kLauncherNativeGuncon=false, kLauncherNegconMode=false;
+static constexpr bool kLauncherNativeGunconCap=false, kLauncherNegconModeCap=false;
 #endif
 #if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
 static constexpr bool kLauncherAnalogHoldMode = true;
@@ -209,9 +209,9 @@ static constexpr bool kLauncherAnalogHoldMode = true;
 static constexpr bool kLauncherAnalogHoldMode = false;
 #endif
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
-static constexpr bool kLauncherNativeMouse = true;
+static constexpr bool kLauncherNativeMouseCap = true;
 #else
-static constexpr bool kLauncherNativeMouse = false;
+static constexpr bool kLauncherNativeMouseCap = false;
 #endif
 #include "launcher_vsync.h"
 #include "launcher_profile.h"  /* per-system variant profile (theme/caps bundle) */
@@ -514,6 +514,42 @@ struct PlayerInput {
 /* game.toml [controller] experimental_jogcon_force_feedback(_invert). */
 static bool g_jogcon_ffb = false;
 static bool g_jogcon_ffb_invert = false;
+/* game.toml [controller] special_devices: the special controller devices
+ * (PS1 Mouse, GunCon, neGcon, JogCon) this title offers; none by default
+ * (psx_special_devices.h). */
+static unsigned g_title_special_devices = PSXRecompV4::kSpecialDevicesNone;
+static bool title_offers_device(unsigned device) {
+    return PSXRecompV4::special_device_offered(g_title_special_devices, device);
+}
+#if defined(RECOMP_LAUNCHER)
+/* What the launcher may offer and store: what it can draw and this title
+ * offers. */
+static bool launcher_offers_mouse(void) {
+    return kLauncherNativeMouseCap && title_offers_device(PSXRecompV4::SPECIAL_DEVICE_MOUSE);
+}
+static bool launcher_offers_guncon(void) {
+    return kLauncherNativeGunconCap && title_offers_device(PSXRecompV4::SPECIAL_DEVICE_GUNCON);
+}
+static bool launcher_offers_negcon(void) {
+    return kLauncherNegconModeCap && title_offers_device(PSXRecompV4::SPECIAL_DEVICE_NEGCON);
+}
+/* The launcher's controller Types: the standard pads always, a special device
+ * only for a title that offers it. Every launcher and in-game menu fill
+ * calls this. */
+static void psx_launcher_offer_devices(RecompLauncherCGameInfo* gi) {
+#if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
+    gi->has_native_mouse = launcher_offers_mouse() ? 1 : 0;
+#if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
+    gi->has_native_guncon = launcher_offers_guncon() ? 1 : 0;
+    gi->has_native_negcon = launcher_offers_negcon() ? 1 : 0;
+#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
+    gi->has_analog_hold_mode = 1;
+#endif
+#endif
+#endif
+    (void)gi;
+}
+#endif
 static PlayerInput g_players[PSX_MAX_PLAYERS];
 static double g_mouse_sensitivity = 1.0;
 static bool   g_mouse_sensitivity_set = false;
@@ -6655,7 +6691,10 @@ static void open_player(PlayerInput& p, int self_slot) {
             SDL_JoystickGetGUIDString(g, p.guid, (int)sizeof(p.guid));
         }
         const char* name = SDL_GameControllerName(p.handle);
-        p.steering_wheel = psx_controller_name_is_wheel(name);
+        /* A wheel presents a JogCon only for a title that offers one; for
+         * every other title it is a standard pad. */
+        p.steering_wheel = title_offers_device(PSXRecompV4::SPECIAL_DEVICE_JOGCON) &&
+                           psx_controller_name_is_wheel(name);
         std::fprintf(stdout, "psxrecomp runtime: opened controller for slot %d (instance %d): %s\n",
                      self_slot + 1, (int)p.instance,
                      name ? name : "(unnamed)");
@@ -18761,15 +18800,7 @@ namespace {
         (void)ws_offered_b;
         (void)ws_ultrawide_offered_b;
         launcher_profile_apply("psx", gi);
-#if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
-        gi->has_native_mouse = 1;
-#if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
-        gi->has_native_guncon=1; gi->has_native_negcon=1;
-#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
-        gi->has_analog_hold_mode=1;
-#endif
-#endif
-#endif
+        psx_launcher_offer_devices(gi);
         psx_launcher_hide_mod_owned_rows(gi);
 #if defined(RECOMP_LAUNCHER_HAS_ARTWORK_GALLERY)
         /* A regional package keeps its covers beside the shared entry, not
@@ -19256,15 +19287,7 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
     if (!out) return;
     RecompLauncherCGameInfo& gi = *out;
     launcher_profile_apply("psx", &gi);
-#if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
-    gi.has_native_mouse = 1;
-#if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
-        gi.has_native_guncon=1; gi.has_native_negcon=1;
-#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
-        gi.has_analog_hold_mode=1;
-#endif
-#endif
-#endif
+    psx_launcher_offer_devices(&gi);
     psx_launcher_hide_mod_owned_rows(&gi);
     gi.name = g_ovl_name.c_str();
     gi.keybinds_path = g_ovl_keybinds.c_str();
@@ -19740,6 +19763,12 @@ static void host_pause_service(void) {
             const int configured_kind = p.kind;
             const std::string guid = kind == 2 ? post.player_gamepad_guid[i] : "";
             const int instance = kind == 2 ? post.player_gamepad_instance[i] : -1;
+            /* The menu offers no special Type this title lacks; should one
+             * come back anyway, the seat keeps its mode. */
+            {
+                const unsigned asked = PSXRecompV4::special_device_of_pad_mode(post.pad_mode[i]);
+                if (asked && !title_offers_device(asked)) post.pad_mode[i] = p.mode;
+            }
             const int mode = PSXRecompV4::resolve_player_mode_after_launcher(
                 post.pad_mode[i], g_ovl_lock_mode, g_ovl_locked_modes[i],
                 g_mod_controller_mode_override[i]);
@@ -20330,12 +20359,17 @@ int main(int argc, char** argv) {
     int  player_mode[PSX_MAX_PLAYERS];
     int  player_deadzone[PSX_MAX_PLAYERS];
     int  ctrl_locked_mode[PSX_MAX_PLAYERS];
+    /* Each seat's standard pad before settings.toml: the engine default, then
+     * the title's game.toml default. A saved special device the title does
+     * not offer falls back to it. */
+    std::string title_seat_device[PSX_MAX_PLAYERS];
     for (int i = 0; i < PSX_MAX_PLAYERS; ++i) {
 #if defined(PSX_DEBUG_TOOLS)
         player_device[i] = (i == 0) ? "auto" : "none";
 #else
         player_device[i] = (i == 0) ? "keyboard" : "none";
 #endif
+        title_seat_device[i] = player_device[i];
         player_mode[i] = PSXRecompV4::PAD_MODE_ANALOG;
         player_deadzone[i] = kDefaultDeadzoneRaw;
         ctrl_locked_mode[i] = PSXRecompV4::PAD_MODE_ANALOG;
@@ -20967,6 +21001,7 @@ int main(int argc, char** argv) {
             g_jogcon_ffb = gc.runtime.experimental_jogcon_force_feedback;
             g_jogcon_ffb_invert =
                 gc.runtime.experimental_jogcon_force_feedback_invert;
+            g_title_special_devices = gc.runtime.controller_special_devices;
             if (g_jogcon_ffb)
                 std::fprintf(stdout, "psxrecomp: EXPERIMENTAL JogCon force "
                              "feedback on by the title's default (wheels "
@@ -20992,8 +21027,10 @@ int main(int argc, char** argv) {
                 player_device[0] = gc.runtime.default_p1_device;
             if (PSX_MAX_PLAYERS >= 2 && gc.runtime.has_default_p2_device)
                 player_device[1] = gc.runtime.default_p2_device;
-            for (int i = 0; i < PSX_MAX_PLAYERS; ++i)
+            for (int i = 0; i < PSX_MAX_PLAYERS; ++i) {
                 ctrl_locked_mode[i] = player_mode[i];
+                title_seat_device[i] = player_device[i];
+            }
             ctrl_lock_mode    = gc.runtime.controller_lock_mode;
             ctrl_lock_device  = gc.runtime.controller_lock_device;
             if (gc.runtime.has_deadzone) {
@@ -21382,6 +21419,28 @@ int main(int argc, char** argv) {
             g_frame_interpolation_fps = us.frame_interpolation_fps;
     }
 
+    /* Special controller devices are opt-in per title (game.toml [controller]
+     * special_devices). A saved choice of one this title does not offer (a
+     * settings.toml from before, or from another title's build) falls back to
+     * the seat's standard pad, here, after every config/settings source and
+     * before the launcher, so neither the launcher nor the game sees it. The
+     * launcher then shows, and saves, the standard pad. */
+    {
+        unsigned dropped = 0;
+        std::string seats;
+        for (int i = 0; i < PSX_MAX_PLAYERS; ++i) {
+            const unsigned seat = PSXRecompV4::offered_player_seat(
+                g_title_special_devices, player_device[i], player_mode[i],
+                title_seat_device[i], ctrl_locked_mode[i]);
+            if (!seat) continue;
+            dropped |= seat;
+            seats += (seats.empty() ? "" : ",") + std::to_string(i + 1);
+        }
+        if (dropped)
+            std::fprintf(stdout, "psxrecomp: player %s saved %s, which this title does not "
+                         "offer ([controller] special_devices); using the standard pad\n",
+                         seats.c_str(), PSXRecompV4::special_device_list(dropped).c_str());
+    }
     /* lock_mode: the game supports exactly ONE pad type (e.g. X4 / Tomba 2 are
      * digital-only — X4's pre-DualShock libpad silently discards input from a
      * pad answering id 0x73). The launcher hides its selector for such games,
@@ -21704,6 +21763,7 @@ int main(int argc, char** argv) {
     }
     player_settings_configure(exe_dir_from_argv(argv[0])/"settings.toml",
         player_settings_baseline(fast_boot,bios_hle,bios_hle_keep_intro,resolved_audio_buffer_ms,memcard_dir));
+    player_settings_offer_devices(g_title_special_devices);
     const bool want_launcher =
         force_launcher ||
         (!std::getenv("PSX_NO_LAUNCHER") && !force_no_launcher && !skip_launcher_setting);
@@ -21883,7 +21943,7 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < n; ++i) {
                     const std::string& d = player_device[i];
                     ls.player_src[i] =
-                        PSXRecompV4::launcher_source_from_device(d, kLauncherNativeMouse, kLauncherNativeGuncon);
+                        PSXRecompV4::launcher_source_from_device(d, launcher_offers_mouse(), launcher_offers_guncon());
                     /* Round to the nearest launcher percent. Truncation turned a
                      * saved 20% value (6553/32767) into 19%, which the launcher's
                      * 5% normalization then silently reduced to 15%. */
@@ -21895,7 +21955,7 @@ int main(int argc, char** argv) {
                      * and the launcher then handed the lie back for us to
                      * persist. The keyboard's runtime behaviour does not
                      * depend on this value (effective_player_mode). */
-                    ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode);
+                    ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],launcher_offers_negcon(),kLauncherAnalogHoldMode);
                     ls.player_gamepad_guid[i][0] = '\0';
                     if (ls.player_src[i] == 2 && !d.empty() && d != "auto" &&
                         d != "gamepad" && d != "controller") {
@@ -22040,15 +22100,7 @@ int main(int argc, char** argv) {
             }
 
             RecompLauncherCGameInfo gi{};
-#if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
-        gi.has_native_mouse = 1;
-#if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
-        gi.has_native_guncon=1; gi.has_native_negcon=1;
-#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
-        gi.has_analog_hold_mode=1;
-#endif
-#endif
-#endif
+        psx_launcher_offer_devices(&gi);
             ae_fill_psx_launcher_game_info(
                 &gi,
                 game_name.empty() ? nullptr : game_name.c_str(),
@@ -22142,9 +22194,9 @@ int main(int argc, char** argv) {
                         player_instance[i] = ls.player_src[i] == 2
                             ? ls.player_gamepad_instance[i] : 0;
 #endif
-                        if (ls.player_src[i] == 4 && kLauncherNativeGuncon) {
+                        if (ls.player_src[i] == 4 && launcher_offers_guncon()) {
                             player_device[i]="guncon";
-                        } else if (ls.player_src[i] == 3 && kLauncherNativeMouse) {
+                        } else if (ls.player_src[i] == 3 && launcher_offers_mouse()) {
                             player_device[i] = "mouse";
                         } else if (ls.player_src[i] == 1) {
                             player_device[i] = "keyboard";
@@ -22153,7 +22205,7 @@ int main(int argc, char** argv) {
                              * stays a mouse (launcher_device.h). */
                             player_device[i] =
                                 PSXRecompV4::launcher_device_from_source(0, player_device[i],
-                                    kLauncherNativeMouse, kLauncherNativeGuncon);
+                                    launcher_offers_mouse(), launcher_offers_guncon());
                         } else if (ls.player_gamepad_guid[i][0]) {
                             player_device[i] = ls.player_gamepad_guid[i];
                         } else if (PSXRecompV4::launcher_source_from_device(
@@ -22173,7 +22225,7 @@ int main(int argc, char** argv) {
                          * depend on that to boot the declared pad type. */
                         player_mode[i] =
                             PSXRecompV4::resolve_player_mode_after_launcher(
-                                PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode), ctrl_lock_mode,
+                                PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],launcher_offers_negcon(),kLauncherAnalogHoldMode), ctrl_lock_mode,
                                 ctrl_locked_mode[i],
                                 g_mod_controller_mode_override[i]);
                         player_deadzone[i] = ls.deadzone[i] * 32767 / 100;
@@ -24820,11 +24872,11 @@ soft_return_lobby:
             for (int i = 0; i < n; ++i) {
                 const std::string& d = player_device[i];
                 ls.player_src[i] =
-                    PSXRecompV4::launcher_source_from_device(d, kLauncherNativeMouse, kLauncherNativeGuncon);
+                    PSXRecompV4::launcher_source_from_device(d, launcher_offers_mouse(), launcher_offers_guncon());
                 ls.deadzone[i] =
                     (player_deadzone[i] * 100 + 32767 / 2) / 32767;
                 /* Verbatim, as in the first launcher entry above. */
-                ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode);
+                ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher(player_mode[i],launcher_offers_negcon(),kLauncherAnalogHoldMode);
                 ls.player_gamepad_guid[i][0] = '\0';
                 if (ls.player_src[i] == 2 && !d.empty() && d != "auto" &&
                     d != "gamepad" && d != "controller") {
@@ -24857,15 +24909,7 @@ soft_return_lobby:
         }
 
         RecompLauncherCGameInfo gi{};
-#if defined(RECOMP_LAUNCHER_HAS_NATIVE_MOUSE_CAP)
-        gi.has_native_mouse = 1;
-#if defined(RECOMP_LAUNCHER_HAS_NATIVE_PERIPHERAL_CAPS)
-        gi.has_native_guncon=1; gi.has_native_negcon=1;
-#if defined(RECOMP_LAUNCHER_HAS_ANALOG_HOLD_MODE)
-        gi.has_analog_hold_mode=1;
-#endif
-#endif
-#endif
+        psx_launcher_offer_devices(&gi);
         ae_fill_psx_launcher_game_info(
             &gi,
             game_name.empty() ? nullptr : game_name.c_str(),
@@ -24976,16 +25020,16 @@ soft_return_lobby:
                     player_instance[i] = ls.player_src[i] == 2
                         ? ls.player_gamepad_instance[i] : 0;
 #endif
-                    if (ls.player_src[i] == 4 && kLauncherNativeGuncon) {
+                    if (ls.player_src[i] == 4 && launcher_offers_guncon()) {
                             player_device[i]="guncon";
-                        } else if (ls.player_src[i] == 3 && kLauncherNativeMouse) {
+                        } else if (ls.player_src[i] == 3 && launcher_offers_mouse()) {
                             player_device[i] = "mouse";
                         } else if (ls.player_src[i] == 1) {
                         player_device[i] = "keyboard";
                     } else if (ls.player_src[i] == 0) {
                         player_device[i] =
                             PSXRecompV4::launcher_device_from_source(0, player_device[i],
-                                kLauncherNativeMouse, kLauncherNativeGuncon);
+                                launcher_offers_mouse(), launcher_offers_guncon());
                     } else if (ls.player_gamepad_guid[i][0]) {
                         player_device[i] = ls.player_gamepad_guid[i];
                     } else if (PSXRecompV4::launcher_source_from_device(
@@ -24998,7 +25042,7 @@ soft_return_lobby:
                      * and applies the new session's override over this. */
                     player_mode[i] =
                         PSXRecompV4::resolve_player_mode_after_launcher(
-                            PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode), ctrl_lock_mode,
+                            PSXRecompV4::launcher_pad_mode_from_launcher(ls.pad_mode[i],player_mode[i],launcher_offers_negcon(),kLauncherAnalogHoldMode), ctrl_lock_mode,
                             ctrl_locked_mode[i],
                             g_mod_controller_mode_override[i]);
                     player_deadzone[i] = ls.deadzone[i] * 32767 / 100;

@@ -1264,6 +1264,15 @@ unbound, and the launcher's reset to default leaves them unbound. A binding the
 player saves in `settings.toml [hotkeys]` still wins, and a title's
 `direct_shortcut` keeps its one-button default.
 
+`game.toml [controller] special_devices` lists the special controller devices
+the title offers its players: any of `"mouse"` (PS1 Mouse), `"guncon"`,
+`"negcon"` and `"jogcon"` (a steering wheel presents a JogCon). Default: none,
+so only the standard pads (digital pad, DualShock) are offered. A device not
+listed is not a launcher or in-game Type, its settings are not listed, and a
+saved `settings.toml` choice of it falls back to the seat's standard pad.
+An unknown name, or a `p1_device`/`p2_device` default naming an unlisted
+device, is a config error. Details: `docs/NATIVE_PERIPHERALS.md`.
+
 A title that computes vibration but cannot send it over SIO to the presented
 pad (a NeGcon has no motors) can call `psx_mod_set_host_rumble(player, small,
 large)` every frame with DualShock motor values. The runtime drives the host

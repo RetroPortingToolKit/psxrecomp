@@ -12,8 +12,8 @@ const PlayerSpec kExistingPlayerSettings[] = {
     {"video","bios_hle","Use BIOS kernel HLE","General",PlayerKind::Boolean,0,1,""},
     {"video","low_latency_input","Resample input before present","General",PlayerKind::Boolean,0,1,""},
     {"memcard","dir","Default memory-card folder","General",PlayerKind::Text,0,0,""},
-    {"controller","mouse_sensitivity","PS1 Mouse sensitivity (0.05-10)","General",PlayerKind::Number,0.05,10,""},
-    {"controller","mouse_capture","Capture PS1 Mouse pointer","General",PlayerKind::Boolean,0,1,""},
+    {"controller","mouse_sensitivity","PS1 Mouse sensitivity (0.05-10)","General",PlayerKind::Number,0.05,10,"",PSXRecompV4::kPs1Mouse,PSXRecompV4::SPECIAL_DEVICE_MOUSE},
+    {"controller","mouse_capture","Capture PS1 Mouse pointer","General",PlayerKind::Boolean,0,1,"",PSXRecompV4::kPs1Mouse,PSXRecompV4::SPECIAL_DEVICE_MOUSE},
 };
 /* One provider feature per page: its id, the page (the feature's group, and
  * the spec's `page`) and its name. Each option's group is its heading. */
@@ -27,6 +27,10 @@ constexpr int kPlayerSettingsPageCount=int(sizeof kPlayerSettingsPages/sizeof kP
 std::filesystem::path s_player_settings_path;
 std::map<std::string,std::string> s_player_setting_values;
 std::string s_player_settings_error;
+/* The special controller devices this title offers (game.toml [controller]
+ * special_devices; psx_special_devices.h). A device's settings are listed only
+ * for a title that offers it; values already saved stay in settings.toml. */
+unsigned s_player_settings_devices=PSXRecompV4::kSpecialDevicesNone;
 const RecompLauncherCModProvider* s_player_settings_original=nullptr;
 RecompLauncherCModProvider s_player_settings_provider{};
 
@@ -41,10 +45,17 @@ template<class F> void each_player_setting(F callback) {
     for (const auto& spec:kExistingPlayerSettings) callback(spec);
     for (const auto& spec:PSXRecompV4::kExtraPlayerSettings) callback(spec);
 }
+void player_settings_offer_devices(unsigned devices) { s_player_settings_devices=devices; }
+/* Every setting but a special device's, and that one only for a title that
+ * offers the device. Saving and merging still walk every setting, so a
+ * hidden device setting keeps its saved value. */
+bool player_setting_listed(const PlayerSpec& spec) {
+    return !spec.device || PSXRecompV4::special_device_offered(s_player_settings_devices,spec.device);
+}
 const PlayerSpec* player_setting_at(const char* page,int index) {
     const PlayerSpec* result=nullptr;
     each_player_setting([&](const PlayerSpec& spec) {
-        if (!std::strcmp(page,spec.page) && index--==0) result=&spec;
+        if (player_setting_listed(spec) && !std::strcmp(page,spec.page) && index--==0) result=&spec;
     });
     return result;
 }
@@ -136,7 +147,7 @@ int player_settings_feature(void* context,int index,RecompLauncherCModFeature* o
     std::snprintf(out->name,sizeof out->name,"%s",info.name);
     std::snprintf(out->status,sizeof out->status,"Saved immediately. Applies on the next game launch; command-line and environment overrides still win.");
     out->enabled=1;
-    each_player_setting([&](const PlayerSpec& spec) { out->option_count+=!std::strcmp(page,spec.page); });
+    each_player_setting([&](const PlayerSpec& spec) { out->option_count+=player_setting_listed(spec) && !std::strcmp(page,spec.page); });
     return 1;
 }
 int player_settings_option(void* context,const char* package,const char* feature,int index,RecompLauncherCModOption* out) {
@@ -161,6 +172,20 @@ int player_settings_option(void* context,const char* package,const char* feature
                   id=="video.rewind"?" Needs a build with rewind; the Rewind hotkey steps back.":
                   id=="video.pgxp_culling"?" Needs PGXP vertex correction. Never used in netplay.":
                   spec->kind==PlayerKind::ResolutionFloor?" Use native,720p,1080p,4k,display,1x-32x or a fixed height.":"");
+#if defined(RECOMP_LAUNCHER_HAS_DEVICE_OPTIONS)
+    /* A device setting is that device's configuration: the launcher shows it
+     * on the Controller page for a seat whose Type is the device, never on a
+     * Settings page. A launcher without device options keeps it on this page,
+     * under the device's own heading. */
+    if (spec->device) {
+        out->device_option=1;
+        if (spec->device==PSXRecompV4::SPECIAL_DEVICE_MOUSE) out->device_pointer=RECOMP_LAUNCHER_SRC_MOUSE;
+        else if (spec->device==PSXRecompV4::SPECIAL_DEVICE_GUNCON) out->device_pointer=RECOMP_LAUNCHER_SRC_GUNCON;
+        else if (spec->device==PSXRecompV4::SPECIAL_DEVICE_NEGCON) out->device_pad_mode=RECOMP_LAUNCHER_PAD_MODE_NEGCON;
+        /* JogCon has no Type of its own: a steering wheel on any pad Type
+         * presents it, so its settings go with every pad Type. */
+    }
+#endif
     if (spec->kind==PlayerKind::Boolean) out->type=RECOMP_MOD_OPTION_BOOLEAN;
     else if (spec->kind==PlayerKind::Integer) {
         out->type=RECOMP_MOD_OPTION_INTEGER;
@@ -200,7 +225,7 @@ int player_settings_set(void* context,const char* package,const char* feature,co
     s_player_settings_error.clear();
     if (!player_settings_own(package)) return s_player_settings_original->feature_set_option(context,package,feature,option,value);
     const auto* spec=option?player_setting_named(option):nullptr;
-    if (!spec || !value || std::strcmp(spec->page,player_settings_page(feature)) || !PSXRecompV4::player_setting_valid(*spec,value)) {
+    if (!spec || !value || !player_setting_listed(*spec) || std::strcmp(spec->page,player_settings_page(feature)) || !PSXRecompV4::player_setting_valid(*spec,value)) {
         s_player_settings_error="That setting value is not valid."; return 0;
     }
     auto prefs=PSXRecompV4::load_user_settings(s_player_settings_path);

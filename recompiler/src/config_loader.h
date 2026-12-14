@@ -28,6 +28,7 @@
 
 #include "bios_address_model.h"   // BiosAddrCopy (BiosConfig::address_copies)
 #include "recompiler_patch.h"
+#include "../../runtime/include/psx_special_devices.h"
 
 namespace PSXRecompV4 {
 
@@ -40,6 +41,8 @@ namespace PSXRecompV4 {
  * "analog_hold"; "analog"/"digital" keep their meaning (a live DualShock). */
 enum PadMode { PAD_MODE_ANALOG = 1, PAD_MODE_DIGITAL = 2, PAD_MODE_NEGCON = 3,
                PAD_MODE_ANALOG_HOLD = 4 };
+static_assert(PAD_MODE_NEGCON == kSpecialDeviceNegconPadMode,
+              "psx_special_devices.h names the neGcon pad mode");
 
 // Renderer IDs shared by game.toml/settings parsing and runtime startup.
 // OpenGL is the default because the Windows software/SDL_Renderer path is slow
@@ -934,6 +937,15 @@ struct RuntimeConfig {
     // to compensate a title's own internal stick deadzone. Absent => 0.
     bool                  has_anti_deadzone = false;
     int                   anti_deadzone     = 0;
+
+    // special_devices: the special controller devices this title offers its
+    // players, as SpecialDevice bits (psx_special_devices.h). game.toml
+    // [controller] special_devices = ["mouse", "guncon", "negcon", "jogcon"].
+    // Default none: only the standard pads (digital, DualShock) are offered.
+    // A device not listed is never a launcher or in-game Type, its settings
+    // are not listed, a saved choice of it falls back to the standard pad,
+    // and a steering wheel stays a standard pad unless "jogcon" is listed.
+    unsigned              controller_special_devices = kSpecialDevicesNone;
 
 };
 

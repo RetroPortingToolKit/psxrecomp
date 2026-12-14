@@ -35,6 +35,14 @@ post-processing, PGXP and rewind are player settings, not mods. Where they sit:
 | PGXP | PGXP | Vertex correction (`video.geometry_correction`), perspective-correct textures (`video.perspective_texturing`), CPU propagation (`video.pgxp_cpu_mode`), precise culling (`video.pgxp_culling`) |
 | General | General | Enhanced audio (`audio.spu_hq`), after the other General rows |
 | General | Rewind | Rewind (`video.rewind`), buffer (`video.rewind_depth`), interval (`video.rewind_interval`) |
+| Controller (Configure, Type PS1 Mouse) | PS1 Mouse | Sensitivity (`controller.mouse_sensitivity`), pointer capture (`controller.mouse_capture`) |
+| Controller (Configure, a pad Type) | JogCon | Invert force feedback (`controller.experimental_jogcon_force_feedback_invert`) |
+
+The last two rows are a special device's settings (a spec's `device`): listed
+only for a title whose `game.toml [controller] special_devices` names the
+device, and then as controller-device options that the launcher draws with
+that Type (`docs/NATIVE_PERIPHERALS.md`). Their saved values are kept when
+hidden.
 
 Each session start copies these into the session's requests
 (`host_enhancements.h`, `pgxp_session.h`) and resolves them over the title's
