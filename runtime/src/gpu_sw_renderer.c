@@ -96,7 +96,7 @@ static int g_mask_check_bit; /* skip write if dest bit 15 is set */
 static uint8_t g_tw_mask_x, g_tw_mask_y;
 static uint8_t g_tw_off_x, g_tw_off_y;
 
-/* Color modulation for textured primitives */
+/* Color modulation for textured primitives: the 8-bit vertex colour */
 static uint8_t g_mod_r, g_mod_g, g_mod_b;
 static int g_raw_texture; /* 1 = skip modulation */
 
@@ -331,11 +331,12 @@ static inline void put_textured(const RTarget *t, int x, int y, uint16_t texel,
         int tr = (texel >>  0) & 0x1F;
         int tg = (texel >>  5) & 0x1F;
         int tb = (texel >> 10) & 0x1F;
-        /* PS1 formula: (texel * color * 2) / 256, with 5-bit texel scaled to 8-bit.
-         * Simplified: (tr * mod_r) >> 4, clamped to 31 */
-        int r = (tr * mod_r) >> 4; if (r > 31) r = 31;
-        int g = (tg * mod_g) >> 4; if (g > 31) g = 31;
-        int b = (tb * mod_b) >> 4; if (b > 31) b = 31;
+        /* texel * colour / 0x80 with the full 8-bit colour, saturated to
+         * 0x1F (psx-spx GPU texture blending; Mednafen ModTexel/DitherLUT
+         * without dithering). 0x80 leaves the texel unchanged. */
+        int r = (tr * mod_r) >> 7; if (r > 31) r = 31;
+        int g = (tg * mod_g) >> 7; if (g > 31) g = 31;
+        int b = (tb * mod_b) >> 7; if (b > 31) b = 31;
         color = (uint16_t)(r | (g << 5) | (b << 10));
     } else {
         color = texel & 0x7FFF;
@@ -505,7 +506,7 @@ void sw_renderer_init(uint16_t *vram) {
     g_mask_check_bit = 0;
     g_tw_mask_x = g_tw_mask_y = 0;
     g_tw_off_x = g_tw_off_y = 0;
-    g_mod_r = g_mod_g = g_mod_b = 16; /* neutral = 128/8 = 16 (no modulation) */
+    g_mod_r = g_mod_g = g_mod_b = 128; /* neutral: texel unchanged */
     g_raw_texture = 0;
     g_texture_filter = 0;
     g_texture_filter_req = 0;
@@ -641,13 +642,11 @@ void sw_set_texture_window(uint32_t raw) {
 }
 
 void sw_set_color_modulation(int r, int g, int b, int raw_texture) {
-    /* Convert 8-bit vertex color to modulation factor.
-     * result_5bit = (texel * (color >> 3)) >> 4
-     * At color=128: factor=16, (31*16)>>4 = 31 — neutral.
-     * At color=255: factor=31, saturates. At color=0: black. */
-    g_mod_r = (uint8_t)(r >> 3);
-    g_mod_g = (uint8_t)(g >> 3);
-    g_mod_b = (uint8_t)(b >> 3);
+    /* Keep the 8-bit vertex colour: put_textured computes
+     * (texel * colour) >> 7. 128 is neutral, 255 saturates, 0 is black. */
+    g_mod_r = (uint8_t)r;
+    g_mod_g = (uint8_t)g;
+    g_mod_b = (uint8_t)b;
     g_raw_texture = raw_texture;
 }
 
@@ -1113,9 +1112,9 @@ void sw_draw_textured_triangle(int x0, int y0, int u0, int v0,
 }
 
 static inline void color24_to_mod(uint32_t color, int *r, int *g, int *b) {
-    *r = (int)((color >> 0) & 0xFF) >> 3;
-    *g = (int)((color >> 8) & 0xFF) >> 3;
-    *b = (int)((color >> 16) & 0xFF) >> 3;
+    *r = (int)((color >> 0) & 0xFF);
+    *g = (int)((color >> 8) & 0xFF);
+    *b = (int)((color >> 16) & 0xFF);
 }
 
 static void raster_shaded_textured_triangle(const RTarget *t,
@@ -1235,9 +1234,9 @@ static void raster_shaded_textured_triangle(const RTarget *t,
             int mr = (int)(ra + (rb - ra) * t_val);
             int mg = (int)(ga + (gb - ga) * t_val);
             int mb = (int)(ba + (bb - ba) * t_val);
-            if (mr < 0) mr = 0; if (mr > 31) mr = 31;
-            if (mg < 0) mg = 0; if (mg > 31) mg = 31;
-            if (mb < 0) mb = 0; if (mb > 31) mb = 31;
+            if (mr < 0) mr = 0; if (mr > 255) mr = 255;
+            if (mg < 0) mg = 0; if (mg > 255) mg = 255;
+            if (mb < 0) mb = 0; if (mb > 255) mb = 255;
 
             if (g_texture_filter) {
                 float sh = bilinear_center_shift_for_target(t);
@@ -1443,9 +1442,9 @@ void sw_wide_emit_tile(int band_y, int x, int y, int u, int v,
     t.buf = g_wide_cur; t.w = g_wide_w * s; t.h = VRAM_HEIGHT * s; t.s = s;
     t.cx1 = 0;            t.cx2 = g_wide_w * s - 1;
     t.cy1 = band_y * s;   t.cy2 = (band_y + 240) * s - 1;
-    g_mod_r = (uint8_t)((color24 & 0xff) >> 3);
-    g_mod_g = (uint8_t)(((color24 >> 8) & 0xff) >> 3);
-    g_mod_b = (uint8_t)(((color24 >> 16) & 0xff) >> 3);
+    g_mod_r = (uint8_t)(color24 & 0xff);
+    g_mod_g = (uint8_t)((color24 >> 8) & 0xff);
+    g_mod_b = (uint8_t)((color24 >> 16) & 0xff);
     g_raw_texture        = raw_texture ? 1 : 0;
     g_semi_trans_enabled = semi_trans ? 1 : 0;
     g_semi_trans_mode    = semi_mode & 3;
@@ -1933,7 +1932,7 @@ void sw_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x, int ds
             /* Bit 15 is forced: see sw_wide_feedback_rect's comment. put_textured
              * takes the factor sw_set_color_modulation stores. */
             put_textured(&t, dx0 + col, dst_y * s + row, (uint16_t)(texel | 0x8000),
-                         r >> 3, g >> 3, b >> 3, raw);
+                         r, g, b, raw);
         }
     }
     g_semi_trans_enabled = saved_enabled;
