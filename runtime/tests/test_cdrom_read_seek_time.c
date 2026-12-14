@@ -48,6 +48,9 @@ int iso_read_cdda_sector(void *h,uint32_t lba,uint8_t *p,int n) {return iso_read
 int iso_read_cdda_subq(void *h,uint32_t lba,uint8_t *p,int n,int *valid) {return iso_read_subq(h,lba,p,n,valid);}
 void savestate_set_disc_scope(int disc) {(void)disc;}
 
+/* CDFA (tag + XA output resampler) follows CDF9 on the snapshot wire. */
+#define CDROM_SNAP_CDFA_BYTES 17u
+
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
 
@@ -189,9 +192,9 @@ static void snapshot_keeps_the_pickup(void) {
     CHECK(drive_head_lba == 8002 && drive_paused);
 
     /* An impossible pause flag is rejected before the controller changes. */
-    wire[size - 1] = 2;
+    wire[size - 1 - CDROM_SNAP_CDFA_BYTES] = 2;
     CHECK(!cdrom_snapshot_validate(wire, size));
-    wire[size - 1] = 1;
+    wire[size - 1 - CDROM_SNAP_CDFA_BYTES] = 1;
 
     free(wire);
 }

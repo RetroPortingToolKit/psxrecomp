@@ -7,6 +7,7 @@
 #define CDROM_SNAP_CDF7_BYTES 5u
 #define CDROM_SNAP_CDF8_BYTES 8u /* tag + command latency */
 #define CDROM_SNAP_CDF9_BYTES 9u /* tag + pickup position + pause flag */
+#define CDROM_SNAP_CDFA_BYTES 17u /* tag + XA resampler valid, phase, prev L/R */
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -341,7 +342,7 @@ static void snapshot_setloc_and_paused_head(void) {
     CHECK(cdrom_snapshot_read(wire,size) && !setloc_pending);
     exec_command(0x1B);ack();
     CHECK(msf_to_lba(read_min,read_sec,read_sect)==151);
-    wire[size-1-CDROM_SNAP_CDF9_BYTES-CDROM_SNAP_CDF8_BYTES-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]=2;CHECK(!cdrom_snapshot_validate(wire,size));
+    wire[size-1-CDROM_SNAP_CDFA_BYTES-CDROM_SNAP_CDF9_BYTES-CDROM_SNAP_CDF8_BYTES-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]=2;CHECK(!cdrom_snapshot_validate(wire,size));
     free(wire);
 }
 static void snapshot_stream_identity(void) {
@@ -404,8 +405,29 @@ static void snapshot_cd_volume(void) {
     memcpy(cd_pending_vol,identity,4); memcpy(cd_decode_vol,identity,4);
     CHECK(cdrom_snapshot_read(wire,size));
     CHECK(!memcmp(cd_pending_vol,pending,4) && !memcmp(cd_decode_vol,applied,4));
-    wire[size-CDROM_SNAP_CDF9_BYTES-CDROM_SNAP_CDF8_BYTES-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]^=1; CHECK(!cdrom_snapshot_validate(wire,size));
+    wire[size-CDROM_SNAP_CDFA_BYTES-CDROM_SNAP_CDF9_BYTES-CDROM_SNAP_CDF8_BYTES-CDROM_SNAP_CDF7_BYTES-CDROM_SNAP_CDF6_BYTES-CDROM_SNAP_CDF5_BYTES]^=1; CHECK(!cdrom_snapshot_validate(wire,size));
     memcpy(cd_pending_vol,identity,4); memcpy(cd_decode_vol,identity,4);
+    free(wire);
+}
+
+/* The XA output resampler feeds the SPU CD input (guest state): a load resumes
+ * it exactly, so a rollback replay mixes the same CD audio. */
+static void snapshot_xa_resampler(void) {
+    setup();
+    s_xa_rs.valid=1; s_xa_rs.phase=43000; s_xa_rs.prev[0]=-32768; s_xa_rs.prev[1]=1234;
+    const uint32_t size=cdrom_snapshot_bytes();
+    uint8_t* wire=malloc(size); CHECK(wire);
+    cdrom_snapshot_write(wire);
+    xa_resampler_reset(&s_xa_rs);
+    CHECK(cdrom_snapshot_read(wire,size));
+    CHECK(s_xa_rs.valid==1 && s_xa_rs.phase==43000 &&
+          s_xa_rs.prev[0]==-32768 && s_xa_rs.prev[1]==1234);
+    /* A phase of a whole frame or more is rejected before the controller changes. */
+    wire[size-CDROM_SNAP_CDFA_BYTES+5]=0x44; wire[size-CDROM_SNAP_CDFA_BYTES+6]=0xAC;
+    wire[size-CDROM_SNAP_CDFA_BYTES+7]=0; wire[size-CDROM_SNAP_CDFA_BYTES+8]=0; /* 44100 */
+    xa_resampler_reset(&s_xa_rs);
+    CHECK(!cdrom_snapshot_validate(wire,size) && !cdrom_snapshot_read(wire,size));
+    CHECK(!s_xa_rs.valid && !s_xa_rs.phase);
     free(wire);
 }
 
@@ -470,6 +492,7 @@ int main(void) {
     snapshot_pending_deadline();
     snapshot_stream_identity();
     snapshot_cd_volume();
+    snapshot_xa_resampler();
     disc_select_scope_tokens();
     disc_restore_mount();
     puts("PASS: CD FIFO latching, pending IRQ, DMA continuation, and state compatibility");

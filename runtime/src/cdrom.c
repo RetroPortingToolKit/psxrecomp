@@ -1371,8 +1371,8 @@ static int xa_decode_sector_4bit_mono(const uint8_t* data, int16_t* out) {
 }
 
 /* Output resampler state, continuous across sectors (cdrom_xa_resample.h).
- * Host-side audio state only: it is not on the snapshot wire, and a restore
- * clears it (cdrom_snapshot_read), which drops at most two output frames. */
+ * Its output feeds the SPU CD input, which is guest state (spu.c), so it is on
+ * the snapshot wire (CDFA) and a restore resumes it exactly. */
 static int xa_resample_to_44100(const int16_t* in, int in_frames,
                                 int sample_rate, int16_t* out, int max_frames) {
     return xa_resampler_run(&s_xa_rs, in, in_frames, sample_rate, out, max_frames);
@@ -3858,6 +3858,9 @@ static int cdrom_snap_emit(PstW *w, int extended) {
            ? cycles_until_due(queued_due_cyc) + 1 : 0);
         WU(0x39464443u); /* CDF9: pickup position and pause, for the next seek */
         WI(drive_head_lba); W8(drive_paused);
+        WU(0x41464443u); /* CDFA: XA output resampler, continuous across sectors */
+        W8(s_xa_rs.valid); WI(s_xa_rs.phase);
+        WI(s_xa_rs.prev[0]); WI(s_xa_rs.prev[1]);
     }
 
 #undef W8
@@ -3938,6 +3941,8 @@ static int cdrom_snap_parse(PstR *r) {
     queued_due_cyc = queued_cmd.pending && i > 0
         ? psx_cycle_count + (uint32_t)(i - 1) : 0;
     RU(u); RI(drive_head_lba); R8(drive_paused);
+    RU(u); R8(s_xa_rs.valid); RI(s_xa_rs.phase);
+    RI(s_xa_rs.prev[0]); RI(s_xa_rs.prev[1]);
 
 #undef R8
 #undef RI
@@ -4005,6 +4010,14 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
         !pst_r_i32(&r, &head) || head < CDROM_SNAP_MIN_HEAD_LBA ||
         head > CDROM_SNAP_MAX_HEAD_LBA ||
         !pst_r_u8(&r, &paused) || paused > 1) return 0;
+    uint8_t rs_valid;
+    int32_t rs_phase, rs_prev_l, rs_prev_r;
+    if (!pst_r_u32(&r, &magic) || magic != 0x41464443u ||
+        !pst_r_u8(&r, &rs_valid) || rs_valid > 1 ||
+        !pst_r_i32(&r, &rs_phase) || rs_phase < 0 || rs_phase >= 44100 ||
+        !pst_r_i32(&r, &rs_prev_l) || rs_prev_l < INT16_MIN || rs_prev_l > INT16_MAX ||
+        !pst_r_i32(&r, &rs_prev_r) || rs_prev_r < INT16_MIN || rs_prev_r > INT16_MAX)
+        return 0;
     return r.p == r.end;
 }
 
@@ -4026,10 +4039,6 @@ int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     pst_r_init(&r, p, len);
     if (!cdrom_snap_parse(&r))
         return 0;
-    /* The XA output resampler's carried frame/phase are host audio state and
-     * not on the wire; restart it cleanly rather than interpolate from a
-     * pre-restore sample. */
-    xa_resampler_reset(&s_xa_rs);
     /* Absolute host deadlines are not on the wire — rebuild from restored
      * relative read_delay (psx_cycle_count is resynced by the load caller). */
     cdrom_resync_deadlines_after_restore();
