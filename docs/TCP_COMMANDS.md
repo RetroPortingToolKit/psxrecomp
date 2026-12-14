@@ -548,6 +548,39 @@ Address fields are read as hex: a quoted value without `0x` is still hex, and
 a bare JSON number is decimal. Through `debug_client.py`, `target=80049128`
 becomes a decimal JSON number — always write the `0x` prefix.
 
+## `call_hist_*`: per-function call counts over a session (native only)
+
+The `fn_entry` and `fntrace` rings keep the most recent calls. A dump returns at most 2048
+entries. A game frame can make about 1500 calls into the EXE alone. That is
+too few to answer "which functions ran during this whole level, how often,
+and from where". The rings also miss code that the dirty-RAM interpreter runs
+(overlays that are not compiled). `fn_entry` is a hook on compiled function
+entries, and an interpreted `jal` into interpreted code never reaches
+`psx_dispatch`. `call_hist` keeps one counter per function instead.
+
+- `call_hist_arm lo="0x.." hi="0x.."`: start counting calls to targets in
+  `[lo, hi)`. The bounds are physical addresses (`0x800760C0` and
+  `0x000760C0` are the same). Both are optional; the default is everything.
+  Arming also clears the counts.
+- `call_hist_clear` resets the counts. `call_hist_disarm` stops counting
+  and keeps the counts.
+- `call_hist_dump` takes optional `lo`/`hi`, `min` (minimum total calls)
+  and `count` (default 512, max 4096). It lists entries sorted by total
+  calls, highest first. Each entry has `func`, `entered`, `called`,
+  `first_frame`/`last_frame` (host vblank count), `sites` (up to 4
+  `[call-site PC, n]` pairs: the address of the `jal`) and `other_sites`.
+  The reply header has `total`, `functions`, `dropped` (calls not counted
+  because the 16K-entry table was full) and `since_frame`.
+
+Two counters per function come from independent observers. `entered`
+counts every compiled function entry, with the call site taken as `$ra - 8`;
+it is complete for compiled functions. `called` counts every executed call
+instruction that links `$ra`: the interpreter's `jal`/`jalr` and the
+generated code's `jal`/`jalr` (`PSX_DEBUG_CALL_OBSERVE`). It is complete for
+interpreted functions. The recompiled BIOS's own call sites are not
+instrumented. A call into a compiled function counts in both; the dump
+reports the two numbers and never merges them.
+
 ## Rule when the server can't answer your question
 
 If an inspection need isn't covered by the existing commands, **do not fall back to printf or log files**. Instead:
@@ -600,9 +633,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**408 commands registered** — 395 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**412 commands registered** — 399 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-89 of 408 have prose above; **319 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+89 of 412 have prose above; **323 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -623,6 +656,10 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `call_focus_dump` | ✓ |  |  |
 | `call_focus_reset` | ✓ |  |  |
 | `call_focus_stats` | ✓ |  |  |
+| `call_hist_arm` | ✓ |  |  |
+| `call_hist_clear` | ✓ |  |  |
+| `call_hist_disarm` | ✓ |  |  |
+| `call_hist_dump` | ✓ |  |  |
 | `callret_watch` | ✓ |  | ✓ |
 | `capture_freeze` | ✓ |  |  |
 | `capture_mark` | ✓ |  |  |

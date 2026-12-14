@@ -401,6 +401,29 @@ static inline void debug_server_log_call_entry(uint32_t func_addr) {
 #endif
 #endif
 
+/* call_hist: generated jal / jalr-$ra sites report (target, site) while the
+ * histogram is armed (debug_server.c, TCP call_hist_*). One load and branch
+ * per call when disarmed; nothing in release builds. */
+#ifndef PSX_NO_DEBUG_TOOLS
+#ifdef __cplusplus
+extern "C" {
+#endif
+void debug_server_call_hist_note(uint32_t target, uint32_t site_pc, int kind);
+#ifdef PSX_OVERLAY_DLL_BUILD
+#define PSX_DEBUG_CALL_OBSERVE(target, site) \
+    debug_server_call_hist_note((target), (site), 2)
+#else
+extern volatile int g_psx_call_hist_armed;
+#define PSX_DEBUG_CALL_OBSERVE(target, site) \
+    do { if (g_psx_call_hist_armed) debug_server_call_hist_note((target), (site), 2); } while (0)
+#endif
+#ifdef __cplusplus
+}
+#endif
+#else
+#define PSX_DEBUG_CALL_OBSERVE(target, site) ((void)0)
+#endif
+
 /* Generated debug block leaders always publish the current physical PC for
  * late guest-PC profiling. Only real observer owners enter the maintained
  * callback. Ownership is published by watch/lockstep transitions on the emulation
