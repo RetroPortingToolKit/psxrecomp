@@ -98,6 +98,17 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+## FSR 1 — FidelityFX Super Resolution 1.0 (AMD)
+
+The `[video] upscaler = "fsr1"` path ports the EASU upscale
+(`runtime/src/gpu_gl_renderer.c`) and the RCAS sharpening pass
+(`runtime/src/postfx_chain.c`) to GLSL from AMD's
+[`ffx_fsr1.h`](https://github.com/GPUOpen-Effects/FidelityFX-FSR),
+Copyright (c) 2021 Advanced Micro Devices, Inc., licensed **MIT**. The shader
+code is compiled into the runtime, so its notice ships with every release:
+`runtime/licenses/FidelityFX-FSR1-LICENSE.txt`, which the release packagers
+copy into `licenses/`.
+
 ## Vendored libraries
 
 These are checked in under `recompiler/lib/` and `runtime/third_party/` with
