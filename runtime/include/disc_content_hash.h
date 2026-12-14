@@ -150,9 +150,22 @@ inline bool required_disc_content_matches(const std::filesystem::path& path,
     return false;
 }
 
+// Configured once from the title's [game] required_disc_hint, beside the
+// allowlists above: a sentence naming the dump the title needs.
+inline std::string& required_disc_hint() {
+    static std::string hint;
+    return hint;
+}
+
 inline bool required_original_disc_matches(const std::filesystem::path& path,
                                            std::string* error = nullptr) {
-    return required_disc_content_matches(path, required_disc_sha256(), error, required_disc_fps());
+    if (required_disc_content_matches(path, required_disc_sha256(), error, required_disc_fps()))
+        return true;
+    // The hint leads: the launcher's disc badge holds 160 characters, and the
+    // generic text ends in a 64-character hash. The full text still follows.
+    if (error && !required_disc_hint().empty())
+        *error = required_disc_hint() + " " + *error;
+    return false;
 }
 
 } // namespace PSXRecompV4

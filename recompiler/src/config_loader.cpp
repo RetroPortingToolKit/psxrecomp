@@ -1971,6 +1971,9 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     };
     auto required_disc_sha256=required_hashes("required_disc_sha256");
     auto required_disc_fps=required_hashes("required_disc_fps");
+    std::string required_disc_hint;
+    if (game.contains("required_disc_hint"))
+        required_disc_hint = toml::find<std::string>(game, "required_disc_hint");
 
     // [netplay] mount / TOC policy for online (see DiscIdentity::disc_fp).
     bool netplay_require_cue = false;
@@ -3169,6 +3172,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
         /*ws_bg2d_init_func*/     ws_bg2d_init_func,
         /*ws_bg2d_packet_cap*/    ws_bg2d_packet_cap,
     };
+    loaded.required_disc_hint = std::move(required_disc_hint);
     loaded.ws_cull_bgez_sites = std::move(ws_cull_bgez_sites);
     loaded.ws_cull_clip_edge_x_load_sites =
         std::move(ws_cull_clip_edge_x_load_sites);

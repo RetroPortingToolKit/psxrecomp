@@ -1581,6 +1581,10 @@ struct GameConfig {
     // Explicit ROM-board consumer; empty retains the retail PS1 EXE contract.
     std::string board_id;
     std::filesystem::path board_manifest;
+    // [game] required_disc_hint: one sentence the launcher shows first when the
+    // required original-disc check refuses an image -- which dump the title
+    // needs, so the player knows what to fetch. Empty: the generic text only.
+    std::string required_disc_hint;
 };
 
 // Effective clip_edge_width: explicit value, else screen_w_imms[0], else 320.
