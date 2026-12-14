@@ -726,6 +726,62 @@ Evidence (R4, OpenBIOS, M4 release build with debug tools, `frame_fingerprint`, 
 The other psxrecomp titles have no disc in this test setup, so they keep the
 key off until they are run the same way.
 
+#### `idle_skip_poll_sites`: audited `VSync(-1)` frame waits
+
+The other common PsyQ frame wait is a loop in the game around the VSync query:
+
+```c
+do { n = VSync(-1); } while (n == last);
+```
+
+Each pass, the library routine spills `ra`, `s1` and `s0` to its stack frame,
+reads GPUSTAT and the Timer1 counter, and returns the RAM VBlank counter, which
+only the VBlank interrupt changes. The base detector refuses the loop because
+of the stores and the MMIO reads, and the store-counter extension does not fit
+it either. A title can declare such loops:
+
+```toml
+[runtime]
+idle_skip = true
+# Block-edge PC of each audited loop: its head, the `jal VSync`.
+idle_skip_poll_sites = ["0x8004EDB0", "0x8004EDD8"]
+```
+
+At a listed site the detector accepts, on every pass:
+
+| Shape | Enforced by |
+|---|---|
+| Up to eight block edges; the first one seen is the anchor. | Edge count compared pass to pass, as for the store-counter shape. |
+| Up to eight guest stores, the same number every pass, the last one a word to the same RAM/scratchpad address with the same value. | Store count and last-store record (`memory.c`) compared at the anchor. |
+| MMIO reads only of registers whose read has no side effect: GPUSTAT, I_STAT, I_MASK, and (with block cycles) the timer counters and targets. The same number every pass; any other MMIO access resets the detector. | `g_mmio_pure_read_count`, counted apart in `memory.c`. |
+| Every GPR, `hi` and `lo` identical at the anchor. | The register snapshot. |
+
+A skip is a whole number of passes and lands on the anchor strictly before the
+next device event, so the passes before the event run for real and the
+interrupt is taken at the same edge as without the skip. Guest cycles and all
+device timing are unchanged. The skipped passes' stores rewrite values already
+in memory, and their reads change no device state.
+
+**The audit.** The values those reads return change with time, so the
+detector cannot tell whether an exit depends on them. Before listing a site,
+read the loop and the routine it calls and check that:
+
+1. the loop leaves only through RAM that an interrupt handler or DMA writes
+   (here the VBlank counter the VSync callback increments);
+2. no read MMIO value reaches a branch (PsyQ `VSync`'s `mode < 0` path loads
+   GPUSTAT and Timer1 into registers it restores or overwrites);
+3. the stores are spills of registers the loop does not change.
+
+Overlay code reports its block edges to the detector only when an interrupt is
+pending. While `idle_skip` is on, it also reports the edges of a listed loop
+(the site itself, and every edge while the detector is anchored on one), so
+these sites work in overlays too.
+
+Micro Machines V3 (SLES-00016) is the reference audit: its race engine
+(`MMV3/MICRO/MICRO.<lang>`, five languages) runs two such loops per language
+at the loop heads listed in its `game.toml`. Its `VSync` is the same code in
+every language apart from relocated addresses.
+
 ### `turbo_loads` / `offer_turbo_loads` — deprecated and ignored
 
 **Do not use these keys.** Load acceleration is owned by the Mods catalog:
