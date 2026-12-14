@@ -31,7 +31,7 @@ static int g_video_geometry_correction,g_video_perspective_texturing,controller_
 static int g_video_pgxp_cpu_mode;
 /* The title's look (main.cpp) and the player's host enhancement record
  * (host_enhancements.c), observed instead of linked. */
-static PsxHostLook g_title_look={0,0,50,1,0,0,0,1};
+static PsxHostLook g_title_look={0,0,50,1,0,0,0,1,0,90};
 static std::map<std::string,std::string> g_host_enh_player;
 #ifndef PSX_PLAYER_SETTINGS_REAL_HOST
 extern "C" void psx_host_enh_player_clear(void) { g_host_enh_player.clear(); }
@@ -65,6 +65,9 @@ int main() {
     player_settings_configure(path,player_settings_baseline(false,false,false,100,"cards"));
     const auto* provider=player_settings_provider(&original);
     assert(provider->feature_count(provider->ctx)==3);
+    /* Device settings are listed only for a title that offers the device
+     * (checked at the end); every edit below needs them all. */
+    player_settings_offer_devices(PSXRecompV4::kSpecialDevicesAll);
     assert(!provider->feature_option_get(provider->ctx,kPlayerSettingsPackage,"invalid",0,nullptr));
     const std::map<std::string,std::string> edits={
         {"video.fov_scale","1.5"},{"video.fast_boot","true"},{"video.bios_hle","true"},
@@ -86,7 +89,8 @@ int main() {
         {"controller.experimental_jogcon_force_feedback_invert","true"},{"controller.select_shortcuts","false"},
         {"video.internal_resolution","8x"},{"video.crt_filter","trinitron"},{"video.scanlines","true"},
         {"video.scanline_strength","0.25"},{"video.antialiasing","false"},{"video.texture_filtering","xbr"},
-        {"video.fmv_filter","bicubic"},{"video.pgxp_cpu_mode","true"},{"video.pgxp_culling","true"},
+        {"video.fmv_filter","bicubic"},{"video.upscaler","fsr1"},{"video.fsr_sharpness","40"},
+        {"video.pgxp_cpu_mode","true"},{"video.pgxp_culling","true"},
         {"audio.spu_hq","true"},{"video.rewind","true"},{"video.rewind_depth","100"},{"video.rewind_interval","4"}
     };
     int controls=0;
@@ -105,7 +109,7 @@ int main() {
             ++controls;
         }
     }
-    assert(controls==48);
+    assert(controls==50);
     assert(!placed.count("video.frame_generation_method"));
     assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.frame_generation_method","reprojection"));
     /* The launcher layout: Internal resolution on Display, the CRT filter,
@@ -116,7 +120,8 @@ int main() {
     assert(placed.at("video.internal_resolution")=="Display/Display");
     for(const char* id:{"video.crt_filter","video.scanlines","video.scanline_strength"})
         assert(placed.at(id)=="Display/CRT filter");
-    for(const char* id:{"video.antialiasing","video.texture_filtering","video.fmv_filter"})
+    for(const char* id:{"video.antialiasing","video.texture_filtering","video.fmv_filter",
+                        "video.upscaler","video.fsr_sharpness"})
         assert(placed.at(id)=="Display/Image filtering");
     assert(placed.at("audio.spu_hq")=="General/General");
     for(const char* id:{"video.rewind","video.rewind_depth","video.rewind_interval"})
@@ -133,7 +138,7 @@ int main() {
     assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.match_display_max_lines","1"));
     // Leading-zero editor input must save as legal TOML and reload as integer64.
     auto prefs=PSXRecompV4::load_user_settings(path);
-    assert(!prefs.parse_error && prefs.extra_player_settings.size()==41);
+    assert(!prefs.parse_error && prefs.extra_player_settings.size()==43);
     assert(!prefs.extra_player_settings.count("video.frame_generation_method"));
     assert(prefs.has_fast_boot && prefs.fast_boot && prefs.has_bios_hle && prefs.bios_hle);
     assert(prefs.fov_scale==1.5 && !prefs.low_latency_input && prefs.mouse_sensitivity==2.5 && prefs.mouse_capture);
@@ -158,9 +163,11 @@ int main() {
     psx_host_enh_requests(&real_requests);
     assert(real_requests.resolution_value==PSX_IR_SCALE(8) && real_requests.crt_screen_kind==3);
     assert(real_requests.audio==1 && real_requests.rewind_depth==100);
+    assert(real_requests.image_upscaler==1 && real_requests.image_fsr_sharpness==40);
 #else
     assert(g_host_enh_player.at("video.internal_resolution")=="8x" && g_host_enh_player.at("video.crt_filter")=="trinitron");
     assert(g_host_enh_player.at("audio.spu_hq")=="true" && g_host_enh_player.at("video.rewind_depth")=="100");
+    assert(g_host_enh_player.at("video.upscaler")=="fsr1" && g_host_enh_player.at("video.fsr_sharpness")=="40");
 #endif
     PSXRecompV4::UserSettings old_snapshot;
     player_settings_merge(old_snapshot);
@@ -220,6 +227,71 @@ int main() {
     assert(stable_baseline.at("video.texture_filtering")=="stable");
     player_settings_configure(path,stable_baseline); // real next-launch re-read
     assert(s_player_setting_values.at("video.texture_filtering")=="stable");
+    /* Special controller devices are opt-in per title. By default (none
+     * offered) the PS1 Mouse and JogCon settings are not listed and cannot be
+     * set, and their saved values stay in settings.toml. */
+    auto listed_ids=[&]() {
+        std::map<std::string,RecompLauncherCModOption> ids;
+        for(int i=0;i<3;++i) {
+            RecompLauncherCModFeature feature{};assert(provider->feature_get(provider->ctx,i,&feature));
+            for(int j=0;j<feature.option_count;++j) {
+                RecompLauncherCModOption option{};
+                assert(provider->feature_option_get(provider->ctx,feature.package_id,feature.id,j,&option));
+                ids[option.id]=option;
+            }
+        }
+        return ids;
+    };
+    const char* const device_ids[]={"controller.mouse_sensitivity","controller.mouse_capture",
+                                    "controller.experimental_jogcon_force_feedback_invert"};
+    player_settings_offer_devices(PSXRecompV4::kSpecialDevicesNone);
+    {
+        const auto ids=listed_ids();
+        for(const char* id:device_ids) assert(!ids.count(id));
+        assert(ids.count("controller.anti_deadzone") && ids.count("controller.select_shortcuts"));
+        assert(ids.at("controller.anti_deadzone").group==std::string("General"));
+        assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"general","controller.mouse_sensitivity","3"));
+        const auto kept=PSXRecompV4::load_user_settings(path);
+        assert(kept.has_mouse_sensitivity && kept.mouse_sensitivity==2.5 && kept.mouse_capture);
+        assert(kept.extra_player_settings.at("controller.experimental_jogcon_force_feedback_invert")=="true");
+    }
+    /* One opt-in: a PS1 Mouse title lists the two PS1 Mouse settings, as the
+     * PS1 Mouse Type's configuration, and still not the JogCon one. */
+    player_settings_offer_devices(PSXRecompV4::SPECIAL_DEVICE_MOUSE);
+    {
+        const auto ids=listed_ids();
+        assert(ids.count("controller.mouse_sensitivity") && ids.count("controller.mouse_capture"));
+        assert(!ids.count("controller.experimental_jogcon_force_feedback_invert"));
+        assert(ids.at("controller.mouse_capture").group==std::string("PS1 Mouse"));
+#if defined(RECOMP_LAUNCHER_HAS_DEVICE_OPTIONS)
+        assert(ids.at("controller.mouse_sensitivity").device_option &&
+               ids.at("controller.mouse_sensitivity").device_pointer==RECOMP_LAUNCHER_SRC_MOUSE);
+        assert(!ids.at("controller.anti_deadzone").device_option);
+#endif
+        assert(provider->feature_set_option(nullptr,kPlayerSettingsPackage,"general","controller.mouse_sensitivity","3"));
+        assert(PSXRecompV4::load_user_settings(path).mouse_sensitivity==3);
+    }
+    /* The title's game.toml list feeds it: default none, one opt-in. */
+    {
+        const auto game_path=std::filesystem::path(path.string()+".devices.toml");
+        Cleanup devices_cleanup{game_path};
+        const char* base="[game]\nname='Devices fixture'\nid='SLUS-TEST'\nexe='stock.exe'\n"
+                         "load_address='0x80010000'\nentry_pc='0x80010000'\ntext_size='0x1000'\n"
+                         "stack_base='0x801ffff0'\n[recompiler]\nseeds='seeds.txt'\n";
+        { std::ofstream game(game_path); game<<base<<"[controller]\ndefault_mode='digital'\n"; }
+        assert(PSXRecompV4::load_game_config(game_path).runtime.controller_special_devices==PSXRecompV4::kSpecialDevicesNone);
+        { std::ofstream game(game_path); game<<base<<"[controller]\nspecial_devices=['guncon','JogCon']\n"; }
+        assert(PSXRecompV4::load_game_config(game_path).runtime.controller_special_devices==
+               (PSXRecompV4::SPECIAL_DEVICE_GUNCON|PSXRecompV4::SPECIAL_DEVICE_JOGCON));
+        bool threw=false;
+        { std::ofstream game(game_path); game<<base<<"[controller]\nspecial_devices=['lightgun']\n"; }
+        try { (void)PSXRecompV4::load_game_config(game_path); } catch(const std::exception&) { threw=true; }
+        assert(threw);
+        threw=false;
+        { std::ofstream game(game_path); game<<base<<"[controller]\np2_device='guncon'\n"; }
+        try { (void)PSXRecompV4::load_game_config(game_path); } catch(const std::exception&) { threw=true; }
+        assert(threw);
+    }
     puts("PASS:36 actual provider edits -> TOML load -> startup owners; bounds/old snapshot/stub preservation");
     return 0;
 }

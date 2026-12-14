@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include "../../runtime/include/internal_resolution.h"
+#include "../../runtime/include/psx_special_devices.h"
 
 namespace PSXRecompV4 {
 enum class PlayerSettingKind { Boolean, Integer, Number, Text, Choice, ResolutionFloor };
@@ -17,12 +18,19 @@ struct PlayerSettingSpec {
      * share a heading must be adjacent: the launcher draws them in this
      * order. */
     const char *heading;
+    /* A SpecialDevice bit (psx_special_devices.h) for a setting of one
+     * special controller device, 0 for every other setting. A device setting
+     * is listed only for a title that offers the device, and then as that
+     * device's own configuration (launcher_player_settings.inc). */
+    unsigned device = 0;
 };
 
 inline constexpr const char kAutomaticResolution[] = "Automatic resolution";
 inline constexpr const char kCrtFilter[] = "CRT filter";
 inline constexpr const char kImageFiltering[] = "Image filtering";
 inline constexpr const char kRewind[] = "Rewind";
+inline constexpr const char kPs1Mouse[] = "PS1 Mouse";
+inline constexpr const char kJogcon[] = "JogCon";
 /* Game default, then every fixed scale. 4x is used when no choice is saved. */
 inline constexpr const char kInternalResolutionChoices[] =
     "default,1x,2x,3x,4x,5x,6x,7x,8x,9x,10x,11x,12x,13x,14x,15x,16x,"
@@ -55,6 +63,8 @@ inline const PlayerSettingSpec kExtraPlayerSettings[] = {
     {"video","antialiasing","Smooth scaling","Display",PlayerSettingKind::Boolean,0,1,"",kImageFiltering},
     {"video","texture_filtering","Texture filtering","Display",PlayerSettingKind::Choice,0,0,"nearest,bilinear,stable,xbr",kImageFiltering},
     {"video","fmv_filter","Movie filtering","Display",PlayerSettingKind::Choice,0,0,"nearest,bilinear,sharp,bicubic",kImageFiltering},
+    {"video","upscaler","Upscaling (OpenGL)","Display",PlayerSettingKind::Choice,0,0,"off,fsr1",kImageFiltering},
+    {"video","fsr_sharpness","FSR sharpness (0-100)","Display",PlayerSettingKind::Integer,0,100,"",kImageFiltering},
     {"video","dynamic_resolution","Automatic resolution","Display",PlayerSettingKind::Boolean,0,1,"",kAutomaticResolution},
     {"video","dynamic_resolution_min","Lowest resolution (floor)","Display",PlayerSettingKind::ResolutionFloor,0,0,"",kAutomaticResolution},
     {"video","match_display_max_lines","Highest display lines (ceiling, 0=none)","Display",PlayerSettingKind::Integer,0,8640,"",kAutomaticResolution},
@@ -67,7 +77,7 @@ inline const PlayerSettingSpec kExtraPlayerSettings[] = {
     {"runtime","bios_hle_keep_intro","Keep BIOS intro with kernel HLE","General",PlayerSettingKind::Boolean,0,1,""},
     {"audio","buffer_ms","Audio buffer (milliseconds)","General",PlayerSettingKind::Integer,30,500,""},
     {"controller","anti_deadzone","Analog anti-deadzone (0-32767)","General",PlayerSettingKind::Integer,0,32767,""},
-    {"controller","experimental_jogcon_force_feedback_invert","Invert JogCon force feedback","General",PlayerSettingKind::Boolean,0,1,""},
+    {"controller","experimental_jogcon_force_feedback_invert","Invert JogCon force feedback","General",PlayerSettingKind::Boolean,0,1,"",kJogcon,SPECIAL_DEVICE_JOGCON},
     {"controller","select_shortcuts","Enable fallback Select shortcuts","General",PlayerSettingKind::Boolean,0,1,""},
     {"audio","spu_hq","Enhanced audio (high-quality mix)","General",PlayerSettingKind::Boolean,0,1,""},
     {"video","rewind","Rewind","General",PlayerSettingKind::Boolean,0,1,"",kRewind},

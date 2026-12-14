@@ -47,6 +47,52 @@ Tests: `ws_view_anchor_test`, `ws_view_anchor_gpu_test`, and the hidden real
 OpenGL `test_gl_readback_region.c` fixture. MMX6 is the first consumer;
 owner gameplay validation is still pending (`beads-eio.3.146`).
 
+## Side shutters over a native-wide present (2026-12-07)
+
+`psx_mod_set_widescreen_shutter(open_q16)` / `psx_mod_widescreen_shutter()`
+(`mod_plugins.h`) let a trusted mod animate the 16:9 / 4:3 switch. `65536`
+(default) is today's wide image, byte for byte; `0` blackens everything
+outside the centred native columns; in between, `(65536 - open) / 65536` of
+each reveal band is black, measured from the screen edge. It is host-only
+state (`gpu_ws_set_shutter_open`, an atomic): no guest, culling, netplay-digest
+or savestate effect, reset on session init and on mod plan activation, and a
+4:3 / pillarboxed present ignores it.
+
+Bars are drawn over the finished wide image, so the picture keeps the scale and
+position of the full-wide present (no zoom while it animates). The geometry
+(`ws_shutter.h`, pure integer maths; band = `floor(dst_w * reveal / total)`,
+bar = band * closed, rounded to the nearest host pixel) is shared by:
+
+- OpenGL wide FBO present: `gl_renderer_present_wide_fbo_shutter`, after the
+  post-effect chains and before hold-last capture. The value is sampled once
+  per present on the emulation thread and travels in the render-thread present
+  record (`args[4]`), so the replayed frame uses the value it was recorded
+  with. The "unchanged frame" present skip also compares it.
+- OpenGL CPU-readout wide fallback: `gl_renderer_set_cpu_wide_shutter`.
+- Software renderer: two black `SDL_RenderFillRect`s after the copy.
+
+At `open = 0` the visible area equals the 4:3 pillarbox only while the wide
+present's aspect equals the window's (the usual 16:9-on-16:9 case): the bars
+use the wide present's scale, so on a taller window the 4:3 pillarbox is a bit
+larger. Vulkan (`vk_renderer_present_wide`), the netplay local-viewport split
+and the SW hold-last re-present are not covered; they show the unshuttered wide
+frame. Test: `ws_shutter_test`.
+
+### Fixed frame (opt-in)
+
+`psx_mod_set_widescreen_fixed_frame(1)` makes every pinned 4:3 present (menus,
+FMV, pillarboxed frames) use the rect a closed shutter leaves on a wide present
+of the same window: the wide destination rect (aspect fit) minus one band per
+side, from `ws_fixed_frame_rect` / `ws_shutter_closed_rect` in `ws_shutter.h`,
+which share `ws_shutter_band_px` with the shutter bars. On a 16:10 window this
+removes the zoom a plain full-height 4:3 pin shows when a closed shutter hands
+off to a real 4:3 present. The reveal/total columns come from the latest wide
+present (`gpu_ws_note_wide_present`), or from a 320-wide frame before any.
+Off by default and when no native-wide aspect is configured (today's pillarbox,
+unchanged); reset on plan activation. Covered: GL 15-bit FBO present, GL CPU
+present, GL HD-FMV present for 4:3 movies, GL hold-last, SW renderer. Not
+covered: Vulkan, and non-4:3 HD movies (they keep their own aspect fit).
+
 ## Earlier squash-mode implementation
 ## Explicit native-wide background polygons (September 2026)
 
@@ -269,6 +315,7 @@ apply the same helpers.
 | `bgez_sites` | `bgez SX, keep` (other vertices of a left chain) | taken while `SX >= -m` |
 | `clip_edge_x_load_sites` | `lh`/`lhu`/`lw` of a clip-rectangle X bound, to a nonzero register | a loaded `0` becomes `-m`, a loaded `clip_edge_width` becomes `W + m`; other values unchanged |
 | `branch_keep_sites` | a conditional reject branch (`beq`, `bne`, `blez`, `bgtz` or REGIMM) | not taken |
+| `sxy_read_sites` | `mfc2 rt, SXY0..SXYP` to a nonzero register | an X in `[-m, 0)` reads as `0`, one in `[W, W + m)` as `W - 1`; Y and other X unchanged |
 
 `bgez_sites` pairs with `bltz_sites`. A compiled renderer often tests the left
 edge as `bgez x0,keep; bgez x1,keep; bgez x2,keep; bltz x3,reject`: widening
@@ -293,10 +340,35 @@ clip_edge_x_load_sites = ["0x8005F5F4"]  # lh v0,0x70(a0)
 clip_edge_width = 320                    # optional; default screen_w_imms[0]
 ```
 
+`sxy_read_sites` covers a renderer that rejects a whole primitive by ANDing
+the packed `SXY` words of its vertices and testing the result against a mask
+of sign bits and bits at or above the screen width, on both sides:
+
+```
+mfc2  v0, SXY0
+mfc2  s3, SXY1
+mfc2  s4, SXY2
+and   v0, v0, s3
+and   v0, v0, s4
+and   v0, v0, fp        ; fp = 0xF3008600
+bne   v0, zero, reject  ; all left, all right (X >= 512) or all off vertically
+```
+
+The listed reads move an X in the revealed band onto the screen edge, so the
+guest's own test keeps a primitive with a vertex in the band and still rejects
+one whose vertices all lie past the band. Whatever the order of the fold and
+the bits in its mask, only the reads are listed. `[[widescreen.cull.sxy]]`
+(below) widens a fold whose mask comes first and only on the left edge. The
+read value must feed nothing but such a reject: a renderer that also draws
+from the register would see the edge instead of the vertex. `clip_edge_width`
+is the screen width `W` (`0x140` by default); Micro Maniacs (SLES-01921, 512
+wide) is the first user.
+
 The interpreter's copies of these lists are sorted and capped at 256 entries
-per key; a longer list is logged rather than silently truncated. `bgez_sites`
-and `clip_edge_x_load_sites` enter the overlay-cache identity only when they
-are non-empty, so titles that do not use them keep their caches.
+per key; a longer list is logged rather than silently truncated. `bgez_sites`,
+`clip_edge_x_load_sites` and `sxy_read_sites` enter the overlay-cache identity
+only when they are non-empty, so titles that do not use them keep their
+caches.
 
 `screen_x_sites` is the explicit form of the `auto_screen_x` compare, for a
 title whose width is not in `screen_w_imms` or whose function has no paired

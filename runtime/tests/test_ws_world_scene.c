@@ -6,7 +6,7 @@
 uint64_t s_frame_count;
 static uint32_t state_word;
 static int world, calls, fmv, hold, native_effect;
-uint32_t psx_read_word(uint32_t address) { (void)address; return state_word; }
+uint32_t psx_host_read_word(uint32_t address) { (void)address; return state_word; }
 int mdec_recently_active(uint32_t frames) { (void)frames; return fmv; }
 static int world_scene(void) { ++calls; return world; }
 static int retained_scene(void) { return hold; }

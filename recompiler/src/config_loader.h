@@ -28,6 +28,7 @@
 
 #include "bios_address_model.h"   // BiosAddrCopy (BiosConfig::address_copies)
 #include "recompiler_patch.h"
+#include "../../runtime/include/psx_special_devices.h"
 
 namespace PSXRecompV4 {
 
@@ -40,6 +41,8 @@ namespace PSXRecompV4 {
  * "analog_hold"; "analog"/"digital" keep their meaning (a live DualShock). */
 enum PadMode { PAD_MODE_ANALOG = 1, PAD_MODE_DIGITAL = 2, PAD_MODE_NEGCON = 3,
                PAD_MODE_ANALOG_HOLD = 4 };
+static_assert(PAD_MODE_NEGCON == kSpecialDeviceNegconPadMode,
+              "psx_special_devices.h names the neGcon pad mode");
 
 // Renderer IDs shared by game.toml/settings parsing and runtime startup.
 // OpenGL is the default because the Windows software/SDL_Renderer path is slow
@@ -413,6 +416,11 @@ struct RuntimeConfig {
     // the detector anchors on) where the store-counter extension may skip.
     // Unlisted sites are never skipped; an empty list disables the extension.
     std::vector<uint32_t> idle_skip_store_counter_sites;
+    // idle_skip_poll_sites: with idle_skip, the audited anchor PCs of frame
+    // waits that poll a RAM word only an interrupt changes, through code that
+    // also spills invariant registers and reads side-effect-free MMIO -- the
+    // caller loop around PsyQ's VSync(-1). Unlisted sites never skip that shape.
+    std::vector<uint32_t> idle_skip_poll_sites;
 
     // overlay_autocompile_cmd: variant-capture automation (step 2.8). A
     // shell command (run via cmd.exe /C, cwd = project root) that compiles
@@ -657,6 +665,12 @@ struct RuntimeConfig {
     // grid, identical guest VRAM at every scale; 2 "fine" = elective pattern
     // per internal-resolution pixel; 0 "off" = true colour. OpenGL only.
     int                   video_dithering = 1;
+    // upscaler: 0 "off" (default), 1 "fsr1" = AMD FidelityFX Super Resolution
+    // 1 on the OpenGL present while the rendered image is smaller than the
+    // window. fsr_sharpness 0..100 is its RCAS strength (90 = AMD's 0.2 stops).
+    // Presentation only.
+    int                   video_upscaler = 0;
+    int                   video_fsr_sharpness = 90;
     bool                  video_pgxp_color_correction = false;
     int                   video_pgxp_seam = 0;
     double                video_pgxp_depth_threshold = 4096.0;
@@ -934,6 +948,15 @@ struct RuntimeConfig {
     // to compensate a title's own internal stick deadzone. Absent => 0.
     bool                  has_anti_deadzone = false;
     int                   anti_deadzone     = 0;
+
+    // special_devices: the special controller devices this title offers its
+    // players, as SpecialDevice bits (psx_special_devices.h). game.toml
+    // [controller] special_devices = ["mouse", "guncon", "negcon", "jogcon"].
+    // Default none: only the standard pads (digital, DualShock) are offered.
+    // A device not listed is never a launcher or in-game Type, its settings
+    // are not listed, a saved choice of it falls back to the standard pad,
+    // and a steering wheel stays a standard pad unless "jogcon" is listed.
+    unsigned              controller_special_devices = kSpecialDevicesNone;
 
 };
 
@@ -1559,6 +1582,12 @@ struct GameConfig {
     // width+margin; interior bounds (mirrors, split-screen halves) stay
     // vanilla. Empty by default; identity at 4:3; regen required.
     std::vector<uint32_t> ws_cull_clip_edge_x_load_sites;
+    // [widescreen.cull] sxy_read_sites -- `mfc2 rt, SXY0..SXYP` whose packed
+    // word only feeds a trivial all-vertices screen-extent reject (an AND fold
+    // tested against sign / >= width bits). While revealed an X in [-m, 0)
+    // reads as 0 and one in [W, W+m) as W-1 (W = clip_edge_width). Empty by
+    // default; identity at 4:3; regen required.
+    std::vector<uint32_t> ws_cull_sxy_read_sites;
     // [widescreen.cull] clip_edge_width -- the screen width a right-edge clip
     // bound equals. 0 = the first screen_w_imms entry (0x140 by default).
     uint32_t ws_cull_clip_edge_width = 0;

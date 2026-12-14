@@ -142,6 +142,11 @@ struct CodeGenConfig {
     // ([widescreen.cull] clip_edge_x_load_sites): 0 -> -margin and
     // ws_cull_clip_edge_width -> width+margin while revealed; identity at 4:3.
     std::set<uint32_t> ws_cull_clip_edge_x_load_sites;
+    // mfc2 rt, SXY0..SXYP emitted through psx_ws_sxy_read_x ([widescreen.cull]
+    // sxy_read_sites): an X in the revealed band reads as the screen edge, so
+    // the guest's own trivial off-screen reject keeps the primitive. Width is
+    // ws_cull_clip_edge_width. Identity at 4:3.
+    std::set<uint32_t> ws_cull_sxy_read_sites;
     uint32_t ws_cull_clip_edge_width = 0x140;
 
     // Explicit horizontal low-edge widen sites ([widescreen.cull]
@@ -482,6 +487,8 @@ private:
     std::string emit_interrupt_check(uint32_t resume_pc, const std::string& indent) const;
     std::string emit_interrupt_check_expr(const std::string& resume_pc_expr,
                                           const std::string& indent) const;
+    // Debug-build call observer (call_hist) at a jal / jalr-$ra site.
+    std::string emit_call_observe(const std::string& target_expr, uint32_t site) const;
 
 public:
     bool cps_enabled() const { return cps_enabled_; }
@@ -529,6 +536,11 @@ private:
                                       PgxpPlainSpan* precision_span = nullptr);
     std::string translate_instruction_core(uint32_t addr, uint32_t instr,
         const std::string& memory_addr = "", uint32_t original_instruction = 0);
+    // lwc2_load_pc_mark: the PSX_DEBUG_LOAD_PC statement an LWC2 places
+    // after its GTE stall (empty for every other instruction).
+    std::string translate_instruction_core_body(uint32_t addr, uint32_t instr,
+        const std::string& memory_addr, uint32_t original_instruction,
+        const std::string& lwc2_load_pc_mark);
     // The [[draw_distance.clamp]] statement for (addr, instr), or "".
     std::string draw_distance_clamp_prefix(uint32_t addr, uint32_t instr) const;
     std::string mod_instruction_call(uint32_t addr, uint32_t instr) const;

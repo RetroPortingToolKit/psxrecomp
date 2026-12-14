@@ -155,28 +155,28 @@ int psx_game_text_native_ok(uint32_t addr) {
  * v9 DLL stays safe on a host that predates a given callback. */
 uint32_t psx_cyc_load_word(CPUState *cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
     if(psx_direct_native_enabled())return psx_native_span_word(cpu,addr,rt,reg_mask);
-    overlay_flush_cycles();
+    psx_direct_load_flush();   /* keeps the ramread load PC */
     if(g_cbs.cyc_load_word)return g_cbs.cyc_load_word(cpu,addr,rt,reg_mask);
     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_word,psx_read_word,0u,4u);
     return cpu->read_word(addr);
 }
 uint16_t psx_cyc_load_half(CPUState *cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
     if(psx_direct_native_enabled())return psx_native_span_half(cpu,addr,rt,reg_mask);
-    overlay_flush_cycles();
+    psx_direct_load_flush();   /* keeps the ramread load PC */
     if(g_cbs.cyc_load_half)return g_cbs.cyc_load_half(cpu,addr,rt,reg_mask);
     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_half,psx_read_half,0u,2u);
     return cpu->read_half(addr);
 }
 uint8_t psx_cyc_load_byte(CPUState *cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
     if(psx_direct_native_enabled())return psx_native_span_byte(cpu,addr,rt,reg_mask);
-    overlay_flush_cycles();
+    psx_direct_load_flush();   /* keeps the ramread load PC */
     if(g_cbs.cyc_load_byte)return g_cbs.cyc_load_byte(cpu,addr,rt,reg_mask);
     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_byte,psx_read_byte,0u,1u);
     return cpu->read_byte(addr);
 }
 uint32_t psx_cyc_lwc2_read(CPUState *cpu, uint32_t addr) {
     if(psx_direct_native_enabled())return psx_native_span_lwc2(cpu,addr);
-    overlay_flush_cycles();
+    psx_direct_load_flush();   /* keeps the ramread load PC */
     if(g_cbs.cyc_lwc2_read)return g_cbs.cyc_lwc2_read(cpu,addr);
     PSX_HR_CUSTOM_BUS_CALLBACK(cpu->read_word,psx_read_word,0u,4u);
     return cpu->read_word(addr);
@@ -288,6 +288,10 @@ int psx_ws_cull_bgez(uint32_t v) {
 }
 uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w) {
     return psx_ws_clip_edge_x_value(v, w, psx_ws_x_margin());
+}
+/* [widescreen.cull] sxy_read_sites. Same math as gpu.c. */
+uint32_t psx_ws_sxy_read_x(uint32_t sxy, uint32_t w) {
+    return psx_ws_sxy_read_x_value(sxy, w, psx_ws_x_margin());
 }
 /* [widescreen.cull] screen_x_sites on `lui`, `bltz` and `bgez` (a screen X in
  * the high half of a register). Emitted in overlay code at a listed address

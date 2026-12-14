@@ -97,6 +97,17 @@ static inline int psx_sdl_render_copy(
     return SDL_RenderTexture(renderer, texture, srcp, dstp) ? 0 : -1;
 }
 
+static inline int psx_sdl_render_fill_rect(SDL_Renderer *renderer, const SDL_Rect *rect)
+{
+    SDL_FRect rectf;
+    if (!rect) return SDL_RenderFillRect(renderer, NULL) ? 0 : -1;
+    rectf.x = (float)rect->x;
+    rectf.y = (float)rect->y;
+    rectf.w = (float)rect->w;
+    rectf.h = (float)rect->h;
+    return SDL_RenderFillRect(renderer, &rectf) ? 0 : -1;
+}
+
 static inline int psx_sdl_render_set_vsync(
     SDL_Renderer *renderer, int enabled)
 {
@@ -246,6 +257,8 @@ static inline int psx_sdl_cond_wait_timeout(
 #define SDL_RenderSetLogicalSize psx_sdl_render_set_logical_size
 #undef SDL_RenderCopy
 #define SDL_RenderCopy psx_sdl_render_copy
+#undef SDL_RenderFillRect
+#define SDL_RenderFillRect psx_sdl_render_fill_rect
 #undef SDL_RenderSetVSync
 #define SDL_RenderSetVSync psx_sdl_render_set_vsync
 #undef SDL_GL_MakeCurrent

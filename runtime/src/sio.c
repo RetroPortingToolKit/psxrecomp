@@ -678,7 +678,7 @@ int sio_hold_present_for_card(void) {
 /* Forward decl: defined below sio_get_freeze_diag. */
 static int sio_card_burst_drain(int max_iters);
 extern int psx_get_in_exception(void);
-extern uint8_t psx_read_byte(uint32_t addr);
+extern uint8_t psx_host_read_byte(uint32_t addr);
 
 /* ---- Phase 1.0e-e2 cycle-paced SIO state (lifted above sio_write) ----
  *
@@ -2484,9 +2484,9 @@ static void sio_process_byte(uint8_t tx_byte) {
         e->irq_countdown = trace_irq_cd;
         { extern int psx_get_in_exception(void);
           e->in_exception = (uint8_t)psx_get_in_exception(); }
-        { extern uint8_t psx_read_byte(uint32_t addr);
+        { extern uint8_t psx_host_read_byte(uint32_t addr);
           /* Read card counter 0x7514 — low byte only for trace */
-          e->counter_7514 = psx_read_byte(0x7514); }
+          e->counter_7514 = psx_host_read_byte(0x7514); }
         e->slot0_state = (uint8_t)mc_slots[0].state;
         e->slot1_state = (uint8_t)mc_slots[1].state;
         sio_trace_idx = (sio_trace_idx + 1) % SIO_TRACE_CAP;
@@ -2971,7 +2971,7 @@ typedef struct {
 static SioBurstStats s_burst_stats;
 static uint32_t s_irq_seq_at_burst_start = 0;
 
-extern uint8_t psx_read_byte(uint32_t addr);
+extern uint8_t psx_host_read_byte(uint32_t addr);
 extern int     psx_get_in_exception(void);
 
 static int sio_card_burst_drain(int max_iters) {
@@ -3100,7 +3100,7 @@ static void sio_fire_ack_irq(void) {
 
     if (PSX_HAS_DIAGNOSTIC_RINGS) {
         extern uint32_t g_debug_current_func_addr;
-        extern uint8_t psx_read_byte(uint32_t addr);
+        extern uint8_t psx_host_read_byte(uint32_t addr);
         SioIrqEntry *e = &sio_irq_buf[sio_irq_idx];
         e->seq            = sio_irq_seq;
         e->byte_seq       = sio_irq_pending_byte_seq;
@@ -3110,7 +3110,7 @@ static void sio_fire_ack_irq(void) {
         e->active_device  = (uint32_t)active_device;
         e->ctrl           = (uint32_t)sio_ctrl;
         e->func_addr      = g_debug_current_func_addr;
-        e->counter_7514   = (uint32_t)psx_read_byte(0x7514);
+        e->counter_7514   = (uint32_t)psx_host_read_byte(0x7514);
         e->source         = sio_irq_pending_source;
         e->slot           = sio_irq_pending_slot;
         e->delay_applied  = sio_irq_pending_delay;
@@ -3275,7 +3275,7 @@ void sio_tick(int cycles) {
             /* SIO IRQ ring capture. */
             if (PSX_HAS_DIAGNOSTIC_RINGS) {
                 extern uint32_t g_debug_current_func_addr;
-                extern uint8_t psx_read_byte(uint32_t addr);
+                extern uint8_t psx_host_read_byte(uint32_t addr);
                 SioIrqEntry *e = &sio_irq_buf[sio_irq_idx];
                 e->seq            = sio_irq_seq;
                 e->byte_seq       = sio_irq_pending_byte_seq;
@@ -3285,7 +3285,7 @@ void sio_tick(int cycles) {
                 e->active_device  = (uint32_t)active_device;
                 e->ctrl           = (uint32_t)sio_ctrl;
                 e->func_addr      = g_debug_current_func_addr;
-                e->counter_7514   = (uint32_t)psx_read_byte(0x7514);
+                e->counter_7514   = (uint32_t)psx_host_read_byte(0x7514);
                 e->source         = sio_irq_pending_source;
                 e->slot           = sio_irq_pending_slot;
                 e->delay_applied  = sio_irq_pending_delay;

@@ -1086,6 +1086,9 @@ if(BUILD_TESTING)
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bios_emitter_fingerprint.py
                 --cmake ${CMAKE_COMMAND}
                 --target-sources "$<JOIN:$<TARGET_PROPERTY:psxrecomp-bios,SOURCES>,$<COMMA>>")
+        add_test(NAME package_setup_host_paths
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_setup_host_paths.py)
         add_test(NAME pgo_rebuild_flow
             COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pgo_rebuild_flow.py)
@@ -1400,6 +1403,14 @@ if(BUILD_TESTING)
                     --compiler ${CMAKE_C_COMPILER}
                     --guest ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_load_delay_generated.c
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # ramread: every load's PC mark is the last thing before its read
+        # helper (no cycle charge between them; LWC2 marks after its stall).
+        add_test(
+            NAME load_pc_mark_order
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_load_pc_mark_order.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         add_test(
             NAME dirty_text_continuation_guards
             COMMAND ${Python3_EXECUTABLE}
@@ -1571,6 +1582,13 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_extract_discovery_project_root.py
                     --recompiler $<TARGET_FILE:psxrecomp-game>
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # A PS-X EXE split at the boot text floor keeps a branch and its delay
+        # slot in one record (MMV3 MICRO.GER: branch at 0x80018FFC).
+        add_test(
+            NAME extract_floor_cut
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_extract_floor_cut.py
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
         # ---- runtime source-invariant guards --------------------------------
         # These live in runtime/tests/ but only READ runtime source, so they
@@ -1709,11 +1727,32 @@ endif()
 # BIOS ROM and the live RAM (retail and 8 MB maps, render passes, the inline
 # load fast path) split into bytes instead of indexing past a host array: the
 # production memory.c in a fixture, built with AddressSanitizer where available.
+# The same fixture checks which reads reach the main-RAM read watch (ramread)
+# and with which load PC.
 if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
    AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     add_test(NAME memory_unaligned_access
         COMMAND ${Python3_EXECUTABLE} -B
             "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_memory_unaligned_access.py"
+            --cc ${CMAKE_C_COMPILER})
+endif()
+
+# Host reads stay out of the main-RAM read watch; SWL/SWR merge reads and the
+# interpreter's load PCs are marked where the read happens.
+if(BUILD_TESTING AND Python3_Interpreter_FOUND)
+    add_test(NAME ramread_host_reads_guards
+        COMMAND ${Python3_EXECUTABLE} -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_ramread_host_reads_guards.py")
+endif()
+
+# The ramread_* commands from debug_server.c's own source: ranges folded
+# through mirrors, an immediate clear with monotonic sequence numbers, and
+# $ra only for loads with a PC.
+if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+   AND NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    add_test(NAME ramread_commands
+        COMMAND ${Python3_EXECUTABLE} -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_ramread_commands.py"
             --cc ${CMAKE_C_COMPILER})
 endif()
 

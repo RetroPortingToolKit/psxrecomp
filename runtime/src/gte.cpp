@@ -18,7 +18,7 @@
 #include <cmath>
 extern "C" int psx_netplay_active(void);
 
-extern "C" uint32_t psx_read_word(uint32_t addr);
+extern "C" uint32_t psx_host_read_word(uint32_t addr);
 extern "C" int gpu_ws_precise_nclip_enabled(void);
 extern "C" void gpu_ws_note_gte_sxy(int32_t x, int32_t y);
 extern "C" int gpu_ws_projective_clipping_supported(void);
@@ -1416,7 +1416,7 @@ extern "C" int psx_mod_extend_nclip_for_quad_vertex(const CPUState* cpu, uint32_
             !std::isfinite(p[i].z) || !std::isfinite(p[i].near_z) ||
             p[i].near_z<=0 || p[i].z>=p[i].near_z) return 0;
     }
-    const uint32_t xy=cpu->read_word(vertex), zw=cpu->read_word(vertex+4u);
+    const uint32_t xy=psx_host_read_word(vertex), zw=psx_host_read_word(vertex+4u);
     const int16_t v[3]={(int16_t)xy,(int16_t)(xy>>16),(int16_t)zw};
     const int16_t r[3]={(int16_t)cpu->gte_ctrl[3],(int16_t)(cpu->gte_ctrl[3]>>16),
                         (int16_t)cpu->gte_ctrl[4]};

@@ -51,7 +51,7 @@ features also use these dependencies:
 
 | Dependency | Needed when |
 |---|---|
-| A downstream game's pinned `recomp-ui` | `-DPSX_RECOMP_UI=ON` (the launcher UI). Configure fails if the UI source is absent. It is not a submodule of this framework repository. |
+| A downstream game's pinned `recomp-ui` | `-DPSX_RECOMP_UI=ON` (the launcher UI and the F7 save-state browser, `recomp_state_browser.h`). Configure fails if the UI source is absent or predates the browser. It is not a submodule of this framework repository. A build without it has no F7 browser unless `-DRECOMP_UI_ROOT=` names a checkout. |
 | `lib/recomp-net` | `-DPSX_NETPLAY=ON` (netplay). |
 | `lib/retcomm-rbengine` | Netplay or `-DPSX_REWIND=ON` (local rewind, enabled by default). An external checkout can be supplied with `-DRECOMP_RBENGINE_ROOT=/path/to/retcomm-rbengine`. |
 

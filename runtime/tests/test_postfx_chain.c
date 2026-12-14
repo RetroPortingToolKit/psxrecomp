@@ -37,6 +37,9 @@ int main(void) {
     pfx_chain_free(&c);
     check(pfx_chain_builtin("fxaa_hq", &c, err, sizeof err) && c.pass[0].u[0].v[0] == 1.0f, "fxaa_hq preset");
     pfx_chain_free(&c);
+    check(pfx_chain_builtin("fsr_rcas", &c, err, sizeof err) && c.npasses == 1 && !c.uses_mask &&
+          c.pass[0].nuniforms == 1 && !strcmp(c.pass[0].u[0].name, "u_con"), "fsr_rcas preset");
+    pfx_chain_free(&c);
     check(!pfx_chain_builtin("nope", &c, err, sizeof err), "unknown preset refused");
 
     check(parse("pfx 1\n# c\npass a\n shader builtin:blur\n input t source\n scale 0.5\n filter nearest\n"

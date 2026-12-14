@@ -456,7 +456,8 @@ expected = "0x2402FF00" # addiu v0,zero,-256
 
 Signed per-vertex screen-X culls can be listed site by site
 (`slti_sites`, `slti_lower_sites`, `bltz_sites`, `bgez_sites`,
-`clip_edge_x_load_sites` with `clip_edge_width`, `branch_keep_sites`). All are
+`clip_edge_x_load_sites` and `sxy_read_sites` with `clip_edge_width`,
+`branch_keep_sites`). All are
 identity at 4:3, empty by default, and need a regen; `docs/WIDESCREEN.md`
 ("Explicit screen-X cull sites") has the semantics of each kind:
 
@@ -465,16 +466,18 @@ identity at 4:3, empty by default, and need a regen; `docs/WIDESCREEN.md`
 bgez_sites = ["0x80013F40"]              # bgez SX,keep: keep while SX >= -margin
 bltz_sites = ["0x80013F58"]              # bltz SX,reject: reject while SX < -margin
 clip_edge_x_load_sites = ["0x8005F5F4"]  # lh of a clip bound: 0 -> -m, W -> W+m
+sxy_read_sites = ["0x8001B7DC"]          # mfc2 of SXYn: band X reads as 0 or W-1
 clip_edge_width = 320                    # 1..1024; default screen_w_imms[0]
 ```
 
 - Main-EXE generation fails (exit 1) when a listed address does not hold the
   expected instruction: `slti` for both slti kinds, exactly `bltz` / `bgez`,
-  `lh`/`lhu`/`lw` to a nonzero register for clip-edge loads, and a
+  `lh`/`lhu`/`lw` to a nonzero register for clip-edge loads, `mfc2` of
+  `SXY0`..`SXYP` to a nonzero register for SXY reads, and a
   conditional branch (`beq`, `bne`, `blez`, `bgtz` or REGIMM) for
   `branch_keep_sites`.
-- `bgez_sites` and `clip_edge_x_load_sites` (with the width) contribute to the
-  overlay-cache identity only when non-empty.
+- `bgez_sites`, `clip_edge_x_load_sites` and `sxy_read_sites` (with the
+  width) contribute to the overlay-cache identity only when non-empty.
 
 Explicit `bias_sites` / `bias_lower_sites` / `range_sites` may opt into an additional resident
 object lead without widening terrain or render queues:
@@ -726,6 +729,62 @@ Evidence (R4, OpenBIOS, M4 release build with debug tools, `frame_fingerprint`, 
 The other psxrecomp titles have no disc in this test setup, so they keep the
 key off until they are run the same way.
 
+#### `idle_skip_poll_sites`: audited `VSync(-1)` frame waits
+
+The other common PsyQ frame wait is a loop in the game around the VSync query:
+
+```c
+do { n = VSync(-1); } while (n == last);
+```
+
+Each pass, the library routine spills `ra`, `s1` and `s0` to its stack frame,
+reads GPUSTAT and the Timer1 counter, and returns the RAM VBlank counter, which
+only the VBlank interrupt changes. The base detector refuses the loop because
+of the stores and the MMIO reads, and the store-counter extension does not fit
+it either. A title can declare such loops:
+
+```toml
+[runtime]
+idle_skip = true
+# Block-edge PC of each audited loop: its head, the `jal VSync`.
+idle_skip_poll_sites = ["0x8004EDB0", "0x8004EDD8"]
+```
+
+At a listed site the detector accepts, on every pass:
+
+| Shape | Enforced by |
+|---|---|
+| Up to eight block edges; the first one seen is the anchor. | Edge count compared pass to pass, as for the store-counter shape. |
+| Up to eight guest stores, the same number every pass, the last one a word to the same RAM/scratchpad address with the same value. | Store count and last-store record (`memory.c`) compared at the anchor. |
+| MMIO reads only of registers whose read has no side effect: GPUSTAT, I_STAT, I_MASK, and (with block cycles) the timer counters and targets. The same number every pass; any other MMIO access resets the detector. | `g_mmio_pure_read_count`, counted apart in `memory.c`. |
+| Every GPR, `hi` and `lo` identical at the anchor. | The register snapshot. |
+
+A skip is a whole number of passes and lands on the anchor strictly before the
+next device event, so the passes before the event run for real and the
+interrupt is taken at the same edge as without the skip. Guest cycles and all
+device timing are unchanged. The skipped passes' stores rewrite values already
+in memory, and their reads change no device state.
+
+**The audit.** The values those reads return change with time, so the
+detector cannot tell whether an exit depends on them. Before listing a site,
+read the loop and the routine it calls and check that:
+
+1. the loop leaves only through RAM that an interrupt handler or DMA writes
+   (here the VBlank counter the VSync callback increments);
+2. no read MMIO value reaches a branch (PsyQ `VSync`'s `mode < 0` path loads
+   GPUSTAT and Timer1 into registers it restores or overwrites);
+3. the stores are spills of registers the loop does not change.
+
+Overlay code reports its block edges to the detector only when an interrupt is
+pending. While `idle_skip` is on, it also reports the edges of a listed loop
+(the site itself, and every edge while the detector is anchored on one), so
+these sites work in overlays too.
+
+Micro Machines V3 (SLES-00016) is the reference audit: its race engine
+(`MMV3/MICRO/MICRO.<lang>`, five languages) runs two such loops per language
+at the loop heads listed in its `game.toml`. Its `VSync` is the same code in
+every language apart from relocated addresses.
+
 ### `turbo_loads` / `offer_turbo_loads` — deprecated and ignored
 
 **Do not use these keys.** Load acceleration is owned by the Mods catalog:
@@ -783,6 +842,13 @@ auto_skip_fmv = false     # legacy Settings/runtime default
 offer_skip_fmv = true     # false when the game exposes this through Mods
 ```
 
+The launcher and in-game menu offer OpenGL and, with `offer_vulkan`, Vulkan;
+the software renderer is not a player choice. It stays a developer choice
+(`renderer = "software"` here, or `--renderer software`), and the runtime still
+falls back to it when the hardware renderer cannot start. A `settings.toml`
+`renderer = "software"` saved by an older launcher runs OpenGL, with one
+`psxrecomp:` line on stdout (`runtime/include/psx_renderer_choices.h`).
+
 `renderer = "vulkan"` remains an experimental runtime choice and still requires
 a build compiled with Vulkan support. `offer_vulkan` controls launcher
 visibility only; it defaults to false so game projects must explicitly expose
@@ -801,7 +867,7 @@ A setting left unset keeps the title's value. These are settings, not mods.
 |---|---|
 | `[video] internal_resolution` | Internal resolution (Display; Game default, 1x..32x, 4x when none is saved) |
 | `[video] crt_filter` (screen model), `scanlines`, `scanline_strength` | Display / CRT filter |
-| `[video] antialiasing` (linear present), `texture_filtering`, `fmv_filter` | Display / Image filtering |
+| `[video] antialiasing` (linear present), `texture_filtering`, `fmv_filter`, `upscaler`, `fsr_sharpness` | Display / Image filtering |
 | `[video] dynamic_resolution`, `dynamic_resolution_min`, `match_display_max_lines`, `supersample`, `supersample_disable_at_lines` | Display / Automatic resolution |
 | `[video] antialiasing_mode`, `bloom`, `post_shader` (post-processing) | Display |
 | `[audio] spu_hq` | Enhanced audio (General) |
@@ -1111,6 +1177,23 @@ surface colour basis, so it composes with `accurate_blending`. OpenGL only;
 the software and Vulkan renderers do not dither. `PSX_DITHERING=0|1|2`
 overrides it for one run and the `dithering` TCP command switches it live.
 
+### Upscaler (`upscaler`, `fsr_sharpness`)
+
+```toml
+[video]
+upscaler      = "off"   # off (default) | fsr1
+fsr_sharpness = 90      # 0..100, RCAS strength while fsr1 (100 strongest)
+```
+
+`fsr1` runs AMD FidelityFX Super Resolution 1 (EASU upscale, then RCAS
+sharpening) on the OpenGL present whenever the rendered image is smaller than
+the window; at or above the window size nothing changes. Presentation only.
+Players choose it under Display / Image filtering (`video.upscaler`,
+`video.fsr_sharpness` in `settings.toml`); the sharpness applies with the
+player's own FSR 1 choice, and Game default keeps the title's pair.
+`PSX_UPSCALER=off|fsr1` and `PSX_FSR_SHARPNESS` override them for one run;
+the `upscaler` TCP command switches them live. See docs/POST_EFFECTS.md.
+
 ### Texture filtering (`texture_filtering`)
 
 ```toml
@@ -1263,6 +1346,15 @@ that reads Select combinations itself, such as a soft-reset chord, sets
 unbound, and the launcher's reset to default leaves them unbound. A binding the
 player saves in `settings.toml [hotkeys]` still wins, and a title's
 `direct_shortcut` keeps its one-button default.
+
+`game.toml [controller] special_devices` lists the special controller devices
+the title offers its players: any of `"mouse"` (PS1 Mouse), `"guncon"`,
+`"negcon"` and `"jogcon"` (a steering wheel presents a JogCon). Default: none,
+so only the standard pads (digital pad, DualShock) are offered. A device not
+listed is not a launcher or in-game Type, its settings are not listed, and a
+saved `settings.toml` choice of it falls back to the seat's standard pad.
+An unknown name, or a `p1_device`/`p2_device` default naming an unlisted
+device, is a config error. Details: `docs/NATIVE_PERIPHERALS.md`.
 
 A title that computes vibration but cannot send it over SIO to the presented
 pad (a NeGcon has no motors) can call `psx_mod_set_host_rumble(player, small,

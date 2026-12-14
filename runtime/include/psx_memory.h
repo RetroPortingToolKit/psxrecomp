@@ -102,6 +102,20 @@ void psx_host_write_word(uint32_t addr, uint32_t val);
 void psx_host_write_half(uint32_t addr, uint16_t val);
 void psx_host_write_byte(uint32_t addr, uint8_t val);
 
+/* Reads made by the host rather than by a guest load (mods, enhancement logic,
+ * runtime bookkeeping, diagnostic rings). They take the psx_read_* path,
+ * lockstep and data-shard behavior included, but the main-RAM read watch
+ * (debug_server.c ramread_*) never reports them. */
+uint32_t psx_host_read_word(uint32_t addr);
+uint16_t psx_host_read_half(uint32_t addr);
+uint8_t  psx_host_read_byte(uint32_t addr);
+
+/* Untraced peeks for inspection (debug server): the same address decode as a
+ * guest read, MMIO included, without any read hook (memory.c). */
+uint32_t psx_peek_word_untraced(uint32_t addr);
+uint16_t psx_peek_half_untraced(uint32_t addr);
+uint8_t  psx_peek_byte_untraced(uint32_t addr);
+
 /* Side-effect-free aligned word peek (RAM / scratchpad / BIOS ROM only), for
  * the debug path. Returns 0 (and leaves *out alone) for anything else. */
 int psx_peek_word(uint32_t addr, uint32_t *out);

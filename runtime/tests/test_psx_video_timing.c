@@ -15,7 +15,7 @@
 #include <stdio.h>
 
 #define MAX_EDGES 64u
-#define STEP      16u   /* divides both periods and every switch point */
+#define STEP      1u    /* the PAL period (680823) is odd: step every cycle */
 
 static uint64_t s_now;
 static uint32_t s_since_vblank;
@@ -89,15 +89,15 @@ int main(void) {
     expect_edge(0, N);
     expect_edge(1, 2u * N);
 
-    /* 2. NTSC -> PAL mid-frame: the frame in progress ends 677376 from its
-     * start, then every frame is 677376. */
+    /* 2. NTSC -> PAL mid-frame: the frame in progress ends 680823 from its
+     * start, then every frame is 680823. */
     {
         const uint32_t gen = psx_video_timing_generation();
         run_until(2u * N + 100000u);
         gp1_display_mode(0x08000008u);           /* PAL, 320 wide */
-        expect_u64("pal after GP1(08h) bit 3", g_psx_vblank_cycles, 677376u);
+        expect_u64("pal after GP1(08h) bit 3", g_psx_vblank_cycles, 680823u);
         expect_u64("pal lines", g_psx_lines_per_frame, 314u);
-        expect_u64("pal hblank", g_psx_hblank_cycles, 2157u);
+        expect_u64("pal hblank", g_psx_hblank_cycles, 2168u);
         expect_u64("generation bumped", psx_video_timing_generation(), gen + 1u);
     }
     run_until(2u * N + 3u * P);

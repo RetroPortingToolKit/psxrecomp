@@ -33,8 +33,19 @@ static uint64_t other_due;
 #define MDATA 0x1F801820u
 #define MCTRL 0x1F801824u
 
+/* Main-RAM read watch (memory.c, debug_server.c ramread_*): while it is
+ * armed, every RAM word a DMA reads reaches psx_read_word, attributed to the
+ * PC that kicked that channel. */
+int g_ram_read_watch_active;
+static unsigned watched_reads;
+static uint32_t watched_kick_pc;
 uint8_t *memory_get_ram_ptr(void) {return ram;}
 uint32_t psx_read_word(uint32_t address) {
+    if(g_ram_read_watch_active) {
+        CHECK(g_dma_exec_depth>0);
+        CHECK(g_dma_initiator_pc==watched_kick_pc);
+        ++watched_reads;
+    }
     uint32_t value;memcpy(&value,ram+(address&0x1FFFFCu),4);return value;
 }
 void psx_write_word(uint32_t address,uint32_t value) {
@@ -173,12 +184,29 @@ static void live_input(void) {
     CHECK(!memcmp(live,expected,sizeof live));
     CHECK(memcmp(live,original,sizeof live)!=0);
 }
+/* MDEC-in (ch0) runs deferred. Another channel's kick in the meantime
+ * replaces the global initiator PC (try_execute), and the contiguous burst
+ * would read RAM past psx_read_word: with the watch armed, every input word
+ * is read through it, under the ch0 kick's PC. */
+static void watched_input(void) {
+    reset();
+    psx_write_word(0x100,0x30000060u);
+    for(unsigned i=1;i<=96;i++)psx_write_word(0x100+4*i,0xFE000000u);
+    const uint32_t saved_store_pc=g_debug_last_store_pc;
+    watched_kick_pc=g_debug_last_store_pc=0x80031230u;
+    watched_reads=0;g_ram_read_watch_active=1;
+    kick(0,0x100,97,0);
+    g_dma_initiator_pc=0x80045670u;   /* a later kick of another channel */
+    finish(0);
+    g_ram_read_watch_active=0;g_debug_last_store_pc=saved_store_pc;
+    CHECK(watched_reads==97);
+}
 int main(void) {
     output_case(0x1000,192,0,2);output_case(0x1000,7,0,2);
     output_case(0x1FFFFCu,71,0,2);output_case(8,71,1,2);
     output_case(0x1000,128,0,3);output_case(0x1000,17,0,3);
-    stalled_and_cancelled();disabled_channel();partial_snapshot(0);partial_snapshot(1);live_input();
+    stalled_and_cancelled();disabled_channel();partial_snapshot(0);partial_snapshot(1);live_input();watched_input();
     if(failures)return 1;
-    puts("PASS actual MDEC/DMA jobs: data/provenance/tails/wrap/decrement/live input/stall/cancel/partial restore");
+    puts("PASS actual MDEC/DMA jobs: data/provenance/tails/wrap/decrement/live input/stall/cancel/partial restore/watched input");
     return 0;
 }

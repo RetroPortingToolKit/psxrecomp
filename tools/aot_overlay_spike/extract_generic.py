@@ -639,6 +639,35 @@ def page_aligned_region(base, data):
 def is_psx_exe(data):
     return len(data) >= 0x20 and data[:8] == b'PS-X EXE'
 
+def psx_exe_text(data):
+    """(entry_pc, t_addr, text) of a PS-X EXE.
+
+    The BIOS loader copies the t_size bytes after the 0x800-byte header to
+    t_addr and nothing else. Files are often padded past t_size to a fixed
+    length; those bytes never reach RAM, so they are not part of the image.
+    ``text`` is shorter than t_size only when the file is truncated.
+    """
+    entry_pc, t_addr, t_size = (struct.unpack_from('<I', data, offset)[0]
+                                for offset in (0x10, 0x18, 0x1C))
+    return entry_pc, t_addr, data[0x800:0x800 + t_size]
+
+def floor_cut(body, base, floor):
+    """Where to split a PS-X EXE body that straddles the boot text floor.
+
+    The cut is ``floor`` unless the word just below it is a branch or jump:
+    its delay slot is then the first word above the floor, and the recompiler
+    cannot emit a control transfer whose mandatory delay slot lies in another
+    record. The cut then moves one word up so the pair stays together. A
+    branch-shaped word in a delay slot is not valid code, so one step is
+    enough. ``base`` and ``floor`` are physical addresses.
+    """
+    if not base < floor < base + len(body):
+        return None
+    before = _word(body, floor - base - 4)
+    if co._is_control_flow(before) and floor + 4 < base + len(body):
+        return floor + 4
+    return floor
+
 def make_psx_exe(body, load_addr, entry_pc):
     """Wrap positioned bytes for normal-mode discovery only.
 
@@ -1065,9 +1094,10 @@ def main():
         if dcrc in seen_crc: continue
         seen_crc.add(dcrc)
         if is_psx_exe(data):
-            entry_pc=struct.unpack_from('<I',data,0x10)[0]
-            t_addr=struct.unpack_from('<I',data,0x18)[0]
-            body=data[2048:]
+            entry_pc,t_addr,body=psx_exe_text(data)
+            if len(body)!=struct.unpack_from('<I',data,0x1C)[0] or not body:
+                print(f"  [PS-X EXE] {p}: t_size does not fit the file, skipped")
+                continue
             seeds_all,aliases_all=full_discovery_seeds(data, a.recompiler, tmp)
             if seeds_all is None:
                 seeds_all=prologues(body, t_addr)
@@ -1077,7 +1107,7 @@ def main():
             # split body into floor-clamped window regions
             base=t_addr & 0x1FFFFFFF
             end=base+len(body)
-            cut = floor_page if base < floor_page < end else None
+            cut = floor_cut(body, base, floor_page)
             spans=[(base, cut)] if cut else [(base,end)]
             if cut: spans.append((cut,end))
             for lo,hi in spans:

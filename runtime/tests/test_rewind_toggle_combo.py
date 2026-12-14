@@ -31,7 +31,7 @@ assert "savestate_input_guard_arm();" in MAIN
 assert "savestate_input_guard_active()" in MAIN
 assert "out->buttons = 0xFFFFu;" in MAIN
 assert "pad_from_keyboard(1) != 0xFFFFu" in MAIN
-assert "savestate_menu_ignore_toggle_release" in MAIN
+assert "PSX_SAVESTATE_MENU_HELD_TOGGLE" in MAIN
 assert "savestate_menu_open_key" in MAIN
 assert "savestate_menu_toggle(key)" in MAIN
 assert "savestate_menu_toggle(0)" in MAIN

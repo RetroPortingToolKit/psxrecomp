@@ -34,6 +34,21 @@
  * so interior viewports keep their vanilla culls while full-width viewports
  * widen on each side that touches the display edge.
  *
+ * sxy_read_sites -- `mfc2 rt, SXYn` whose packed word only feeds a trivial
+ * all-vertices reject, e.g. an AND fold tested against a mask that holds the
+ * sign bits and the bits at or above the screen width:
+ *
+ *     mfc2  v0, SXY0
+ *     mfc2  v1, SXY1
+ *     and   v0, v0, v1
+ *     ...
+ *     and   v0, v0, mask  ; 0xF3008600: off the top/bottom, left or right
+ *     bnez  v0, reject
+ *
+ * The read X moves from the revealed band onto the canonical edge
+ * (psx_ws_sxy_read_x_value), so the guest's own test keeps every primitive
+ * with a vertex in the band, on either side, whatever its mask.
+ *
  * screen_x_sites on `lui`, `bltz` and `bgez` -- a screen X kept in the
  * high half of a register (`SX << 16`), as a renderer does when it tests the
  * sign of differences and masks whole points at once:
@@ -106,6 +121,23 @@ static inline uint32_t psx_ws_clip_edge_x_value(uint32_t v, uint32_t w,
     if (v == 0u) return (uint32_t)(-m);
     if (v == w) return (uint32_t)((int32_t)w + m);
     return v;
+}
+
+/* sxy_read_sites: a packed GTE SXY word (Y in the high half, X in the low,
+ * both int16) read by `mfc2` for a trivial screen-extent reject only. An X in
+ * the revealed left band [-m, 0) reads as 0 and one in the right band
+ * [w, w + m) as w - 1, so whatever bit test the guest folds over its vertices
+ * (sign bits, bits at or above the screen width) sees those vertices as on
+ * screen; Y and every other X are unchanged. Identity at m == 0. */
+static inline uint32_t psx_ws_sxy_read_x_value(uint32_t sxy, uint32_t w,
+                                               int32_t m)
+{
+    if (m <= 0) return sxy;
+    int32_t x = (int32_t)(int16_t)(uint16_t)(sxy & 0xFFFFu);
+    if (x < 0 && x >= -m) x = 0;
+    else if (x >= (int32_t)w && x < (int32_t)w + m) x = (int32_t)w - 1;
+    else return sxy;
+    return (sxy & 0xFFFF0000u) | ((uint32_t)x & 0xFFFFu);
 }
 
 /* Widened value of `lui rt, imm` when imm is a screen-X edge in pixels: a

@@ -232,6 +232,15 @@ typedef struct {
 void  gl_renderer_bloom_debug(float strength, float threshold, int time,
                               GlBloomInfo *out);
 int  gl_renderer_set_post_aa(int mode);
+/* Present upscaler: FSR 1 (EASU while the rendered image is smaller than
+ * the window, then RCAS sharpening). Presentation only. sharpness_pct 0..100
+ * (100 strongest; 90 = AMD's default 0.2 stops). */
+enum { GL_UPSCALER_OFF = 0, GL_UPSCALER_FSR1 = 1 };
+int  gl_renderer_set_upscaler(int mode, int sharpness_pct);
+int  gl_renderer_upscaler(void);
+int  gl_renderer_upscaler_engaged(void);   /* FSR on and the last frame upscaled */
+void gl_renderer_upscaler_stats(int *sharpness_pct, uint64_t *easu_frames,
+                                uint64_t *rcas_passes);
 int  gl_renderer_post_aa(void);
 uint64_t gl_renderer_post_aa_passes(void);
 double gl_renderer_post_aa_gpu_us(void);   /* debug builds, PSX_POST_AA_TIME=N: mean pass time (us), resets */
@@ -306,6 +315,19 @@ void gl_renderer_present_vram(int disp_x, int disp_y, int w, int h, int linear,
  * disp_x) straight to the window, no CPU readback. Returns 0 if no wide surface
  * exists for disp_x (caller falls back to the CPU readout path). */
 int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear);
+/* Same, with the native-wide side shutter (ws_shutter.h, Q16, 65536 = open):
+ * the outer part of each reveal band is drawn black after the frame. The value
+ * rides in the render-thread present record, so it matches the frame it was
+ * read for. */
+int gl_renderer_present_wide_fbo_shutter(int disp_x, int disp_y, int disp_h, int linear,
+                                         uint32_t shutter_open_q16);
+/* Shutter for the next gl_renderer_present() wide frame (CPU-readout fallback);
+ * reveal_src/total_src are source columns. Consumed by that present. */
+/* Fixed frame (ws_shutter.h): reveal/total source columns of the wide present,
+ * or 0, 0 for off. Pinned 4:3 presents then use the closed-shutter rect. Call
+ * from the emulation thread; synchronises with the render thread on a change. */
+void gl_renderer_set_fixed_frame(int reveal_src, int total_src);
+void gl_renderer_set_cpu_wide_shutter(uint32_t open_q16, int reveal_src, int total_src);
 
 /* Display aspect for the present letterbox (default 4:3). A wide aspect
  * stretches the 4:3 frame; pair with gte_set_display_aspect (cpu_state.h)

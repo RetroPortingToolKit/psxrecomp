@@ -650,6 +650,12 @@ determinism and cycle-accounting policy) is documented in
 `func_override_add` (game `EXTRAS_SOURCES` constructors, the progressive-
 decompilation idiom) bypass package gating and are always active; packages
 are the right home for anything a player should be able to toggle.
+Direct and package overrides share one table of up to `FO_MAX_OVERRIDES`
+(4096) entries. It grows as overrides register and looks addresses up by
+hash, so a dispatch costs the same with ten overrides or a few hundred. The
+`func_override` TCP command lists every entry with `calls` (consults,
+declines included), `handled` (calls the override took over),
+`guard_misses`, `package` and `credit`.
 ### Session starts and mod-owned state
 
 What a plugin sets up should last only for a session whose resolved plan

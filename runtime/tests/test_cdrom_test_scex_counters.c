@@ -2,6 +2,7 @@
  * Includes the production unit and drives it through its real MMIO API.
  */
 #include "../src/cdrom.c"
+#include "cdrom_test_latency.h"
 
 uint64_t psx_cycle_count, s_frame_count;
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -63,6 +64,7 @@ static void expect_ack_response(const uint8_t *expected, size_t count,
 static void test_cmd(uint8_t sub) {
     cdrom_write(0x1f801802, sub);
     cdrom_write(0x1f801801, 0x19);
+    finish_command_latency();
 }
 
 int main(void) {
@@ -72,6 +74,7 @@ int main(void) {
     cdrom_init("synthetic");
 
     cdrom_write(0x1f801801, 0x01);
+    finish_command_latency();
     expect_ack_response(status, sizeof(status), "GetStat returns motor status");
 
     test_cmd(0x05);

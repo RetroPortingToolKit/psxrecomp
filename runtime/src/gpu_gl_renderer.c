@@ -81,6 +81,7 @@
 #include "gpu_sw_renderer.h"
 #include "gpu_fmv_hd.h"
 #include "gpu_gl_renderer.h"
+#include "ws_shutter.h"
 #include "presentation_gpu.h"
 #include "video_telemetry.h"
 #include "gpu_hd_textures.h"
@@ -548,7 +549,8 @@ static uint64_t presentation_display_tick(void *user, uint64_t now);
 static void presentation_display_cancel(void);
 static void seq_grab(GLuint fbo, int x, int y, int w, int h, int scale, int kind);
 static void presentation_display_arm(int w, int h, int linear, int force_4_3,
-                                     const int crop[4]);
+                                     const int crop[4], uint32_t shutter,
+                                     int shutter_reveal, int shutter_total);
 static int presentation_native_display_rate(void);
 static int presentation_wide_display_rate(void);
 
@@ -714,6 +716,16 @@ static GLuint s_capture_read_tex,s_capture_read_fbo;
 static int s_capture_read_w,s_capture_read_h;
 static void          gl_swap_with_osd(void);
 static int           s_post_aa = 0;   /* GL_POST_AA_*; post-process AA (post_aa_apply) */
+/* Present upscaler (gl_renderer_set_upscaler): GL_UPSCALER_OFF keeps the
+ * title's present filter; GL_UPSCALER_FSR1 runs FSR 1 EASU wherever the
+ * rendered image is smaller than the window and RCAS sharpening after it.
+ * s_fsr_easu_used: the last presented frame went through EASU (RCAS runs
+ * only then). s_fsr_rcas_con: RCAS strength, exp2(-sharpness in stops). */
+static int           s_upscaler = 0;
+static int           s_fsr_easu_used = 0;
+static float         s_fsr_rcas_con = 0.87055056f;   /* exp2(-0.2) */
+static int           s_fsr_sharpness = 90;
+static uint64_t      s_fsr_easu_frames = 0, s_fsr_rcas_passes = 0;   /* debug counters */
 static int s_native_surface_enabled, s_native_surface_pending;
 static int s_native_surface_rect[4]; /* Fresh native backbuffer content, GL coordinates. */
 static double s_native_surface_distance, s_native_surface_width, s_native_surface_units;
@@ -1271,6 +1283,9 @@ static uint64_t   s_coh_seq = 0;
 static uint64_t s_present_dirty[PRES_ROWS];
 static int s_last_present_path = -1;
 static int s_last_dx, s_last_dy, s_last_dw, s_last_dh;
+/* Side-shutter state of the last native-wide present: an unchanged frame must
+ * still be redrawn while a shutter animates. */
+static uint32_t s_last_wide_shutter = 65536u;
 /* After savestate restore: keep swapping for a few presents even when the
  * display rect is byte-identical to the last swap. Double/triple-buffered
  * windows otherwise can leave a stale back buffer on screen while vblanks
@@ -1379,6 +1394,7 @@ static void hold_capture_drawable(void) {
 static void letterbox_rect_aspect(int ww, int wh, int num, int den,
                                   int *x, int *y, int *w, int *h);
 static void letterbox_rect(int ww, int wh, int *x, int *y, int *w, int *h);
+static void letterbox_pin_43(int ww, int wh, int *x, int *y, int *w, int *h);
 
 /* Size of a display-band capture (temporal-blend history, hold-last) whose
  * source band is sw x sh pixels at the output scale. Normally that size. In
@@ -1395,7 +1411,7 @@ static void hiw_capture_size(int sw, int sh, int force_4_3, int *cw, int *ch) {
     if (!s_hiw || !s_win) return;
     SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     if (ww < 1 || wh < 1) return;
-    if (force_4_3) letterbox_rect_aspect(ww, wh, 4, 3, &lx, &ly, &lw, &lh);
+    if (force_4_3) letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
     else letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
     if (lw > 0 && lh > 0 && (int64_t)lw * lh < (int64_t)sw * sh) {
         *cw = lw; *ch = lh;
@@ -1609,6 +1625,37 @@ uint64_t gl_renderer_post_aa_passes(void) {
     return s_paa_passes;
 }
 
+/* FSR 1 upscaling. mode GL_UPSCALER_OFF / GL_UPSCALER_FSR1; sharpness_pct
+ * 0..100 maps to RCAS's 2..0 stops (100 = strongest, AMD's default 0.2 stops
+ * is 90). Presentation only: guest state, the canonical VRAM and netplay
+ * digests never see it. */
+int gl_renderer_set_upscaler(int mode, int sharpness_pct) {
+    if (mode != GL_UPSCALER_FSR1) mode = GL_UPSCALER_OFF;
+    if (sharpness_pct < 0) sharpness_pct = 0;
+    if (sharpness_pct > 100) sharpness_pct = 100;
+    GL_RT_SYNC("upscaler");
+    s_upscaler = mode;
+    s_fsr_sharpness = sharpness_pct;
+    s_fsr_rcas_con = exp2f(-2.0f * (1.0f - (float)sharpness_pct / 100.0f));
+    if (mode == GL_UPSCALER_OFF) s_fsr_easu_used = 0;
+    return 1;
+}
+int gl_renderer_upscaler(void) {
+    GL_RT_SYNC("upscaler");
+    return s_upscaler;
+}
+int gl_renderer_upscaler_engaged(void) {
+    GL_RT_SYNC("upscaler");
+    return s_upscaler == GL_UPSCALER_FSR1 && s_fsr_easu_used;
+}
+void gl_renderer_upscaler_stats(int *sharpness_pct, uint64_t *easu_frames,
+                                uint64_t *rcas_passes) {
+    GL_RT_SYNC("upscaler");
+    if (sharpness_pct) *sharpness_pct = s_fsr_sharpness;
+    if (easu_frames) *easu_frames = s_fsr_easu_frames;
+    if (rcas_passes) *rcas_passes = s_fsr_rcas_passes;
+}
+
 /* ---- shared post-pass plumbing (post-process AA, bloom) -------------------
  * Both passes work in place on the composed game image in the window: clip
  * the rect to the drawable, snapshot it into one shared copy texture (the
@@ -1775,10 +1822,94 @@ static const char *PRESENT_FS =
     "      acc += texture(u_tex, clamp((base + vec2(i, j) * st) / u_tex_size, lo, hi));\n"
     "  return acc / float(n.x * n.y);\n"
     "}\n"
+    /* FSR 1 EASU (u_sharp == 4): AMD FidelityFX Super Resolution 1.0 edge
+     * adaptive spatial upsampling, ported from ffx_fsr1.h (MIT, Copyright (c)
+     * 2021 Advanced Micro Devices, Inc.). 12 taps around the output pixel's
+     * source position; a direction and length from the luma gradients of the
+     * centre 2x2 shape an anisotropic lanczos-like kernel, deringed by the
+     * centre's min/max. Only selected while the source is smaller than the
+     * output. Taps clamp to the source rect (u_uv_rect) in texels. */
+    "vec3 easu_tap(ivec2 p, ivec2 lo, ivec2 hi){ return texelFetch(u_tex, clamp(p, lo, hi), 0).rgb; }\n"
+    "float easu_l(vec3 c){ return c.g + 0.5 * (c.r + c.b); }\n"
+    "void easu_set(inout vec2 dir, inout float len, float w,\n"
+    "              float lA, float lB, float lC, float lD, float lE){\n"
+    "  float dc = lD - lC, cb = lC - lB;\n"
+    "  float lenX = max(abs(dc), abs(cb));\n"
+    "  float dirX = lD - lB;\n"
+    "  lenX = clamp(abs(dirX) / max(lenX, 1.0e-8), 0.0, 1.0); lenX *= lenX;\n"
+    "  float ec = lE - lC, ca = lC - lA;\n"
+    "  float lenY = max(abs(ec), abs(ca));\n"
+    "  float dirY = lE - lA;\n"
+    "  lenY = clamp(abs(dirY) / max(lenY, 1.0e-8), 0.0, 1.0); lenY *= lenY;\n"
+    "  dir += vec2(dirX, dirY) * w;\n"
+    "  len += (lenX + lenY) * w;\n"
+    "}\n"
+    "void easu_acc(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len2,\n"
+    "              float lob, float clp, vec3 c){\n"
+    "  vec2 v = vec2(dot(off, dir), dot(off, vec2(-dir.y, dir.x))) * len2;\n"
+    "  float d2 = min(dot(v, v), clp);\n"
+    "  float wB = 0.4 * d2 - 1.0, wA = lob * d2 - 1.0;\n"
+    "  wB *= wB; wA *= wA;\n"
+    "  wB = 1.5625 * wB - 0.5625;\n"
+    "  float w = wB * wA;\n"
+    "  aC += c * w; aW += w;\n"
+    "}\n"
+    "vec4 easu(vec2 uv){\n"
+    "  vec2 lo_f = min(u_uv_rect.xy, u_uv_rect.zw) * u_tex_size;\n"
+    "  vec2 hi_f = max(u_uv_rect.xy, u_uv_rect.zw) * u_tex_size;\n"
+    "  ivec2 lo = ivec2(floor(lo_f)), hi = ivec2(floor(hi_f));\n"
+    "  vec2 pp = uv * u_tex_size - 0.5;\n"
+    "  vec2 fp = floor(pp); pp -= fp;\n"
+    "  ivec2 f0 = ivec2(fp);\n"
+    /*      b c        f = f0 (0,0), g (1,0), j (0,1), k (1,1)
+     *    e f g h
+     *    i j k l
+     *      n o    */
+    "  vec3 b = easu_tap(f0 + ivec2(0,-1), lo, hi), c = easu_tap(f0 + ivec2(1,-1), lo, hi);\n"
+    "  vec3 e = easu_tap(f0 + ivec2(-1,0), lo, hi), f = easu_tap(f0, lo, hi);\n"
+    "  vec3 g = easu_tap(f0 + ivec2(1,0), lo, hi),  h = easu_tap(f0 + ivec2(2,0), lo, hi);\n"
+    "  vec3 i = easu_tap(f0 + ivec2(-1,1), lo, hi), j = easu_tap(f0 + ivec2(0,1), lo, hi);\n"
+    "  vec3 k = easu_tap(f0 + ivec2(1,1), lo, hi),  l = easu_tap(f0 + ivec2(2,1), lo, hi);\n"
+    "  vec3 n = easu_tap(f0 + ivec2(0,2), lo, hi),  o = easu_tap(f0 + ivec2(1,2), lo, hi);\n"
+    "  float bL = easu_l(b), cL = easu_l(c), eL = easu_l(e), fL = easu_l(f);\n"
+    "  float gL = easu_l(g), hL = easu_l(h), iL = easu_l(i), jL = easu_l(j);\n"
+    "  float kL = easu_l(k), lL = easu_l(l), nL = easu_l(n), oL = easu_l(o);\n"
+    "  vec2 dir = vec2(0.0); float len = 0.0;\n"
+    "  easu_set(dir, len, (1.0 - pp.x) * (1.0 - pp.y), bL, eL, fL, gL, jL);\n"
+    "  easu_set(dir, len, pp.x * (1.0 - pp.y),         cL, fL, gL, hL, kL);\n"
+    "  easu_set(dir, len, (1.0 - pp.x) * pp.y,         fL, iL, jL, kL, nL);\n"
+    "  easu_set(dir, len, pp.x * pp.y,                 gL, jL, kL, lL, oL);\n"
+    "  float dirR = dot(dir, dir);\n"
+    "  bool zro = dirR < (1.0 / 32768.0);\n"
+    "  dirR = zro ? 1.0 : inversesqrt(dirR);\n"
+    "  dir.x = zro ? 1.0 : dir.x;\n"
+    "  dir *= dirR;\n"
+    "  len = len * 0.5; len *= len;\n"
+    "  float stretch = dot(dir, dir) / max(abs(dir.x), abs(dir.y));\n"
+    "  vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);\n"
+    "  float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;\n"
+    "  float clp = 1.0 / lob;\n"
+    "  vec3 mn = min(min(f, g), min(j, k)), mx = max(max(f, g), max(j, k));\n"
+    "  vec3 aC = vec3(0.0); float aW = 0.0;\n"
+    "  easu_acc(aC, aW, vec2( 0.0,-1.0) - pp, dir, len2, lob, clp, b);\n"
+    "  easu_acc(aC, aW, vec2( 1.0,-1.0) - pp, dir, len2, lob, clp, c);\n"
+    "  easu_acc(aC, aW, vec2(-1.0, 1.0) - pp, dir, len2, lob, clp, i);\n"
+    "  easu_acc(aC, aW, vec2( 0.0, 1.0) - pp, dir, len2, lob, clp, j);\n"
+    "  easu_acc(aC, aW, vec2( 0.0, 0.0) - pp, dir, len2, lob, clp, f);\n"
+    "  easu_acc(aC, aW, vec2(-1.0, 0.0) - pp, dir, len2, lob, clp, e);\n"
+    "  easu_acc(aC, aW, vec2( 1.0, 1.0) - pp, dir, len2, lob, clp, k);\n"
+    "  easu_acc(aC, aW, vec2( 2.0, 1.0) - pp, dir, len2, lob, clp, l);\n"
+    "  easu_acc(aC, aW, vec2( 2.0, 0.0) - pp, dir, len2, lob, clp, h);\n"
+    "  easu_acc(aC, aW, vec2( 1.0, 0.0) - pp, dir, len2, lob, clp, g);\n"
+    "  easu_acc(aC, aW, vec2( 1.0, 2.0) - pp, dir, len2, lob, clp, o);\n"
+    "  easu_acc(aC, aW, vec2( 0.0, 2.0) - pp, dir, len2, lob, clp, n);\n"
+    "  return vec4(clamp(aC / aW, mn, mx), 1.0);\n"
+    "}\n"
     "void main(){\n"
     "  vec2 uv = v_uv;\n"
     "  vec4 c;\n"
-    "  if (u_sharp == 2) { c = bicubic(uv); }\n"
+    "  if (u_sharp == 4) { c = easu(uv); }\n"
+    "  else if (u_sharp == 2) { c = bicubic(uv); }\n"
     "  else if (u_sharp == 3) { c = area_resolve(uv); }\n"
     "  else {\n"
     "    if (u_sharp == 1) {\n"
@@ -6089,6 +6220,31 @@ static void letterbox_rect(int ww, int wh, int *x, int *y, int *w, int *h) {
     letterbox_rect_aspect(ww, wh, s_aspect_num, s_aspect_den, x, y, w, h);
 }
 
+/* Fixed frame (psx_mod_set_widescreen_fixed_frame): pinned 4:3 presents use the
+ * rect a closed shutter leaves on a wide present of this window (ws_shutter.h),
+ * instead of the full-height 4:3 fit. Off, or no wide aspect: the 4:3 fit. */
+static int s_fixed_frame_reveal, s_fixed_frame_total;   /* 0 = off */
+void gl_renderer_set_fixed_frame(int reveal_src, int total_src) {
+    if (s_fixed_frame_reveal == reveal_src && s_fixed_frame_total == total_src) return;
+    GL_RT_SYNC("set_fixed_frame");
+    s_fixed_frame_reveal = reveal_src;
+    s_fixed_frame_total = total_src;
+    /* An unchanged frame must still be redrawn into the new rect. */
+    s_last_present_path = -1;
+    s_force_present_remaining = 2;
+    hold_invalidate();
+}
+static void letterbox_pin_43(int ww, int wh, int *x, int *y, int *w, int *h) {
+    if (s_fixed_frame_reveal > 0 && s_fixed_frame_total > 0 &&
+        s_aspect_num * 3 > s_aspect_den * 4) {
+        const WsRect r = ws_fixed_frame_rect(ww, wh, s_aspect_num, s_aspect_den,
+                                             s_fixed_frame_reveal, s_fixed_frame_total);
+        *x = r.x; *y = r.y; *w = r.w; *h = r.h;
+        return;
+    }
+    letterbox_rect_aspect(ww, wh, 4, 3, x, y, w, h);
+}
+
 static GLuint make_tex(GLenum internal, int w, int h, GLenum fmt, GLenum type) {
     GLuint t = 0;
     glGenTextures(1, &t);
@@ -6878,7 +7034,10 @@ static void present_fmv_hd(const FmvHdImage *hd) {
     glViewport(0, 0, ww, wh);
     glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
     int lx, ly, lw, lh;
-    letterbox_rect_aspect(ww, wh, hd->w, hd->h, &lx, &ly, &lw, &lh);
+    if (hd->w * 3 == hd->h * 4)   /* a 4:3 movie is a pinned 4:3 present */
+        letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
+    else
+        letterbox_rect_aspect(ww, wh, hd->w, hd->h, &lx, &ly, &lw, &lh);
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
     if (!s_fmvhd_tex) glGenTextures(1, &s_fmvhd_tex);
@@ -6911,12 +7070,46 @@ static void present_fmv_hd(const FmvHdImage *hd) {
     s_last_present_path = GL_PRES_CPU;
 }
 
+/* Presentation-only side shutters (ws_shutter.h): black out the outer part of
+ * each reveal band of the wide image already drawn into the rect (lx, ly, lw,
+ * lh) of the default framebuffer. Drawn after the post-effect chains so no
+ * stage can bleed light into the bars. Scale and position of the picture are
+ * untouched. */
+static void present_shutter_bars(uint32_t open_q16, int lx, int ly, int lw, int lh,
+                                 int reveal, int total) {
+    const WsShutterBars b = ws_shutter_bars(open_q16, lw, reveal, total);
+    if (b.bar_l <= 0 || lh <= 0) return;
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0.f, 0.f, 0.f, 1.f);
+    glScissor(lx, ly, b.bar_l, lh);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor(lx + lw - b.bar_r, ly, b.bar_r, lh);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+}
+
+/* Shutter for the next gl_renderer_present() wide frame (CPU-readout wide
+ * fallback). Consumed by that call; reveal/total are source columns. */
+static uint32_t s_cpu_wide_shutter = 65536u;
+static int s_cpu_wide_shutter_reveal, s_cpu_wide_shutter_total;
+void gl_renderer_set_cpu_wide_shutter(uint32_t open_q16, int reveal_src, int total_src) {
+    GL_RT_SYNC("set_cpu_wide_shutter");
+    s_cpu_wide_shutter = ws_shutter_clamp(open_q16);
+    s_cpu_wide_shutter_reveal = reveal_src;
+    s_cpu_wide_shutter_total = total_src;
+}
+
 void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linear,
                          int force_4_3, int content_w, uint64_t guest_cycle,
                          uint64_t guest_frame, uint64_t guest_epoch,
                          uint64_t stream_generation, int stream_lba, int delivered_lba,
                          uint32_t decode_serial) {
     GL_RT_SYNC("present");
+    const uint32_t cpu_shutter = s_cpu_wide_shutter;
+    const int cpu_shutter_reveal = s_cpu_wide_shutter_reveal;
+    const int cpu_shutter_total = s_cpu_wide_shutter_total;
+    s_cpu_wide_shutter = 65536u;
     if (!s_ctx) return;
     if (s_present_d24) {
         FmvHdImage hd;
@@ -6931,7 +7124,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
     int lx, ly, lw, lh;
     if (force_4_3)
-        letterbox_rect_aspect(ww, wh, 4, 3, &lx, &ly, &lw, &lh);
+        letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
     else
         letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
     /* Short GP1(07h) bands (MotK FMV is 128 lines) only fill a fraction of
@@ -7014,6 +7207,8 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     if (chroma) p_glUniform1i(s_present_uChroma, 0);
     p_glBindVertexArray(0); p_glUseProgram(0);
     pres_record(GL_PRES_CPU, 0, 0, src_w, src_h, lx, ly, lw, lh);
+    if (cpu_shutter < 65536u && !force_4_3 && !crop)
+        present_shutter_bars(cpu_shutter, lx, ly, lw, lh, cpu_shutter_reveal, cpu_shutter_total);
     hold_capture_drawable();
     latency_ring_mark(LAT_SWAP_BEGIN);
     gl_swap_with_osd();
@@ -10138,7 +10333,25 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
     /* The rasterized path already renders at the internal scale, so it has no
      * low-res source to reconstruct — keep the plain sample, unless the
      * internal image is larger than the output: then resolve its area. */
-    if (area && s_present_uSharp >= 0) {
+    /* FSR 1: EASU wherever the rendered image is smaller than the output on
+     * at least one axis and larger on neither (it is an upscaler; a downscale
+     * keeps the area resolve). Rendered content only -- v_flip=0 is an
+     * already-composed window image. */
+    int fsr = 0;
+    if (s_upscaler == GL_UPSCALER_FSR1 && v_flip && !area && s_present_uSharp >= 0 &&
+        lw > 0 && lh > 0 && w > 0 && h > 0) {
+        const int sw = w * (src_scale > 1 ? src_scale : 1);
+        const int sh = h * (src_scale > 1 ? src_scale : 1);
+        fsr = sw <= lw && sh <= lh && (sw < lw || sh < lh);
+    }
+    if (v_flip) s_fsr_easu_used = fsr;
+    if (fsr) s_fsr_easu_frames++;
+    if (fsr) {
+        const float ss = (float)(src_scale > 1 ? src_scale : 1);
+        p_glUniform1i(s_present_uSharp, 4);
+        if (s_present_uTexSize >= 0)
+            p_glUniform2f(s_present_uTexSize, tex_w * ss, tex_h * ss);
+    } else if (area && s_present_uSharp >= 0) {
         p_glUniform1i(s_present_uSharp, 3);
         if (s_present_uTexSize >= 0)
             p_glUniform2f(s_present_uTexSize, tex_w * (float)src_scale,
@@ -10276,7 +10489,7 @@ int gl_renderer_present_hold_last(void) {
                             0, 0, s_hold_image.w, s_hold_image.h, 0, lx, ly, lw, lh, 0, 0, 1);
     } else {
         if (s_hold_force_4_3)
-            letterbox_rect_aspect(ww, wh, 4, 3, &lx, &ly, &lw, &lh);
+            letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
         else
             letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
         present_target_quad(s_hold_image.tex, s_hold_image.w, s_hold_image.h,
@@ -10356,7 +10569,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     int lx, ly, lw, lh;
     if (force_4_3)
-        letterbox_rect_aspect(ww, wh, 4, 3, &lx, &ly, &lw, &lh);
+        letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
     else
         letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
     /* No short-band adjustment on the 15-bit FBO path: a game's native short
@@ -10425,7 +10638,8 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     const int native_crop[4] = { disp_x, disp_y, w, h };
     if ((geometry || presentation_native_display_rate()) && presentation_display_unobstructed())
         presentation_display_arm(w, h, linear, force_4_3,
-                                 geometry ? geometry_crop : native_crop);
+                                 geometry ? geometry_crop : native_crop,
+                                 WS_SHUTTER_OPEN_FULL, 0, 0);
 }
 
 /* Native-wide fast path: authoritatively copy the canonical 4:3 framebuffer
@@ -10506,12 +10720,13 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
  * disp_y+disp_h] region into the letterbox, V-flipped like present_vram (FBO y
  * bottom-origin → window top). Returns 0 if there's no wide surface for base_x
  * (caller falls back). disp_x is the displayed buffer base (the wide-surface key). */
-static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear) {
+static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
+                                 uint32_t shutter) {
     if (rth_record_mode()) {
         /* The caller falls back to the CPU path on 0: answer from the mirror. */
         if (!s_ctx || !s_raster_ok || !rth_mirror_wide_present_ok(disp_x)) return 0;
-        const int32_t a[4] = { disp_x, disp_y, disp_h, linear };
-        if (rth_record_present(RTH_PRESENT_WIDE, 4, a)) return 1;
+        const int32_t a[5] = { disp_x, disp_y, disp_h, linear, (int32_t)shutter };
+        if (rth_record_present(RTH_PRESENT_WIDE, 5, a)) return 1;
         gl_rth_acquire("present_oversize");
     }
     if (!s_ctx || !s_raster_ok || g_wide_w <= 0) return 0;
@@ -10560,6 +10775,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
         s_last_present_path == GL_PRES_WIDE &&
         s_last_dx == disp_x && s_last_dy == disp_y &&
         s_last_dw == g_wide_w && s_last_dh == disp_h &&
+        s_last_wide_shutter == shutter &&
         !present_dirty_test(0, disp_y, VRAM_W - 1, disp_y + disp_h - 1) &&
         !ov_needs_present() &&
         !psx_present_vsync_owns_cadence() &&
@@ -10595,6 +10811,8 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
                            present_alloc_extent(VRAM_H, s_hr_scale), disp_x, disp_y,
                            g_wide_w - 2 * g_wide_off, disp_h, g_wide_off, g_wide_w);
     pres_record(GL_PRES_WIDE, disp_x, disp_y, g_wide_w, disp_h, lx, ly, lw, lh);
+    if (shutter < 65536u)
+        present_shutter_bars(shutter, lx, ly, lw, lh, g_wide_off, g_wide_w);
     gpu_timeline_note(GTL_PRESENT, GTL_PATH_WIDE_FBO,
                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
     hold_capture_drawable();
@@ -10607,10 +10825,13 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear)
     present_force_consumed();
     s_last_present_path = GL_PRES_WIDE;
     s_last_dx = disp_x; s_last_dy = disp_y; s_last_dw = g_wide_w; s_last_dh = disp_h;
+    s_last_wide_shutter = shutter;
     coh_record(GL_COH_PRESENT, 0, disp_y, g_wide_w - 1, disp_y + disp_h - 1);
     if (wide_extras && presentation_display_unobstructed()) {
         const int crop[4] = {0, disp_y, g_wide_w, disp_h};
-        presentation_display_arm(g_wide_w, disp_h, linear, 0, crop);
+        /* The in-between images redraw this wide view: same side shutters. */
+        presentation_display_arm(g_wide_w, disp_h, linear, 0, crop,
+                                 shutter, g_wide_off, g_wide_w);
     }
     return 1;
 }
@@ -11186,11 +11407,18 @@ void gl_renderer_present_vram(int disp_x, int disp_y, int w, int h, int linear,
     dyn_after_present();
 }
 
-int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear) {
+int gl_renderer_present_wide_fbo_shutter(int disp_x, int disp_y, int disp_h, int linear,
+                                         uint32_t shutter_open_q16) {
     gpu_fmv_hd_reset_tracking();
-    int r = present_wide_fbo_impl(disp_x, disp_y, disp_h, linear);
+    int r = present_wide_fbo_impl(disp_x, disp_y, disp_h, linear,
+                                  ws_shutter_clamp(shutter_open_q16));
     dyn_after_present();
     return r;
+}
+
+int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear) {
+    return gl_renderer_present_wide_fbo_shutter(disp_x, disp_y, disp_h, linear,
+                                                WS_SHUTTER_OPEN_FULL);
 }
 
 static const GpuRenderBackend GL_BACKEND = {
@@ -11461,7 +11689,9 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     if (op == RTH_PRESENT_VRAM)
         gl_renderer_present_vram(a[0], a[1], a[2], a[3], a[4], a[5]);
     else
-        (void)gl_renderer_present_wide_fbo(a[0], a[1], a[2], a[3]);
+        (void)gl_renderer_present_wide_fbo_shutter(a[0], a[1], a[2], a[3],
+                                                   hd.nargs > 4 ? (uint32_t)a[4]
+                                                                : WS_SHUTTER_OPEN_FULL);
     s_presentation_present_cycle=prior_cycle;
     s_geometry_replay_timing = (GeometryTiming){0};
     s_present_deadline_replay = 0;

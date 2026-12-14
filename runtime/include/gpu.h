@@ -214,6 +214,19 @@ void gpu_ws_set_full_2d(int on);
 void gpu_ws_set_view_anchor(uint32_t camera, uint32_t min, uint32_t max, uint32_t active);
 /* Explicit frame-local origin for titles without bg2d camera sampling hooks. */
 void gpu_ws_set_manual_view_anchor(int enabled, int shift);
+/* Presentation-only side shutters over a native-wide present (Q16: 65536 =
+ * fully open, 0 = only the centred native area visible). Atomic, host-only;
+ * never part of guest state, digests or savestates. Reset to 65536 on session
+ * init and mod plan activation. See ws_shutter.h. */
+void gpu_ws_set_shutter_open(uint32_t open_q16);
+uint32_t gpu_ws_shutter_open(void);
+/* Opt-in fixed frame: 4:3 presents reuse the wide present's scale (see
+ * ws_shutter.h). geometry() returns 1 and the reveal/total source columns of
+ * the wide present when enabled and a native-wide aspect is configured, else 0.
+ * note_wide_present() records the geometry of the latest wide present. */
+void gpu_ws_set_fixed_frame(int enabled);
+int gpu_ws_fixed_frame_geometry(int *reveal_src, int *total_src);
+void gpu_ws_note_wide_present(int reveal_src, int total_src);
 /* Optional authored scene bounds when native camera locks do not delimit
  * visible geometry. Set before layer setup; disable when leaving the scene.
  * Changes presentation only, and has no effect without view anchoring. */
@@ -370,6 +383,10 @@ void gpu_ws_set_branch_cull_sites(const uint32_t *bltz, int nbltz,
                                   const uint32_t *keep, int nkeep);
 void gpu_ws_set_clip_edge_x_load_sites(const uint32_t *sites, int nsites,
                                        uint32_t width);
+/* [widescreen.cull] sxy_read_sites (mfc2 of SXY0..SXYP), for the dirty-RAM
+ * interpreter; width is the screen width (clip_edge_width). */
+void gpu_ws_set_sxy_read_sites(const uint32_t *sites, int nsites, uint32_t width);
+uint32_t psx_ws_sxy_read_width(void);
 void gpu_ws_set_cull_keep_sites(const uint32_t *addresses,
                                 const uint32_t *expected,
                                 const uint32_t *results, int nsites);
@@ -434,6 +451,7 @@ int psx_ws_masked_reject_site(uint32_t pc, uint32_t instr,
 int psx_ws_nclip_branch(uint32_t pc, uint32_t instr, int32_t mac0, int vanilla);
 uint64_t gpu_ws_native_wide_nclip_rescues(void);
 int  psx_ws_is_cull_clip_edge_x_load_site(uint32_t pc);
+int  psx_ws_is_cull_sxy_read_site(uint32_t pc);
 uint32_t psx_ws_clip_edge_width(void);
 uint32_t psx_ws_cull_keep_result(uint32_t vanilla, uint32_t forced);
 int psx_ws_cull_keep_site(uint32_t pc, uint32_t instr, uint32_t vanilla,
@@ -492,6 +510,10 @@ int  psx_ws_cull_bgez(uint32_t v);
  * becomes -margin and one of `w` becomes w+margin; interior bounds and 4:3
  * are unchanged (see ws_cull_edge.h). */
 uint32_t psx_ws_clip_edge_x(uint32_t v, uint32_t w);
+/* [widescreen.cull] sxy_read_sites: an mfc2-read packed SXY whose X lies in
+ * the revealed band reads as the canonical edge (0 or w - 1). Identity at
+ * 4:3 (ws_cull_edge.h psx_ws_sxy_read_x_value). */
+uint32_t psx_ws_sxy_read_x(uint32_t sxy, uint32_t w);
 /* [widescreen.cull] screen_x_sites on `lui`, `bltz` and `bgez`: a screen X kept
  * in the high half of a register. The edge `lui rt, W` becomes (W + margin)
  * << 16, the `bltz` is taken while SX < -margin and the `bgez` while

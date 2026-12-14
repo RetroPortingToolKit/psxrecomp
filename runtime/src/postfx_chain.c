@@ -98,7 +98,29 @@ static const char BLOOM_COMPOSITE_FS[] =
     "  o = vec4(clamp(textureLod(u_bloom, v_uv, 0.0).rgb * u_strength, 0.0, 1.0), 0.0);\n"
     "}\n";
 
+/* FSR 1 RCAS (robust contrast adaptive sharpening), the second half of FSR 1
+ * after the present's EASU upscale. Ported from ffx_fsr1.h (MIT, Copyright
+ * (c) 2021 Advanced Micro Devices, Inc.), without the optional noise
+ * removal. A 5-tap cross; the negative lobe is the largest that neither
+ * clips nor rings past the neighbourhood's min/max, limited to
+ * 0.25 - 1/16 and scaled by u_con = exp2(-sharpness in stops). */
+static const char FSR_RCAS_FS[] =
+    "uniform float u_con;\n"
+    "vec3 rc(ivec2 p){ return texelFetch(u_tex, clamp(p, ivec2(0), ivec2(u_size) - 1), 0).rgb; }\n"
+    "void main(){\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy) - u_org;\n"
+    "  vec3 b = rc(p + ivec2(0, 1)), d = rc(p + ivec2(-1, 0)), e = rc(p);\n"
+    "  vec3 f = rc(p + ivec2(1, 0)), h = rc(p + ivec2(0, -1));\n"
+    "  vec3 mn4 = min(min(b, d), min(f, h)), mx4 = max(max(b, d), max(f, h));\n"
+    "  vec3 hitMin = min(mn4, e) / max(4.0 * mx4, vec3(1.0e-5));\n"
+    "  vec3 hitMax = (1.0 - max(mx4, e)) / min(4.0 * min(mn4, e) - 4.0, vec3(-1.0e-5));\n"
+    "  vec3 lobeRGB = max(-hitMin, hitMax);\n"
+    "  float lobe = max(-(0.25 - 1.0 / 16.0), min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0)) * u_con;\n"
+    "  o = vec4(clamp((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 0.0, 1.0), 1.0);\n"
+    "}\n";
+
 static const struct { const char *name, *body; } k_shaders[] = {
+    { "fsr_rcas", FSR_RCAS_FS },
     { "fxaa", FXAA_FS },
     { "bloom_bright", BLOOM_BRIGHT_FS },
     { "blur", BLUR_FS },
@@ -145,6 +167,9 @@ static const char FXAA_PFX[] =
 static const char FXAA_HQ_PFX[] =
     "pfx 1\npass fxaa\n  shader builtin:fxaa\n  input u_tex source\n  uniform u_quality 1\n";
 
+static const char FSR_RCAS_PFX[] =
+    "pfx 1\npass rcas\n  shader builtin:fsr_rcas\n  input u_tex source\n  filter nearest\n  uniform u_con 0.87055056\n";
+
 static char *pfx_builtin_only(const char *arg, void *user, char *err, int errlen) {
     (void)user;
     if (strncmp(arg, "builtin:", 8) == 0) {
@@ -160,7 +185,8 @@ static char *pfx_builtin_only(const char *arg, void *user, char *err, int errlen
 int pfx_chain_builtin(const char *name, PfxChain *out, char *err, int errlen) {
     const char *text = !strcmp(name, "bloom") ? BLOOM_PFX
                      : !strcmp(name, "fxaa") ? FXAA_PFX
-                     : !strcmp(name, "fxaa_hq") ? FXAA_HQ_PFX : NULL;
+                     : !strcmp(name, "fxaa_hq") ? FXAA_HQ_PFX
+                     : !strcmp(name, "fsr_rcas") ? FSR_RCAS_PFX : NULL;
     if (!text) { snprintf(err, (size_t)errlen, "unknown preset '%s'", name); return 0; }
     return pfx_chain_parse(text, name, pfx_builtin_only, NULL, out, err, errlen);
 }

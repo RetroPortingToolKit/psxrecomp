@@ -15,7 +15,7 @@
  *     them to <memcard_dir>/<game_id>.options. Registered via atexit, so a clean
  *     exit captures whatever the player last set in the OPTION screen.
  *
- * Guest RAM via psx_read_byte; no debug server — works in release builds. The
+ * Guest RAM via psx_host_read_byte; no debug server — works in release builds. The
  * field set is declared per game in game_options.toml (read by both the
  * recompiler, for the hook PCs, and here, for the addresses + saved values).
  */
@@ -25,7 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern uint8_t psx_read_byte(uint32_t addr);   /* memory.c */
+extern uint8_t psx_host_read_byte(uint32_t addr);   /* memory.c */
 
 #define GO_MAX_FIELDS 32
 
@@ -55,7 +55,7 @@ static int      g_dbg_ver_bad = 0;           /* file rejected: version too new  
 static uint32_t read_field(int i) {
     uint32_t v = 0;
     for (int b = 0; b < g_size[i]; b++)
-        v |= (uint32_t)psx_read_byte(g_addr[i] + (uint32_t)b) << (8 * b);
+        v |= (uint32_t)psx_host_read_byte(g_addr[i] + (uint32_t)b) << (8 * b);
     return v;
 }
 

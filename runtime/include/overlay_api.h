@@ -137,7 +137,9 @@
  * callback. Reject old DLLs before init so inline stores cannot omit history. */
 /* v40: shared checkpointed load-delay window; DLLs must publish a staged
  * branch-delay load before any interrupt/thread handoff can leave the shard. */
-#define PSX_OVERLAY_ABI_VERSION 41
+/* v42: the live direct-memory view appends the load-PC word, so DLL loads
+ * name their instruction in the main-RAM read watch (cpu_state.h). */
+#define PSX_OVERLAY_ABI_VERSION 42
 
 /* Process-lifetime overlay candidate capacity.  Every accepted manifest F
  * record consumes one slot, even when another DLL carries an identical

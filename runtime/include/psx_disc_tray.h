@@ -72,6 +72,23 @@ typedef void (*PsxDiscTrayHostHook)(void *ctx, int disc_1based,
                                     const char *path);
 void psx_disc_tray_set_host_hook(PsxDiscTrayHostHook hook, void *ctx);
 
+/* Host policy for a lid cycle asked before the game has started.
+ *
+ * Until the boot EXE runs, the BIOS is reading the disc (license sector,
+ * SYSTEM.CNF, the EXE). A ShellOpen in that window is fatal on hardware:
+ * OpenBIOS and the retail BIOS both stop with a CD error and never boot, so a
+ * player who changes the disc during the BIOS screen gets a black screen. On
+ * a console the player then power-cycles with the new disc in the drive. The
+ * boot hook lets the host do exactly that instead of opening the lid.
+ *
+ * Called from psx_disc_tray_cycle for every request that would otherwise open
+ * the lid (a change or a same-disc reinsert), with the disc that would end up
+ * in the drive. Return nonzero when the host took the request (it will
+ * restart the console with that disc); the lid is then left closed. Return 0
+ * to let the ordinary lid cycle run, e.g. once the game has started. */
+typedef int (*PsxDiscTrayBootHook)(void *ctx, int disc_1based);
+void psx_disc_tray_set_boot_hook(PsxDiscTrayBootHook hook, void *ctx);
+
 /* Roster view for UI: count is 0 for a single-disc title. */
 int psx_disc_tray_disc_count(void);
 int psx_disc_tray_mounted_disc(void);         /* 1-based; 0 = none */

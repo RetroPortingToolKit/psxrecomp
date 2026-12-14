@@ -163,6 +163,10 @@ static struct {
     uint64_t version;
     unsigned index;
     int crop[4], linear, force_4_3, drawable_w, drawable_h;
+    /* Side shutters (ws_shutter.h) of the native wide present these extras
+     * follow; WS_SHUTTER_OPEN_FULL for every other present. */
+    uint32_t shutter;
+    int shutter_reveal, shutter_total;
 } s_display_sample;
 static uint64_t s_display_prepare_ns;
 
@@ -249,7 +253,8 @@ static int presentation_wide_display_rate(void) {
 }
 
 static void presentation_display_arm(int w, int h, int linear, int force_4_3,
-                                     const int crop[4]) {
+                                     const int crop[4], uint32_t shutter,
+                                     int shutter_reveal, int shutter_total) {
     GeometryTiming timing = s_geometry_replay_timing;
     /* The guest paced this frame at midpoint_ns, but its native image is
      * shown later (after the render thread replayed it, and at its held
@@ -275,6 +280,9 @@ static void presentation_display_arm(int w, int h, int linear, int force_4_3,
     s_display_sample.version = 0;
     s_display_sample.linear = linear;
     s_display_sample.force_4_3 = force_4_3;
+    s_display_sample.shutter = shutter;
+    s_display_sample.shutter_reveal = shutter_reveal;
+    s_display_sample.shutter_total = shutter_total;
     s_display_sample.crop[0] = crop[0];
     s_display_sample.crop[1] = crop[1];
     s_display_sample.crop[2] = w;
@@ -392,7 +400,7 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     }
     int lx, ly, lw, lh;
     if (s_display_sample.force_4_3)
-        letterbox_rect_aspect(ww, wh, 4, 3, &lx, &ly, &lw, &lh);
+        letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
     else
         letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
     const int *crop = s_display_sample.crop;
@@ -407,6 +415,9 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
     present_target_quad(s_pgpu_color, VRAM_W, VRAM_H, crop[0], crop[1], crop[2],
                         crop[3], s_display_sample.linear, lx, ly, lw, lh, 1, 1,
                         s_pgpu_scale);
+    if (s_display_sample.shutter < WS_SHUTTER_OPEN_FULL && !s_display_sample.force_4_3)
+        present_shutter_bars(s_display_sample.shutter, lx, ly, lw, lh,
+                             s_display_sample.shutter_reveal, s_display_sample.shutter_total);
     psx_host_hud_draw(ww, wh);
     psx_host_overlay_draw(ww, wh);
     if (rt_now_ns() >= slot.expires_ns || psx_host_ui_capture_active() ||

@@ -89,11 +89,26 @@ assert "player_mode[i] = PSXRecompV4::PAD_MODE_DIGITAL;" not in MAIN, (
 )
 # launcher_pad_mode_to_launcher() passes the mode through unchanged except a
 # neGcon seat on a launcher without that choice, which the readback restores
-# (launcher_pad_mode_from_launcher).
+# (launcher_pad_mode_from_launcher). The neGcon choice exists only when the
+# launcher can draw it AND the title offers it (game.toml special_devices).
 assert MAIN.count("ls.pad_mode[i] = PSXRecompV4::launcher_pad_mode_to_launcher("
-                  "player_mode[i],kLauncherNegconMode,kLauncherAnalogHoldMode);") == 2, (
+                  "player_mode[i],launcher_offers_negcon(),kLauncherAnalogHoldMode);") == 2, (
     "the host must seed the launcher with the seat's configured mode "
     "verbatim, at both launcher-entry sites"
+)
+
+# ---- a special device the title does not offer never reaches the launcher -
+# The fallback runs after settings.toml is applied and before the first
+# launcher entry, like the lock_mode clamp below.
+CLAMP = "PSXRecompV4::offered_player_seat("
+assert MAIN.count(CLAMP) == 1, "the special-device fallback must run once, at startup"
+assert MAIN.index("if (us.has_p_device[i]) player_device[i] = us.p_device[i];") < \
+    MAIN.index(CLAMP) < calls[0], (
+    "the special-device fallback must follow settings.toml and precede the launcher"
+)
+assert MAIN.count("psx_launcher_offer_devices(") == 5, (
+    "every launcher and in-game menu game-info fill must offer devices by the "
+    "title's list (one definition + four calls)"
 )
 
 # ---- the pre-launcher clamp is still the first line of defence -----------

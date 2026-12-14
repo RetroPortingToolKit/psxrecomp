@@ -747,6 +747,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             add_test(NAME host_pause_first_present_test COMMAND ${Python3_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_pause_first_present.py
                 --cxx ${CMAKE_CXX_COMPILER})
+            add_test(NAME pause_loop_pad_release_test COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_pause_loop_pad_release.py
+                --cxx ${CMAKE_CXX_COMPILER})
         endif()
         add_test(NAME guest_implementation_binding_test COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_guest_implementation.py"
@@ -1033,6 +1036,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-bloom-results")
         set_tests_properties(gl_bloom_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        # FSR 1 ([video] upscaler): EASU on an upscaling present plus RCAS,
+        # flat colours exact, off byte-identical, no EASU at 1:1.
+        add_test(NAME gl_fsr_test
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_texture_filter.py"
+                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_fsr.c"
+                --cc "${CMAKE_C_COMPILER}"
+                --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
+                --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
+                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-fsr-results")
+        set_tests_properties(gl_fsr_test PROPERTIES
+            LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
         add_test(NAME gl_hd_texture_pack_test
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_texture_filter.py"
@@ -1069,6 +1084,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         set_tests_properties(gl_present_ring_restart_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
     endif()
+    add_executable(renderer_choices_test tests/test_renderer_choices.cpp)
+    target_include_directories(renderer_choices_test PRIVATE include)
+    add_test(NAME renderer_choices_test COMMAND renderer_choices_test)
+
     add_executable(launcher_device_roundtrip_test
         tests/test_launcher_device_roundtrip.cpp)
     target_include_directories(launcher_device_roundtrip_test PRIVATE include)
@@ -1875,6 +1894,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(ws_reveal_edge_test tests/test_ws_reveal_edge.c)
     target_include_directories(ws_reveal_edge_test PRIVATE include)
     add_test(NAME ws_reveal_edge_test COMMAND ws_reveal_edge_test)
+    # Native-wide side-shutter geometry (pure integer maths).
+    add_executable(ws_shutter_test tests/test_ws_shutter.c)
+    target_include_directories(ws_shutter_test PRIVATE include)
+    add_test(NAME ws_shutter_test COMMAND ws_shutter_test)
     # Reveal-edge quads through the real GP0 flat/textured quad handlers.
     add_executable(ws_reveal_edge_exec_test
         tests/test_ws_reveal_edge_exec.c
@@ -2617,6 +2640,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_compile_features(disc_roster_test PRIVATE cxx_std_17)
     add_test(NAME disc_roster_test COMMAND disc_roster_test)
 
+    add_executable(cdrom_xa_resample_test tests/test_cdrom_xa_resample.c)
+    target_include_directories(cdrom_xa_resample_test PRIVATE src)
+    add_test(NAME cdrom_xa_resample_test COMMAND cdrom_xa_resample_test)
+
     add_executable(cdrom_irq_mask_test tests/test_cdrom_irq_mask.c)
     target_include_directories(cdrom_irq_mask_test PRIVATE src)
     add_test(NAME cdrom_irq_mask_test COMMAND cdrom_irq_mask_test)
@@ -2628,6 +2655,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(cdrom_held_command_pickup_test tests/test_cdrom_held_command_pickup.c)
     target_include_directories(cdrom_held_command_pickup_test PRIVATE include src)
     add_test(NAME cdrom_held_command_pickup_test COMMAND cdrom_held_command_pickup_test)
+
+    add_executable(cdrom_read_seek_time_test tests/test_cdrom_read_seek_time.c)
+    target_include_directories(cdrom_read_seek_time_test PRIVATE include src)
+    add_test(NAME cdrom_read_seek_time_test COMMAND cdrom_read_seek_time_test)
 
     add_executable(cdrom_read_motor_test tests/test_cdrom_read_motor.c)
     target_include_directories(cdrom_read_motor_test PRIVATE include src)
@@ -2976,6 +3007,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME sw_bilinear_page_edge_test COMMAND sw_bilinear_page_edge_test)
 
+    # Texture colour modulation uses the full 8-bit vertex colour.
+    add_executable(sw_texture_modulation_test tests/test_sw_texture_modulation.c)
+    target_include_directories(sw_texture_modulation_test PRIVATE include src)
+    if(NOT WIN32)
+        target_link_libraries(sw_texture_modulation_test PRIVATE m)
+    endif()
+    add_test(NAME sw_texture_modulation_test COMMAND sw_texture_modulation_test)
+
     add_executable(gpu_vk_upload_alignment_test
         tests/test_gpu_vk_upload_alignment.c)
     target_include_directories(gpu_vk_upload_alignment_test PRIVATE src)
@@ -3159,6 +3198,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         src/psx_cycles.c)
     target_include_directories(idle_skip_store_counter_test PRIVATE include)
     add_test(NAME idle_skip_store_counter_test COMMAND idle_skip_store_counter_test)
+
+    # idle_skip poll sites: the VSync(-1) caller loop skips, near misses do not.
+    add_executable(idle_skip_poll_test
+        tests/test_idle_skip_poll.c
+        src/psx_cycles.c)
+    target_include_directories(idle_skip_poll_test PRIVATE include)
+    add_test(NAME idle_skip_poll_test COMMAND idle_skip_poll_test)
 
     add_executable(psx_vblank_clock_test
         tests/test_psx_vblank_clock.c

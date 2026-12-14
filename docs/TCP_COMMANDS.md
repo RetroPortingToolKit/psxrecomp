@@ -79,8 +79,8 @@ while the guest is paused.
 ```bash
 python tools/debug_client.py <cmd> [args]           # native (port 4370)
 python tools/debug_client.py --port 4380 <cmd>      # psx-beetle
-python tools/debug_client.py --ds <cmd> [args]      # duckstation (port 4371)
-python tools/debug_client.py compare <cmd>          # run on both, diff results
+python tools/debug_client.py --beetle <cmd> [args]  # same as --port 4380 (--ds: old alias)
+python tools/debug_client.py compare <cmd>          # run on 4370 and 4380, diff results
 ```
 
 Commands without a bespoke CLI mapping pass through generically: extra
@@ -101,13 +101,15 @@ Columns: **N** = native, **D** = DuckStation oracle.
 
 | Command | N | D | Params | Description |
 |---|---|---|---|---|
-| `ping` / `frame` | ✓ | ✓ | — | Heartbeat + current frame number |
+| `ping` | ✓ | ✓ | — | Liveness only. Native: answered by the TCP I/O thread (works while the emu thread is frozen) as `{"id":0,"ok":true,"pong":true,"io_thread":true}` — the request `id` is not echoed and there is **no frame number**; Beetle's `ping` does include `frame` |
+| `frame` | ✓ | ✓ | — | Current frame number — use this, not `ping`, to read the frame |
 | `get_registers` (`regs`) | ✓ | ✓ | — | All 32 GPRs + PC + HI + LO (native also: COP0 SR/Cause/EPC, I_STAT, I_MASK) |
+| `cop0` | ✓ |   | — | All 32 COP0 registers (`cop0` array) plus named fields: `bpc`, `bda`, `jumpdest`, `dcic`, `badvaddr`, `bdam`, `bpcm`, `sr`, `cause`, `epc`, `prid` |
 | `read_ram` | ✓ | ✓ | `addr`, `len` | Read bytes from PS1 address space as hex string — up to the full 2 MB in ONE response line. `dump_ram` is an alias (the old chunked multi-line variant is gone: it broke the one-request/one-response protocol and wedged the server) |
 | `write_ram` | ✓ | ✓ | `addr`, `val` | Write **one byte** to PS1 address space. Note the parameter is `val` (not `hex`), and the write is a single byte per call — this row previously documented both incorrectly |
 | `write_bulk` | ✓ | | `addr`, `hex` | Write 1–1024 bytes to contiguous main RAM in one request (Archipelago compatible). Quoted hex address and hex byte pairs; validates the whole run before any host store. Rejects invalid hex, oversized runs, MMIO/BIOS/scratchpad and spans across the live RAM boundary. |
 | `read_scratch` |   | ✓ | `addr`, `len` | Read PS1 scratchpad (0x1F800000 region) |
-| `read_vram` / `vram_peek` | ✓¹ | ✓ | `x`, `y`, `w`, `h` | Read 16-bit VRAM pixels (max 128×128) |
+| `read_vram` / `vram_peek` | ✓¹ | ✓ | `x`, `y`, `w`, `h` | Read 16-bit VRAM pixels (max 128×128; `w` defaults to 8, `h` to 1). `hex` is row-major, **4 hex digits per pixel, each the 16-bit value printed most-significant nibble first** (`%04x`) — *not* the little-endian byte order of VRAM / `read_ram`. Pixel *i* = `int(hex[4*i:4*i+4], 16)`; e.g. `"8084"` is 0x8084 (bit 15 = mask, bits 0-4 = red) |
 | `gpu_state` | ✓ | ✓ | — | Display area, display depth, `screen_offset_y`, draw offset, GPUSTAT, clip rect, xfer state. A positive screen offset moves 24-bit scanout down from the PAL or NTSC broadcast centre |
 | `screenshot_hires` | ✓ | ✓ | `path` | PNG of the **supersampled** surface (the present path the window uses), at `display × gr_scale()`. ⚠ `screenshot`/`screenshot_file` capture native 15-bit VRAM and are **blind to anything that only exists in the hi-res mirror** — geometry correction, SSAA edges, perspective UVs — so they show a clean frame while the player sees a broken one. Use this one to verify those. Under OpenGL it reads the hr FBO directly (the CPU-side mirror is native there), or the high-resolution window when that mode is on, so it is the capture that proves an internal-resolution preset: 4K is 2880×2160 and 8K 5760×4320 for a 320×240 display. Falls back to the native resolve (and reports `scale: 1`) when no hi-res surface exists |
 | `video_info` | ✓ |   | — | Internal resolution end to end: `preset` (0 unset, 1 native, -1 match display, else target lines), `reference_lines`, `requested_scale` (what the preset asked for), `effective_scale` (what the backend allocated), `internal_lines`, the GL limit (`gl_max_dim`, `gl_max_scale`, `gl_clamp_reason`: 1 texture, 2 budget, 4 ceiling; `gl_alloc_retries`, `gl_budget_mib`), the hr surface (`fbo_w`/`fbo_h`, `hr_scale`), the window in points (`window_w`/`window_h`) and pixels (`drawable_w`/`drawable_h`, `hidpi_window`), the display area (`display_x`/`display_y` VRAM start, `display_w`/`display_h`), and the windowed high-resolution surface when a scale is past the full-VRAM limit (`windowed`; `hires_window_x`/`hires_window_w` in native columns and `hires_fbo_w`/`hires_fbo_h` for the tile holding the last presented display; `hires_window_tiles`, more than one when side-by-side buffers are too wide for one surface; `hires_window_mib` for all tiles; `hires_window_grows`, tile allocations so far) |
@@ -140,7 +142,7 @@ Columns: **N** = native, **D** = DuckStation oracle.
 | `cdrom_sector_history_clear` | ✓ |   | — | Reset the CD-ROM sector history ring |
 | `watch` | ✓ | ✓ | `addr` | Set byte-level memory watchpoint (fires per-frame on change) |
 | `unwatch` | ✓ | ✓ | `addr` | Remove memory watchpoint |
-| `set_input` | ✓ | ✓ | `buttons`, optional `frames`, optional `lx`, `ly`, `rx`, `ry`, `pad_type`, optional `port` | Override pad1 buttons and optional analog axes (PS1 inverted bitmask, 0 = pressed; axes 0-255). Debug builds also accept `pad_type` (0 digital, 1 DualShock, 2 JogCon) to test an emulated device identity. Holds until `clear_input` on both backends; pass `frames=N` (beetle) to auto-release after N frames. Runtime: `layer="host"` instead arms a virtual P1 gamepad (`buttons`, `lx`..`ry`, `lt`/`rt` 0-255) that feeds the normal offline input path (controller source, title pad transform, trigger values) and host shortcut polling, also headless; a plain override still wins while armed; `clear_input` disarms it. `port=2` (psx-runtime) drives pad 2 instead (digital buttons; plugs a digital pad into port 2 while driven) for headless two-player modes; `press` takes `port` too |
+| `set_input` | ✓ | ✓ | `buttons`, optional `frames`, optional `lx`, `ly`, `rx`, `ry`, `pad_type`, optional `port` | Override pad1 buttons and optional analog axes (PS1 inverted bitmask, 0 = pressed; axes 0-255). Debug builds also accept `pad_type` (0 digital, 1 DualShock, 2 JogCon) to test an emulated device identity. Holds until `clear_input`. `frames` is honoured by Beetle only (auto-release after N frames); **psx-runtime ignores it** (the override always holds) — use `press` (`buttons`, `frames`, default 2) for a timed press on the native runtime. Runtime: `layer="host"` instead arms a virtual P1 gamepad (`buttons`, `lx`..`ry`, `lt`/`rt` 0-255) that feeds the normal offline input path (controller source, title pad transform, trigger values) and host shortcut polling, also headless; a plain override still wins while armed; `clear_input` disarms it. `port=2` (psx-runtime) drives pad 2 instead (digital buttons; plugs a digital pad into port 2 while driven) for headless two-player modes; `press` takes `port` too |
 | `clear_input` | ✓ | ✓ | optional `port` | Remove input and analog axis overrides (`port` 1 or 2 clears one port; default both) |
 | `rewind_status` | ✓ |   | — | Local Rewind: `enabled`, `open`, `title_blocked` (`psx_mod_set_rewind_blocked`) and `snaps` held in the ring |
 | `overlay_status` | ✓ |   | — | Actual host menu state: `save_menu_open`, zero-based `save_slot`, `save_unavailable`, `rewind_open`, and `rewind_blocked`. Available while the F7 menu pauses the guest |
@@ -519,6 +521,157 @@ later mismatch names the first op whose output changed.
 `tests/gen_gr_random.py` generates seeded recordings that cover every op
 (`gr_replay_random_test`).
 
+## Function-call traces: `fn_entry_*` vs `fntrace_*` (native only)
+
+Two independent rings, both **empty until armed**:
+
+- **`fn_entry_*` / `fn_exit_*`** (shadow-stack rings, `fn_stats`, `fn_clear`)
+  record nothing until a filter is active. Arm with
+  `fn_filter lo="0x.." hi="0x.."` (hex strings, half-open `[lo, hi)`; an
+  omitted bound keeps its previous value, default `0`..`0xFFFFFFFF`) or at
+  launch with `PSX_FN_FILTER=lo:hi` (`:`, `-`, `,` or `;` separator; ignored
+  unless `hi > lo`). `fn_disable` stops recording (keeps the ring). Entries
+  come from two hooks: every compiled function's entry (direct `jal` included),
+  which reports the address as the generated code names it — KSEG0
+  `0x8xxxxxxx` for game functions, physical for kernel/BIOS — and
+  `psx_dispatch`, which reports the physical address (`& 0x1FFFFFFF`) and is
+  the only source of `fn_exit_*`. Pick the range in the form you want matched.
+- **`fntrace_*`** records only calls that go **through `psx_dispatch`** for an
+  armed target (args, `ra`, `sp`, frame). Direct `jal` between compiled
+  functions never appear. `fntrace_arm target="0x8004xxxx"` — pass a `0x`
+  hex string, matched verbatim against the dispatched address (normally
+  KSEG0); `"0xFFFFFFFF"` records every dispatch, `"0"` clears.
+  `fntrace_arm_clear` clears **all** armed targets (also `PSX_FNTRACE_ARM`,
+  `PSX_FNTRACE_ALL=1` at launch). `fntrace_dump` takes `count`,
+  `target_lo`/`target_hi`, `seq_lo`/`seq_hi`.
+
+Address fields are read as hex: a quoted value without `0x` is still hex, and
+a bare JSON number is decimal. Through `debug_client.py`, `target=80049128`
+becomes a decimal JSON number — always write the `0x` prefix.
+
+## `call_hist_*`: per-function call counts over a session (native only)
+
+The `fn_entry` and `fntrace` rings keep the most recent calls. A dump returns at most 2048
+entries. A game frame can make about 1500 calls into the EXE alone. That is
+too few to answer "which functions ran during this whole level, how often,
+and from where". The rings also miss code that the dirty-RAM interpreter runs
+(overlays that are not compiled). `fn_entry` is a hook on compiled function
+entries, and an interpreted `jal` into interpreted code never reaches
+`psx_dispatch`. `call_hist` keeps one counter per function instead.
+
+- `call_hist_arm lo="0x.." hi="0x.."`: start counting calls to targets in
+  `[lo, hi)`. The bounds are physical addresses (`0x800760C0` and
+  `0x000760C0` are the same). Both are optional; the default is everything.
+  Arming also clears the counts.
+- `call_hist_clear` resets the counts. `call_hist_disarm` stops counting
+  and keeps the counts.
+- `call_hist_dump` takes optional `lo`/`hi`, `min` (minimum total calls)
+  and `count` (default 512, max 4096). It lists entries sorted by total
+  calls, highest first. Each entry has `func`, `entered`, `called`,
+  `first_frame`/`last_frame` (host vblank count), `sites` (up to 4
+  `[call-site PC, n]` pairs: the address of the `jal`) and `other_sites`.
+  The reply header has `total`, `functions`, `dropped` (calls not counted
+  because the 16K-entry table was full) and `since_frame`.
+
+Two counters per function come from independent observers. `entered`
+counts every compiled function entry, with the call site taken as `$ra - 8`;
+it is complete for compiled functions. `called` counts every executed call
+instruction that links `$ra`: the interpreter's `jal`/`jalr` and the
+generated code's `jal`/`jalr` (`PSX_DEBUG_CALL_OBSERVE`). It is complete for
+interpreted functions. The recompiled BIOS's own call sites are not
+instrumented. A call into a compiled function counts in both; the dump
+reports the two numbers and never merges them.
+
+## `ramread_*`: who reads a RAM address (native only)
+
+`wtrace` records writes only. `ramread` records guest loads, so it answers
+"is this variable ever read, and by which instruction". It covers loads from
+generated code (overlay DLLs included), from code that the dirty-RAM
+interpreter runs, and from DMA.
+
+- `ramread_arm lo="0x.." hi="0x.."` adds a watched range. `hi` is
+  exclusive; without it, the range is the 4 bytes at `lo`. Any segment and
+  any RAM mirror names the same bytes: `0x8006AF6C`, `0x0006AF6C`,
+  `0xA006AF6C` and, with 2 MB of RAM, `0x0026AF6C` are one address. Up to 8
+  ranges. A load counts when any of its bytes falls in a range. Arming
+  starts recording and does not clear earlier results.
+  The range covers `hi - lo` bytes from `lo` folded. One that runs past the
+  end of RAM continues at its start, as the next mirror does, and one of a
+  whole RAM size or more is all of RAM. When `hi` is not above `lo` as given
+  (`lo` in a mirror and `hi` in base RAM, say), both are folded first. The
+  reply and `ramread_stats` give each range as `spans`, the physical
+  half-open intervals it matches (`lo`/`hi` repeat the first one).
+- `ramread_disarm` removes every range; `ramread_disarm slot=N` removes one
+  (the later slots move down). The results stay readable.
+- `ramread_clear` drops the recorded loads and the histogram at once.
+  Sequence numbers are not reset: the next load gets the next number, so a
+  `since` taken before the clear still pages correctly.
+- `ramread_stats` returns `active` (1 while at least one range is armed),
+  `total` (loads recorded since the last clear), `oldest_seq` and
+  `next_seq` (the readable sequence numbers are `oldest_seq` to
+  `next_seq - 1`), the ring and histogram sizes, `hist_dropped`,
+  `since_frame` (when recording started) and the ranges. `read_watch_env` is 1 when the `PSX_READ_WATCH` environment
+  variable armed the access recorder's read watch, which shares the hook.
+- `ramread_dump` returns loads, oldest first, from a ring of the last
+  65536. Without `since`, it returns the newest `count` (default 256, max
+  4096) loads that pass the optional `lo`/`hi` filter; the filter is applied
+  over the whole ring first. With `since` (a sequence number, 64-bit), it
+  returns the first `count` matching loads from that sequence number on.
+  Each entry has `seq`, `addr` (physical, mirrors folded), `size`, `val`,
+  `pc`, `src`, `ra` and `frame` (host vblank count). For a `native` or
+  `interp` load, `ra` is `$ra` at the load: the reader's caller, unless the
+  reader has already made a call itself. It is 0 for `dma` and `other`,
+  which happen at no particular instruction. `next_seq` in the reply is the
+  `since` for the next call.
+- `ramread_hist` returns one row per (`pc`, `addr`, `src`), most loads
+  first: `n`, `size`, `first_frame`, `last_frame`, `last_val` and
+  `last_ra` (0 for `dma` and `other`, as `ra`).
+  It keeps counting after the ring wraps (16K rows; `dropped` counts loads
+  that found the table full). Optional `lo`/`hi`, `min` (minimum `n`) and
+  `count` (default 512, max 4096).
+
+The `lo`/`hi` filters of `ramread_dump` and `ramread_hist` fold segments and
+mirrors the same way as `ramread_arm`. Without `hi`, a filter runs to the end
+of the address space.
+
+`src` names where the PC comes from:
+
+| `src` | Load | `pc` |
+|---|---|---|
+| `native` | Generated code, in the executable or an overlay DLL | The load instruction. The emitter writes `PSX_DEBUG_LOAD_PC(pc)` before every load. |
+| `interp` | The dirty-RAM interpreter | The load instruction. |
+| `dma` | A DMA transfer reading RAM | The PC that started the DMA. |
+| `other` | A guest read with no PC: the recompiled BIOS, runtime routines that replace BIOS kernel code (thread scheduling, for example), or a read made by a device while it serves a CPU access | `0` |
+
+What is not recorded:
+
+- Reads made by the host for itself: the debug server (`read_ram` and the
+  other inspection commands), mods, widescreen and other enhancement logic,
+  runtime bookkeeping and diagnostic rings. They use `psx_peek_*_untraced` or
+  `psx_host_read_*` instead of `psx_read_*`.
+- The read half of the SWL/SWR read-modify-write: the instruction is a store.
+
+The published PC is consumed by the read that uses it, so a later read
+that publishes none is never given an older load's PC. The read takes it
+before it runs: a read nested inside it (an I/O register handler that syncs a
+device which reads RAM) finds none. Load timing that can run device events
+(the load's own timing, LWC2's GTE stall, an overlay DLL's cycle flush) comes
+before the PC is published or parks it, so a read made by such an event never
+takes it. A DMA that runs inside a load's timing is recorded as `dma` and
+leaves the PC to that load. A load that faults (address error) publishes
+nothing.
+
+Cost: while no range is armed, a generated load pays one test of
+`g_ram_read_watch_active`, and so does an interpreted load. An executable
+built with `PSX_NO_DEBUG_TOOLS` compiles all of it away and keeps its inline
+load paths, which never reach the hook, so the `ramread_*` commands answer
+with an error there. Overlay DLLs are always compiled with
+`PSX_NO_DEBUG_TOOLS` and can be loaded by either kind of executable, so they
+publish through the host memory view, gated on the host's flag. While a range
+is armed, every load leaves the inline RAM fast path and goes through
+`psx_read_*`, which is slower. `PSX_READ_WATCH` (the access recorder's read
+watch) uses the same hook and records the load PC too.
+
 ## Rule when the server can't answer your question
 
 If an inspection need isn't covered by the existing commands, **do not fall back to printf or log files**. Instead:
@@ -571,9 +724,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**407 commands registered** — 394 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**419 commands registered** — 406 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-89 of 407 have prose above; **318 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+90 of 419 have prose above; **329 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -594,6 +747,10 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `call_focus_dump` | ✓ |  |  |
 | `call_focus_reset` | ✓ |  |  |
 | `call_focus_stats` | ✓ |  |  |
+| `call_hist_arm` | ✓ |  |  |
+| `call_hist_clear` | ✓ |  |  |
+| `call_hist_disarm` | ✓ |  |  |
+| `call_hist_dump` | ✓ |  |  |
 | `callret_watch` | ✓ |  | ✓ |
 | `capture_freeze` | ✓ |  |  |
 | `capture_mark` | ✓ |  |  |
@@ -630,6 +787,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `chain_trace` | ✓ |  |  |
 | `clear_input` | ✓ | ✓ | ✓ |
 | `continue` | ✓ |  | ✓ |
+| `cop0` | ✓ |  | ✓ |
 | `cyc_watch` | ✓ | ✓ |  |
 | `cyc_watch_clear` | ✓ | ✓ |  |
 | `cyc_watch_dump` | ✓ | ✓ |  |
@@ -851,6 +1009,12 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `probe_trace` | ✓ |  |  |
 | `quit` | ✓ |  | ✓ |
 | `ra_load_watch` | ✓ |  |  |
+| `ramread_arm` | ✓ |  |  |
+| `ramread_clear` | ✓ |  |  |
+| `ramread_disarm` | ✓ |  |  |
+| `ramread_dump` | ✓ |  |  |
+| `ramread_hist` | ✓ |  |  |
+| `ramread_stats` | ✓ |  |  |
 | `read_frame_ram` | ✓ | ✓ | ✓ |
 | `read_ram` | ✓ | ✓ | ✓ |
 | `record_frame` | ✓ |  |  |
@@ -932,6 +1096,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `turbo_state` | ✓ |  | ✓ |
 | `unknown_dispatch_log` | ✓ |  |  |
 | `unwatch` | ✓ |  | ✓ |
+| `upscaler` | ✓ |  |  |
 | `vblank_lock` | ✓ |  |  |
 | `vblank_rate` | ✓ |  |  |
 | `video_info` | ✓ |  | ✓ |

@@ -8,12 +8,19 @@
 #
 # Pinned build (bios/openbios.bin + the ELFs the seeds derive from):
 #   pcsx-redux  55fbf0468345acfbe5512628a3be5c0cfe3f22e7
+#   + nugget    8dba278a36567fb2211c262009763dea9d7e3297 (pcsx-redux/nugget#418),
+#               its openbios/card/device.c change applied to src/mips/openbios.
+#               dev_bu_firstFile then matches 20 character card file names;
+#               the 21 byte pattern buffer moves the .sbss variables after it
+#               by 4 bytes, and no function moves.
 #   uC-sdk      69e06871824e2d62069487a7426ded09090ceb69
-#   toolchain   g++-mipsel-none-elf (GCC 16.1.0, static.grumpycoder.net build)
+#   toolchain   mipsel-none-elf GCC 16.2.0, binutils 2.47
+#               (ghcr.io/grumpycoders/pcsx-redux-build:latest, 2026-12-09).
+#               It also rebuilds the previous image fabe498f... byte for byte.
 #   build       make -C src/mips/openbios PREFIX=mipsel-none-elf FORMAT=elf32-littlemips
-# Regenerating seeds after a re-pin (--extra is REQUIRED to keep the 5
+# Regenerating seeds after a re-pin (--extra is REQUIRED to keep the
 # empirically-discovered dispatch-miss seeds; without it they are silently
-# dropped and the regenerated set has 641 entries, not 646):
+# dropped):
 #   tools/gen_bios_seeds_from_elf.py --profile bios/OpenBIOS.toml \
 #     --elf .../openbios.elf --elf .../shell.elf \
 #     --extra recompiler/seeds/openbios_dispatch_miss.json \
@@ -33,7 +40,7 @@ entry_pc     = "0xBFC00000"
 text_size    = "0x80000"
 
 [program.image]
-sha256          = "fabe498fbf224e4721f12f31b6f5fe0659205e341dc4e5c5f91b9bd1a1011c57"
+sha256          = "be97ad279c0330d4ab77334c922da3c869e5792078bbd321654d02f0303e491e"
 license         = "MIT"
 redistributable = true
 
