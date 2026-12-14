@@ -2,8 +2,10 @@
 #undef NDEBUG
 #endif
 #include "launcher_device.h"
+#include "psx_special_devices.h"
 
 #include <cassert>
+#include <string>
 
 int main() {
     assert(PSXRecompV4::launcher_source_from_device("mouse", true) == 3);
@@ -38,5 +40,37 @@ int main() {
     assert(launcher_device_from_source(0, "mouse") == "mouse");
     assert(launcher_device_from_source(1, "mouse") == "keyboard");
     assert(launcher_device_from_source(2, "mouse") == "gamepad");
+
+    /* Special devices are opt-in per title; none is offered by default. */
+    using namespace PSXRecompV4;
+    assert(special_device_from_name(" GunCon ") == SPECIAL_DEVICE_GUNCON);
+    assert(special_device_from_name("jogcon") == SPECIAL_DEVICE_JOGCON);
+    assert(special_device_from_name("dualshock") == 0);
+    for (unsigned d : {SPECIAL_DEVICE_MOUSE, SPECIAL_DEVICE_GUNCON,
+                       SPECIAL_DEVICE_NEGCON, SPECIAL_DEVICE_JOGCON})
+        assert(!special_device_offered(kSpecialDevicesNone, d));
+    {
+        /* Default off: a saved PS1 Mouse and neGcon fall back to the seat's
+         * standard pad (title default device and mode). */
+        std::string device = "mouse"; int mode = kSpecialDeviceNegconPadMode;
+        assert(offered_player_seat(kSpecialDevicesNone, device, mode, "keyboard", 2) ==
+               (SPECIAL_DEVICE_MOUSE | SPECIAL_DEVICE_NEGCON));
+        assert(device == "keyboard" && mode == 2);
+        assert(special_device_list(SPECIAL_DEVICE_MOUSE | SPECIAL_DEVICE_NEGCON) ==
+               "PS1 Mouse, neGcon");
+        /* Standard choices are untouched. */
+        device = "030000005e0400008e02000000000000"; mode = 1;
+        assert(offered_player_seat(kSpecialDevicesNone, device, mode, "keyboard", 2) == 0);
+        assert(device == "030000005e0400008e02000000000000" && mode == 1);
+    }
+    {
+        /* Opt-in: a GunCon title keeps a saved GunCon, still drops neGcon. */
+        std::string device = "guncon"; int mode = kSpecialDeviceNegconPadMode;
+        assert(offered_player_seat(SPECIAL_DEVICE_GUNCON, device, mode, "none", 1) ==
+               SPECIAL_DEVICE_NEGCON);
+        assert(device == "guncon" && mode == 1);
+        device = "guncon"; mode = 1;
+        assert(offered_player_seat(SPECIAL_DEVICE_GUNCON, device, mode, "none", 1) == 0);
+    }
     return 0;
 }
