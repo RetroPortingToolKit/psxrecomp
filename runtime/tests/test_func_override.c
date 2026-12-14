@@ -495,6 +495,201 @@ static void test_credit_policy(void)
     CHECK(seenself, "get_ex must report FO_CREDIT_SELF");
 }
 
+
+static void test_handled_counts_only_taken_calls(void)
+{
+    /* calls counts consults (a decline-only probe proves reachability);
+     * handled counts the calls the body took over, so calls - handled is how
+     * often the original ran. Mod authors need the second number to know
+     * whether a conditional override is actually doing its work. */
+    CPUState cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    reset_all();
+    const uint32_t h_at = 0x80007000u, d_at = 0x80007100u;
+    CHECK(func_override_add("t.h", h_at, impl_handles, 0) == FO_OK, "add h");
+    CHECK(func_override_add_package("pkg.d", d_at, impl_declines, NULL, 0, 0)
+              == FO_OK, "add d");
+    func_override_install();
+    for (int k = 0; k < 3; k++) {
+        consult(&cpu, h_at);
+        consult(&cpu, d_at);
+    }
+    int seen = 0;
+    for (int i = 0; i < func_override_count(); i++) {
+        FuncOverrideInfo info;
+        CHECK(func_override_get_info(i, &info), "get_info in range");
+        if (info.addr == (h_at & 0x1FFFFFFFu)) {
+            seen++;
+            CHECK(info.calls == 3 && info.handled == 3,
+                  "handled entry: calls 3 handled 3, got %llu/%llu",
+                  (unsigned long long)info.calls,
+                  (unsigned long long)info.handled);
+            CHECK(info.package == 0 && strcmp(info.id, "t.h") == 0,
+                  "direct entry reported as such");
+        }
+        if (info.addr == (d_at & 0x1FFFFFFFu)) {
+            seen++;
+            CHECK(info.calls == 3 && info.handled == 0,
+                  "declining entry: calls 3 handled 0, got %llu/%llu",
+                  (unsigned long long)info.calls,
+                  (unsigned long long)info.handled);
+            CHECK(info.package == 1, "package entry reported as such");
+        }
+    }
+    CHECK(seen == 2, "both entries enumerated");
+    CHECK(func_override_get_info(-1, NULL) == 0 &&
+          func_override_get_info(func_override_count(), NULL) == 0,
+          "get_info refuses out-of-range and NULL");
+    func_override_reset_package_armed();
+}
+
+/* A table of several hundred overrides, as a progressive decompilation
+ * builds: every one must still be found, every unregistered neighbour must
+ * still miss, and the inventory keeps registration order. Dense, word-apart
+ * addresses are the worst case for the hashed index's clustering. */
+#define MANY_BASE  0x80100000u
+#define MANY_COUNT 700
+
+static void test_many_overrides(void)
+{
+    CPUState cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    reset_all();
+    const int first = func_override_count();
+    /* Guards on every third entry: the fake RAM double answers 0xDEADBEEF
+     * outside its window, so this guard matches. */
+    static const uint32_t g[1] = {0xDEADBEEFu};
+    for (int i = 0; i < MANY_COUNT; i++) {
+        char id[32];
+        snprintf(id, sizeof(id), "many.%d", i);
+        const uint32_t a = MANY_BASE + (uint32_t)i * 8u;
+        const int rc = (i % 3 == 0)
+            ? func_override_add_guarded(id, a, impl_handles, g, 1, 4)
+            : func_override_add(id, a, impl_handles, 4);
+        CHECK(rc == FO_OK, "registration %d of %d must succeed, rc %d", i,
+              MANY_COUNT, rc);
+    }
+    func_override_install();
+    CHECK(func_override_count() == first + MANY_COUNT,
+          "all %d registrations counted", MANY_COUNT);
+
+    for (int i = 0; i < MANY_COUNT; i++) {
+        const uint32_t a = MANY_BASE + (uint32_t)i * 8u;
+        CHECK(consult(&cpu, a) == 1, "override %d must be found", i);
+        CHECK(consult(&cpu, a + 4u) == 0, "neighbour of %d must miss", i);
+    }
+    CHECK(s_impl_calls == MANY_COUNT, "each body ran once, got %d",
+          s_impl_calls);
+    CHECK(func_override_add("many.dup", MANY_BASE + 8u * 500u, impl_handles, 0)
+              == FO_ERR_DUPLICATE,
+          "duplicates are still refused in a large table");
+
+    for (int i = 0; i < MANY_COUNT; i++) {
+        FuncOverrideInfo info;
+        char want[32];
+        snprintf(want, sizeof(want), "many.%d", i);
+        CHECK(func_override_get_info(first + i, &info), "entry %d enumerable", i);
+        CHECK(strcmp(info.id, want) == 0 &&
+              info.addr == ((MANY_BASE + (uint32_t)i * 8u) & 0x1FFFFFFFu),
+              "inventory keeps registration order at %d ('%s')", i, info.id);
+        CHECK(info.calls == 1 && info.handled == 1, "entry %d consulted once", i);
+    }
+}
+
+/* func_override_reset_package_armed compacts the entries, so every index
+ * moves; the address index must follow or direct overrides go missing. */
+static void test_reset_with_many_package_entries(void)
+{
+    CPUState cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    reset_all();
+    const uint32_t base = 0x80200000u;
+    for (int i = 0; i < 300; i++) {
+        char id[32];
+        snprintf(id, sizeof(id), "mix.%d", i);
+        const uint32_t a = base + (uint32_t)i * 4u;
+        const int rc = (i % 2)
+            ? func_override_add_package(id, a, impl_handles, NULL, 0, 0)
+            : func_override_add(id, a, impl_handles, 0);
+        CHECK(rc == FO_OK, "mixed registration %d", i);
+    }
+    func_override_install();
+    CHECK(func_override_reset_package_armed() == 150,
+          "the 150 package entries drop");
+    for (int i = 0; i < 300; i++) {
+        const uint32_t a = base + (uint32_t)i * 4u;
+        CHECK(consult(&cpu, a) == (i % 2 ? 0 : 1),
+              "after reset entry %d %s", i,
+              i % 2 ? "(package) must be gone" : "(direct) must remain");
+    }
+    /* Freed addresses re-arm. */
+    CHECK(func_override_add_package("mix.again", base + 4u, impl_handles, NULL,
+                                    0, 0) == FO_OK, "re-arm a freed address");
+    CHECK(consult(&cpu, base + 4u) == 1, "re-armed entry is found");
+    func_override_reset_package_armed();
+}
+
+/* A body that registers another override grows the table mid-call; the hook
+ * must not touch the old entry pointer afterwards. */
+static int s_grow_next = 0;
+static int impl_registers_more(CPUState *cpu)
+{
+    for (int k = 0; k < 64; k++, s_grow_next++)
+        (void)func_override_add_package("grow.child",
+                                        0x80300000u + (uint32_t)s_grow_next * 4u,
+                                        impl_handles, NULL, 0, 0);
+    cpu->gpr[2] = 0x5151u;
+    return 1;
+}
+
+static void test_registration_inside_a_body(void)
+{
+    CPUState cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    reset_all();
+    const uint32_t at = 0x80008000u;
+    CHECK(func_override_add_package("grow.parent", at, impl_registers_more,
+                                    NULL, 0, 25) == FO_OK, "add parent");
+    func_override_install();
+    const uint64_t before = psx_cycle_count;
+    for (int k = 0; k < 4; k++)
+        CHECK(consult(&cpu, at) == 1, "parent handles call %d", k);
+    CHECK(psx_cycle_count - before == 4u * 25u,
+          "credit charged once per handled call");
+    int seen = 0;
+    for (int i = 0; i < func_override_count(); i++) {
+        FuncOverrideInfo info;
+        if (!func_override_get_info(i, &info) ||
+            info.addr != (at & 0x1FFFFFFFu))
+            continue;
+        seen = 1;
+        CHECK(info.calls == 4 && info.handled == 4,
+              "parent counted after the table moved, got %llu/%llu",
+              (unsigned long long)info.calls,
+              (unsigned long long)info.handled);
+    }
+    CHECK(seen, "parent still enumerable");
+    CHECK(consult(&cpu, 0x80300000u + 4u * 200u) == 1,
+          "a child registered mid-call is found");
+    func_override_reset_package_armed();
+}
+
+static void test_ceiling(void)
+{
+    /* Package entries so the reset leaves the table as it was. */
+    const int start = func_override_count();
+    int added = 0, rc = FO_OK;
+    for (uint32_t i = 0; rc == FO_OK && i < FO_MAX_OVERRIDES + 8u; i++) {
+        rc = func_override_add_package("cap", 0x80400000u + i * 4u,
+                                       impl_handles, NULL, 0, 0);
+        if (rc == FO_OK) added++;
+    }
+    CHECK(rc == FO_ERR_FULL, "registration past the ceiling is FO_ERR_FULL");
+    CHECK(start + added == FO_MAX_OVERRIDES,
+          "the table fills exactly to FO_MAX_OVERRIDES (%d + %d)", start, added);
+    CHECK(func_override_reset_package_armed() == added, "and empties again");
+}
+
 int main(void)
 {
     test_install_is_null_until_registered();
@@ -508,6 +703,11 @@ int main(void)
     test_package_reset_drops_only_package_entries();
     test_get_ex_bounded_id_copy();
     test_credit_policy();
+    test_handled_counts_only_taken_calls();
+    test_many_overrides();
+    test_reset_with_many_package_entries();
+    test_registration_inside_a_body();
+    test_ceiling();
 
     if (g_fail) {
         printf("func_override: FAILURES\n");

@@ -116,7 +116,12 @@ struct CPUState;
 extern "C" {
 #endif
 
-#define FO_MAX_OVERRIDES   128
+/* Hard ceiling on registered overrides. The table grows on demand up to it
+ * (a title registering a handful pays for a handful), and lookup is hashed,
+ * so a dispatch costs the same with 10 overrides or 4000. A progressive
+ * decompilation that moves hundreds of functions to C fits; FO_ERR_FULL
+ * past it, or when the host cannot allocate. */
+#define FO_MAX_OVERRIDES   4096
 #define FO_MAX_ID          64
 #define FO_MAX_GUARD_WORDS 4
 
@@ -222,7 +227,8 @@ int func_override_reset_package_armed(void);
 
 /* Introspection, surfaced by the `func_override` TCP command. An override
  * whose `calls` stays 0 was never reached: wrong address, or that code path
- * never ran. `guard_misses` counts consults declined by the residency
+ * never ran. `calls` includes declines; func_override_get_info adds
+ * `handled`. `guard_misses` counts consults declined by the residency
  * guard. `credit_out` reports the declared cycle policy (FO_CREDIT_SELF or
  * the fixed per-call charge), so every armed override's timing intent is
  * inspectable, not just documented. */
@@ -233,6 +239,23 @@ int  func_override_get_ex(int index, char *id_out, size_t id_cap,
                           uint32_t *addr_out, uint64_t *calls_out,
                           uint64_t *guard_misses_out, int *guarded_out,
                           int32_t *credit_out);
+
+/* Everything the inventory knows about entry `index`, in one call. `calls`
+ * counts consults (handled or declined, after the guard); `handled` counts
+ * the consults the body took over, so calls - handled is how often it
+ * declined and the original ran. `package` is 1 for an entry armed by a mod
+ * package plan. Returns 0 for an out-of-range index or a NULL `out`. */
+typedef struct FuncOverrideInfo {
+    char     id[FO_MAX_ID];
+    uint32_t addr;          /* normalised (physical) address */
+    uint64_t calls;
+    uint64_t handled;
+    uint64_t guard_misses;
+    int      guarded;       /* guard word count, 0 = unguarded */
+    int      package;
+    int32_t  credit;        /* fixed per-call charge or FO_CREDIT_SELF */
+} FuncOverrideInfo;
+int  func_override_get_info(int index, FuncOverrideInfo *out);
 
 #ifdef __cplusplus
 }
