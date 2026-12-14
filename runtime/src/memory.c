@@ -1403,7 +1403,37 @@ extern void debug_server_trace_mmio_write(uint32_t addr, uint32_t val, uint8_t w
 extern void debug_server_trace_mmio_read(uint32_t addr, uint32_t val, uint8_t width);
 /* Targeted main-RAM read watch (debug_server.c). Flag gates the hot read path. */
 extern int  g_ram_read_watch_active;
-extern void debug_server_trace_ram_read_watch(uint32_t phys, uint32_t val);
+/* Called by the guest-load entry points psx_read_word/half/byte with the
+ * virtual address and the PC the load published (cpu_state.h encoding; 0 for
+ * none and for a DMA read). Host reads take psx_host_read_* or
+ * psx_peek_*_untraced, which never reach it. */
+extern void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width,
+                                        uint32_t load_pc);
+/* The PC of the guest load about to reach psx_read_* (cpu_state.h
+ * PSX_DEBUG_LOAD_PC, dirty_ram_interp.c), tagged PSX_LOAD_PC_*; 0 = none.
+ * Defined here, not in debug_server.c, so the overlay memory view can
+ * point at it in every build. */
+uint32_t g_debug_last_load_pc;
+
+/* Main-RAM read watch, out of line (the flag test stays in the callers,
+ * psx_read_word/half/byte). The read takes the published PC before it runs,
+ * so a read nested inside it (an MMIO handler that syncs a device which reads
+ * RAM, a lockstep or data-shard hook) finds none and never takes the load's
+ * PC; the load reports after its value is known. A later read that published
+ * nothing is not given it either. A DMA read (one serviced inside a load's
+ * timing included) leaves the PC to the CPU load it belongs to. */
+static uint32_t ram_read_watch_take_pc(void) {
+    if (g_dma_exec_depth != 0) return 0u;
+    const uint32_t load_pc = g_debug_last_load_pc;
+    g_debug_last_load_pc = 0u;
+    return load_pc;
+}
+/* The SWL/SWR merge read published PSX_LOAD_PC_SKIP: it is not reported. */
+static void ram_read_watch_note(uint32_t addr, uint32_t val, uint8_t width,
+                                uint32_t load_pc) {
+    if (load_pc == PSX_LOAD_PC_SKIP) return;
+    debug_server_trace_ram_read(addr, val, width, load_pc);
+}
 extern void debug_server_trace_entryint_write(uint32_t phys, uint32_t old_val,
                                               uint32_t new_val, uint8_t width);
 extern CPUState *debug_cpu_ptr;
@@ -2018,11 +2048,21 @@ static uint32_t read_split(uint32_t addr, uint32_t width) {
 }
 
 static uint32_t psx_read_word_raw(uint32_t addr);
+static uint32_t psx_read_word_guest(uint32_t addr);
+/* Main-RAM read watch (debug): the flag is 0 in normal runs, so a guest
+ * load pays one predictable branch. */
+uint32_t psx_read_word(uint32_t addr) {
+    if (!g_ram_read_watch_active) return psx_read_word_guest(addr);
+    const uint32_t load_pc = ram_read_watch_take_pc();
+    const uint32_t v = psx_read_word_guest(addr);
+    ram_read_watch_note(addr, v, 4u, load_pc);
+    return v;
+}
 /* data-shard capture feed (data_shards.c): record guest reads/writes while a
  * capture window is armed. Same exclusions as the lockstep hooks: never in
  * exception context (ISR work replays live), never under DMA (DMA writes
  * poison the window via ds_note_dma_write instead). */
-uint32_t psx_read_word(uint32_t addr) {
+static uint32_t psx_read_word_guest(uint32_t addr) {
     psx_memory_note_helper_width(addr, 0u, 4u);
     if (g_ls_mode == 2) return ls_read_hook(addr, 4, 0u);
     if (g_ds_recording && g_dma_exec_depth == 0 && !psx_get_in_exception())
@@ -2043,6 +2083,13 @@ uint32_t psx_read_word(uint32_t addr) {
  * instead of resident bytes). Never use it to service a guest load. */
 uint32_t psx_peek_word_untraced(uint32_t addr) {
     return psx_read_word_raw(addr);
+}
+/* Host reads that are not guest loads (mods, widescreen and other enhancement
+ * logic, runtime bookkeeping, diagnostic rings): the guest read path with its
+ * lockstep and data-shard behavior unchanged, minus the main-RAM read watch,
+ * so ramread never reports them and never hands them a guest load's PC. */
+uint32_t psx_host_read_word(uint32_t addr) {
+    return psx_read_word_guest(addr);
 }
 /* Physical address of a CPU/DMA main-RAM access. Fold KUSEG/KSEG0/KSEG1 first
  * (0x1FFFFFFF), then fold the 2nd-4th main-RAM mirrors: real hardware mirrors the
@@ -2067,11 +2114,7 @@ static uint32_t psx_read_word_raw(uint32_t addr) {
      * fatal (frame 9705). Ignore writes, read as 0, count for telemetry. */
     if (addr >= 0xC0000000u) { g_kseg2_ignored_reads++; return 0; }
     if (access_is_split(addr, 4u)) {
-        const uint32_t v = read_split(addr, 4u);
-        /* A split word read stays one watched read, as below. */
-        if (g_ram_read_watch_active && psx_phys_addr(addr) < RAM_SIZE)
-            debug_server_trace_ram_read_watch(psx_phys_addr(addr), v);
-        return v;
+        return read_split(addr, 4u);
     }
 
     uint32_t phys = psx_phys_addr(addr);
@@ -2084,9 +2127,6 @@ static uint32_t psx_read_word_raw(uint32_t addr) {
          * issue millions of aligned main-RAM LWs per second. */
         uint32_t v;
         memcpy(&v, &ram[phys], sizeof(v));
-        /* Targeted main-RAM read watch (debug). Flag is 0 in normal runs, so the
-         * hot read path pays only a predictable branch. */
-        if (g_ram_read_watch_active) debug_server_trace_ram_read_watch(phys, v);
         return v;
     }
     {
@@ -2548,7 +2588,24 @@ static void psx_write_word_raw(uint32_t addr, uint32_t val) {
 }
 
 static uint16_t psx_read_half_raw(uint32_t addr);
+static uint16_t psx_read_half_guest(uint32_t addr);
+/* Main-RAM read watch (debug): the flag is 0 in normal runs, so a guest
+ * load pays one predictable branch. */
 uint16_t psx_read_half(uint32_t addr) {
+    if (!g_ram_read_watch_active) return psx_read_half_guest(addr);
+    const uint32_t load_pc = ram_read_watch_take_pc();
+    const uint16_t v = psx_read_half_guest(addr);
+    ram_read_watch_note(addr, v, 2u, load_pc);
+    return v;
+}
+uint16_t psx_host_read_half(uint32_t addr) {
+    return psx_read_half_guest(addr);
+}
+/* Untraced halfword peek: see psx_peek_word_untraced. */
+uint16_t psx_peek_half_untraced(uint32_t addr) {
+    return psx_read_half_raw(addr);
+}
+static uint16_t psx_read_half_guest(uint32_t addr) {
     psx_memory_note_helper_width(addr, 0u, 2u);
     if (g_ls_mode == 2) return (uint16_t)ls_read_hook(addr, 2, 0u);
     if (g_ds_recording && g_dma_exec_depth == 0 && !psx_get_in_exception())
@@ -2685,7 +2742,24 @@ static void psx_write_half_raw(uint32_t addr, uint16_t val) {
 }
 
 static uint8_t psx_read_byte_raw(uint32_t addr);
+static uint8_t psx_read_byte_guest(uint32_t addr);
+/* Main-RAM read watch (debug): the flag is 0 in normal runs, so a guest
+ * load pays one predictable branch. */
 uint8_t psx_read_byte(uint32_t addr) {
+    if (!g_ram_read_watch_active) return psx_read_byte_guest(addr);
+    const uint32_t load_pc = ram_read_watch_take_pc();
+    const uint8_t v = psx_read_byte_guest(addr);
+    ram_read_watch_note(addr, v, 1u, load_pc);
+    return v;
+}
+uint8_t psx_host_read_byte(uint32_t addr) {
+    return psx_read_byte_guest(addr);
+}
+/* Untraced byte peek: see psx_peek_word_untraced. */
+uint8_t psx_peek_byte_untraced(uint32_t addr) {
+    return psx_read_byte_raw(addr);
+}
+static uint8_t psx_read_byte_guest(uint32_t addr) {
     psx_memory_note_helper_width(addr, 0u, 1u);
     if (g_ls_mode == 2) return (uint8_t)ls_read_hook(addr, 1, 0u);
     if (g_ds_recording && g_dma_exec_depth == 0 && !psx_get_in_exception())
@@ -2914,13 +2988,30 @@ static inline int psx_cyc_main_ram_fast_addr(uint32_t addr, uint32_t width,
 }
 #endif
 
+/* The load timing below can reach a device deadline and run its event, a DMA
+ * included, before the value read. Any RAM read made there must not take the
+ * PC this load published for ramread (debug_server.c), and must not be given
+ * it: park the PC across the timing and publish it again for the read. */
+#ifndef PSX_NO_DEBUG_TOOLS
+#define PSX_LOAD_PC_PARK()   const uint32_t parked_load_pc = g_debug_last_load_pc; \
+                             g_debug_last_load_pc = 0u
+#define PSX_LOAD_PC_RESUME() g_debug_last_load_pc = parked_load_pc
+#else
+#define PSX_LOAD_PC_PARK()   ((void)0)
+#define PSX_LOAD_PC_RESUME() ((void)0)
+#endif
+
 /* Slow paths for the inlined helpers in psx_cyc.h (MMIO / lockstep / shards). */
 uint32_t psx_cyc_load_word_slow(CPUState* cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
+    PSX_LOAD_PC_PARK();
     psx_cyc_load_timing(cpu, addr, 4u, rt, reg_mask);
+    PSX_LOAD_PC_RESUME();
     return psx_read_word(addr);
 }
 uint16_t psx_cyc_load_half_slow(CPUState* cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
+    PSX_LOAD_PC_PARK();
     psx_cyc_load_timing(cpu, addr, 2u, rt, reg_mask);
+    PSX_LOAD_PC_RESUME();
     return psx_read_half(addr);
 }
 void psx_cyc_load_word_timing_only(CPUState* cpu, uint32_t addr,
@@ -2928,7 +3019,9 @@ void psx_cyc_load_word_timing_only(CPUState* cpu, uint32_t addr,
     psx_cyc_load_timing(cpu, addr, 4u, rt, reg_mask);
 }
 uint8_t psx_cyc_load_byte(CPUState* cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask) {
+    PSX_LOAD_PC_PARK();
     psx_cyc_load_timing(cpu, addr, 1u, rt, reg_mask);
+    PSX_LOAD_PC_RESUME();
 #if defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_COSIM)
     uint32_t phys;
     if (psx_cyc_main_ram_fast_addr(addr, 1u, &phys)) {
@@ -2944,7 +3037,9 @@ uint8_t psx_cyc_load_byte(CPUState* cpu, uint32_t addr, uint32_t rt, uint32_t re
  * LDWhich arm. */
 uint32_t psx_cyc_lwc2_read(CPUState* cpu, uint32_t addr) {
 #ifdef PSX_ENABLE_BLOCK_CYCLES
+    PSX_LOAD_PC_PARK();
     psx_cyc_readmem(cpu, addr & 0x1FFFFFFFu, 4u, 1u, 0x20u);
+    PSX_LOAD_PC_RESUME();
 #else
     (void)cpu;
 #endif
@@ -3130,10 +3225,11 @@ const PSXDirectMemoryView *psx_direct_memory_host_view(void) {
 #endif
 #if (defined(PSX_PGXP_OPERATIONS) && PSX_PGXP_OPERATIONS) || \
     (defined(PSX_PGXP_DEMAND_REGIONS) && PSX_PGXP_DEMAND_REGIONS)
-        psx_direct_precision_write
+        psx_direct_precision_write,
 #else
-        debug_server_trace_write_check
+        debug_server_trace_write_check,
 #endif
+        &g_debug_last_load_pc,
     };
     return &view;
 }

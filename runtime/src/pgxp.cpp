@@ -2181,7 +2181,7 @@ extern "C" int psx_mod_record_cpu_projected_vertex(const CPUState* cpu,
     const int32_t cx = x < -1023 ? -1023 : x > 1023 ? 1023 : x;
     const int32_t cy = y < -1023 ? -1023 : y > 1023 ? 1023 : y;
     const uint32_t clamped = (uint16_t)cx | ((uint32_t)(uint16_t)cy << 16);
-    if (expected != clamped || cpu->read_word(address) != expected) return 0;
+    if (expected != clamped || psx_host_read_word(address) != expected) return 0;
     PGXPValue* pv = pgxp_ptr(address);
     if (!pv) return 0;
     pv->value = expected; pv->gen = s_gen;

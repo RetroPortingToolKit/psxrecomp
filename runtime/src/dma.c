@@ -169,6 +169,9 @@ void     cd_dma_log_get_entry(uint32_t idx, int *lba, uint32_t *dest, uint32_t *
  * cur_ch/cur_madr/cur_bcr name the in-flight channel + its destination, so a wrong
  * DMA destination clobbering kernel data becomes directly visible. */
 int      g_dma_exec_depth = 0;
+/* Main-RAM read watch (debug_server.c ramread_*, memory.c): while set, every
+ * DMA read of RAM goes through psx_read_word, where the watch hook lives. */
+extern int g_ram_read_watch_active;
 int      g_dma_cur_ch     = -1;
 uint32_t g_dma_cur_madr   = 0;
 uint32_t g_dma_cur_bcr    = 0;
@@ -672,12 +675,17 @@ static void advance_mdec_channel(int ch, uint32_t cycles) {
     if (mdec_writes_ram) {
         g_dma_exec_depth++;
         g_dma_cur_ch = 1; g_dma_cur_bcr = channels[1].bcr;
-        g_dma_initiator_pc = s_dma_ch_initiator_pc[1];
     }
+    /* Both directions run here deferred, after other channels may have
+     * replaced the kick PC: ch1's RAM writes and ch0's RAM reads (ramread's
+     * `dma` source) are attributed to this channel's own kick. */
+    g_dma_initiator_pc = s_dma_ch_initiator_pc[ch];
     /* Contiguous +4 ch0 (RAM→MDEC): feed via LE burst helper. Guest halfwords
      * + decode triggers match the per-word loop; wraps / decrementing MADR
-     * and ch1 (needs psx_write_word watchers) stay on the word path. */
-    if (ch == 0 && addr_step == 4) {
+     * and ch1 (needs psx_write_word watchers) stay on the word path, and so
+     * does ch0 while a main-RAM read watch is armed (the burst reads RAM
+     * directly, past psx_read_word's hook). */
+    if (ch == 0 && addr_step == 4 && !g_ram_read_watch_active) {
         extern uint8_t *memory_get_ram_ptr(void);
         uint8_t *ram = memory_get_ram_ptr();
         while (a->remaining_words > 0 && words_budget > 0) {
@@ -734,7 +742,9 @@ static void execute_ch0_mdec_in(void) {
 
     if (direction != 0) {
         mdec_debug_dma_in_start(addr, total_words);
-        if (addr_step == 4 && total_words > 0 &&
+        /* The burst reads RAM directly; a main-RAM read watch needs every
+         * word to reach psx_read_word, so it takes the word loop then. */
+        if (addr_step == 4 && total_words > 0 && !g_ram_read_watch_active &&
             addr + total_words * 4u <= psx_ram_live_bytes()) {
             extern uint8_t *memory_get_ram_ptr(void);
             uint32_t got = mdec_dma_write_words(
@@ -986,7 +996,7 @@ static int native_list_host_node(uint32_t address, const uint32_t *words,
 }
 
 static int submit_native_gpu_linked_list(void) {
-    extern int g_ls_mode, g_ram_read_watch_active;
+    extern int g_ls_mode;
     extern volatile int g_ds_recording;
     extern uint8_t *memory_get_ram_ptr(void);
     /* Non-authoritative replays/frozen passes retain their existing transaction

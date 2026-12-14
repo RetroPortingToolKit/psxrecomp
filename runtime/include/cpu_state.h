@@ -423,6 +423,49 @@ extern volatile int g_psx_call_hist_armed;
 #else
 #define PSX_DEBUG_CALL_OBSERVE(target, site) ((void)0)
 #endif
+/* ramread (debug_server.c, TCP ramread_*): the emitter puts
+ * PSX_DEBUG_LOAD_PC(pc) before every guest load so the main-RAM read hook in
+ * memory.c can name the load instruction. One word, g_debug_last_load_pc
+ * (memory.c), holds the PC of the load about to read, tagged in its low bits
+ * (PCs are word-aligned):
+ *   pc                     generated code (native)
+ *   pc | PSX_LOAD_PC_INTERP  the dirty-RAM interpreter
+ *   PSX_LOAD_PC_SKIP       the next read is not a load: the read half of the
+ *                          SWL/SWR read-modify-write, which ramread drops
+ *   0                      nothing published
+ * The latest publication wins and the hook consumes it, so a load that
+ * published nothing is never given an older load's PC.
+ *
+ * Cost while nothing is armed: one load and branch of g_ram_read_watch_active
+ * per load (the native-span load path tests the same flag). Executable code
+ * built with PSX_NO_DEBUG_TOOLS compiles it away. Overlay DLLs are always
+ * built with PSX_NO_DEBUG_TOOLS (compile_overlays.py) and may run under any
+ * host, so they publish through the live memory view, gated on the host's
+ * flag; that is one more test per load in a DLL, next to the bus callback the
+ * load already makes. */
+#define PSX_LOAD_PC_INTERP 1u
+#define PSX_LOAD_PC_SKIP   2u
+#ifndef PSX_OVERLAY_DLL_BUILD
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern int g_ram_read_watch_active;
+extern uint32_t g_debug_last_load_pc;
+#ifdef __cplusplus
+}
+#endif
+#endif
+#ifdef PSX_OVERLAY_DLL_BUILD
+#define PSX_DEBUG_LOAD_PC(pc) \
+    do { const PSXDirectMemoryView *psx_lpv_ = g_psx_overlay_memory_view; \
+         if (psx_lpv_ && *psx_lpv_->g_ram_read_watch_active) \
+             *psx_lpv_->g_debug_last_load_pc = (pc); } while (0)
+#elif !defined(PSX_NO_DEBUG_TOOLS)
+#define PSX_DEBUG_LOAD_PC(pc) \
+    do { if (g_ram_read_watch_active) g_debug_last_load_pc = (pc); } while (0)
+#else
+#define PSX_DEBUG_LOAD_PC(pc) ((void)0)
+#endif
 
 /* Generated debug block leaders always publish the current physical PC for
  * late guest-PC profiling. Only real observer owners enter the maintained

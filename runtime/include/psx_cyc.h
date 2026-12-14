@@ -266,9 +266,18 @@ extern uint8_t *g_psx_ram;
 extern int      g_psx_load_delay;
 extern int      g_ls_mode;
 extern volatile int g_ds_recording;
+extern int      g_ram_read_watch_active;
 int psx_load_delay_enabled(void);
 uint32_t psx_cyc_load_word_slow(CPUState* cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask);
 uint16_t psx_cyc_load_half_slow(CPUState* cpu, uint32_t addr, uint32_t rt, uint32_t reg_mask);
+
+/* A debug main-RAM read watch (debug_server.c ramread_* and PSX_READ_WATCH)
+ * needs every load to reach psx_read_*, where memory.c reports it. */
+#ifdef PSX_NO_DEBUG_TOOLS
+#define PSX_CYC_NOT_READ_WATCHED 1
+#else
+#define PSX_CYC_NOT_READ_WATCHED (!g_ram_read_watch_active)
+#endif
 
 /* Overlay DLLs route timed loads through the host callback shim so they share
  * runtime timing and memory state. Normal generated code keeps the main-RAM
@@ -291,6 +300,7 @@ static inline uint32_t psx_cyc_load_word(CPUState* cpu, uint32_t addr,
      * path, which reads each byte where its own address decodes (memory.c
      * access_is_split) instead of past the RAM. */
     if (addr < 0xC0000000u && g_ls_mode == 0 && !g_ds_recording &&
+        PSX_CYC_NOT_READ_WATCHED &&
         !(addr & 0x1F800003u)) {
         if (g_psx_load_delay < 0) (void)psx_load_delay_enabled();
         if (g_psx_load_delay) {
@@ -324,6 +334,7 @@ static inline uint16_t psx_cyc_load_half(CPUState* cpu, uint32_t addr,
     uint32_t phys = addr & 0x1FFFFFFFu;
     /* The main-RAM window and halfword alignment, as the word load. */
     if (addr < 0xC0000000u && g_ls_mode == 0 && !g_ds_recording &&
+        PSX_CYC_NOT_READ_WATCHED &&
         !(addr & 0x1F800001u)) {
         if (g_psx_load_delay < 0) (void)psx_load_delay_enabled();
         if (g_psx_load_delay) {

@@ -136,9 +136,9 @@ extern uint32_t i_stat;
 extern uint32_t i_mask;
 
 /* Memory access (from memory.c) */
-extern uint32_t psx_read_word(uint32_t addr);
+extern uint32_t psx_peek_word_untraced(uint32_t addr);
 extern void     psx_write_word(uint32_t addr, uint32_t val);
-extern uint8_t  psx_read_byte(uint32_t addr);
+extern uint8_t  psx_peek_byte_untraced(uint32_t addr);
 extern void     psx_write_byte(uint32_t addr, uint8_t val);
 
 /* ---- Server state ---- */
@@ -306,10 +306,10 @@ static inline void rec_event(uint8_t kind, uint32_t addr, uint32_t val,
     { extern uint64_t psx_get_cycle_count(void); e->cyc = psx_get_cycle_count(); }
 }
 
-void debug_server_trace_ram_read_watch(uint32_t phys, uint32_t val)
+static void ram_read_watch_record(uint32_t phys, uint32_t val, uint32_t pc, uint32_t ra)
 {
     if (phys >= s_rwatch_lo && phys < s_rwatch_hi)
-        rec_event(REC_KIND_RAM_R, phys, val, 0, 0);
+        rec_event(REC_KIND_RAM_R, phys, val, pc, ra);
 }
 
 /* ---- CPU state pointer (set at init) ---- */
@@ -819,7 +819,7 @@ void debug_server_log_restore_event(uint32_t kind, uint32_t target_pc, uint32_t 
     e->in_exception  = (uint8_t)psx_get_in_exception();
 }
 
-extern uint16_t psx_read_half(uint32_t addr);
+extern uint16_t psx_peek_half_untraced(uint32_t addr);
 static uint32_t trace_read_word(CPUState *cpu, uint32_t addr)
 {
     (void)cpu;
@@ -828,11 +828,12 @@ static uint32_t trace_read_word(CPUState *cpu, uint32_t addr)
         (phys < 0x1F800000u || phys > 0x1F8003FCu)) {
         return 0;
     }
-    /* Use psx_read_word directly (NOT cpu->read_word): debug instrumentation
-     * must not charge guest main-RAM read wait states, and runs on the IO
-     * thread where psx_advance_cycles would race the emulation thread. */
+    /* An untraced peek (NOT cpu->read_word): debug instrumentation must not
+     * charge guest main-RAM read wait states, runs on the IO thread where
+     * psx_advance_cycles would race the emulation thread, and must not show
+     * up in the main-RAM read watch (ramread). */
     ls_suppress_begin();
-    uint32_t v = psx_read_word(addr);
+    uint32_t v = psx_peek_word_untraced(addr);
     ls_suppress_end();
     return v;
 }
@@ -846,7 +847,7 @@ static uint32_t trace_read_half(CPUState *cpu, uint32_t addr)
         return 0;
     }
     ls_suppress_begin();
-    uint32_t v = psx_read_half(addr);
+    uint32_t v = psx_peek_half_untraced(addr);
     ls_suppress_end();
     return v;
 }
@@ -1068,7 +1069,7 @@ static void debug_server_log_sio_ctrl_regs(uint32_t value, uint8_t width,
     e->imask    = i_mask;
     e->width    = width;
     e->in_exception = (uint8_t)psx_get_in_exception();
-    e->counter_7514 = psx_read_byte(0x7514);
+    e->counter_7514 = psx_peek_byte_untraced(0x7514);
 }
 
 void debug_server_log_sio_write(uint32_t addr, uint32_t value, uint8_t width) {
@@ -1472,13 +1473,13 @@ static uint64_t s_evcb_pending_entry_seq = 0;
 static int      s_evcb_pending_active    = 0;
 static uint64_t s_evcb_unwound_count     = 0; /* DeliverEvent calls that were longjmp'd over */
 
-extern uint8_t psx_read_byte(uint32_t addr);
+extern uint8_t psx_peek_byte_untraced(uint32_t addr);
 
 static uint32_t evcb_read_u32_ram(uint32_t ram_addr) {
-    return  (uint32_t)psx_read_byte(ram_addr)
-          | ((uint32_t)psx_read_byte(ram_addr + 1) << 8)
-          | ((uint32_t)psx_read_byte(ram_addr + 2) << 16)
-          | ((uint32_t)psx_read_byte(ram_addr + 3) << 24);
+    return  (uint32_t)psx_peek_byte_untraced(ram_addr)
+          | ((uint32_t)psx_peek_byte_untraced(ram_addr + 1) << 8)
+          | ((uint32_t)psx_peek_byte_untraced(ram_addr + 2) << 16)
+          | ((uint32_t)psx_peek_byte_untraced(ram_addr + 3) << 24);
 }
 
 /* Snapshot the EvCB table into the ring. Reads kernel ptr [0x120] and
@@ -1506,7 +1507,7 @@ static void evcb_snapshot_capture(EvCBTag tag, uint64_t fn_entry_seq) {
     e->counter_7514     = evcb_read_u32_ram(0x00007514);
     /* 0x755A is a single byte (chain abort flag). Read its byte directly,
      * not the dword at 0x7558. */
-    e->flag_755A        = (uint32_t)psx_read_byte(0x0000755A);
+    e->flag_755A        = (uint32_t)psx_peek_byte_untraced(0x0000755A);
     e->flag_75C0        = evcb_read_u32_ram(0x000075C0);
     e->frame            = (uint32_t)s_frame_count;
 
@@ -1642,30 +1643,30 @@ static void card_mgr_trace_record(uint32_t func_addr, uint8_t source) {
     e->t0        = debug_cpu_ptr->gpr[8];
     e->t1        = debug_cpu_ptr->gpr[9];
     e->frame     = (uint32_t)s_frame_count;
-    e->state_9f20 = psx_read_word(0x00009F20u);
-    e->state_9f24 = psx_read_word(0x00009F24u);
-    e->state_9f28 = psx_read_word(0x00009F28u);
-    e->state_9f2c = psx_read_word(0x00009F2Cu);
-    e->state_9f30 = psx_read_word(0x00009F30u);
-    e->state_9f34 = psx_read_word(0x00009F34u);
-    e->state_7258 = psx_read_word(0x00007258u);
-    e->state_725c = psx_read_word(0x0000725Cu);
-    e->state_7264 = psx_read_word(0x00007264u);
-    e->state_74bc = psx_read_word(0x000074BCu);
-    e->state_7500 = psx_read_word(0x00007500u);
-    e->state_7504 = psx_read_word(0x00007504u);
-    e->state_7508 = psx_read_word(0x00007508u);
-    e->state_750c = psx_read_word(0x0000750Cu);
-    e->state_7510 = psx_read_word(0x00007510u);
-    e->state_7514 = psx_read_word(0x00007514u);
-    e->state_7518 = psx_read_word(0x00007518u);
-    e->state_751c = psx_read_word(0x0000751Cu);
-    e->state_7520 = psx_read_word(0x00007520u);
-    e->state_7528 = psx_read_word(0x00007528u);
-    e->state_752c = psx_read_word(0x0000752Cu);
-    e->state_7558 = psx_read_word(0x00007558u);
-    e->state_7568 = psx_read_word(0x00007568u);
-    e->state_756c = psx_read_word(0x0000756Cu);
+    e->state_9f20 = psx_peek_word_untraced(0x00009F20u);
+    e->state_9f24 = psx_peek_word_untraced(0x00009F24u);
+    e->state_9f28 = psx_peek_word_untraced(0x00009F28u);
+    e->state_9f2c = psx_peek_word_untraced(0x00009F2Cu);
+    e->state_9f30 = psx_peek_word_untraced(0x00009F30u);
+    e->state_9f34 = psx_peek_word_untraced(0x00009F34u);
+    e->state_7258 = psx_peek_word_untraced(0x00007258u);
+    e->state_725c = psx_peek_word_untraced(0x0000725Cu);
+    e->state_7264 = psx_peek_word_untraced(0x00007264u);
+    e->state_74bc = psx_peek_word_untraced(0x000074BCu);
+    e->state_7500 = psx_peek_word_untraced(0x00007500u);
+    e->state_7504 = psx_peek_word_untraced(0x00007504u);
+    e->state_7508 = psx_peek_word_untraced(0x00007508u);
+    e->state_750c = psx_peek_word_untraced(0x0000750Cu);
+    e->state_7510 = psx_peek_word_untraced(0x00007510u);
+    e->state_7514 = psx_peek_word_untraced(0x00007514u);
+    e->state_7518 = psx_peek_word_untraced(0x00007518u);
+    e->state_751c = psx_peek_word_untraced(0x0000751Cu);
+    e->state_7520 = psx_peek_word_untraced(0x00007520u);
+    e->state_7528 = psx_peek_word_untraced(0x00007528u);
+    e->state_752c = psx_peek_word_untraced(0x0000752Cu);
+    e->state_7558 = psx_peek_word_untraced(0x00007558u);
+    e->state_7568 = psx_peek_word_untraced(0x00007568u);
+    e->state_756c = psx_peek_word_untraced(0x0000756Cu);
     e->repeat    = 0;
     e->source    = source;
 }
@@ -1720,8 +1721,8 @@ static int call_focus_target(uint32_t func)
 
 static uint32_t dbg_read_u16_phys(uint32_t phys)
 {
-    return (uint32_t)psx_read_byte(phys)
-        | ((uint32_t)psx_read_byte(phys + 1u) << 8);
+    return (uint32_t)psx_peek_byte_untraced(phys)
+        | ((uint32_t)psx_peek_byte_untraced(phys + 1u) << 8);
 }
 
 static uint32_t call_focus_object_ptr(uint32_t func, CPUState *cpu)
@@ -1823,36 +1824,36 @@ static void call_focus_record(uint32_t func_addr)
     uint32_t phys = obj & 0x1FFFFFFFu;
     if (phys >= 0x0009B300u && phys < 0x0009B700u) {
         e->obj       = obj;
-        e->obj_10    = psx_read_word(phys + 0x10u);
-        e->obj_14    = psx_read_word(phys + 0x14u);
-        e->obj_18    = psx_read_word(phys + 0x18u);
-        e->obj_30    = psx_read_word(phys + 0x30u);
+        e->obj_10    = psx_peek_word_untraced(phys + 0x10u);
+        e->obj_14    = psx_peek_word_untraced(phys + 0x14u);
+        e->obj_18    = psx_peek_word_untraced(phys + 0x18u);
+        e->obj_30    = psx_peek_word_untraced(phys + 0x30u);
         uint32_t out_phys = e->obj_30 & 0x1FFFFFFFu;
         if (out_phys < psx_ram_live_bytes() - 1u) {
-            e->obj_30_0 = psx_read_byte(out_phys);
-            e->obj_30_1 = psx_read_byte(out_phys + 1u);
+            e->obj_30_0 = psx_peek_byte_untraced(out_phys);
+            e->obj_30_1 = psx_peek_byte_untraced(out_phys + 1u);
         }
-        e->obj_34    = psx_read_byte(phys + 0x34u);
-        e->obj_35    = psx_read_byte(phys + 0x35u);
-        e->obj_36    = psx_read_byte(phys + 0x36u);
-        e->obj_37    = psx_read_byte(phys + 0x37u);
-        e->obj_38    = psx_read_byte(phys + 0x38u);
-        e->obj_3c    = psx_read_word(phys + 0x3Cu);
-        e->obj_40    = psx_read_word(phys + 0x40u);
-        e->obj_44    = psx_read_byte(phys + 0x44u);
-        e->obj_45    = psx_read_byte(phys + 0x45u);
-        e->obj_46    = psx_read_byte(phys + 0x46u);
-        e->obj_49    = psx_read_byte(phys + 0x49u);
-        e->obj_4a    = psx_read_byte(phys + 0x4Au);
-        e->obj_50    = psx_read_byte(phys + 0x50u);
-        e->obj_e0    = psx_read_byte(phys + 0xE0u);
-        e->obj_e3    = psx_read_byte(phys + 0xE3u);
-        e->obj_e4    = psx_read_byte(phys + 0xE4u);
-        e->obj_e5    = psx_read_byte(phys + 0xE5u);
+        e->obj_34    = psx_peek_byte_untraced(phys + 0x34u);
+        e->obj_35    = psx_peek_byte_untraced(phys + 0x35u);
+        e->obj_36    = psx_peek_byte_untraced(phys + 0x36u);
+        e->obj_37    = psx_peek_byte_untraced(phys + 0x37u);
+        e->obj_38    = psx_peek_byte_untraced(phys + 0x38u);
+        e->obj_3c    = psx_peek_word_untraced(phys + 0x3Cu);
+        e->obj_40    = psx_peek_word_untraced(phys + 0x40u);
+        e->obj_44    = psx_peek_byte_untraced(phys + 0x44u);
+        e->obj_45    = psx_peek_byte_untraced(phys + 0x45u);
+        e->obj_46    = psx_peek_byte_untraced(phys + 0x46u);
+        e->obj_49    = psx_peek_byte_untraced(phys + 0x49u);
+        e->obj_4a    = psx_peek_byte_untraced(phys + 0x4Au);
+        e->obj_50    = psx_peek_byte_untraced(phys + 0x50u);
+        e->obj_e0    = psx_peek_byte_untraced(phys + 0xE0u);
+        e->obj_e3    = psx_peek_byte_untraced(phys + 0xE3u);
+        e->obj_e4    = psx_peek_byte_untraced(phys + 0xE4u);
+        e->obj_e5    = psx_peek_byte_untraced(phys + 0xE5u);
         e->obj_e6    = dbg_read_u16_phys(phys + 0xE6u);
-        e->obj_e8    = psx_read_byte(phys + 0xE8u);
-        e->obj_e9    = psx_read_byte(phys + 0xE9u);
-        e->obj_ea    = psx_read_byte(phys + 0xEAu);
+        e->obj_e8    = psx_peek_byte_untraced(phys + 0xE8u);
+        e->obj_e9    = psx_peek_byte_untraced(phys + 0xE9u);
+        e->obj_ea    = psx_peek_byte_untraced(phys + 0xEAu);
     }
 }
 
@@ -2616,13 +2617,13 @@ static void pc_probe_ot_context(CPUState *cpu, uint32_t v0_ot,
     uint32_t mode = 0, depth = 0, ot_base = 0, ot_index = 0xFFFFFFFFu;
     if (cpu) {
         uint32_t gp = cpu->gpr[28];
-        mode = psx_read_word(gp + 0x4D4u);
+        mode = psx_peek_word_untraced(gp + 0x4D4u);
         /* Depth countdown half lives at gp+0x4D8 (signed). */
-        depth = (uint32_t)(int32_t)(int16_t)(psx_read_word(gp + 0x4D8u) & 0xFFFFu);
-        uint32_t game = psx_read_word(0x8008D2ACu);
+        depth = (uint32_t)(int32_t)(int16_t)(psx_peek_word_untraced(gp + 0x4D8u) & 0xFFFFu);
+        uint32_t game = psx_peek_word_untraced(0x8008D2ACu);
         if (game) {
-            uint32_t buf = psx_read_word(game + 0xCu);
-            ot_base = psx_read_word(game + (buf << 2) + 0x18C8u);
+            uint32_t buf = psx_peek_word_untraced(game + 0xCu);
+            ot_base = psx_peek_word_untraced(game + (buf << 2) + 0x18C8u);
             if (ot_base && v0_ot) {
                 int32_t delta = (int32_t)(v0_ot - ot_base);
                 if ((delta & 3) == 0 && delta >= 0 && delta < (1 << 20))
@@ -2670,8 +2671,8 @@ static inline void pc_probe_observe(uint32_t block_leader_phys)
                 ot_ptr = cpu->gpr[11]; /* $t3 OT slot from MAC0>>17 helper */
             else if (glow_ot) {
                 /* OT head at game+0x147C (same as AddPrim a few insns later). */
-                uint32_t game = psx_read_word(0x8008D2ACu);
-                ot_ptr = game ? psx_read_word(game + 0x147Cu) : 0;
+                uint32_t game = psx_peek_word_untraced(0x8008D2ACu);
+                ot_ptr = game ? psx_peek_word_untraced(game + 0x147Cu) : 0;
             } else if (block_leader_phys == 0x00044580u ||
                        block_leader_phys == 0x000441A8u)
                 ot_ptr = v0; /* dispatch result / OtFar v0 */
@@ -2684,8 +2685,8 @@ static inline void pc_probe_observe(uint32_t block_leader_phys)
                 /* WoodEmit jalr $s5 @0x8006A608: MAC0 already swc2'd to 44($at);
                  * OT base at 56($at) from model+228. Index = MAC0>>17 (== OTZ>>5). */
                 uint32_t at = cpu->gpr[1];
-                uint32_t mac0 = at ? psx_read_word(at + 44u) : 0;
-                uint32_t wood_base = at ? psx_read_word(at + 56u) : 0;
+                uint32_t mac0 = at ? psx_peek_word_untraced(at + 44u) : 0;
+                uint32_t wood_base = at ? psx_peek_word_untraced(at + 56u) : 0;
                 uint32_t widx = mac0 >> 17;
                 if (!widx && otz)
                     widx = otz >> 5;
@@ -2716,7 +2717,7 @@ static inline void pc_probe_observe(uint32_t block_leader_phys)
             } else if (block_leader_phys == 0x00044DA4u) {
                 /* PolyG4 emit: sp+0x40/0x41 hold computed shade bytes. */
                 uint32_t sp = cpu->gpr[29];
-                t0 = psx_read_word(sp + 0x40u) & 0xFFFFu;
+                t0 = psx_peek_word_untraced(sp + 0x40u) & 0xFFFFu;
                 v0 = fp; /* OT link ptr */
             } else if (block_leader_phys == 0x0006A52Cu) {
                 /* Wood emit entry: $t9=face list, $at=ctx, $s5=emit helper. */
@@ -2729,12 +2730,12 @@ static inline void pc_probe_observe(uint32_t block_leader_phys)
                 t0 = cpu->gpr[21]; /* s5 helper */
                 v0 = cpu->gpr[6];  /* a2 model */
                 if (v0) {
-                    mode = psx_read_word(v0 + 184u); /* flags */
+                    mode = psx_peek_word_untraced(v0 + 184u); /* flags */
                     /* face-list ptr @a2+200; depth = first face word */
-                    uint32_t faces = psx_read_word(v0 + 200u);
-                    depth = faces ? psx_read_word(faces) : 0;
+                    uint32_t faces = psx_peek_word_untraced(v0 + 200u);
+                    depth = faces ? psx_peek_word_untraced(faces) : 0;
                     ot_base = faces;
-                    ot_index = faces ? psx_read_word(faces + 4u) : 0;
+                    ot_index = faces ? psx_peek_word_untraced(faces + 4u) : 0;
                 }
             } else if (block_leader_phys == 0x0006AAF0u) {
                 /* Wood batch setup: $a0 stream, $ra = model (helpers at +92).
@@ -2743,17 +2744,17 @@ static inline void pc_probe_observe(uint32_t block_leader_phys)
                 t0 = cpu->gpr[4];  /* a0 */
                 v0 = cpu->gpr[31]; /* model */
                 if (v0) {
-                    mode = psx_read_word(v0 + 184u);  /* draw flags */
-                    depth = psx_read_word(v0 + 96u);  /* s5 helper */
-                    ot_base = psx_read_word(v0 + 8u); /* name/tag */
-                    ot_index = psx_read_word(v0 + 228u); /* batch OT */
+                    mode = psx_peek_word_untraced(v0 + 184u);  /* draw flags */
+                    depth = psx_peek_word_untraced(v0 + 96u);  /* s5 helper */
+                    ot_base = psx_peek_word_untraced(v0 + 8u); /* name/tag */
+                    ot_index = psx_peek_word_untraced(v0 + 228u); /* batch OT */
                     if (ot_index)
                         psx_nd_note_wood_batch_ot_tagged(ot_index, ot_base);
                 }
             } else if (block_leader_phys == 0x0006AB58u) {
                 /* Fallthrough past flag bne — batch accepted. */
                 t0 = cpu->gpr[6]; /* a2 */
-                v0 = t0 ? psx_read_word(t0 + 184u) : 0;
+                v0 = t0 ? psx_peek_word_untraced(t0 + 184u) : 0;
                 depth = cpu->gpr[31]; /* desc */
             } else if (block_leader_phys == 0x00044580u) {
                 /* MeshDraw post-dispatch: also pack GTE max SX into mode. */
@@ -2777,21 +2778,21 @@ static inline void pc_probe_observe(uint32_t block_leader_phys)
                 t0 = cpu->gpr[5]; /* a1 */
                 v0 = cpu->gpr[4]; /* a0 */
                 if (t0) {
-                    uint32_t main_ot = psx_read_word(t0 + 244u);
+                    uint32_t main_ot = psx_peek_word_untraced(t0 + 244u);
                     ot_base = main_ot;
                     /* s4+0xb4 = scene OT bump near WoodEmit batch pools. */
                     if (t0 > 0xB4u)
-                        psx_nd_note_sibling_ot_hint(psx_read_word(t0 - 0xB4u));
+                        psx_nd_note_sibling_ot_hint(psx_peek_word_untraced(t0 - 0xB4u));
                 }
                 ot_index = psx_nd_wood_batch_ot();
                 {
                     /* ND intro digit/glow models — confirmed stable during rain. */
                     const uint32_t code_m = 0x800FF390u;
                     const uint32_t glow_m = 0x800FF294u;
-                    uint32_t code_tag = psx_read_word(code_m + 8u);
-                    uint32_t glow_tag = psx_read_word(glow_m + 8u);
-                    mode = (code_tag == 0x45444F43u) ? psx_read_word(code_m + 228u) : 0;
-                    depth = (glow_tag == 0x574F4C47u) ? psx_read_word(glow_m + 228u) : 0;
+                    uint32_t code_tag = psx_peek_word_untraced(code_m + 8u);
+                    uint32_t glow_tag = psx_peek_word_untraced(glow_m + 8u);
+                    mode = (code_tag == 0x45444F43u) ? psx_peek_word_untraced(code_m + 228u) : 0;
+                    depth = (glow_tag == 0x574F4C47u) ? psx_peek_word_untraced(glow_m + 228u) : 0;
                     if (mode)
                         psx_nd_note_wood_batch_ot_tagged(mode, 0x45444F43u);
                     else if (depth)
@@ -2872,7 +2873,7 @@ static PSX_DEBUG_COLD void debug_server_cyc_observe_optional(uint32_t phys) {
         if (s_clear80 && debug_cpu_ptr) {
             uint32_t a2 = debug_cpu_ptr->gpr[6];
             if (a2) {
-                uint32_t fl = psx_read_word(a2 + 184u);
+                uint32_t fl = psx_peek_word_untraced(a2 + 184u);
                 if (fl & 0x80u)
                     psx_host_write_word(a2 + 184u, fl & ~0x80u);
             }
@@ -2883,8 +2884,8 @@ static PSX_DEBUG_COLD void debug_server_cyc_observe_optional(uint32_t phys) {
     if (phys == 0x0006AAF0u && debug_cpu_ptr) {
         uint32_t model = debug_cpu_ptr->gpr[31]; /* $ra = model */
         if (model) {
-            uint32_t tag = psx_read_word(model + 8u);
-            uint32_t base = psx_read_word(model + 228u);
+            uint32_t tag = psx_peek_word_untraced(model + 8u);
+            uint32_t base = psx_peek_word_untraced(model + 228u);
             if (base)
                 psx_nd_note_wood_batch_ot_tagged(base, tag);
         }
@@ -2894,7 +2895,7 @@ static PSX_DEBUG_COLD void debug_server_cyc_observe_optional(uint32_t phys) {
         if (phys == 0x0006ACFCu) {
             uint32_t a2 = debug_cpu_ptr->gpr[6];
             if (a2)
-                base = psx_read_word(a2 + 228u);
+                base = psx_peek_word_untraced(a2 + 228u);
         } else {
             base = debug_cpu_ptr->gpr[5]; /* a1 after lw model+228 */
         }
@@ -3024,15 +3025,15 @@ void debug_server_trace_dispatch(uint32_t func_addr) {
         e->seq = s_chain_trace_seq++;
         e->prev_target = s_chain_state_active; /* the state, not the epilogue */
         e->v0 = debug_cpu_ptr->gpr[2];
-        extern uint8_t psx_read_byte(uint32_t addr);
-        e->counter_7514 = (uint32_t)psx_read_byte(0x7514)
-                        | ((uint32_t)psx_read_byte(0x7515) << 8)
-                        | ((uint32_t)psx_read_byte(0x7516) << 16)
-                        | ((uint32_t)psx_read_byte(0x7517) << 24);
-        e->flag_7520    = (uint32_t)psx_read_byte(0x7520)
-                        | ((uint32_t)psx_read_byte(0x7521) << 8)
-                        | ((uint32_t)psx_read_byte(0x7522) << 16)
-                        | ((uint32_t)psx_read_byte(0x7523) << 24);
+        extern uint8_t psx_peek_byte_untraced(uint32_t addr);
+        e->counter_7514 = (uint32_t)psx_peek_byte_untraced(0x7514)
+                        | ((uint32_t)psx_peek_byte_untraced(0x7515) << 8)
+                        | ((uint32_t)psx_peek_byte_untraced(0x7516) << 16)
+                        | ((uint32_t)psx_peek_byte_untraced(0x7517) << 24);
+        e->flag_7520    = (uint32_t)psx_peek_byte_untraced(0x7520)
+                        | ((uint32_t)psx_peek_byte_untraced(0x7521) << 8)
+                        | ((uint32_t)psx_peek_byte_untraced(0x7522) << 16)
+                        | ((uint32_t)psx_peek_byte_untraced(0x7523) << 24);
         e->mc_byte_seq = sio_get_trace(NULL, NULL);
         s_chain_state_active = 0;
     }
@@ -5512,7 +5513,7 @@ static void handle_read_ram(int id, const char *json)
      * event loop) long enough to look like a wedge. */
     static const char H[] = "0123456789abcdef";
     for (int i = 0; i < len; i++) {
-        uint8_t b = psx_read_byte(addr + (uint32_t)i);
+        uint8_t b = psx_peek_byte_untraced(addr + (uint32_t)i);
         hex[(size_t)i * 2]     = H[b >> 4];
         hex[(size_t)i * 2 + 1] = H[b & 0xF];
     }
@@ -6384,7 +6385,7 @@ static void handle_mem_words(int id, const char *json)
                     id, addr);
     for (int i = 0; i < count && pos < bufsz - 32; i++) {
         uint32_t a = addr + (uint32_t)i * 4u;
-        uint32_t v = psx_read_word(a);
+        uint32_t v = psx_peek_word_untraced(a);
         pos += snprintf(buf + pos, bufsz - pos, "%s\"0x%08X\"",
                         i ? "," : "", v);
     }
@@ -8283,7 +8284,7 @@ static void handle_evcb_snapshot(int id, const char *json)
     snap.a1              = debug_cpu_ptr->gpr[5];
     snap.v0              = debug_cpu_ptr->gpr[2];
     snap.counter_7514    = evcb_read_u32_ram(0x00007514);
-    snap.flag_755A       = (uint32_t)psx_read_byte(0x0000755A);
+    snap.flag_755A       = (uint32_t)psx_peek_byte_untraced(0x0000755A);
     snap.flag_75C0       = evcb_read_u32_ram(0x000075C0);
     snap.frame           = (uint32_t)s_frame_count;
     uint32_t base_ram    = psx_ram_canonical_offset(base_ptr);
@@ -8601,7 +8602,7 @@ static void handle_watch(int id, const char *json)
     for (int i = 0; i < MAX_WATCHPOINTS; i++) {
         if (!s_watchpoints[i].active) {
             s_watchpoints[i].addr = addr;
-            s_watchpoints[i].prev_val = psx_read_byte(addr);
+            s_watchpoints[i].prev_val = psx_peek_byte_untraced(addr);
             s_watchpoints[i].active = 1;
             send_fmt("{\"id\":%d,\"ok\":true,\"slot\":%d,\"addr\":\"0x%08X\"}",
                      id, i, addr);
@@ -14871,6 +14872,518 @@ static void handle_fn_clear(int id, const char *json) {
     send_ok(id);
 }
 
+/* ── ramread: who reads a main-RAM address (compiled AND interpreted) ───────
+ *
+ * The read-side counterpart of wtrace. Arm up to RAMREAD_MAX_RANGES physical
+ * ranges; every guest load that overlaps one is recorded twice:
+ *   - in a ring (last RAMREAD_RING_CAP loads, in order: pc, address, size,
+ *     value, frame, $ra), and
+ *   - in a per-(pc, address) histogram that keeps counting after the ring
+ *     wraps, so a long run still answers "which instructions read this".
+ *
+ * Where the PC comes from (field "src"):
+ *   native — generated code, overlay DLLs included: the emitter puts
+ *            PSX_DEBUG_LOAD_PC(pc) before each load (cpu_state.h).
+ *   interp — the dirty-RAM interpreter publishes the PC of its load.
+ *   dma    — a DMA transfer read RAM; pc is the PC that started the DMA.
+ *   other  — a guest read that published no PC: the recompiled BIOS,
+ *            runtime routines that replace BIOS kernel code, or a device
+ *            read made while a CPU access is served. pc is 0.
+ * ra is $ra for native and interp loads, 0 for dma and other.
+ * The hook consumes the published PC (cpu_state.h), so a stale one is never
+ * reused. A DMA read leaves it to the CPU load it belongs to. Host reads that
+ * are not guest loads (debug server, mods, enhancement logic, diagnostic
+ * rings) use psx_peek_*_untraced or psx_host_read_* and never reach the hook;
+ * the read half of SWL/SWR publishes PSX_LOAD_PC_SKIP and is dropped.
+ *
+ * Cost: memory.c calls the hook only while g_ram_read_watch_active is set;
+ * that flag also sends native-span and inlined loads to psx_read_*, where the
+ * hook lives. Disarmed, each generated load pays one load and branch of the
+ * flag. Executables built with PSX_NO_DEBUG_TOOLS compile PSX_DEBUG_LOAD_PC
+ * and the interpreter's publication away and keep their inline load paths, so
+ * ramread is unavailable there and its commands answer with an error.
+ *
+ * Commands run on the emulation thread (debug_server_poll), the only writer,
+ * so ramread_clear applies at once. Sequence numbers stay monotonic across a
+ * clear: it raises a floor below which the ring reads as empty, so `since`
+ * paging keeps working. */
+#define RAMREAD_MAX_RANGES 8
+#define RAMREAD_RING_CAP   65536u          /* power of two */
+#define RAMREAD_HIST_CAP   16384u          /* power of two */
+enum { RAMREAD_SRC_OTHER = 0, RAMREAD_SRC_NATIVE = 1, RAMREAD_SRC_INTERP = 2,
+       RAMREAD_SRC_DMA = 3 };
+static const char *const s_ramread_src_name[4] = { "other", "native", "interp", "dma" };
+typedef struct {
+    uint64_t seq;
+    uint32_t addr;        /* physical */
+    uint32_t val;
+    uint32_t pc;
+    uint32_t ra;          /* $ra at a native/interp load (the caller, until the
+                           * reader calls); 0 for dma and other */
+    uint32_t frame;
+    uint8_t  width;
+    uint8_t  src;
+    uint8_t  pad[2];
+} RamReadEntry;
+typedef struct {
+    uint32_t pc;          /* key with addr and src; 0 + src for unknown PCs */
+    uint32_t addr;        /* physical; key valid while n != 0 */
+    uint32_t n;
+    uint32_t first_frame, last_frame;
+    uint32_t last_val;
+    uint32_t last_ra;
+    uint8_t  src;
+    uint8_t  width;       /* last access size */
+    uint8_t  pad[2];
+} RamReadHistEntry;
+
+/* A range as given, folded to the physical addresses the hook records: up to
+ * a RAM span, its continuation past the end of RAM in the next mirror, and
+ * the part past the 8 MB RAM window (ramread_fold_range). */
+#define RAMREAD_MAX_SPANS 3
+typedef struct {
+    struct { uint32_t lo, hi; } span[RAMREAD_MAX_SPANS];   /* half-open */
+    int n;
+} RamReadRange;
+static int ramread_range_match(const RamReadRange *r, uint32_t addr, uint8_t width);
+
+extern uint32_t g_debug_last_load_pc;   /* memory.c; cpu_state.h encoding */
+static RamReadRange     s_rr_ranges[RAMREAD_MAX_RANGES];
+static int              s_rr_range_count;
+static RamReadEntry    *s_rr_ring;
+static RamReadHistEntry *s_rr_hist;
+static uint64_t         s_rr_seq;           /* loads recorded, never reset */
+static uint64_t         s_rr_floor;         /* s_rr_seq at the last clear */
+static uint32_t         s_rr_hist_used;
+static uint64_t         s_rr_hist_dropped;
+static uint64_t         s_rr_since_frame;
+
+static void ramread_refresh_flag(void)
+{
+    /* A PC published before the watch went off would wait for the next read
+     * that publishes none. */
+    g_debug_last_load_pc = 0u;
+    g_ram_read_watch_active = (s_rr_range_count > 0) || (s_rwatch_hi > s_rwatch_lo);
+}
+
+/* Physical main-RAM offset, as the hook records it: the 2 MB DRAM mirrors in
+ * the first 8 MB fold with the live RAM mask; other regions stay physical. */
+static uint32_t ramread_phys(uint32_t addr)
+{
+    uint32_t phys = addr & 0x1FFFFFFFu;
+    if (phys < 0x00800000u) phys &= g_psx_ram_mask;
+    return phys;
+}
+
+static void ramread_hist_note(const RamReadEntry *r)
+{
+    uint32_t h = (r->pc * 2654435761u) ^ (r->addr * 40503u) ^ r->src;
+    uint32_t i = (h ^ (h >> 15)) & (RAMREAD_HIST_CAP - 1u);
+    for (uint32_t probe = 0; probe < RAMREAD_HIST_CAP; probe++) {
+        RamReadHistEntry *e = &s_rr_hist[i];
+        if (e->n == 0) {
+            if (s_rr_hist_used >= RAMREAD_HIST_CAP - RAMREAD_HIST_CAP / 8u) break;
+            e->pc = r->pc; e->addr = r->addr; e->src = r->src;
+            e->first_frame = r->frame;
+            s_rr_hist_used++;
+        }
+        if (e->pc == r->pc && e->addr == r->addr && e->src == r->src) {
+            e->n++;
+            e->last_frame = r->frame;
+            e->last_val = r->val;
+            e->last_ra = r->ra;
+            e->width = r->width;
+            return;
+        }
+        i = (i + 1u) & (RAMREAD_HIST_CAP - 1u);
+    }
+    s_rr_hist_dropped++;
+}
+
+/* memory.c ram_read_watch_note: psx_read_word/half/byte, while
+ * g_ram_read_watch_active. load_pc is the PC the load published (cpu_state.h
+ * encoding), already consumed; 0 for none and for a DMA read. */
+void debug_server_trace_ram_read(uint32_t addr, uint32_t val, uint8_t width, uint32_t load_pc)
+{
+    extern int      g_dma_exec_depth;
+    extern uint32_t g_dma_initiator_pc;
+    uint8_t src = RAMREAD_SRC_OTHER;
+    uint32_t pc = 0;
+    if (g_dma_exec_depth > 0) {
+        src = RAMREAD_SRC_DMA;
+        pc = g_dma_initiator_pc;
+    } else if (load_pc & PSX_LOAD_PC_INTERP) {
+        src = RAMREAD_SRC_INTERP;
+        pc = load_pc & ~3u;
+    } else if (load_pc) {
+        src = RAMREAD_SRC_NATIVE;
+        pc = load_pc;
+    }
+    const uint32_t phys = ramread_phys(addr);
+    /* $ra names the reader's caller only for a CPU load with a PC. A DMA or
+     * an unattributed read happens at no particular instruction. */
+    const uint32_t ra = (src == RAMREAD_SRC_NATIVE || src == RAMREAD_SRC_INTERP) && debug_cpu_ptr
+        ? debug_cpu_ptr->gpr[31] : 0u;
+
+    if (s_rwatch_hi > s_rwatch_lo && phys < 0x00800000u)   /* PSX_READ_WATCH */
+        ram_read_watch_record(phys, val, pc, ra);
+
+    const int nr = s_rr_range_count;
+    int hit = 0;
+    for (int k = 0; k < nr && !hit; k++)
+        hit = ramread_range_match(&s_rr_ranges[k], phys, width);
+    if (!hit) return;
+    if (!s_rr_ring) {
+        s_rr_ring = (RamReadEntry *)calloc(RAMREAD_RING_CAP, sizeof(RamReadEntry));
+        s_rr_hist = (RamReadHistEntry *)calloc(RAMREAD_HIST_CAP, sizeof(RamReadHistEntry));
+        if (!s_rr_ring || !s_rr_hist) {
+            free(s_rr_ring); free(s_rr_hist); s_rr_ring = NULL; s_rr_hist = NULL;
+            s_rr_range_count = 0; ramread_refresh_flag();
+            return;
+        }
+    }
+    RamReadEntry *e = &s_rr_ring[s_rr_seq & (RAMREAD_RING_CAP - 1u)];
+    e->seq = s_rr_seq;
+    e->addr = phys; e->val = val; e->pc = pc; e->ra = ra;
+    e->frame = (uint32_t)s_frame_count;
+    e->width = width; e->src = src;
+    s_rr_seq++;
+    ramread_hist_note(e);
+}
+
+/* lo/hi as given (any segment or RAM mirror; hi exclusive), folded to the
+ * physical addresses the hook records (ramread_phys). The byte count is that
+ * of the addresses as given; the first RAM byte is lo folded. A RAM range that
+ * runs past the end of RAM continues at its start (the next mirror holds the
+ * same bytes), and one of a whole RAM size or more is all of RAM. The part of
+ * a range past the 8 MB RAM window stays physical. When hi is not above lo as
+ * given (lo in a mirror, hi in base RAM, say), both are folded and the range
+ * is [lo, hi) of the folded addresses. Returns 0 for an empty range. */
+static int ramread_fold_range(uint32_t lo_given, uint64_t hi_given, RamReadRange *r)
+{
+    const uint32_t window = 0x00800000u;
+    const uint32_t ram = g_psx_ram_mask + 1u;
+    const uint32_t lo = lo_given & 0x1FFFFFFFu;
+    const uint64_t hi = hi_given;
+    r->n = 0;
+    if (lo >= window) {
+        if (hi <= lo) return 0;
+        r->span[0].lo = lo; r->span[0].hi = (uint32_t)(hi > 0x20000000u ? 0x20000000u : hi);
+        r->n = 1;
+        return 1;
+    }
+    const uint32_t lo_f = lo & g_psx_ram_mask;
+    uint32_t len;
+    int beyond = 0;
+    if (hi > lo) {
+        len = (uint32_t)((hi < window ? hi : window) - lo);
+        beyond = hi > window;
+    } else {
+        if (hi == 0 || hi > window) return 0;
+        const uint32_t hi_f = (((uint32_t)hi - 1u) & g_psx_ram_mask) + 1u;
+        if (hi_f <= lo_f) return 0;
+        len = hi_f - lo_f;
+    }
+    if (len >= ram) {
+        r->span[r->n].lo = 0u; r->span[r->n].hi = ram; r->n++;
+    } else if (len <= ram - lo_f) {
+        r->span[r->n].lo = lo_f; r->span[r->n].hi = lo_f + len; r->n++;
+    } else {
+        r->span[r->n].lo = lo_f; r->span[r->n].hi = ram; r->n++;
+        r->span[r->n].lo = 0u; r->span[r->n].hi = lo_f + len - ram; r->n++;
+    }
+    if (beyond) {
+        r->span[r->n].lo = window;
+        r->span[r->n].hi = (uint32_t)(hi > 0x20000000u ? 0x20000000u : hi);
+        r->n++;
+    }
+    return 1;
+}
+
+/* A load of width bytes at a recorded (physical) address overlaps r. */
+static int ramread_range_match(const RamReadRange *r, uint32_t addr, uint8_t width)
+{
+    for (int j = 0; j < r->n; j++)
+        if (addr < r->span[j].hi && addr + width > r->span[j].lo) return 1;
+    return 0;
+}
+
+/* lo/hi from a command. Without lo: from 0. Without hi: def_len bytes from
+ * lo, or, with def_len 0, to the end of the physical space (so the default
+ * filter matches every load). Returns 0 for an empty range. */
+static int ramread_parse_range(const char *json, uint32_t def_len, RamReadRange *r)
+{
+    char buf[32];
+    const uint32_t lo = json_get_str(json, "lo", buf, sizeof(buf)) ? hex_to_u32(buf) & 0x1FFFFFFFu : 0u;
+    uint64_t hi;
+    if (json_get_str(json, "hi", buf, sizeof(buf)))
+        hi = hex_to_u32(buf) & 0x1FFFFFFFu;
+    else
+        hi = def_len ? (uint64_t)lo + def_len : 0x20000000u;
+    return ramread_fold_range(lo, hi, r);
+}
+
+/* The spans of a range as JSON. */
+static int ramread_range_json(char *out, size_t cap, const RamReadRange *r)
+{
+    int pos = snprintf(out, cap, "\"lo\":\"0x%08X\",\"hi\":\"0x%08X\",\"spans\":[",
+                       r->span[0].lo, r->span[0].hi);
+    for (int j = 0; j < r->n && pos < (int)cap; j++)
+        pos += snprintf(out + pos, cap - (size_t)pos, "%s{\"lo\":\"0x%08X\",\"hi\":\"0x%08X\"}",
+                        j ? "," : "", r->span[j].lo, r->span[j].hi);
+    if (pos < (int)cap) pos += snprintf(out + pos, cap - (size_t)pos, "]");
+    return pos;
+}
+
+/* Executables built with PSX_NO_DEBUG_TOOLS do not publish load PCs and keep
+ * inline loads that never reach the read hook (cpu_state.h, psx_cyc.h). */
+static int ramread_unavailable(int id)
+{
+#ifdef PSX_NO_DEBUG_TOOLS
+    send_err(id, "ramread needs a build without PSX_NO_DEBUG_TOOLS");
+    return 1;
+#else
+    if (!PSX_HAS_DIAGNOSTIC_RINGS) {
+        send_err(id, "diagnostic histories are unavailable in player builds");
+        return 1;
+    }
+    return 0;
+#endif
+}
+
+static void handle_ramread_arm(int id, const char *json)
+{
+    if (ramread_unavailable(id)) return;
+    char buf[32];
+    RamReadRange r;
+    if (!json_get_str(json, "lo", buf, sizeof(buf)) || !ramread_parse_range(json, 4u, &r)) {
+        send_err(id, "need lo (and optional hi > lo; half-open, default lo+4)");
+        return;
+    }
+    if (s_rr_range_count >= RAMREAD_MAX_RANGES) { send_err(id, "max ranges reached"); return; }
+    /* Recording starts now unless it continues earlier results. */
+    if (s_rr_range_count == 0 && s_rr_seq == s_rr_floor) s_rr_since_frame = s_frame_count;
+    int slot = s_rr_range_count;
+    s_rr_ranges[slot] = r;
+    s_rr_range_count = slot + 1;
+    ramread_refresh_flag();
+    char spans[256];
+    ramread_range_json(spans, sizeof(spans), &r);
+    send_fmt("{\"id\":%d,\"ok\":true,\"slot\":%d,%s,"
+             "\"ranges\":%d,\"ring_capacity\":%u,\"hist_capacity\":%u}\n",
+             id, slot, spans, s_rr_range_count, RAMREAD_RING_CAP, RAMREAD_HIST_CAP);
+}
+
+/* slot=N removes one range (later slots move down); without slot, all. The
+ * recorded loads stay readable; ramread_clear drops them. */
+static void handle_ramread_disarm(int id, const char *json)
+{
+    if (ramread_unavailable(id)) return;
+    int slot = json_get_int(json, "slot", -1);
+    if (slot < 0) {
+        s_rr_range_count = 0;
+    } else {
+        if (slot >= s_rr_range_count) { send_err(id, "no such slot"); return; }
+        int n = s_rr_range_count;
+        s_rr_range_count = slot;   /* stop matching the moving tail first */
+        for (int k = slot; k + 1 < n; k++) s_rr_ranges[k] = s_rr_ranges[k + 1];
+        s_rr_range_count = n - 1;
+    }
+    ramread_refresh_flag();
+    send_fmt("{\"id\":%d,\"ok\":true,\"ranges\":%d}\n", id, s_rr_range_count);
+}
+
+/* Applies at once (commands run on the emulation thread, the only writer).
+ * Sequence numbers go on from where they were: the floor hides the older
+ * ring entries, so a `since` taken before the clear still pages correctly. */
+static void handle_ramread_clear(int id, const char *json)
+{
+    (void)json;
+    if (ramread_unavailable(id)) return;
+    if (s_rr_hist) memset(s_rr_hist, 0, (size_t)RAMREAD_HIST_CAP * sizeof(RamReadHistEntry));
+    s_rr_hist_used = 0;
+    s_rr_hist_dropped = 0;
+    s_rr_floor = s_rr_seq;
+    s_rr_since_frame = s_frame_count;
+    send_ok(id);
+}
+
+/* The oldest sequence number still readable: at or past the last clear, and
+ * still in the ring. */
+static uint64_t ramread_oldest_seq(void)
+{
+    const uint64_t ring_oldest = s_rr_seq > RAMREAD_RING_CAP ? s_rr_seq - RAMREAD_RING_CAP : 0;
+    return ring_oldest > s_rr_floor ? ring_oldest : s_rr_floor;
+}
+
+static void handle_ramread_stats(int id, const char *json)
+{
+    (void)json;
+    if (ramread_unavailable(id)) return;
+    char out[4096];
+    int pos = snprintf(out, sizeof(out),
+        "{\"id\":%d,\"ok\":true,\"active\":%d,\"read_watch_env\":%d,\"total\":%llu,"
+        "\"ring_capacity\":%u,\"oldest_seq\":%llu,\"next_seq\":%llu,"
+        "\"hist_entries\":%u,\"hist_capacity\":%u,\"hist_dropped\":%llu,"
+        "\"since_frame\":%llu,\"frame\":%llu,\"ranges\":[",
+        id, s_rr_range_count > 0, s_rwatch_hi > s_rwatch_lo,
+        (unsigned long long)(s_rr_seq - s_rr_floor), RAMREAD_RING_CAP,
+        (unsigned long long)ramread_oldest_seq(), (unsigned long long)s_rr_seq,
+        s_rr_hist_used, RAMREAD_HIST_CAP, (unsigned long long)s_rr_hist_dropped,
+        (unsigned long long)s_rr_since_frame, (unsigned long long)s_frame_count);
+    for (int k = 0; k < s_rr_range_count && pos < (int)sizeof(out) - 300; k++) {
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "%s{\"slot\":%d,", k ? "," : "", k);
+        pos += ramread_range_json(out + pos, sizeof(out) - (size_t)pos, &s_rr_ranges[k]);
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "}");
+    }
+    snprintf(out + pos, sizeof(out) - (size_t)pos, "]}");
+    debug_server_send_line(out);
+}
+
+/* ramread_dump: ring entries, oldest first. Without `since`, the newest
+ * `count` loads (default 256, max 4096) that pass the optional lo/hi filter,
+ * searched over the whole ring; with `since`, the first `count` matching
+ * loads from that sequence number on. */
+static void handle_ramread_dump(int id, const char *json)
+{
+    if (ramread_unavailable(id)) return;
+    char buf[32];
+    RamReadRange filter;
+    if (!ramread_parse_range(json, 0u, &filter)) {
+        send_err(id, "need hi > lo");
+        return;
+    }
+    int max_count = json_get_int(json, "count", 256);
+    if (max_count < 1) max_count = 1;
+    if (max_count > 4096) max_count = 4096;
+    /* Sequence numbers run on across clears: `end` is the next one to be
+     * recorded, `oldest` the first still readable. */
+    const uint64_t end = s_rr_ring ? s_rr_seq : 0;
+    const uint64_t oldest = ramread_oldest_seq();
+    /* 64-bit sequence numbers: json_get_str turns a bare decimal into hex. */
+    const int has_since = json_get_str(json, "since", buf, sizeof(buf)) != NULL && buf[0] != '-';
+    const uint64_t since = has_since ? strtoull(buf, NULL, 0) : 0u;
+    uint64_t start = oldest;
+    if (has_since && since > oldest) start = since;
+    if (!has_since) {
+        /* Walk back from the newest load to find the first of the last
+         * max_count matches, so a filter is applied before the cap. */
+        int found = 0;
+        for (uint64_t q = end; q > oldest && found < max_count; q--) {
+            const RamReadEntry *e = &s_rr_ring[(q - 1) & (RAMREAD_RING_CAP - 1u)];
+            if (ramread_range_match(&filter, e->addr, e->width)) { found++; start = q - 1; }
+        }
+    }
+    size_t cap = 512u + (size_t)max_count * 200u;
+    char *out = (char *)malloc(cap);
+    if (!out) { send_err(id, "oom"); return; }
+    size_t pos = (size_t)snprintf(out, cap,
+        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"oldest_seq\":%llu,\"entries\":[",
+        id, (unsigned long long)(s_rr_seq - s_rr_floor), (unsigned long long)oldest);
+    int emitted = 0;
+    uint64_t next = start;
+    for (uint64_t q = start; q < end && emitted < max_count; q++) {
+        const RamReadEntry *e = &s_rr_ring[q & (RAMREAD_RING_CAP - 1u)];
+        next = q + 1;
+        if (e->seq != q) continue;   /* overwritten while we read */
+        if (!ramread_range_match(&filter, e->addr, e->width)) continue;
+        pos += (size_t)snprintf(out + pos, cap - pos,
+            "%s{\"seq\":%llu,\"addr\":\"0x%08X\",\"size\":%u,\"val\":\"0x%0*X\","
+            "\"pc\":\"0x%08X\",\"src\":\"%s\",\"ra\":\"0x%08X\",\"frame\":%u}",
+            emitted ? "," : "", (unsigned long long)e->seq, e->addr, e->width,
+            e->width * 2, e->val, e->pc, s_ramread_src_name[e->src & 3u], e->ra, e->frame);
+        emitted++;
+    }
+    snprintf(out + pos, cap - pos, "],\"count\":%d,\"next_seq\":%llu}", emitted,
+             (unsigned long long)next);
+    debug_server_send_line(out);
+    free(out);
+}
+
+static int ramread_hist_cmp_desc(const void *a, const void *b)
+{
+    const RamReadHistEntry *x = *(const RamReadHistEntry *const *)a;
+    const RamReadHistEntry *y = *(const RamReadHistEntry *const *)b;
+    if (x->n != y->n) return x->n < y->n ? 1 : -1;
+    if (x->pc != y->pc) return x->pc < y->pc ? -1 : 1;
+    return x->addr < y->addr ? -1 : (x->addr > y->addr);
+}
+
+/* ramread_hist: one row per (pc, address, src), most loads first. Optional
+ * lo/hi (address filter), min (minimum count), count (default 512, max 4096). */
+static void handle_ramread_hist(int id, const char *json)
+{
+    if (ramread_unavailable(id)) return;
+    RamReadRange filter;
+    if (!ramread_parse_range(json, 0u, &filter)) {
+        send_err(id, "need hi > lo");
+        return;
+    }
+    int min_n = json_get_int(json, "min", 1);
+    int max_count = json_get_int(json, "count", 512);
+    if (max_count < 1) max_count = 1;
+    if (max_count > 4096) max_count = 4096;
+    RamReadHistEntry **v = NULL;
+    uint32_t n = 0;
+    if (s_rr_hist) {
+        v = (RamReadHistEntry **)malloc((size_t)RAMREAD_HIST_CAP * sizeof(*v));
+        if (!v) { send_err(id, "oom"); return; }
+        for (uint32_t i = 0; i < RAMREAD_HIST_CAP; i++) {
+            RamReadHistEntry *e = &s_rr_hist[i];
+            if (!e->n || e->n < (uint32_t)(min_n < 1 ? 1 : min_n)) continue;
+            if (!ramread_range_match(&filter, e->addr, e->width)) continue;
+            v[n++] = e;
+        }
+        qsort(v, n, sizeof(*v), ramread_hist_cmp_desc);
+    }
+    uint32_t emit = n < (uint32_t)max_count ? n : (uint32_t)max_count;
+    size_t cap = 512u + (size_t)emit * 220u;
+    char *out = (char *)malloc(cap);
+    if (!out) { free(v); send_err(id, "oom"); return; }
+    size_t pos = (size_t)snprintf(out, cap,
+        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"rows\":%u,\"matched\":%u,"
+        "\"dropped\":%llu,\"since_frame\":%llu,\"frame\":%llu,\"entries\":[",
+        id, (unsigned long long)(s_rr_seq - s_rr_floor), s_rr_hist_used, n,
+        (unsigned long long)s_rr_hist_dropped,
+        (unsigned long long)s_rr_since_frame, (unsigned long long)s_frame_count);
+    for (uint32_t k = 0; k < emit; k++) {
+        const RamReadHistEntry *e = v[k];
+        pos += (size_t)snprintf(out + pos, cap - pos,
+            "%s{\"pc\":\"0x%08X\",\"addr\":\"0x%08X\",\"size\":%u,\"src\":\"%s\",\"n\":%u,"
+            "\"first_frame\":%u,\"last_frame\":%u,\"last_val\":\"0x%0*X\",\"last_ra\":\"0x%08X\"}",
+            k ? "," : "", e->pc, e->addr, e->width, s_ramread_src_name[e->src & 3u], e->n,
+            e->first_frame, e->last_frame, e->width * 2, e->last_val, e->last_ra);
+    }
+    snprintf(out + pos, cap - pos, "],\"emitted\":%u}", emit);
+    debug_server_send_line(out);
+    free(out);
+    free(v);
+}
+
+/* cop0: the 32 COP0 registers as the CPU state holds them, plus names for the
+ * ones the R3000A defines (PSX-SPX "COP0 - Register Summary"). */
+static void handle_cop0(int id, const char *json)
+{
+    (void)json;
+    if (!s_cpu) { send_err(id, "no cpu"); return; }
+    static const struct { int r; const char *name; } named[] = {
+        {3, "bpc"}, {5, "bda"}, {6, "jumpdest"}, {7, "dcic"}, {8, "badvaddr"},
+        {9, "bdam"}, {11, "bpcm"}, {12, "sr"}, {13, "cause"}, {14, "epc"}, {15, "prid"},
+    };
+    char out[1024];
+    int pos = snprintf(out, sizeof(out), "{\"id\":%d,\"ok\":true,\"frame\":%llu,\"cop0\":[",
+                       id, (unsigned long long)s_frame_count);
+    for (int r = 0; r < 32; r++)
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "%s\"0x%08X\"",
+                        r ? "," : "", s_cpu->cop0[r]);
+    pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "]");
+    for (size_t k = 0; k < sizeof(named) / sizeof(named[0]); k++)
+        pos += snprintf(out + pos, sizeof(out) - (size_t)pos, ",\"%s\":\"0x%08X\"",
+                        named[k].name, s_cpu->cop0[named[k].r]);
+    snprintf(out + pos, sizeof(out) - (size_t)pos, "}");
+    debug_server_send_line(out);
+}
+
 static void handle_fn_stats(int id, const char *json) {
     (void)json;
     send_fmt("{\"id\":%d,\"ok\":true,"
@@ -17754,6 +18267,14 @@ static const CmdEntry s_commands[] = {
     { "call_hist_disarm",  handle_call_hist_disarm },
     { "call_hist_clear",   handle_call_hist_clear },
     { "call_hist_dump",    handle_call_hist_dump },
+
+    { "ramread_arm",       handle_ramread_arm },
+    { "ramread_disarm",    handle_ramread_disarm },
+    { "ramread_clear",     handle_ramread_clear },
+    { "ramread_stats",     handle_ramread_stats },
+    { "ramread_dump",      handle_ramread_dump },
+    { "ramread_hist",      handle_ramread_hist },
+    { "cop0",              handle_cop0 },
     { "fn_entry_dump",     handle_fn_entry_dump },
     { "fn_entry_tail",     handle_fn_entry_tail },
     { "fn_exit_dump",      handle_fn_exit_dump },
@@ -17824,7 +18345,7 @@ static void process_command(const char *line)
              * Commands run at debug_server_poll() safe points on the emu
              * thread, which can land inside an armed lockstep record window
              * (leader-to-leader). Any handler that reads guest RAM for
-             * diagnostics (read_ram's psx_read_byte loop, probes, disasm)
+             * diagnostics (read_ram's byte loop, probes, disasm)
              * would otherwise leak observer ops into the recorded trace as
              * phantom guest ops -> false compiled-vs-interp divergence
              * (seen live: a read_ram poll of 0x8006FC24 flagged block
@@ -18629,7 +19150,7 @@ void debug_server_record_frame(void)
         r->snapshot_addr[i] = s_snapshot_addrs[i];
         if (s_snapshot_active[i] && s_snapshot_addrs[i] != 0) {
             for (int j = 0; j < RAM_SNAPSHOT_SIZE; j++)
-                r->snapshot_data[i][j] = psx_read_byte(s_snapshot_addrs[i] + j);
+                r->snapshot_data[i][j] = psx_peek_byte_untraced(s_snapshot_addrs[i] + j);
         } else {
             memset(r->snapshot_data[i], 0, RAM_SNAPSHOT_SIZE);
         }
@@ -18682,7 +19203,7 @@ void debug_server_check_watchpoints(void)
 
     for (int i = 0; i < MAX_WATCHPOINTS; i++) {
         if (!s_watchpoints[i].active) continue;
-        uint8_t cur = psx_read_byte(s_watchpoints[i].addr);
+        uint8_t cur = psx_peek_byte_untraced(s_watchpoints[i].addr);
         if (cur != s_watchpoints[i].prev_val) {
             send_fmt("{\"event\":\"watchpoint\","
                      "\"addr\":\"0x%08X\",\"old\":\"0x%02X\",\"new\":\"0x%02X\","

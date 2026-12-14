@@ -42,13 +42,20 @@ def main():
         # read watch is recorded by the fixture itself.
         stubs = (work / "stubs.c").read_text(encoding="utf-8")
         stubs = remove_function(stubs, "render_pass_store_to")
-        stubs = remove_function(stubs, "debug_server_trace_ram_read_watch")
+        stubs = remove_function(stubs, "debug_server_trace_ram_read")
+        # The fixture's timer registers read RAM, as a device synced by an
+        # MMIO read can.
+        timers_stub = "uint32_t timers_read(uint32_t addr) { (void)addr; return 0; }\n"
+        assert timers_stub in stubs
+        stubs = stubs.replace(timers_stub, "")
         (work / "stubs.c").write_text(stubs, encoding="utf-8")
         sanitize = sanitizer_flags(cc, work)
         print("AddressSanitizer:", "on" if sanitize else "not available", flush=True)
         for opt in ("-O0", "-O2"):
             exe = work / ("fixture" + opt + (".exe" if os.name == "nt" else ""))
-            cmd = [cc, "-std=c11", opt, *sanitize, "-fno-lto",
+            # Cycle charging on, as in the runtime: the read-watch check runs a
+            # device event from inside a load's timing (memory.c).
+            cmd = [cc, "-std=c11", opt, *sanitize, "-fno-lto", "-DPSX_ENABLE_BLOCK_CYCLES=1",
                    "-ffunction-sections", "-fdata-sections",
                    "-I", str(work), "-I", str(root / "runtime/include"),
                    str(root / "runtime/tests/test_memory_unaligned_access.c")]
