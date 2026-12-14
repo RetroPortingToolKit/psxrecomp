@@ -19302,6 +19302,9 @@ std::atomic<int> g_ovl_sess_scale{0}, g_ovl_sess_volume{-1}, g_ovl_sess_port{-1}
     g_ovl_sess_reinsert{0};
 /* Restart game: the next relaunch is a cold boot. */
 std::atomic<int> g_ovl_restart_cold{0};
+/* Disc a change before game entry asked the restart to boot (1-based; 0 =
+ * none). See psx_disc_tray_set_boot_hook. */
+std::atomic<int> g_ovl_boot_disc{0};
 /* The look rows. Each is one mod feature or option, or one runtime [video]
  * setting; every change is saved (mods/state.toml, settings.toml) as the
  * launcher would save it. A row answers its posted value until the session
@@ -19564,7 +19567,8 @@ void ovl_relaunch_into_game(void) {
         }
     }
     std::string disc;
-    const int mounted = mh_disc_mounted();
+    const int boot_disc = g_ovl_boot_disc.exchange(0);
+    const int mounted = boot_disc > 0 ? boot_disc : mh_disc_mounted();
     if (mounted > 0 && mh_disc_path(mounted)) disc = mh_disc_path(mounted);
     if (disc.empty()) disc = g_ovl_session_disc;
     const char* extra[3] = {"--no-launcher", "--disc", disc.c_str()};
@@ -23333,6 +23337,32 @@ session_reboot:
         note_mounted_disc_warning(path, PSXRecompV4::identify_disc(
             path, "", /*expected_crc*/0, /*has_expected_crc*/false,
             /*compute_crc*/false).detected_serial);
+    }, &disc_menu_session);
+    /* A disc change before game entry restarts the console with that disc:
+     * the BIOS treats a lid opening during its disc reads as a fatal CD error
+     * (see psx_disc_tray_set_boot_hook). The restart needs the in-game menu's
+     * relaunch path, so without it the lid cycle runs as before. */
+    psx_disc_tray_set_boot_hook([](void *ctx, int disc) -> int {
+        if (fntrace_is_game_started() || !g_ovl_on || disc < 1)
+            return 0;
+        const char *path = cdrom_disc_roster_path(disc);
+        if (!path || !path[0])
+            return 0;
+        auto &session = *static_cast<DiscMenuSession*>(ctx);
+        auto settings = PSXRecompV4::load_user_settings(session.settings);
+        if (!settings.parse_error) {
+            settings.disc_index = disc;
+            settings.has_disc_index = true;
+            settings.disc_path = path;
+            settings.has_disc_path = true;
+            PSXRecompV4::save_user_settings(session.settings, settings);
+        }
+        char message[64];
+        snprintf(message, sizeof message, "Restarting with disc %d", disc);
+        host_osd_push(message, 2500);
+        g_ovl_boot_disc = disc;
+        g_ovl_exit = PSX_MENU_EXIT_RELAUNCH + 1;
+        return 1;
     }, &disc_menu_session);
     psx_runtime_menu_set_host(&kRuntimeMenuHost);
     psx_runtime_menu_init();
