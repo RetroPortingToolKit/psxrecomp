@@ -600,9 +600,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**407 commands registered** — 394 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**408 commands registered** — 395 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-89 of 407 have prose above; **318 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+89 of 408 have prose above; **319 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -961,6 +961,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `turbo_state` | ✓ |  | ✓ |
 | `unknown_dispatch_log` | ✓ |  |  |
 | `unwatch` | ✓ |  | ✓ |
+| `upscaler` | ✓ |  |  |
 | `vblank_lock` | ✓ |  |  |
 | `vblank_rate` | ✓ |  |  |
 | `video_info` | ✓ |  | ✓ |

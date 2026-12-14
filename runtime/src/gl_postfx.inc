@@ -5,8 +5,10 @@
 #endif
 /* ---- Post-effect pipeline (docs/POST_EFFECTS.md) ---------------------------
  * One executor for every post effect on the composed game image: chains of
- * full-screen fragment passes (postfx_chain.h). Three stages, in order, each
+ * full-screen fragment passes (postfx_chain.h). Stages, in order, each
  * a chain that reads a fresh copy of the image and writes it back:
+ *   0. FSR RCAS   built-in "fsr_rcas", gl_renderer_set_upscaler: only on
+ *                 frames the present upscaled with FSR 1 EASU
  *   1. bloom      built-in "bloom" preset, [video] bloom (strength uniform)
  *   2. user       [video] post_shader / PSX_POST_SHADER: any .pfx preset
  *   3. AA         built-in "fxaa"/"fxaa_hq" preset, [video] antialiasing_mode
@@ -56,7 +58,7 @@ typedef struct {
     GLuint   htex[PFX_MAX_PASSES], hfbo[PFX_MAX_PASSES];   /* `history` copies */
     int      hw[PFX_MAX_PASSES], hh[PFX_MAX_PASSES], hist[PFX_MAX_PASSES];
 } PfxStage;
-enum { PFX_STAGE_BLOOM, PFX_STAGE_USER, PFX_STAGE_AA, PFX_STAGE_HQ, PFX_NSTAGES };
+enum { PFX_STAGE_RCAS, PFX_STAGE_BLOOM, PFX_STAGE_USER, PFX_STAGE_AA, PFX_STAGE_HQ, PFX_NSTAGES };
 static PfxStage s_pfx[PFX_NSTAGES];
 static char   s_pfx_user_path[1024] = "";
 static int    s_pfx_user_env = 0;
@@ -134,6 +136,7 @@ static int    s_mask_w = 0, s_mask_h = 0;
 
 static int pfx_stage_on(int i) {
     switch (i) {
+    case PFX_STAGE_RCAS:  return s_upscaler == GL_UPSCALER_FSR1;
     case PFX_STAGE_BLOOM: return s_bloom > 0.0f;
     case PFX_STAGE_USER:  return s_pfx_user_path[0] != 0;
     case PFX_STAGE_AA:    return s_post_aa == GL_POST_AA_FXAA;
@@ -190,7 +193,8 @@ static int pfx_stage_load(int i) {
     char err[256] = "";
     int ok;
     if (i == PFX_STAGE_USER) ok = pfx_chain_load_file(s_pfx_user_path, &st->chain, err, sizeof err);
-    else ok = pfx_chain_builtin(i == PFX_STAGE_BLOOM ? "bloom" : i == PFX_STAGE_AA ? "fxaa" : "fxaa_hq",
+    else ok = pfx_chain_builtin(i == PFX_STAGE_RCAS ? "fsr_rcas" :
+                                i == PFX_STAGE_BLOOM ? "bloom" : i == PFX_STAGE_AA ? "fxaa" : "fxaa_hq",
                                 &st->chain, err, sizeof err);
     if (!ok) {
         fprintf(stdout, "psxrecomp: post effect '%s' not loaded: %s\n",
@@ -659,6 +663,12 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
             if (!depth_done) { depth_ok = pfx_depth_build(src_fresh, lw, lh); depth_done = 1; }
             if (!depth_ok) continue;                 /* no depth yet */
         }
+        /* RCAS sharpens what EASU reconstructed; a frame presented at or
+         * above the window size was not upscaled and stays as it is. */
+        if (i == PFX_STAGE_RCAS) {
+            if (!s_fsr_easu_used) continue;
+            pfx_chain_set_uniform(&st->chain, "u_con", 1, &s_fsr_rcas_con);
+        }
         if (i == PFX_STAGE_BLOOM) {
             const float k = s_bloom;
             pfx_chain_set_uniform(&st->chain, "u_strength", 1, &k);
@@ -693,6 +703,7 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
 #endif
         if (!ran) continue;
         if (i == PFX_STAGE_BLOOM) s_bloom_passes++;
+        if (i == PFX_STAGE_RCAS) s_fsr_rcas_passes++;
         if (i == PFX_STAGE_AA || i == PFX_STAGE_HQ) s_paa_passes++;
     }
     s_mask_src_valid = 0; s_mask_ctr_valid = 0;

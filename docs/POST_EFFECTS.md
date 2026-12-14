@@ -4,11 +4,12 @@ Elective effects on the composed game image (OpenGL). All of them are off by
 default. With none active, nothing below runs and the frame is the stock one.
 
 Every effect is a **chain** of full-screen fragment passes run by one
-executor (`runtime/src/gl_postfx.inc`). Three stages run in order, each from
+executor (`runtime/src/gl_postfx.inc`). The stages run in order, each from
 a fresh copy of the image:
 
 | stage | switch | chain |
 |---|---|---|
+| FSR sharpening | `[video] upscaler = "fsr1"` (`PSX_UPSCALER`), only on frames the present upscaled | built-in `fsr_rcas` |
 | bloom | `[video] bloom = 0..2` (`PSX_BLOOM`) | built-in `bloom` |
 | user | `[video] post_shader = "<file>.pfx"` (`PSX_POST_SHADER`) | your preset |
 | AA | `[video] antialiasing_mode = "fxaa" \| "fxaa_hq"` | built-in `fxaa` / `fxaa_hq` |
@@ -72,6 +73,37 @@ with `invert.glsl` containing:
 ```glsl
 void main(){ o = vec4(1.0 - texelFetch(u_tex, ivec2(gl_FragCoord.xy) - u_org, 0).rgb, 1.0); }
 ```
+
+## FSR 1 upscaling
+
+`[video] upscaler = "off" | "fsr1"` (default off; `PSX_UPSCALER` overrides
+it for the run) and `[video] fsr_sharpness = 0..100` (default 90, which is
+AMD's 0.2 stops; `PSX_FSR_SHARPNESS`). The player sets both with the
+**Upscaling** and **FSR sharpness** settings (Display / Image filtering,
+`video.upscaler` / `video.fsr_sharpness`); Game default keeps the title's
+value. OpenGL only, presentation only: guest VRAM,
+readbacks and netplay digests are unchanged.
+
+FSR 1 is AMD FidelityFX Super Resolution 1.0 (`ffx_fsr1.h`, MIT), in two
+parts:
+
+- **EASU** (edge adaptive spatial upsampling) replaces the present's sample
+  (`PRESENT_FS`, `u_sharp == 4`). `present_target_quad` selects it for
+  rendered content whenever the image, at its internal scale, is smaller
+  than the output rect on one axis and larger on neither. A supersampled
+  image (internal resolution above the window) keeps the area resolve, and
+  an already-composed window image (hold-last) is never resampled. Taps
+  clamp to the presented source rect.
+- **RCAS** (robust contrast adaptive sharpening) is the built-in `fsr_rcas`
+  chain, the first post stage, run only on frames that went through EASU,
+  at window resolution, without the optional noise removal.
+
+It is meant for a lower Internal Resolution on a slow GPU (e.g. 1x or 2x on
+a large window); at the default 4x on a typical window nothing is upscaled
+and FSR does not engage. FSR sharpens the PS1 dither pattern too, so
+Dithering Off suits it. Debug server: `{"cmd":"upscaler"}` reads mode,
+sharpness, `engaged` (the last frame went through EASU) and the EASU/RCAS
+counters; `"mode"` / `"sharpness"` set them live.
 
 ## The mask input
 

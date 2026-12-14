@@ -11,7 +11,8 @@
  *                        [video] dynamic_resolution* and supersample keys.
  *   CRT filter           [video] crt_filter, scanlines, scanline_strength
  *   Image filtering      [video] antialiasing (smooth scaling),
- *                        texture_filtering, fmv_filter and dithering
+ *                        texture_filtering, fmv_filter, dithering,
+ *                        upscaler and fsr_sharpness
  *   Post-processing      [video] antialiasing_mode, bloom, post_shader
  *   Enhanced audio       [audio] spu_hq
  *   Rewind               [video] rewind, rewind_depth, rewind_interval
@@ -56,6 +57,8 @@ typedef struct PsxHostLook {
     int fmv_filter;             /* VIDEO_FMV_FILTER_* (config value) */
     int spu_hq;                 /* [audio] spu_hq: SPU float shadow 0/1 */
     int dithering;              /* 0 off, 1 native PS1 grid, 2 fine (OpenGL) */
+    int upscaler;               /* [video] upscaler: 0 off, 1 FSR 1 (OpenGL) */
+    int fsr_sharpness_pct;      /* [video] fsr_sharpness 0..100 */
 } PsxHostLook;
 
 typedef struct PsxHostPostLook {
@@ -75,6 +78,8 @@ typedef struct PsxHostEnhRequests {
     int image_texture_filter;   /* PSX_HOST_ENH_DEFAULT or PSX_TEXTURE_FILTER_* */
     int image_fmv_filter;       /* PSX_HOST_ENH_DEFAULT or VIDEO_FMV_FILTER_* */
     int image_dithering;        /* PSX_HOST_ENH_DEFAULT or 0..2 */
+    int image_upscaler;         /* PSX_HOST_ENH_DEFAULT, 0 off or 1 FSR 1 */
+    int image_fsr_sharpness;    /* 0..100; applies while FSR 1 is chosen */
     int audio;                  /* 0 baseline, 1 on, 2 off */
     int rewind;                 /* Rewind on */
     int rewind_depth;           /* 50 / 100 / 150 / 200 */
@@ -107,6 +112,7 @@ typedef struct PsxHostResolution {
 } PsxHostResolution;
 
 #define PSX_HOST_ENH_STRENGTH_DEFAULT 50
+#define PSX_HOST_ENH_FSR_SHARPNESS_DEFAULT 90
 #define PSX_HOST_ENH_REWIND_DEPTH_DEFAULT 50
 #define PSX_HOST_ENH_REWIND_INTERVAL_DEFAULT 15
 #define PSX_HOST_ENH_RESOLUTION_DEFAULT PSX_IR_SCALE(4)
@@ -135,6 +141,12 @@ static inline PsxHostLook psx_host_enh_resolve(const PsxHostLook* baseline,
             out.fmv_filter = req->image_fmv_filter;
         if (req->image_dithering != PSX_HOST_ENH_DEFAULT)
             out.dithering = req->image_dithering;
+        if (req->image_upscaler != PSX_HOST_ENH_DEFAULT) {
+            out.upscaler = req->image_upscaler ? 1 : 0;
+            /* The sharpness belongs to the player's own FSR choice; Game
+             * default keeps the title's look, its sharpness included. */
+            if (out.upscaler) out.fsr_sharpness_pct = req->image_fsr_sharpness;
+        }
     }
     if (req->audio) out.spu_hq = req->audio == 1;
     return out;
@@ -216,6 +228,8 @@ int psx_host_enh_parse_smoothing(const char* text);     /* default smooth sharp 
 int psx_host_enh_parse_texture_filter(const char* text);/* default nearest bilinear stable xbr */
 int psx_host_enh_parse_fmv_filter(const char* text);    /* default nearest bilinear sharp bicubic */
 int psx_host_enh_parse_dithering(const char* text);     /* default off native fine */
+int psx_host_enh_parse_upscaler(const char* text);      /* default off fsr1 */
+int psx_host_enh_parse_fsr_sharpness(const char* text); /* 0..100, else 90 */
 int psx_host_enh_parse_rewind_depth(const char* text);  /* "50" "100" "150" "200" */
 int psx_host_enh_parse_rewind_interval(const char* text);/* "1" "4" "8" "12" "15" */
 /* "default" -> PSX_IR_UNSET; fixed 1x..32x and legacy height ids are retained.

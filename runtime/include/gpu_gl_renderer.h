@@ -232,6 +232,15 @@ typedef struct {
 void  gl_renderer_bloom_debug(float strength, float threshold, int time,
                               GlBloomInfo *out);
 int  gl_renderer_set_post_aa(int mode);
+/* Present upscaler: FSR 1 (EASU while the rendered image is smaller than
+ * the window, then RCAS sharpening). Presentation only. sharpness_pct 0..100
+ * (100 strongest; 90 = AMD's default 0.2 stops). */
+enum { GL_UPSCALER_OFF = 0, GL_UPSCALER_FSR1 = 1 };
+int  gl_renderer_set_upscaler(int mode, int sharpness_pct);
+int  gl_renderer_upscaler(void);
+int  gl_renderer_upscaler_engaged(void);   /* FSR on and the last frame upscaled */
+void gl_renderer_upscaler_stats(int *sharpness_pct, uint64_t *easu_frames,
+                                uint64_t *rcas_passes);
 int  gl_renderer_post_aa(void);
 uint64_t gl_renderer_post_aa_passes(void);
 double gl_renderer_post_aa_gpu_us(void);   /* debug builds, PSX_POST_AA_TIME=N: mean pass time (us), resets */
