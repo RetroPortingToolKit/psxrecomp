@@ -549,7 +549,8 @@ static uint64_t presentation_display_tick(void *user, uint64_t now);
 static void presentation_display_cancel(void);
 static void seq_grab(GLuint fbo, int x, int y, int w, int h, int scale, int kind);
 static void presentation_display_arm(int w, int h, int linear, int force_4_3,
-                                     const int crop[4]);
+                                     const int crop[4], uint32_t shutter,
+                                     int shutter_reveal, int shutter_total);
 static int presentation_native_display_rate(void);
 static int presentation_wide_display_rate(void);
 
@@ -10494,7 +10495,8 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     const int native_crop[4] = { disp_x, disp_y, w, h };
     if ((geometry || presentation_native_display_rate()) && presentation_display_unobstructed())
         presentation_display_arm(w, h, linear, force_4_3,
-                                 geometry ? geometry_crop : native_crop);
+                                 geometry ? geometry_crop : native_crop,
+                                 WS_SHUTTER_OPEN_FULL, 0, 0);
 }
 
 /* Native-wide fast path: authoritatively copy the canonical 4:3 framebuffer
@@ -10684,7 +10686,9 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
     coh_record(GL_COH_PRESENT, 0, disp_y, g_wide_w - 1, disp_y + disp_h - 1);
     if (wide_extras && presentation_display_unobstructed()) {
         const int crop[4] = {0, disp_y, g_wide_w, disp_h};
-        presentation_display_arm(g_wide_w, disp_h, linear, 0, crop);
+        /* The in-between images redraw this wide view: same side shutters. */
+        presentation_display_arm(g_wide_w, disp_h, linear, 0, crop,
+                                 shutter, g_wide_off, g_wide_w);
     }
     return 1;
 }
