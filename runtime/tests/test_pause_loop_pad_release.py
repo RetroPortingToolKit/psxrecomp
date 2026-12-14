@@ -65,6 +65,7 @@ int host_keymap_match_event(int, int, int, int) { return 0; }
 void psx_rewind_toggle() {}
 /* Each loop closes once its queued events are drained. */
 static bool savestate_menu_open;
+static int savestate_menu_is_open(void) { return savestate_menu_open; }
 static SDL_Keycode savestate_menu_open_key;
 void savestate_menu_handle_key(SDL_Keycode, SDL_Scancode, int, int) {}
 void savestate_menu_poll_nav(uint32_t) { if (polled >= queued) savestate_menu_open = false; }
