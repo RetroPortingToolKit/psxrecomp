@@ -17,6 +17,8 @@
 
 static PsxDiscTrayHostHook s_hook;
 static void *s_hook_ctx;
+static PsxDiscTrayBootHook s_boot_hook;
+static void *s_boot_hook_ctx;
 static int s_episode_disc, s_attempted;
 
 void psx_disc_tray_reset_session(void)
@@ -31,6 +33,12 @@ void psx_disc_tray_set_host_hook(PsxDiscTrayHostHook hook, void *ctx)
 {
     s_hook = hook;
     s_hook_ctx = hook ? ctx : NULL;
+}
+
+void psx_disc_tray_set_boot_hook(PsxDiscTrayBootHook hook, void *ctx)
+{
+    s_boot_hook = hook;
+    s_boot_hook_ctx = hook ? ctx : NULL;
 }
 
 int psx_disc_tray_disc_count(void)
@@ -82,6 +90,12 @@ int psx_disc_tray_cycle(int disc_1based, int origin)
         /* A lid cycle is local input the peers never see: the opening peer's
          * guest takes a ShellOpen error the others do not. */
         result = PSX_DISC_TRAY_ERR_NETPLAY;
+    } else if (s_boot_hook &&
+               s_boot_hook(s_boot_hook_ctx, disc_1based ? disc_1based : from)) {
+        /* Before game entry the host restarts the console with this disc
+         * (see psx_disc_tray_set_boot_hook): opening the lid now would only
+         * make the BIOS stop with a CD error. */
+        to = disc_1based ? disc_1based : from;
     } else if (disc_1based == 0) {
         /* Same media back in: nothing the rewind ring or the host tracks
          * changes, so this is the plain lid cycle. */
