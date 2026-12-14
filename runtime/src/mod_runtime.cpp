@@ -3741,6 +3741,8 @@ extern "C" void mod_runtime_activate_plugins(void) {
     s.ticket_ready = false;
     psx_mod_set_disc_request_provider(nullptr);
     gpu_ws_set_native_scene_predicate(nullptr);
+    gpu_ws_set_shutter_open(65536u);
+    gpu_ws_set_fixed_frame(0);
     psx_ram_reset_size_request();
     psx_mod_clear_function_replacements();
     gpu_hd_textures_shutdown();
@@ -4233,6 +4235,15 @@ extern "C" int32_t psx_mod_widescreen_view_x_margin(void) {
 }
 extern "C" void psx_mod_set_widescreen_view_anchor(int enabled, int32_t shift) {
     gpu_ws_set_manual_view_anchor(enabled, shift);
+}
+extern "C" void psx_mod_set_widescreen_shutter(uint32_t open_q16) {
+    gpu_ws_set_shutter_open(open_q16);
+}
+extern "C" uint32_t psx_mod_widescreen_shutter(void) {
+    return gpu_ws_shutter_open();
+}
+extern "C" void psx_mod_set_widescreen_fixed_frame(int enabled) {
+    gpu_ws_set_fixed_frame(enabled);
 }
 
 extern "C" void psx_mod_tag_hud_primitive(uint32_t primitive, int edge) {

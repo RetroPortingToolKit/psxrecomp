@@ -397,6 +397,21 @@ int32_t psx_mod_widescreen_view_x_margin(void);
  * Call after native camera update every frame; disable outside qualified scenes.
  * No guest camera, projection or packet coordinates are changed. */
 void psx_mod_set_widescreen_view_anchor(int enabled, int32_t shift);
+/* Presentation-only side shutters over a native-wide present. open_q16 = 65536
+ * shows the full wide frame, 0 covers everything outside the centred 4:3 area
+ * with black, values between cover the outer part of each reveal band
+ * proportionally. No effect on a 4:3 present (already pillarboxed), on guest
+ * state, culling, netplay digests or savestates. Emulation-thread callers.
+ * Values above 65536 are clamped. Default 65536; reset on plan activation. */
+void psx_mod_set_widescreen_shutter(uint32_t open_q16);
+uint32_t psx_mod_widescreen_shutter(void);
+/* While enabled and a native-wide aspect is selected, 4:3 presents (menus, FMV,
+ * pillarboxed frames) use the same scale as the wide frame: the 4:3 picture is
+ * the centred native columns of the wide frame's destination rect, with black
+ * around it, so a closed shutter and a real 4:3 present match pixel for pixel
+ * on any window aspect. Default off (today's full-height pillarbox); reset to
+ * off on plan activation. Presentation only. Emulation-thread callers. */
+void psx_mod_set_widescreen_fixed_frame(int enabled);
 
 /* Enable render-only recovery of saturated horizontal GTE projections and
  * camera-plane clipping in native-wide gameplay. Requires exact packet-address/
