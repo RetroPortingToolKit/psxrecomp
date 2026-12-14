@@ -22,6 +22,7 @@
 #include "projection_scale.hpp"
 #include "projection_scale_config.hpp"
 #include "player_settings.h"
+#include "psx_renderer_choices.h"
 #include "mod_controller_source.h"
 #include "window_size.h"     /* default game-window size */
 #include "internal_resolution.h" /* [video] internal_resolution and the player setting */
@@ -18722,11 +18723,9 @@ namespace {
      * drift apart — a bare launcher_profile_apply("psx") hides those rows. */
     std::string g_rui_keybinds_path;
     std::string g_rui_config_ini_path;
-    static const char* const kPsxRendererLabels[] = {
-        "Software",
-        "OpenGL (Recommended)",
-        "Vulkan",
-    };
+    /* Indexed by renderer id; Software is not offered to players
+     * (psx_renderer_choices.h). */
+    static const char* const* const kPsxRendererLabels = PSXRecompV4::kPlayerRendererLabels;
     static const char* const kPsxHostShortcutLabels[] = {
         "Rewind",
         "Save states",
@@ -19203,7 +19202,7 @@ int mh_disc_insert(int n) {
 #if defined(RECOMP_LAUNCHER)
 /* The launcher-Settings view of the in-game menu: the same rows as the
  * pre-game launcher's Settings page. */
-const char* const kOvlRenderers[] = {"Software", "OpenGL", "Vulkan"};
+const char* const* const kOvlRenderers = PSXRecompV4::kPlayerRendererMenuLabels;
 PsxHostVideoSettings ovl_video_from(const RecompLauncherCSettings& ls) {
     PsxHostVideoSettings v;
     mh_video_get(&v);  /* keeps fields the menu does not show */
@@ -21189,14 +21188,11 @@ int main(int argc, char** argv) {
         s_start_interactive = start_is_interactive(
             force_launcher, force_no_launcher, skip_launcher_setting);
         if (us.has_renderer) {
-            if (us.renderer == 2 && !vulkan_offered) {
-                g_video_renderer = 1;
-                std::fprintf(stdout,
-                    "psxrecomp: settings requested Vulkan, but this game does not "
-                    "offer Vulkan in the launcher; using OpenGL.\n");
-            } else {
-                g_video_renderer = us.renderer;
-            }
+            /* The player's choice: only a renderer the launcher offers. */
+            const auto choice = PSXRecompV4::player_saved_renderer(us.renderer, vulkan_offered);
+            g_video_renderer = choice.renderer;
+            if (choice.fallback)
+                std::fprintf(stdout, "psxrecomp: %s\n", choice.fallback);
         }
         if (us.has_netplay_player_name && !us.netplay_player_name.empty()) {
             netplay_player_name = us.netplay_player_name;

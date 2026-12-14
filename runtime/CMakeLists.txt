@@ -1069,6 +1069,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         set_tests_properties(gl_present_ring_restart_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
     endif()
+    add_executable(renderer_choices_test tests/test_renderer_choices.cpp)
+    target_include_directories(renderer_choices_test PRIVATE include)
+    add_test(NAME renderer_choices_test COMMAND renderer_choices_test)
+
     add_executable(launcher_device_roundtrip_test
         tests/test_launcher_device_roundtrip.cpp)
     target_include_directories(launcher_device_roundtrip_test PRIVATE include)

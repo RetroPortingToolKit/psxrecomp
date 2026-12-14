@@ -783,6 +783,13 @@ auto_skip_fmv = false     # legacy Settings/runtime default
 offer_skip_fmv = true     # false when the game exposes this through Mods
 ```
 
+The launcher and in-game menu offer OpenGL and, with `offer_vulkan`, Vulkan;
+the software renderer is not a player choice. It stays a developer choice
+(`renderer = "software"` here, or `--renderer software`), and the runtime still
+falls back to it when the hardware renderer cannot start. A `settings.toml`
+`renderer = "software"` saved by an older launcher runs OpenGL, with one
+`psxrecomp:` line on stdout (`runtime/include/psx_renderer_choices.h`).
+
 `renderer = "vulkan"` remains an experimental runtime choice and still requires
 a build compiled with Vulkan support. `offer_vulkan` controls launcher
 visibility only; it defaults to false so game projects must explicitly expose

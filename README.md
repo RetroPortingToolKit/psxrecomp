@@ -552,7 +552,7 @@ See [`docs/STRING_TRANSLATION.md`](docs/STRING_TRANSLATION.md); *Tsumu Light*
 |---|---|
 | **OpenGL** | **Default.** GPU-authoritative VRAM/FBO renderer; moves rasterization and supersampling onto the GPU. |
 | **Vulkan** | **Experimental.** Built when the SDK is present, opt-in at runtime; falls back to OpenGL if unavailable. |
-| **Software** | CPU rasterizer — the reference look, and the most portable fallback. |
+| **Software** | CPU rasterizer — the reference look, and the most portable fallback. Not offered to players (launcher and in-game menu list OpenGL and, where offered, Vulkan); developers select it with `--renderer software` or `game.toml [video] renderer = "software"`, and the runtime falls back to it when the hardware renderer cannot start. |
 
 ### Geometry enhancements (opt-in)
 
