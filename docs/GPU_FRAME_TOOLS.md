@@ -285,7 +285,7 @@ Every function the tools report is an address you can name:
 python3 -m project_studio analyze set-symbol --root . --pc 0x8004ABCD \
     --name LandEffect_DrawRays --status guessed \
     --note "observed issuing GP0 primitives (frame capture)"
-python3 tools/sync_symbols.py     # regenerates psx_symbols.h / PSX_FN_*
+python3 psxrecomp/tools/new_project_layout/sync_symbols.py  # regenerates psx_symbols.h / PSX_FN_*
 ```
 
 Studio's Frames tab has a **Save name** box that calls exactly this, so
