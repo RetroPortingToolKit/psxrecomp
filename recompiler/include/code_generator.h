@@ -142,6 +142,11 @@ struct CodeGenConfig {
     // ([widescreen.cull] clip_edge_x_load_sites): 0 -> -margin and
     // ws_cull_clip_edge_width -> width+margin while revealed; identity at 4:3.
     std::set<uint32_t> ws_cull_clip_edge_x_load_sites;
+    // mfc2 rt, SXY0..SXYP emitted through psx_ws_sxy_read_x ([widescreen.cull]
+    // sxy_read_sites): an X in the revealed band reads as the screen edge, so
+    // the guest's own trivial off-screen reject keeps the primitive. Width is
+    // ws_cull_clip_edge_width. Identity at 4:3.
+    std::set<uint32_t> ws_cull_sxy_read_sites;
     uint32_t ws_cull_clip_edge_width = 0x140;
 
     // Explicit horizontal low-edge widen sites ([widescreen.cull]
