@@ -564,6 +564,29 @@ class ModPackageImageTest(unittest.TestCase):
 
 
 class AotMethodsTest(unittest.TestCase):
+    @staticmethod
+    def psx_exe(t_addr, text, padding):
+        header = bytearray(0x800)
+        header[:8] = b'PS-X EXE'
+        struct.pack_into('<4I', header, 0x10, t_addr, 0, t_addr, len(text))
+        return bytes(header) + text + bytes(padding)
+
+    def test_psx_exe_image_stops_at_t_size(self):
+        # The BIOS copies t_size bytes only. Padding past it would carry this
+        # image across the 2 MiB mirror boundary at 0x80200000.
+        text = struct.pack('<2I', 0x03e00008, 0)
+        spec = dict(method='psx_exe', files=['BOOT.EXE'])
+        disc = FakeDisc({'BOOT.EXE': self.psx_exe(0x801FF000, text, 0x2000)})
+        [source] = pipeline.positioned_sources(disc, [spec])
+        self.assertEqual((source['base'], source['body']), (0x801FF000, text))
+
+    def test_psx_exe_rejects_t_size_past_the_file(self):
+        exe = bytearray(self.psx_exe(0x80100000, bytes(8), 0))
+        struct.pack_into('<I', exe, 0x1C, 16)
+        disc = FakeDisc({'BOOT.EXE': bytes(exe)})
+        with self.assertRaisesRegex(ValueError, 't_size'):
+            pipeline.positioned_sources(disc, [dict(method='psx_exe', files=['BOOT.EXE'])])
+
     def test_counted_original_members_at_multiple_heap_placements(self):
         # A relocated callback pointer enters a frameless return stub.
         image = struct.pack('<4I', 8, 0x12345678, 0x03e00008, 0)
