@@ -2198,11 +2198,12 @@ void debug_server_log_call_entry_fn(uint32_t func_addr) {
 #endif
 }
 
+/* call_hist arm flag: defined in every build because its TCP handlers (below)
+ * are; only debug-tools builds read it on the call path. */
+volatile int g_psx_call_hist_armed;
 #ifdef PSX_NO_DEBUG_TOOLS
 /* Release: inlined in cpu_state.h for every generated TU. */
 #else
-/* call_hist (defined with its TCP handlers, below). */
-volatile int g_psx_call_hist_armed;
 void debug_server_call_hist_note(uint32_t target, uint32_t site_pc, int interp);
 
 void debug_server_log_call_entry(uint32_t func_addr) {
