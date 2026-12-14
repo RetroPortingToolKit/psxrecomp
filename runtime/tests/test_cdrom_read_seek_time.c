@@ -196,12 +196,31 @@ static void snapshot_keeps_the_pickup(void) {
     free(wire);
 }
 
+/* SetLoc accepts 00:00:00, so a seek into the pregap leaves the pickup below
+ * LBA 0; the machine's own state must still load. */
+static void snapshot_keeps_a_pregap_pickup(void) {
+    setup(); set_mode(0x80);
+    setloc(-150); command(0x15); ack(); wait_complete(); ack();  /* SeekL */
+    CHECK(drive_head_lba == -150);
+    const uint32_t size = cdrom_snapshot_bytes();
+    uint8_t *wire = malloc(size);
+    CHECK(wire != NULL);
+    cdrom_snapshot_write(wire);
+    CHECK(cdrom_snapshot_validate(wire, size));
+
+    setup();
+    CHECK(cdrom_snapshot_read(wire, size));
+    CHECK(drive_head_lba == -150);
+    free(wire);
+}
+
 int main(void) {
     near_read_from_pause();
     far_and_resumed_reads();
     motor_off_and_standby();
     init_resets_the_pickup();
     snapshot_keeps_the_pickup();
+    snapshot_keeps_a_pregap_pickup();
     if (failures) { fprintf(stderr, "FAILED (%d)\n", failures); return 1; }
     puts("PASS: CD read seek time follows Beetle CalcSeekTime");
     return 0;

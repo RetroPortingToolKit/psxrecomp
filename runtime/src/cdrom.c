@@ -3954,6 +3954,9 @@ static int cdrom_snap_parse(PstR *r) {
 
 /* Highest LBA a disc can address (99:59:74). */
 #define CDROM_SNAP_MAX_HEAD_LBA (100 * 60 * 75)
+/* Lowest: SetLoc accepts 00:00:00, and msf_to_lba puts the 2 s pregap below
+ * LBA 0, so a seek or read there leaves the head at -150..-1. */
+#define CDROM_SNAP_MIN_HEAD_LBA (-150)
 
 static uint32_t cdrom_snapshot_prefix_bytes(void) {
     PstW w;
@@ -3999,7 +4002,8 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
     int32_t head;
     uint8_t paused;
     if (!pst_r_u32(&r, &magic) || magic != 0x39464443u ||
-        !pst_r_i32(&r, &head) || head < 0 || head > CDROM_SNAP_MAX_HEAD_LBA ||
+        !pst_r_i32(&r, &head) || head < CDROM_SNAP_MIN_HEAD_LBA ||
+        head > CDROM_SNAP_MAX_HEAD_LBA ||
         !pst_r_u8(&r, &paused) || paused > 1) return 0;
     return r.p == r.end;
 }
