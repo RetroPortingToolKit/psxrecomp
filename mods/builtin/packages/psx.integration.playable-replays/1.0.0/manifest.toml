@@ -13,9 +13,9 @@ game_id = "*"
 [[feature]]
 id = "playable-replays"
 name = "Playable Replays (Single Player)"
-description = "Enabled by default. Saves a playable .psxrpl file in saves/replays when you quit normally. Applies on the next launch. Recording stops with a message if Player 2 becomes active or the controller configuration changes; normal controls and native saves are unaffected. Netplay and special peripherals are not supported. Input Recording, when available, separately collects support-session diagnostics."
+description = "Off by default. Saves a playable .psxrpl file in saves/replays when you quit normally. Applies on the next launch. Recording stops with a message if Player 2 becomes active or the controller configuration changes; normal controls and native saves are unaffected. Netplay and special peripherals are not supported. Input Recording, when available, separately collects support-session diagnostics."
 group = "Diagnostics"
-default_enabled = true
+default_enabled = false
 
 [[plugin]]
 feature = "playable-replays"

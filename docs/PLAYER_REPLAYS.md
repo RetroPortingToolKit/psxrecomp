@@ -1,7 +1,7 @@
 # Playable replays
 
 **Mods → Playable Replays (Single Player)** saves gameplay as `.psxrpl`
-files in the game's save folder, under `replays`. It is enabled by default,
+files in the game's save folder, under `replays`. It is off by default in Smashing's build,
 remembers your choice, and applies on the next launch. Quit normally to finish
 the file. Recording observes normal controller input. In-game saves still
 write to the player's memory cards, and background compilation continues.

@@ -58,9 +58,9 @@ int main(int argc, char** argv) {
               entry.path().string() + ": id does not match its directory");
         if (package.id == "psx.integration.playable-replays") {
             saw_replays = true;
-            check(package.features.size() == 1 && package.features[0].default_enabled &&
+            check(package.features.size() == 1 && !package.features[0].default_enabled &&
                   !package.features[0].hidden && package.features[0].host_only,
-                  "playable replays are visible, default On, and local to the player");
+                  "playable replays are visible, default Off (Smashing), and local to the player");
         }
         if (package.id == "psx.integration.debug-server") {
             saw_debug_server = true;
