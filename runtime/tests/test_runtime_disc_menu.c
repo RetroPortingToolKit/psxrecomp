@@ -15,6 +15,8 @@ void debug_force_cd_reinsert(void) { ++reinserts; }
 uint32_t psx_rewind_discard_history(void) { ++drops; return 7; }
 void psx_savestate_menu_note_slots_changed(void) { ++notices; }
 static void persist(void *ctx, int n, const char *path) { (void)ctx; assert(path); persisted = n; }
+static int booting, boot_disc;
+static int boot(void *ctx, int n) { assert(ctx == &booting); if (!booting) return 0; boot_disc = n; return 1; }
 int main(void) {
     psx_disc_tray_set_host_hook(persist, NULL);
     psx_runtime_menu_init();
@@ -96,6 +98,25 @@ int main(void) {
     psx_disc_tray_reset_session();
     assert(psx_disc_tray_auto_poll(2, 1) == PSX_DISC_TRAY_OK);
     assert(opens == before + 1 && mounted == 2);
+    /* Before game entry the boot hook takes changes and reinserts instead of
+     * the lid; once it declines, the ordinary lid cycle runs again. */
+    online = 0;
+    psx_disc_tray_set_boot_hook(boot, &booting);
+    booting = 1;
+    before = opens;
+    int reinserts_before = reinserts;
+    assert(psx_disc_tray_cycle(3, PSX_DISC_TRAY_ORIGIN_MENU) == PSX_DISC_TRAY_OK);
+    assert(boot_disc == 3 && opens == before && mounted == 2);
+    assert(psx_disc_tray_cycle(0, PSX_DISC_TRAY_ORIGIN_HOTKEY_REINSERT) == PSX_DISC_TRAY_OK);
+    assert(boot_disc == 2 && reinserts == reinserts_before);
+    assert(psx_disc_tray_cycle(5, PSX_DISC_TRAY_ORIGIN_DEBUG_SELECT) == PSX_DISC_TRAY_ERR_RANGE);
+    online = 1;
+    assert(psx_disc_tray_cycle(3, PSX_DISC_TRAY_ORIGIN_MENU) == PSX_DISC_TRAY_ERR_NETPLAY);
+    online = 0;
+    booting = 0;
+    assert(psx_disc_tray_cycle(3, PSX_DISC_TRAY_ORIGIN_MENU) == PSX_DISC_TRAY_OK);
+    assert(opens == before + 1 && mounted == 3);
+    psx_disc_tray_set_boot_hook(NULL, NULL);
     /* Always-on ring wraps and retains the latest result in sequence order. */
     for (int i = 0; i < 40; ++i) psx_disc_tray_cycle(5, PSX_DISC_TRAY_ORIGIN_DEBUG_SELECT);
     const PsxDiscTrayEvent *events;
