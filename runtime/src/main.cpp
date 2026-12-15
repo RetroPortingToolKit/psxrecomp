@@ -18858,6 +18858,9 @@ namespace {
         gi->import_sbi = ae_import_sbi;
 #endif
         gi->memcard_inspect = ae_memcard_inspect;
+        /* The title's version (its VERSION file, as PSX_GAME_VERSION) for the
+         * launcher to show; the same string the lobby pins releases with. */
+        recomp_launcher_set_game_version(psx_lobby_game_version());
 #if defined(PSX_MEMORY_CARD_MANAGER) && defined(RECOMP_LAUNCHER_HAS_CARD_MANAGER)
         gi->card_manager = psx_card_manager::launcher_service();
 #endif
