@@ -921,6 +921,18 @@ def check_diagnostic_rings(ctx, cache):
     return built
 
 
+def expected_debug_tools(config, runtime_pgo, rings):
+    # runtime_hot_pgo explicitly disables developer tools in every phase.
+    # A title can still keep its independent player diagnostic rings.
+    if runtime_pgo.get('status') == 'selective-use':
+        if not config.selective_pgo:
+            fail('selective PGO was not enabled by the release recipe')
+        if config.preserve_diagnostic_rings and rings is not True:
+            fail('selective PGO player build lacks the declared diagnostic rings')
+        return False
+    return config.preserve_diagnostic_rings
+
+
 def configure_and_build(ctx):
     owned = {
         'CMAKE_BUILD_TYPE': 'Release',
@@ -995,6 +1007,9 @@ def configure_and_build(ctx):
         run([ctx.tc.cmake, '--build', ctx.runtime_build, '--target', ctx.config.runtime_target,
              '-j', ctx.jobs], 'runtime build', env=ctx.tc.env)
     ctx.cache = cmake_cache(ctx.runtime_build)
+    rings = check_diagnostic_rings(ctx, ctx.cache)
+    if cmake_bool(ctx.cache['PSX_DEBUG_TOOLS']) != expected_debug_tools(ctx.config, ctx.runtime_pgo, rings):
+        fail('final developer tools setting does not match the release build policy')
 
 
 def locate_executable(ctx):
@@ -1888,8 +1903,9 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
         problems.append('manifest channel %r != %s' % (manifest.get('channel'), channel))
     if manifest.get('version') != version:
         problems.append('manifest version %r != %s' % (manifest.get('version'), version))
-    if manifest.get('debug_tools') is not config.preserve_diagnostic_rings:
-        problems.append('manifest debug_tools does not match the recipe preserved-ring declaration')
+    if manifest.get('debug_tools') is not expected_debug_tools(
+            config, manifest.get('runtime_pgo', {}), manifest.get('diagnostic_rings')):
+        problems.append('manifest debug_tools does not match the release build policy')
     if manifest.get('diagnostic_rings') not in (None, config.preserve_diagnostic_rings):
         problems.append('manifest diagnostic_rings does not match the recipe preserved-ring declaration')
     if read_text(payload / 'psx_game_version.txt').strip() != version:
@@ -2174,13 +2190,14 @@ def stage_compiled_payload(ctx, args, *, shared_emitters=None):
             log('Reusing unchanged compiled source %s; packaging metadata %s'
                 % (ctx.prov['source_commit'], metadata['source_commit']))
         ctx.cache = cmake_cache(ctx.runtime_build)
+        rings = check_diagnostic_rings(ctx, ctx.cache)
+        debug_tools = expected_debug_tools(ctx.config, saved['runtime_pgo'], rings)
         for key, value in (('PSX_BUILD_MODE', 'release'), ('CMAKE_BUILD_TYPE', 'Release'),
                            ('PSX_EXECUTION_PROFILE', 'ENHANCED'),
                            ('PSX_RELEASE_CHANNEL', ctx.channel),
-                           ('PSX_DEBUG_TOOLS', 'ON' if ctx.config.preserve_diagnostic_rings else 'OFF')):
+                           ('PSX_DEBUG_TOOLS', 'ON' if debug_tools else 'OFF')):
             if ctx.cache.get(key) != value:
                 fail('retained release requires %s=%s' % (key, value))
-        check_diagnostic_rings(ctx, ctx.cache)
         if sha256(locate_executable(ctx)) != saved['executable_sha256']:
             fail('retained release executable changed since its build')
         ctx.runtime_pgo = saved['runtime_pgo']
