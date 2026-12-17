@@ -3579,6 +3579,33 @@ static std::filesystem::path normalize_disc_path_for_launch(const std::filesyste
     return PSXRecompV4::resolve_disc_path(path).mount;
 }
 
+// Portable rosters name files relative to the package. Fill only missing
+// entries from the chosen image's folder or matching per-disc folders.
+// Probe exact declared names only. Keep the config and saved paths intact.
+static void resolve_disc_neighbors(std::vector<std::filesystem::path>& roster,
+                                   const std::filesystem::path& selected) {
+    if (roster.size() < 2 || selected.empty()) return;
+    const auto dir = selected.parent_path();
+    std::error_code ec;
+    if (dir.empty() || !std::filesystem::is_regular_file(selected, ec)) return;
+    const bool separate = dir.filename() == selected.stem();
+    for (auto& entry : roster) {
+        if (std::filesystem::is_regular_file(normalize_disc_path_for_launch(entry), ec))
+            continue;
+        const auto serial = expected_serial_for_disc(entry, "");
+        if (serial.empty()) continue;
+        auto accept = [&](const std::filesystem::path& candidate) {
+            if (!std::filesystem::is_regular_file(candidate, ec)) return false;
+            const auto id = PSXRecompV4::identify_disc(candidate, serial, 0, false, false);
+            if (!id.opened || !id.has_header || !id.serial_matches) return false;
+            entry = normalize_disc_path_for_launch(candidate);
+            return true;
+        };
+        if (!accept(dir / entry.filename()) && separate)
+            accept(dir.parent_path() / entry.stem() / entry.filename());
+    }
+}
+
 static std::filesystem::path resolve_persisted_disc_path(
     const std::filesystem::path& path, const std::filesystem::path& exe_dir) {
     if (path.empty()) return {};
@@ -21460,8 +21487,10 @@ int main(int argc, char** argv) {
             bios_path = settings_bios_storage.c_str();
             bios_explicit = true;
         }
-        if (us.has_disc_path && !disc_override_path)
+        if (us.has_disc_path && !disc_override_path) {
             resolved_disc = resolve_persisted_disc_path(us.disc_path, exe_dir_from_argv(argv[0]));
+            resolve_disc_neighbors(game_discs, resolved_disc);
+        }
         /* Multi-disc precedence. [disc] selected is authoritative ONLY WHEN
          * PRESENT; absent it, [disc] path decides and the index is derived
          * from it.
@@ -22058,8 +22087,10 @@ int main(int argc, char** argv) {
                 std::filesystem::path cli_disc = normalize_disc_path_for_launch(
                     std::filesystem::path(disc_override_path));
                 std::error_code cli_ec;
-                if (std::filesystem::exists(cli_disc, cli_ec))
+                if (std::filesystem::exists(cli_disc, cli_ec)) {
                     resolved_disc = cli_disc;
+                    resolve_disc_neighbors(game_discs, resolved_disc);
+                }
             }
             std::string rui_initial_disc = resolved_disc.string();
             std::string rui_title = (game_name.empty() ? std::string("PSX") : game_name)
@@ -23468,23 +23499,9 @@ session_reboot:
         std::vector<const char*> roster;
         roster_storage.reserve(game_discs.size());
         roster.reserve(game_discs.size());
-        for (const auto& d : game_discs) {
-            auto path = normalize_disc_path_for_launch(d);
-            std::error_code ec;
-            if (!resolved_disc.empty() && !std::filesystem::is_regular_file(path, ec)) {
-                // A portable package's relative roster can still name the
-                // other discs beside the selected image. Only accept a
-                // declared filename with the matching set member's serial.
-                const auto other = resolved_disc.parent_path() / d.filename();
-                const auto serial = expected_serial_for_disc(d, "");
-                if (!serial.empty() && std::filesystem::is_regular_file(other, ec)) {
-                    const auto id = PSXRecompV4::identify_disc(other, serial, 0, false, false);
-                    if (id.opened && id.has_header && id.serial_matches)
-                        path = normalize_disc_path_for_launch(other);
-                }
-            }
-            roster_storage.push_back(path.string());
-        }
+        resolve_disc_neighbors(game_discs, resolved_disc);
+        for (const auto& d : game_discs)
+            roster_storage.push_back(normalize_disc_path_for_launch(d).string());
         const int mounted = roster_index_for_disc(game_discs, resolved_disc);
         const int active = mounted >= 0 ? mounted + 1 : selected_disc_index;
         /* The picker or --disc can point outside the packaged roster.
