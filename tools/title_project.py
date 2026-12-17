@@ -83,7 +83,7 @@ def write_cmake(data: dict, output: Path) -> None:
             raise ValueError('QA and setup-wizard defines are owned by the engine build mode')
     check_definitions(data['build'])
     # Player-build exceptions: TCP control and diagnostic rings are separate.
-    for key in ('release_tcp_debug', 'release_diag_rings'):
+    for key in ('release_tcp_debug', 'release_diag_rings', 'compression'):
         if key in data['build'] and type(data['build'][key]) is not bool:
             raise ValueError('build.%s must be a boolean' % key)
         data['build'].setdefault(key, False)

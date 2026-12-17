@@ -2,6 +2,17 @@
 include_guard(GLOBAL)
 get_filename_component(PSXRECOMP_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
+# Titles with compressed content imports share the same decoder in both
+# the launcher and any standalone import tools.
+function(psxrecomp_use_compression target)
+    if(NOT TARGET recomp-compression::static)
+        set(RECOMP_COMPRESSION_BUILD_STATIC ON)
+        add_subdirectory("${PSXRECOMP_ROOT}/external/shared-cores/recomp-compression-core"
+                         "${CMAKE_CURRENT_BINARY_DIR}/recomp-compression")
+    endif()
+    target_link_libraries(${target} PRIVATE recomp-compression::static)
+endfunction()
+
 function(_psx_title_scope_manifest target)
     get_target_property(_definitions ${target} COMPILE_DEFINITIONS)
     list(FILTER _definitions EXCLUDE REGEX "^PSX_BUILD_MANIFEST_CONFIG=")
@@ -258,6 +269,9 @@ function(_psxrecomp_add_title_target manifest)
         if(TARGET ${_target}_app_icon)
             cmake_language(EVAL CODE "cmake_language(DEFER CALL add_dependencies ${_target}-build-manifest ${_target}_app_icon)")
         endif()
+    endif()
+    if(PSXT_COMPRESSION)
+        psxrecomp_use_compression(${_target})
     endif()
     if(PSXT_LINK_LIBRARIES)
         target_link_libraries(${_target} PRIVATE ${PSXT_LINK_LIBRARIES})

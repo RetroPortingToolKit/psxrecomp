@@ -31,3 +31,6 @@
 [submodule "external/shared-cores/recomp-image-core"]
 	path = external/shared-cores/recomp-image-core
 	url = https://github.com/mstan/recomp-image-core.git
+[submodule "external/shared-cores/recomp-compression-core"]
+	path = external/shared-cores/recomp-compression-core
+	url = https://github.com/RetroPortingToolKit/recomp-compression-core.git

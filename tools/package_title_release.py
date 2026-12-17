@@ -259,12 +259,15 @@ class Config:
 
         build = self._table(data, 'build')
         self.cmake_args = self._args(build, 'cmake_args')
-        if self.launcher_boxart is None:
+        self.compression = False
+        manifest = next((arg.split('=', 1)[1] for arg in self.cmake_args
+                         if arg.startswith('-DPSX_TITLE_MANIFEST=')), 'title.toml')
+        if (self.root / manifest).is_file():
             from title_project import load_title
-            manifest = next((arg.split('=', 1)[1] for arg in self.cmake_args
-                             if arg.startswith('-DPSX_TITLE_MANIFEST=')), 'title.toml')
-            if (self.root / manifest).is_file():
-                cover = load_title(self.root, manifest)['title'].get('cover')
+            title = load_title(self.root, manifest)
+            self.compression = title['build'].get('compression', False)
+            if self.launcher_boxart is None:
+                cover = title['title'].get('cover')
                 if cover:
                     self.launcher_boxart = self._file({'cover': cover}, 'cover')
         self.platform_cmake_args = {'linux': self._args(build, 'linux_cmake_args'),
@@ -1324,6 +1327,9 @@ def stage_payload(ctx):
     for notice_file in sorted((FRAMEWORK / 'runtime/licenses').iterdir()):
         if notice_file.is_file():
             copy(notice_file, licenses / notice_file.name)
+    if config.compression:
+        copy(FRAMEWORK / 'external/shared-cores/recomp-compression-core/LICENSE',
+             licenses / 'recomp-compression-core-LICENSE')
     copy(FRAMEWORK / 'LICENSE', licenses / 'psxrecomp-LICENSE')
     copy(FRAMEWORK / 'PERMISSIONS.md', licenses / 'psxrecomp-PERMISSIONS.md')
     if (FRAMEWORK / 'THIRD_PARTY_ATTRIBUTION.md').is_file():
