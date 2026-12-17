@@ -196,7 +196,8 @@ def digest(path, algorithm='sha256'):
 
 
 class Disc:
-    def __init__(self, cue):
+    def __init__(self, cue, work_dir=None):
+        self.work_dir = work_dir
         self.binary, raw = extractor.parse_cue_datatrack(str(cue))
         self.reader = extractor.eo.DiscReader(self.binary, raw=raw)
         self.files = {name.upper(): (lba, size)
@@ -409,6 +410,7 @@ def spec_sources(disc, spec):
         for item in containers:
             file = item['file'].upper()
             inventory, banks = extract_lzss_banks(disc.read(file),
+                work=getattr(disc, 'work_dir', None),
                 alignment=number(spec.get('alignment', 2048)),
                 version=number(spec.get('version', 1)),
                 bank_tag=number(spec.get('bank_tag', 0x4B)),
@@ -524,7 +526,8 @@ def flagged_archive_sources(disc, spec):
             continue
         require(member.decoded_size <= 0x80800000 - 0x80000000,
                 'Decoded code image exceeds the RAM window')
-        body = (decode_flagged_lz(member.payload, member.decoded_size)
+        body = (decode_flagged_lz(member.payload, member.decoded_size,
+                                  work=getattr(disc, 'work_dir', None))
                 if member.stored_size else bytes(member.payload))
         require(hashlib.sha256(body).hexdigest() == item['decoded_sha256'],
                 'Decoded archive member changed')
@@ -889,7 +892,7 @@ def extract(profile_path, game_toml, recompiler, output, cue=None, disc=None, pr
     profile = profile or load_profile(profile_path, config)
     cue = game_disc(game_toml, config, cue)
     if disc is None:
-        disc = Disc(cue)
+        disc = Disc(cue, output)
         check_disc(profile, disc, cue)
     output.mkdir(parents=True, exist_ok=True)
     try:
@@ -1312,7 +1315,7 @@ def run():
                 'static requires --out-dir or a profile static_output')
         out_dir = args.out_dir.resolve() if args.out_dir is not None else declared.parent
     require(cue.is_file(), f'Disc not found: {cue}')
-    disc = Disc(cue)
+    disc = Disc(cue, args.work_dir)
     try:
         disc_digests = check_disc(profile, disc, cue)
     except DiscNotApplicable:

@@ -13,47 +13,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def decode(data, *, max_output=2_000_000):
-    require(len(data) >= 5 and max_output > 0, 'Truncated LZSS stream or invalid limit')
-    parameter = data[0]
-    require(parameter < 32, 'Unsupported LZSS parameter bits')
-    length_bits = 7 - (parameter & 7)
-    mask = 127 >> (parameter & 7)
-    threshold = 19 if mask >= 31 else mask // 2
-    shift = (parameter >> 3) & 3
-    lengths = [(i if i <= threshold else threshold + ((i - threshold) << shift)) + 3
-               for i in range(mask + 1)]
-    tokens = int.from_bytes(data[1:4], 'big') + 1
-    require(tokens <= max_output, 'LZSS token count exceeds output limit')
-    position, flags = 4, 0
-    output = bytearray()
-
-    def byte():
-        nonlocal position
-        require(position < len(data), 'Truncated LZSS token')
-        value = data[position]
-        position += 1
-        return value
-
-    for _ in range(tokens):
-        if flags <= 1:
-            flags = byte() | 256
-        literal = flags & 1
-        flags >>= 1
-        token = byte()
-        if literal:
-            require(len(output) < max_output, 'LZSS output exceeds limit')
-            output.append(token)
-        else:
-            token = token * 256 + byte()
-            distance, length = token >> length_bits, lengths[token & mask]
-            # A zero/out-of-image reference depends on pre-existing RAM. It
-            # cannot produce deterministic original-disc AOT code.
-            require(0 < distance <= len(output), 'LZSS reference depends on external RAM')
-            require(len(output) + length <= max_output, 'LZSS output exceeds limit')
-            for _ in range(length):
-                output.append(output[-distance])
-    return bytes(output), position
+def decode(data, *, max_output=2_000_000, work=None):
+    from compression_tools import decoder
+    core = decoder(work)
+    return core.decode(core.TOKEN_LZSS, data, max_output)
 
 
 def members(data, *, alignment=2048, version=1):
@@ -76,14 +39,14 @@ def members(data, *, alignment=2048, version=1):
 
 
 def banks(data, *, alignment=2048, version=1, bank_tag=0x4B,
-          terminal_tag=0x31, data_tags=(0x30,), max_output=2_000_000):
+          terminal_tag=0x31, data_tags=(0x30,), max_output=2_000_000, work=None):
     """Decode only metadata and its explicit leading bank members.
 
     Remaining members are data payloads, deliberately not decoded as code.
     The caller supplies loader-established bank-index to RAM-address mappings.
     """
     inventory = members(data, alignment=alignment, version=version)
-    metadata, _ = decode(inventory[0]['body'], max_output=max_output)
+    metadata, _ = decode(inventory[0]['body'], max_output=max_output, work=work)
     position, result = 0, []
     while True:
         require(position + 4 <= len(metadata), 'Truncated bank selector metadata')
@@ -97,7 +60,7 @@ def banks(data, *, alignment=2048, version=1, bank_tag=0x4B,
         index = len(result) + 1
         require(index < len(inventory), 'Bank selector has no archive member')
         member = inventory[index]
-        body, consumed = decode(member['body'], max_output=max_output)
+        body, consumed = decode(member['body'], max_output=max_output, work=work)
         result.append(dict(index=index, bank=bank, source_offset=member['offset'],
                            stored_size=member['size'], consumed=consumed, body=body))
         position += 8

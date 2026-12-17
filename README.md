@@ -155,6 +155,11 @@ and building an executable. The sections below are the broader reference.
 
 ### Build requirements
 
+For titles using compressed code banks or shared asset decoding, install
+stable Rust and Cargo. Native MinGW consumers also need the
+`x86_64-pc-windows-gnu` Rust target. The engine builds its pinned decoder
+during source preparation. Players need no additional tools.
+
 Every platform needs **Git**, **Python 3**, **CMake 3.20+**, **Ninja**, and a
 C/C++ compiler (the recompiler is C++20; the runtime is C99 + C++17). SDL3 is
 fetched automatically if no system package is found.

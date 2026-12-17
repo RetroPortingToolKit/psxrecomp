@@ -51,30 +51,8 @@ def members(data, *, count=None, alignment=2048):
     return result
 
 
-def decode(data, decoded_size, *, max_output=64 * 1024 * 1024):
+def decode(data, decoded_size, *, max_output=64 * 1024 * 1024, work=None):
     require(0 < decoded_size <= max_output, 'Decoded member exceeds output bound')
-    output = bytearray()
-    cursor, flags = 0, 1
-    while len(output) < decoded_size:
-        if flags == 1:
-            require(cursor + 2 <= len(data), 'Truncated LZ flags')
-            flags = data[cursor] | data[cursor + 1] << 8 | 0x10000
-            cursor += 2
-        match = flags & 1
-        flags >>= 1
-        if not match:
-            require(cursor < len(data), 'Truncated LZ literal')
-            output.append(data[cursor])
-            cursor += 1
-        else:
-            require(cursor + 2 <= len(data), 'Truncated LZ match')
-            length = (data[cursor] & 15) + 1
-            distance = (data[cursor] & 0xf0) << 4 | data[cursor + 1]
-            cursor += 2
-            require(length >= 2 and 0 < distance <= len(output),
-                    'LZ match refers outside decoded history')
-            require(len(output) + length <= decoded_size, 'LZ match exceeds decoded size')
-            for _ in range(length):
-                output.append(output[-distance])
-    require(cursor == len(data), 'Unused bytes after compressed member')
-    return bytes(output)
+    from compression_tools import decoder
+    core = decoder(work)
+    return core.decode(core.FLAGGED_LZ, data, max_output, expected=decoded_size)[0]
