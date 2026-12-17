@@ -188,6 +188,8 @@ extern "C" void gpu_ws_tag_world_primitive(uint32_t, int) {}
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int) {}
 extern "C" int gpu_ws_configured_x_reveal(void) { return 0; }
 extern "C" void gpu_ws_set_manual_view_anchor(int, int) {}
+extern "C" void gpu_ws_set_view_reveal(int, int32_t, int32_t) {}
+extern "C" int gpu_ws_view_reveal(int32_t*, int32_t*) { return 0; }
 extern "C" void gpu_ws_tag_hud_prim(uint32_t, int) {}
 extern "C" void gpu_ws_tag_screen_mask_quad(uint32_t) {}
 extern "C" void gpu_ws_tag_reveal_edge_quad(uint32_t, int) {}

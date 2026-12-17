@@ -28,8 +28,10 @@ static unsigned file_index(const char* name) {
     check(name && name[0]=='F' && name[1]>='0' && name[1]<='3', "unexpected disc request");
     return unsigned(name[1]-'0');
 }
+extern "C" int psx_mod_mounted_disc(void) { return 0; }
 namespace PSXRecompV4 {
 const std::string& mod_runtime_fingerprint() { return fingerprint; }
+std::string mod_runtime_mounted_disc_digest() { return "fixture-disc"; }
 bool mod_runtime_read_disc_file_sectors(const std::string& path, uint32_t max,
     std::vector<uint8_t>& out, uint32_t& lba, uint32_t& size, std::string* error) {
     ++reads;

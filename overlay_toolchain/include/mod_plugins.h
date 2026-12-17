@@ -168,6 +168,13 @@ int32_t psx_mod_widescreen_x_margin(void);
 /* Configured per-side visible reveal, excluding culling guards; zero at 4:3.
  * Use for screen-space layout, including the first frame of a new scene. */
 int32_t psx_mod_widescreen_view_x_margin(void);
+/* Persistent native-wide view from the world available beyond the native
+ * view's left/right edge (negative = 0); see runtime/include/mod_plugins.h.
+ * Host-only presentation; inactive at 4:3; reset on plan activation. */
+void psx_mod_set_widescreen_view_reveal(int enabled, int32_t avail_left,
+                                        int32_t avail_right);
+int psx_mod_widescreen_view_reveal(int32_t *avail_left, int32_t *avail_right);
+void psx_mod_tag_widescreen_repeat_rect(uint32_t prim, int32_t period);
 
 /* Opt into render-only recovery of saturated horizontal GTE projections in
  * native-wide gameplay. Requires exact packet-address/word provenance and

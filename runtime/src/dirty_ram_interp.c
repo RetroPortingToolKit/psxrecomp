@@ -761,8 +761,9 @@ static inline uint32_t fetch_word(uint32_t phys) {
          | ((uint32_t)ram[phys + 3] << 24);
 }
 
-/* Word reader for the [[widescreen.cull.sxy]] whole-fold check: the fold
- * words around an interpreted PC are in main RAM like the PC itself. */
+/* Word reader for the [[widescreen.cull.sxy]] whole-fold check and the
+ * [[widescreen.cull.window]] five-word check: the guarded words around an
+ * interpreted PC are in main RAM like the PC itself. */
 static uint32_t sxy_fold_word(uint32_t phys) {
     return phys < 0x00800000u ? fetch_word(phys) : 0xFFFFFFFFu;
 }
@@ -2241,7 +2242,12 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
             uint32_t vanilla =
                 ((int32_t)cpu->gpr[rs] < (int32_t)cpu->gpr[rt]) ? 1u : 0u;
             uint32_t kept = vanilla;
-            if (!psx_ws_cull_scale_site(pc, insn, cpu->gpr[rs], cpu->gpr[rt], &kept) &&
+            /* [[widescreen.cull.window]] upper test first, as in the code
+             * generator: the same helper and the same five-word check. */
+            if (g_psx_ws_cull_window_n > 0 &&
+                psx_ws_cull_window_role(pc, insn, sxy_fold_word) == PSX_WS_WINDOW_UPPER)
+                kept = psx_ws_cull_window_upper(cpu->gpr[rs], cpu->gpr[rt]);
+            else if (!psx_ws_cull_scale_site(pc, insn, cpu->gpr[rs], cpu->gpr[rt], &kept) &&
                 !psx_ws_aspect_cone_site(cpu, pc, insn, vanilla, &kept))
                 (void)psx_ws_cull_keep_site(pc, insn, vanilla, &kept);
             cpu->gpr[rd] = kept;
@@ -2453,7 +2459,12 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
     {
         uint32_t widened = 0;
         uint32_t a = cpu->gpr[rs];
-        if (psx_ws_angle_site(pc, insn, &widened))
+        /* [[widescreen.cull.window]] lower site first, as in the code
+         * generator: the same helper and the same five-word check. */
+        if (g_psx_ws_cull_window_n > 0 &&
+            psx_ws_cull_window_role(pc, insn, sxy_fold_word) == PSX_WS_WINDOW_LOWER)
+            cpu->gpr[rt] = psx_ws_cull_window_lower(a, simm);
+        else if (psx_ws_angle_site(pc, insn, &widened))
             cpu->gpr[rt] = widened;
         else if (rs == 0 && rt != 0 && psx_ws_is_signed_x_bound_site(pc, insn))
             cpu->gpr[rt] = (uint32_t)psx_ws_screen_x_bound(simm);

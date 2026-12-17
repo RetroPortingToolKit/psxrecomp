@@ -180,6 +180,25 @@ static inline uint32_t psx_ws_sxy_and_value(uint32_t acc, uint32_t sxy,
     return r & ~0x8000u;
 }
 
+/* [[widescreen.cull.window]]: a camera-relative screen-X window
+ *   addiu LO, CAM, imm ; slt T, LO, X ; beq T, zero ; ... ;
+ *   slt T, X, CAM ; beq T, zero
+ * keeps CAM + imm < X < CAM. Widened, the lower bound moves left by m and the
+ * upper bound right by m; the guest's own compare and branches decide.
+ * Identity at m <= 0 (the vanilla addiu sum and the vanilla slt). */
+static inline uint32_t psx_ws_window_lower_value(uint32_t cam, int32_t imm,
+                                                 int32_t m)
+{
+    return cam + (uint32_t)imm - (uint32_t)(m > 0 ? m : 0);
+}
+
+static inline uint32_t psx_ws_window_upper_value(uint32_t x, uint32_t cam,
+                                                 int32_t m)
+{
+    return (int64_t)(int32_t)x < (int64_t)(int32_t)cam + (m > 0 ? m : 0)
+        ? 1u : 0u;
+}
+
 #ifdef __cplusplus
 }
 #endif

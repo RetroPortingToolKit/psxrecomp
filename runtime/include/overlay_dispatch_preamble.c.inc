@@ -366,6 +366,15 @@ uint32_t psx_ws_xclip_bound(uint32_t vanilla) {
 uint32_t psx_ws_cull_sxy_and(uint32_t acc, uint32_t sxy) {
     return psx_ws_sxy_and_value(acc, sxy, psx_ws_x_margin());
 }
+/* [[widescreen.cull.window]] lower bound and upper test (ws_cull_edge.h).
+ * The emitter writes them only where all five window words match the
+ * captured overlay. MUST match gpu.c. */
+uint32_t psx_ws_cull_window_lower(uint32_t cam, int32_t imm) {
+    return psx_ws_window_lower_value(cam, imm, psx_ws_x_margin());
+}
+uint32_t psx_ws_cull_window_upper(uint32_t x, uint32_t cam) {
+    return psx_ws_window_upper_value(x, cam, psx_ws_x_margin());
+}
 uint32_t psx_ws_cull_keep_result(uint32_t vanilla, uint32_t forced) {
     return g_cbs.ws_cull_keep_result
         ? g_cbs.ws_cull_keep_result(vanilla, forced)

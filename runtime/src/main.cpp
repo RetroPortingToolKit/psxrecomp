@@ -20909,6 +20909,18 @@ int main(int argc, char** argv) {
                     consumer_expected.data(), (int)vertices.size());
             }
             {
+                // [[widescreen.cull.window]]: five slots per site.
+                std::vector<uint32_t> addresses, expected;
+                for (const auto& site : gc.ws_cull_window_sites) {
+                    addresses.insert(addresses.end(), site.addresses.begin(),
+                                     site.addresses.end());
+                    expected.insert(expected.end(), site.expected.begin(),
+                                    site.expected.end());
+                }
+                gpu_ws_set_cull_window_sites(addresses.data(), expected.data(),
+                    (int)gc.ws_cull_window_sites.size());
+            }
+            {
                 std::vector<uint32_t> addresses, expected;
                 for (const auto& site : gc.ws_cull_packed_x_sites) {
                     addresses.push_back(site.address);
@@ -23398,12 +23410,32 @@ session_reboot:
         std::vector<const char*> roster;
         roster_storage.reserve(game_discs.size());
         roster.reserve(game_discs.size());
-        for (const auto& d : game_discs)
-            roster_storage.push_back(normalize_disc_path_for_launch(d).string());
+        for (const auto& d : game_discs) {
+            auto path = normalize_disc_path_for_launch(d);
+            std::error_code ec;
+            if (!resolved_disc.empty() && !std::filesystem::is_regular_file(path, ec)) {
+                // A portable package's relative roster can still name the
+                // other discs beside the selected image. Only accept a
+                // declared filename with the matching set member's serial.
+                const auto other = resolved_disc.parent_path() / d.filename();
+                const auto serial = expected_serial_for_disc(d, "");
+                if (!serial.empty() && std::filesystem::is_regular_file(other, ec)) {
+                    const auto id = PSXRecompV4::identify_disc(other, serial, 0, false, false);
+                    if (id.opened && id.has_header && id.serial_matches)
+                        path = normalize_disc_path_for_launch(other);
+                }
+            }
+            roster_storage.push_back(path.string());
+        }
+        const int mounted = roster_index_for_disc(game_discs, resolved_disc);
+        const int active = mounted >= 0 ? mounted + 1 : selected_disc_index;
+        /* The picker or --disc can point outside the packaged roster.
+         * The mod reader and a later tray return must use the image that
+         * actually mounted, including any private content overlay. */
+        if (active > 0 && active <= (int)roster_storage.size() && !disc_path_str.empty())
+            roster_storage[active - 1] = disc_path_str;
         for (const auto& s : roster_storage) roster.push_back(s.c_str());
-        const int mounted = roster_index_for_disc(game_discs, disc_path_str);
-        cdrom_disc_roster_set(roster.data(), (int)roster.size(),
-                              mounted >= 0 ? mounted + 1 : selected_disc_index);
+        cdrom_disc_roster_set(roster.data(), (int)roster.size(), active);
         /* A program of a set names its states by set position, also after
          * a disc change while it runs. */
         cdrom_disc_scope_tokens_set(g_program_discs.data(),

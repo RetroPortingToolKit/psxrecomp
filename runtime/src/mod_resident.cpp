@@ -64,7 +64,25 @@ struct Blob { uint64_t offset; uint32_t size; Digest sha; };
 
 }  // namespace
 
+struct Demand {
+    struct Source {
+        std::string path, hash;
+        uint32_t size;
+        Digest digest{};
+        bool verified = false, stock = false;
+    };
+    struct Slot { Bytes data; uint64_t used = 0; };
+    std::vector<Source> sources;
+    std::map<uint32_t, Slot> live;
+    int disc = 0;
+    std::string boot_digest;
+    uint32_t limit = 0, bytes = 0, modified = 0;
+    uint64_t clock = 0;
+    bool require_stock = false;
+};
+
 struct PSXResidentPack {
+    std::unique_ptr<Demand> demand;
     Bytes payload;
 #if PSX_NATIVE_RESIDENT_PREPARATION
     /* Cold preparation owns each unique blob independently. Moving a vector
@@ -91,6 +109,7 @@ struct PSXResidentSink {
 namespace {
 
 uint64_t payload_size(const PSXResidentPack& p) {
+    if (p.demand) return p.demand->bytes;
 #if PSX_NATIVE_RESIDENT_PREPARATION
     if (p.owned) return p.owned_bytes;
 #endif
@@ -232,7 +251,8 @@ void index_lba(PSXResidentPack& pack) {
     std::sort(pack.by_lba.begin(), pack.by_lba.end(),
               [&](uint32_t a, uint32_t b) { return pack.files[a].lba < pack.files[b].lba; });
     pack.modified = 0;
-    for (const auto& f : pack.files) pack.modified += f.stock ? 0 : 1;
+    if (!pack.demand)
+        for (const auto& f : pack.files) pack.modified += f.stock ? 0 : 1;
 }
 
 std::unique_ptr<PSXResidentPack> build(const PSXResidentSpec* s, std::string& error) {
@@ -406,8 +426,8 @@ std::unique_ptr<PSXResidentPack> load(const std::filesystem::path& path, const D
     return pack;
 }
 
-/* A cache from another disc with the same plan fingerprint cannot match the
- * extents of every listed file on this one. */
+/* Extents validate relocations. Only the content key distinguishes media
+ * with identical file layouts. */
 bool extents_match(const PSXResidentPack& pack, const PSXResidentSpec* s) {
     for (uint32_t i = 0; i < s->file_count; i++) {
         uint32_t lba = 0, size = 0;
@@ -485,10 +505,10 @@ extern "C" const PSXResidentPack* psx_resident_prepare(const PSXResidentSpec* sp
     const auto start = std::chrono::steady_clock::now();
     try {
         const std::string& fingerprint = PSXRecompV4::mod_runtime_fingerprint();
-        const Digest key = cache_key(spec, fingerprint);
-        /* Without a committed plan there is no disc identity to key on: build
-         * in memory and never reuse or publish. */
-        bool cacheable = !fingerprint.empty();
+        const auto disc = PSXRecompV4::mod_runtime_mounted_disc_digest();
+        const Digest key = cache_key(spec, fingerprint + "/" + disc);
+        // After a tray swap the boot hash cannot identify the new disc.
+        bool cacheable = !fingerprint.empty() && !disc.empty();
         std::string memory_only;  /* why a planned cache is not used */
         std::filesystem::path path;
         std::unique_ptr<PSXResidentPack> pack;
@@ -531,7 +551,7 @@ extern "C" const PSXResidentPack* psx_resident_prepare(const PSXResidentSpec* sp
                 rec.state = "prepared (memory only: " + memory_only + ")";
                 psx_mod_counter_add("resident.cache_write_failed", 1);
             } else {
-                rec.state = cacheable ? "prepared" : "prepared (uncached: no mod plan)";
+                rec.state = cacheable ? "prepared" : "prepared (uncached: no plan or disc identity)";
             }
             psx_mod_counter_add("resident.prepared", 1);
         }
@@ -546,6 +566,111 @@ extern "C" const PSXResidentPack* psx_resident_prepare(const PSXResidentSpec* sp
     return rec.pack.get();
 }
 
+extern "C" const PSXResidentPack* psx_resident_prepare_on_demand(
+        const PSXResidentSpec* spec, uint32_t cache_bytes) {
+    if (!valid_spec(spec) || spec->derive || !cache_bytes || cache_bytes > kMaxPackBytes) {
+        psx_mod_counter_add("resident.invalid_spec", 1);
+        return nullptr;
+    }
+    Record& rec = record_for(spec);
+    rec.pack.reset();
+    rec.path.clear();
+    rec.error.clear();
+    const auto start = std::chrono::steady_clock::now();
+    try {
+        PSXRecompV4::ModDiscReadSession reads;
+        auto pack = std::make_unique<PSXResidentPack>();
+        pack->demand = std::make_unique<Demand>();
+        auto& cache = *pack->demand;
+        cache.disc = psx_mod_mounted_disc();
+        if (!cache.disc) cache.boot_digest = PSXRecompV4::mod_runtime_mounted_disc_digest();
+        cache.limit = cache_bytes;
+        cache.require_stock = spec->policy == PSX_RESIDENT_REQUIRE_STOCK;
+        for (uint32_t i = 0; i < spec->file_count; ++i) {
+            const auto& f = spec->files[i];
+            uint32_t lba = 0, size = 0;
+            if (!psx_mod_disc_file_extent(f.path, &lba, &size) || !size ||
+                size > kFullCd || (spec->max_file_bytes && size > spec->max_file_bytes))
+                throw std::runtime_error(std::string(f.path) + ": invalid extent");
+            const uint32_t padded = (size + 2047u) & ~2047u;
+            if (padded > cache_bytes)
+                throw std::runtime_error(std::string(f.path) + ": exceeds cache limit");
+            pack->files.push_back({lba, size, padded, 0, 0});
+            cache.sources.push_back({f.path, f.stock_sha256 ? f.stock_sha256 : "", f.stock_size});
+        }
+        index_lba(*pack);
+        rec.pack = std::move(pack);
+        rec.state = "on demand";
+        psx_mod_counter_add("resident.indexed", 1);
+    } catch (const std::exception& e) {
+        rec.error = e.what();
+        rec.state = "failed";
+        psx_mod_counter_add("resident.prepare_failed", 1);
+    }
+    rec.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    return rec.pack.get();
+}
+
+static const uint8_t* demand_file(const PSXResidentPack& pack, uint32_t index) {
+    auto& c = *pack.demand;
+    const int current = psx_mod_mounted_disc();
+    if (c.disc != current) {
+        // Plugin activation precedes multi-disc roster registration. Adopt
+        // the first roster index only if it still names the verified boot CD.
+        if (c.disc || !current || c.boot_digest.empty() ||
+            c.boot_digest != PSXRecompV4::mod_runtime_mounted_disc_digest()) return nullptr;
+        c.disc = current;
+    }
+    auto it = c.live.find(index);
+    if (it != c.live.end()) {
+        it->second.used = ++c.clock;
+        psx_mod_counter_add("resident.hit", 1);
+        return it->second.data.data();
+    }
+    // Evict before allocating a cold file. Reads block the current pump, so
+    // cold/warm hosts always deliver in the same guest call.
+    const auto& f = pack.files[index];
+    auto& src = c.sources[index];
+    while (c.bytes > c.limit - f.padded) {
+        auto oldest = std::min_element(c.live.begin(), c.live.end(),
+            [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+        c.bytes -= uint32_t(oldest->second.data.size());
+        c.live.erase(oldest);
+        psx_mod_counter_add("resident.evicted", 1);
+    }
+    try {
+        Bytes bytes;
+        uint32_t lba = 0, size = 0;
+        if (!PSXRecompV4::mod_runtime_read_disc_file_sectors(src.path, f.size, bytes,
+                lba, size, nullptr) || lba != f.lba || size != f.size || bytes.size() != f.padded ||
+                c.disc != psx_mod_mounted_disc()) {
+            psx_mod_counter_add("resident.read_failed", 1);
+            return nullptr;
+        }
+        const auto digest = sha(bytes.data(), bytes.size());
+        const bool stock = !src.hash.empty() && (!src.size || size == src.size) &&
+                           hex(digest.data()) == src.hash;
+        if ((c.require_stock && !src.hash.empty() && !stock) ||
+            (src.verified && src.digest != digest)) {
+            psx_mod_counter_add("resident.content_changed", 1);
+            return nullptr;
+        }
+        auto& slot = c.live[index];
+        slot.data = std::move(bytes);
+        slot.used = ++c.clock;
+        c.bytes += f.padded;
+        if (!src.verified && !stock) ++c.modified;
+        src.digest = digest;
+        src.verified = true;
+        src.stock = stock;
+        psx_mod_counter_add("resident.miss", 1);
+        return slot.data.data();
+    } catch (const std::exception&) {
+        psx_mod_counter_add("resident.read_failed", 1);
+        return nullptr;
+    }
+}
+
 extern "C" uint32_t psx_resident_file_count(const PSXResidentPack* p) {
     return p ? uint32_t(p->files.size()) : 0;
 }
@@ -556,7 +681,7 @@ extern "C" const uint8_t* psx_resident_file(const PSXResidentPack* p, uint32_t f
     const auto& f = p->files[file];
     if (size) *size = f.size;
     if (padded) *padded = f.padded;
-    return blob_data(*p, f.blob);
+    return p->demand ? demand_file(*p, file) : blob_data(*p, f.blob);
 }
 
 extern "C" uint32_t psx_resident_file_lba(const PSXResidentPack* p, uint32_t file) {
@@ -564,11 +689,13 @@ extern "C" uint32_t psx_resident_file_lba(const PSXResidentPack* p, uint32_t fil
 }
 
 extern "C" int psx_resident_file_stock(const PSXResidentPack* p, uint32_t file) {
-    return p && file < p->files.size() ? int(p->files[file].stock) : 0;
+    if (!p || file >= p->files.size()) return 0;
+    return p->demand ? int(p->demand->sources[file].stock) : int(p->files[file].stock);
 }
 
 extern "C" uint32_t psx_resident_modified_files(const PSXResidentPack* p) {
-    return p ? p->modified : 0;
+    if (!p) return 0;
+    return p->demand ? p->demand->modified : p->modified;
 }
 
 extern "C" const uint8_t* psx_resident_find_lba(const PSXResidentPack* p, uint32_t lba,
@@ -582,8 +709,10 @@ extern "C" const uint8_t* psx_resident_find_lba(const PSXResidentPack* p, uint32
     const auto& f = p->files[i];
     const uint64_t offset = uint64_t(lba - f.lba) * 2048u;
     if (offset > f.padded || bytes > f.padded - offset) return nullptr;
+    const auto* data = psx_resident_file(p, i, nullptr, nullptr);
+    if (!data) return nullptr;
     if (file) *file = i;
-    return blob_data(*p, f.blob) + offset;
+    return data + offset;
 }
 
 extern "C" uint32_t psx_resident_derived_count(const PSXResidentPack* p) {
@@ -675,7 +804,7 @@ extern "C" int psx_resident_status_json(char* out, uint32_t capacity) {
         const PSXResidentPack* p = r.pack.get();
         std::snprintf(b, sizeof b,
                       ",\"files\":%u,\"modified\":%u,\"derived\":%u,\"blobs\":%u,\"bytes\":%llu,\"ms\":%.1f}",
-                      p ? unsigned(p->files.size()) : 0u, p ? p->modified : 0u,
+                      p ? unsigned(p->files.size()) : 0u, psx_resident_modified_files(p),
                       p ? unsigned(p->derived.size()) : 0u, p ? unsigned(p->blobs.size()) : 0u,
                        p ? (unsigned long long)payload_size(*p) : 0ull, r.ms);
         s += b;

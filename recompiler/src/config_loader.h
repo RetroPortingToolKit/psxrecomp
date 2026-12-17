@@ -123,6 +123,21 @@ struct WidescreenSxyCullSite {
     uint32_t consumer_expected = 0;
 };
 
+// One camera-relative screen-X window ([[widescreen.cull.window]]):
+//   [0] addiu LO, CAM, -W     lower bound          (widened: CAM - W - m)
+//   [1] slt   T, LO, X        lower test           (unchanged)
+//   [2] beq   T, zero, reject lower branch         (unchanged)
+//   [3] slt   T, X, CAM       upper test           (widened: X < CAM + m)
+//   [4] beq   T, zero, reject upper branch         (unchanged)
+// [3] is either the delay slot of [2] or the instruction after it. All five
+// words are the identity: an overlay or dirty-RAM variant whose words differ
+// in any slot is untouched.
+struct WidescreenCullWindowSite {
+    static constexpr size_t kSlots = 5;
+    std::array<uint32_t, kSlots> addresses{};
+    std::array<uint32_t, kSlots> expected{};
+};
+
 // Aspect-scaled 12-bit angular half-extent. These sites load a positive angle
 // constant with `addi[u] rt,zero,imm`; the runtime widens tan(angle) by the
 // live horizontal reveal factor. Full-word guards prevent overlay-address
@@ -1602,6 +1617,10 @@ struct GameConfig {
     std::vector<ModImmediateSite> mod_immediate_sites;
     // Guarded SLTU on SX<<16 against screen width<<16; both wide edges.
     std::vector<WidescreenPackedXSite> ws_cull_packed_x_sites;
+    // [[widescreen.cull.window]] camera-relative screen-X windows, guarded by
+    // all five instruction words. Empty by default; identity at 4:3; regen
+    // required. Enters the overlay-cache identity only when non-empty.
+    std::vector<WidescreenCullWindowSite> ws_cull_window_sites;
     // A title-certified precision contract, not a generic register heuristic.
     // Keys are function entries; values are linked C guard identifiers.
     std::map<uint32_t,std::string> geometry_control_frames;

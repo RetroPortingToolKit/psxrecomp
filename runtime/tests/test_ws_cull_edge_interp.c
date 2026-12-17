@@ -36,6 +36,9 @@
 #endif
 
 /* ---- link stubs for code reachable from exec_one_fetched ------------------ */
+void debug_server_call_hist_note(uint32_t target, uint32_t pc, int indirect) {
+    (void)target; (void)pc; (void)indirect;
+}
 int psx_pgxp_load_delay_prepare(uint32_t reg) { (void)reg; return 0; }
 void psx_pgxp_load_delay_arm(uint32_t reg) { (void)reg; }
 void psx_pgxp_load_delay_begin(uint32_t reg) { (void)reg; }
@@ -868,6 +871,161 @@ static void test_wide_nclip_branches(void) {
     gpu_ws_set_margin_override(-1);
 }
 
+/* [[widescreen.cull.window]] through real interpreted instructions: Final
+ * Fantasy VII FIELD.BIN's two layers at their load addresses (layer 1 has a
+ * nop delay slot before the upper test; in layer 2 the upper test IS the lower
+ * branch's delay slot, run by exec_delay_slot). The lower site and upper test
+ * widen only while all five words in RAM match; the lower test and branches
+ * stay vanilla. */
+static const uint32_t win_l1_a[5] = { 0x800A3764u, 0x800A3768u, 0x800A376Cu,
+                                      0x800A3774u, 0x800A3778u };
+static const uint32_t win_l1_w[5] = { 0x2482FEB0u, 0x0043102Au, 0x10400011u,
+                                      0x0064102Au, 0x1040000Fu };
+static const uint32_t win_l2_a[5] = { 0x800A3858u, 0x800A385Cu, 0x800A3860u,
+                                      0x800A3864u, 0x800A3868u };
+static const uint32_t win_l2_w[5] = { 0x2482FEB0u, 0x0043102Au, 0x1040003Bu,
+                                      0x0064102Au, 0x10400039u };
+
+static void put_window(const uint32_t *a, const uint32_t *w) {
+    for (int k = 0; k < 5; k++) put_word(a[k], w[k]);
+}
+
+/* Runs the lower site and lower test of a window, then the lower branch (its
+ * delay slot comes from RAM) and, unless the upper test was that delay slot,
+ * the upper test. Reports the bound, both test results and the branch. */
+typedef struct { uint32_t lo, lower_keep, upper_keep; int lower_taken; } WinRun;
+static WinRun run_window(CPUState *cpu, const uint32_t *a, uint32_t cam, uint32_t x) {
+    enum { V0r = 2, V1r = 3, A0r = 4 };
+    WinRun r;
+    cpu->gpr[A0r] = cam;
+    cpu->gpr[V1r] = x;
+    (void)step(cpu, a[0], fetch_word(a[0] & 0x1FFFFFFFu));
+    r.lo = cpu->gpr[V0r];
+    (void)step(cpu, a[1], fetch_word(a[1] & 0x1FFFFFFFu));
+    r.lower_keep = cpu->gpr[V0r];
+    const uint32_t br = fetch_word(a[2] & 0x1FFFFFFFu);
+    const uint32_t target = a[2] + 4u + ((uint32_t)(int32_t)(int16_t)(br & 0xFFFFu) << 2);
+    const uint32_t next = step(cpu, a[2], br);
+    r.lower_taken = next == target;
+    if (a[3] != a[2] + 4u) {
+        cpu->gpr[A0r] = cam;
+        cpu->gpr[V1r] = x;
+        (void)step(cpu, a[3], fetch_word(a[3] & 0x1FFFFFFFu));
+    }
+    r.upper_keep = cpu->gpr[V0r];
+    return r;
+}
+
+static void test_cull_window(void) {
+    CPUState cpu;
+    memset(&cpu, 0, sizeof cpu);
+    memset(test_ram, 0, sizeof test_ram);
+    put_window(win_l1_a, win_l1_w);
+    put_window(win_l2_a, win_l2_w);
+    uint32_t addrs[10], words[10];
+    for (int k = 0; k < 5; k++) {
+        addrs[k] = win_l1_a[k]; words[k] = win_l1_w[k];
+        addrs[5 + k] = win_l2_a[k]; words[5 + k] = win_l2_w[k];
+    }
+    gpu_ws_set_cull_window_sites(addrs, words, 2);
+    CHECK(g_psx_ws_cull_window_n == 2, "two window sites stored");
+
+    const uint32_t cam = 400u, W = 0x150u;
+    for (int layer = 0; layer < 2; layer++) {
+        const uint32_t *a = layer ? win_l2_a : win_l1_a;
+        for (int pass = 0; pass < 2; pass++) {
+            const int m = pass ? 53 : 0;
+            gpu_ws_set_margin_override(m);
+            /* x on both sides of the (widened) lower and upper edges. */
+            const struct { uint32_t x; } xs[] = {
+                { cam - W - 54u }, { cam - W - 53u }, { cam - W - 52u },
+                { cam - W }, { cam - W + 1u }, { cam - 1u }, { cam },
+                { cam + 52u }, { cam + 53u }, { cam + 54u },
+            };
+            for (unsigned i = 0; i < sizeof xs / sizeof xs[0]; i++) {
+                const uint32_t x = xs[i].x;
+                const WinRun r = run_window(&cpu, a, cam, x);
+                const uint32_t want_lo = cam - W - (uint32_t)m;
+                CHECK(r.lo == want_lo, "layer %d m=%d: lower bound 0x%08X want 0x%08X",
+                      layer + 1, m, r.lo, want_lo);
+                const uint32_t want_lower = (int32_t)want_lo < (int32_t)x ? 1u : 0u;
+                CHECK(r.lower_keep == want_lower, "layer %d m=%d x=%d: lower test",
+                      layer + 1, m, (int)x);
+                CHECK(r.lower_taken == (want_lower == 0u),
+                      "layer %d m=%d x=%d: lower branch follows the lower test",
+                      layer + 1, m, (int)x);
+                const uint32_t want_upper = (int32_t)x < (int32_t)cam + m ? 1u : 0u;
+                CHECK(r.upper_keep == want_upper, "layer %d m=%d x=%d: upper test %u want %u",
+                      layer + 1, m, (int)x, r.upper_keep, want_upper);
+                if (m == 0) {
+                    CHECK(r.lo == cam - W && r.lower_keep == ((int32_t)(cam - W) < (int32_t)x) &&
+                              r.upper_keep == ((int32_t)x < (int32_t)cam),
+                          "layer %d x=%d: vanilla at margin 0", layer + 1, (int)x);
+                }
+            }
+            /* The upper branch is the guest's own beq on the upper result. */
+            cpu.gpr[2] = 0;
+            uint32_t next = step(&cpu, a[4], fetch_word(a[4] & 0x1FFFFFFFu));
+            CHECK(next != a[4] + 8u, "upper branch taken on 0, layer %d", layer + 1);
+            cpu.gpr[2] = 1;
+            next = step(&cpu, a[4], fetch_word(a[4] & 0x1FFFFFFFu));
+            CHECK(next == a[4] + 8u, "upper branch falls through on 1, layer %d", layer + 1);
+        }
+    }
+
+    /* Boundaries at m = 53, layer 1. */
+    gpu_ws_set_margin_override(53);
+    WinRun r = run_window(&cpu, win_l1_a, cam, cam - W - 53u);
+    CHECK(r.lower_keep == 0u && r.lower_taken, "x = CAM - W - m is rejected");
+    r = run_window(&cpu, win_l1_a, cam, cam - W - 52u);
+    CHECK(r.lower_keep == 1u && !r.lower_taken, "x = CAM - W - m + 1 is kept");
+    r = run_window(&cpu, win_l1_a, cam, cam + 52u);
+    CHECK(r.upper_keep == 1u, "x = CAM + m - 1 is kept");
+    r = run_window(&cpu, win_l1_a, cam, cam + 53u);
+    CHECK(r.upper_keep == 0u, "x = CAM + m is rejected");
+
+    /* A different word in any one slot leaves every instruction vanilla. */
+    const uint32_t wrong[5] = { 0x2482FEB1u, 0x0043182Au, 0x14400000u,
+                                0x0065102Au, 0x14400000u };
+    for (int layer = 0; layer < 2; layer++) {
+        const uint32_t *a = layer ? win_l2_a : win_l1_a;
+        const uint32_t *w = layer ? win_l2_w : win_l1_w;
+        for (int slot = 0; slot < 5; slot++) {
+            const uint32_t bad = slot == 2 || slot == 4 ? (w[slot] | 0x04000000u) : wrong[slot];
+            put_word(a[slot], bad);
+            const uint32_t x = cam - W - 10u;   /* in the revealed left band */
+            cpu.gpr[4] = cam; cpu.gpr[3] = x;
+            (void)step(&cpu, a[0], fetch_word(a[0] & 0x1FFFFFFFu));
+            const uint32_t imm0 = (uint32_t)(int32_t)(int16_t)(fetch_word(a[0] & 0x1FFFFFFFu) & 0xFFFFu);
+            CHECK(cpu.gpr[2] == cam + imm0, "layer %d slot %d wrong: lower site vanilla",
+                  layer + 1, slot);
+            cpu.gpr[4] = cam; cpu.gpr[3] = cam + 10u;   /* in the revealed right band */
+            cpu.gpr[5] = cam;
+            (void)step(&cpu, a[3], fetch_word(a[3] & 0x1FFFFFFFu));
+            const uint32_t w3 = fetch_word(a[3] & 0x1FFFFFFFu);
+            const uint32_t vanilla_upper =
+                (int32_t)cpu.gpr[(w3 >> 21) & 31u] < (int32_t)cpu.gpr[(w3 >> 16) & 31u];
+            CHECK(cpu.gpr[(w3 >> 11) & 31u] == vanilla_upper && vanilla_upper == 0u,
+                  "layer %d slot %d wrong: upper test vanilla", layer + 1, slot);
+            put_word(a[slot], w[slot]);
+        }
+    }
+
+    /* The same words at an unlisted address are vanilla. */
+    const uint32_t twin = 0x800B0000u;
+    for (int k = 0; k < 5; k++) put_word(twin + 4u * (uint32_t)k, win_l1_w[k]);
+    cpu.gpr[4] = cam;
+    (void)step(&cpu, twin, win_l1_w[0]);
+    CHECK(cpu.gpr[2] == cam - W, "unlisted addiu vanilla");
+    cpu.gpr[3] = cam + 10u;
+    (void)step(&cpu, twin + 12u, win_l1_w[3]);
+    CHECK(cpu.gpr[2] == 0u, "unlisted slt vanilla");
+
+    gpu_ws_set_margin_override(-1);
+    gpu_ws_set_cull_window_sites(NULL, NULL, 0);
+    CHECK(g_psx_ws_cull_window_n == 0, "window sites cleared");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) s_capture_path = argv[1];
     test_store();
@@ -880,6 +1038,7 @@ int main(int argc, char **argv) {
     test_sxy_read();
     test_gte_summary_reject();
     test_wide_nclip_branches();
+    test_cull_window();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

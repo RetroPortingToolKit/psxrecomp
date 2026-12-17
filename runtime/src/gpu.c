@@ -704,6 +704,13 @@ int ws_nw_extra(void) { return 2 * ws_nw_offset(); }
 
 static uint32_t ws_view_camera_addr, ws_view_min_addr, ws_view_max_addr, ws_view_active_addr;
 static int ws_view_manual;
+/* Persistent numeric reveal (psx_mod_set_widescreen_view_reveal): world pixels
+ * available beyond the native view's left/right edge. Host-only; outranks the
+ * manual shift, the address anchor and BG2D packet/layer views while enabled. */
+static int ws_view_reveal;
+static int32_t ws_view_reveal_left, ws_view_reveal_right;
+/* Shift handed to gr_wide_set_view for the GP0 packet being executed. */
+static int ws_view_packet_shift;
 static int ws_view_bounds_override, ws_view_bounds_min, ws_view_bounds_max;
 static WsViewAnchor ws_view;
 static uint32_t ws_view_frame = UINT32_MAX;
@@ -724,7 +731,8 @@ void gpu_ws_set_view_bounds_override(int enabled, int minimum, int maximum) {
     ws_view_bounds_max = maximum;
 }
 static int ws_view_enabled(void) {
-    return (ws_view_manual || (ws_view_camera_addr && ws_view_min_addr &&
+    return (ws_view_manual || ws_view_reveal ||
+            (ws_view_camera_addr && ws_view_min_addr &&
            ws_view_max_addr && ws_view_active_addr)) &&
            ws_native_wide_active() && ws_disp_w() <= 384;
 }
@@ -739,12 +747,44 @@ void gpu_ws_set_manual_view_anchor(int enabled, int shift) {
         ws_view_frame = (uint32_t)s_frame_count;
         /* Present can reuse an existing wide surface without new packets.
          * Publish the origin now so its center cannot be replaced by native
-         * VRAM during that interval. Packet-specific HUD shifts stay separate. */
-        gr_wide_set_view(ws_view_enabled(), shift, 0, 0);
-    } else if (was_manual && !ws_view_camera_addr) {
+         * VRAM during that interval. Packet-specific HUD shifts stay separate.
+         * An enabled numeric reveal outranks this shift; leave its view. */
+        if (!ws_view_reveal) gr_wide_set_view(ws_view_enabled(), shift, 0, 0);
+    } else if (was_manual && !ws_view_camera_addr && !ws_view_reveal) {
         ws_view_frame = UINT32_MAX;
         gr_wide_set_view(0, 0, 0, 0);
     }
+}
+/* Upper bound for a reveal request: far beyond any wide frame, small enough
+ * that the geometry helper's sums cannot overflow. */
+#define WS_VIEW_REVEAL_MAX 0x100000
+static WsViewAnchor ws_view_reveal_anchor(void) {
+    return ws_view_anchor(ws_nw_offset(), 0, -ws_view_reveal_left, ws_view_reveal_right);
+}
+void gpu_ws_set_view_reveal(int enabled, int32_t avail_left, int32_t avail_right) {
+    if (avail_left < 0) avail_left = 0;
+    if (avail_right < 0) avail_right = 0;
+    if (avail_left > WS_VIEW_REVEAL_MAX) avail_left = WS_VIEW_REVEAL_MAX;
+    if (avail_right > WS_VIEW_REVEAL_MAX) avail_right = WS_VIEW_REVEAL_MAX;
+    const int was = ws_view_reveal;
+    ws_view_reveal = enabled != 0;
+    ws_view_reveal_left = ws_view_reveal ? avail_left : 0;
+    ws_view_reveal_right = ws_view_reveal ? avail_right : 0;
+    if (ws_view_reveal) {
+        /* Publish now, as the manual anchor does: a present that reuses an
+         * existing wide surface must not splice an unshifted centre into it. */
+        const WsViewAnchor v = ws_view_reveal_anchor();
+        const int on = ws_view_enabled();
+        gr_wide_set_view(on, on ? v.shift : 0, on ? v.pad_left : 0, on ? v.pad_right : 0);
+    } else if (was && !ws_view_camera_addr && !ws_view_manual) {
+        ws_view_frame = UINT32_MAX;
+        gr_wide_set_view(0, 0, 0, 0);
+    }
+}
+int gpu_ws_view_reveal(int32_t *avail_left, int32_t *avail_right) {
+    if (avail_left) *avail_left = ws_view_reveal_left;
+    if (avail_right) *avail_right = ws_view_reveal_right;
+    return ws_view_reveal;
 }
 /* Presentation-only side shutters. Written by the emulation thread, read by
  * whichever thread presents; a relaxed atomic is enough for a single value. */
@@ -785,14 +825,18 @@ int gpu_ws_fixed_frame_geometry(int *reveal_src, int *total_src) {
 }
 static WsViewAnchor ws_view_current(void) {
     WsViewAnchor centered = {ws_nw_offset(), ws_nw_offset(), 0, 0, 0};
-    if (!ws_view_enabled() || (uint32_t)s_frame_count - ws_view_frame > 1u)
+    if (!ws_view_enabled()) return centered;
+    /* The numeric reveal persists until replaced or disabled: its caller runs
+     * once per guest frame, which can span several host frames. */
+    if (ws_view_reveal) return ws_view_reveal_anchor();
+    if ((uint32_t)s_frame_count - ws_view_frame > 1u)
         return centered;
     return ws_view;
 }
 /* Sample at the BG renderer setup, after guest camera clamp and before either
  * ring refill or packet generation. Intermediate camera writes are ignored. */
 static void ws_view_sample(void) {
-    if (ws_view_manual) return;
+    if (ws_view_manual || ws_view_reveal) return;
     if (!ws_view_enabled()) return;
     ws_view = ws_view_anchor(ws_nw_offset(),
         (int16_t)psx_host_read_half(ws_view_camera_addr),
@@ -1349,6 +1393,56 @@ uint32_t psx_ws_sxy_cull_vertex_reg(uint32_t pc, uint32_t instr,
 }
 
 typedef struct {
+    uint32_t address[PSX_WS_CULL_WINDOW_SLOTS];   /* physical */
+    uint32_t expected[PSX_WS_CULL_WINDOW_SLOTS];
+} WsCullWindowSite;
+static WsCullWindowSite ws_cull_window_sites[PSX_WS_CULL_WINDOW_SITES_MAX];
+int g_psx_ws_cull_window_n = 0;
+void gpu_ws_set_cull_window_sites(const uint32_t *addresses,
+                                  const uint32_t *expected, int nsites) {
+    if (nsites < 0 || !addresses || !expected) nsites = 0;
+    if (nsites > PSX_WS_CULL_WINDOW_SITES_MAX) {
+        fprintf(stderr, "[widescreen] cull.window: %d sites exceed the cap of %d; "
+                "the rest stay vanilla\n", nsites, PSX_WS_CULL_WINDOW_SITES_MAX);
+        nsites = PSX_WS_CULL_WINDOW_SITES_MAX;
+    }
+    for (int i = 0; i < nsites; i++) {
+        for (int k = 0; k < PSX_WS_CULL_WINDOW_SLOTS; k++) {
+            ws_cull_window_sites[i].address[k] =
+                addresses[i * PSX_WS_CULL_WINDOW_SLOTS + k] & 0x1FFFFFFFu;
+            ws_cull_window_sites[i].expected[k] =
+                expected[i * PSX_WS_CULL_WINDOW_SLOTS + k];
+        }
+    }
+    g_psx_ws_cull_window_n = nsites;
+}
+uint32_t psx_ws_cull_window_lower(uint32_t cam, int32_t imm) {
+    return psx_ws_window_lower_value(cam, imm, psx_ws_x_margin());
+}
+uint32_t psx_ws_cull_window_upper(uint32_t x, uint32_t cam) {
+    return psx_ws_window_upper_value(x, cam, psx_ws_x_margin());
+}
+int psx_ws_cull_window_role(uint32_t pc, uint32_t instr,
+                            uint32_t (*read_word)(uint32_t phys)) {
+    const uint32_t phys = pc & 0x1FFFFFFFu;
+    for (int i = 0; i < g_psx_ws_cull_window_n; i++) {
+        const WsCullWindowSite *site = &ws_cull_window_sites[i];
+        int slot;
+        if (site->address[0] == phys && site->expected[0] == instr) slot = 0;
+        else if (site->address[3] == phys && site->expected[3] == instr) slot = 3;
+        else continue;
+        /* The other four words are the rest of the identity, exactly as the
+         * recompiler checks them before emitting the helper. */
+        int ok = 1;
+        for (int k = 0; ok && k < PSX_WS_CULL_WINDOW_SLOTS; k++)
+            if (k != slot && read_word(site->address[k]) != site->expected[k])
+                ok = 0;
+        if (ok) return slot == 0 ? PSX_WS_WINDOW_LOWER : PSX_WS_WINDOW_UPPER;
+    }
+    return PSX_WS_WINDOW_NONE;
+}
+
+typedef struct {
     uint32_t address;
     uint32_t expected;
     uint32_t operand;      /* 0 = rs, 1 = rt */
@@ -1786,7 +1880,8 @@ int psx_ws_x_margin(void) {
     if (ws_native_wide_configured())
         /* A constant envelope covers both possible edge origins. Do not shrink
          * actor activation as the view slides, or prebuilt spawn lists go stale. */
-        return ws_nw_configured_offset() * ((ws_view_camera_addr || ws_view_manual) ? 2 : 1)
+        return ws_nw_configured_offset() *
+                   ((ws_view_camera_addr || ws_view_manual || ws_view_reveal) ? 2 : 1)
                + ws_cull_guard_pixels;
     if (!ws_active()) return 0;
     /* The reveal is a fraction of the game's own half-width: a 512-wide mode
@@ -1956,6 +2051,7 @@ void gpu_ws_bg2d_end_view_layer(unsigned layer, uint32_t packet) {
     ws_view_layer = -1;
 }
 static WsViewAnchor ws_view_packet(void) {
+    if (ws_view_reveal) return ws_view_current();   /* outranks BG2D packet/layer views */
     uint32_t packet = ws_bg2d_host_packet();
     if (packet) {
         WsViewAnchor v = ws_view_current();
@@ -2943,12 +3039,12 @@ void gpu_ws_tag_black_reveal_rect(uint32_t prim) {
                          (uint32_t)s_frame_count);
 }
 
-void gpu_ws_tag_repeat_rect(uint32_t prim, int32_t period) {
+static void ws_tag_repeat_rect(uint32_t prim, int32_t period, int translucent) {
     if (!ws_native_wide_configured() || period <= 0 || period > 4096 ||
         (prim & 3u) || prim > UINT32_MAX - 4u) return;
     uint32_t words[12], count = 0;
     if (!ws_hud_command_words(prim + 4u, words, &count)) return;
-    if ((words[0] >> 24) != 0x64u && (words[0] >> 24) != 0x65u) return;
+    if ((words[0] >> 24) < 0x64u || (words[0] >> 24) > (translucent ? 0x67u : 0x65u)) return;
     uint32_t w = words[3] & 0xFFFFu;
     uint32_t h = words[3] >> 16;
     if (!w || w > 256u || (words[2] & 255u) + w > 256u || !h || h > 511u)
@@ -2956,6 +3052,14 @@ void gpu_ws_tag_repeat_rect(uint32_t prim, int32_t period) {
     WsPrepassPacketGuard guard = ws_prepass_packet_guard(words, count);
     ws_repeat_rect_tag_insert(ws_repeat_rect_tags, GPU_RAM_KEY((prim + 4u)),
                               period, &guard, (uint32_t)s_frame_count);
+}
+
+void gpu_ws_tag_repeat_rect(uint32_t prim, int32_t period) {
+    ws_tag_repeat_rect(prim, period, 0);
+}
+
+void psx_mod_tag_widescreen_repeat_rect(uint32_t prim, int32_t period) {
+    ws_tag_repeat_rect(prim, period, 1);
 }
 
 void gpu_ws_tag_feedback_rect(uint32_t prim) {
@@ -3404,13 +3508,18 @@ static int32_t ws_disp_h(void) {
 
 /* Full-screen fades and environmental filters are authored as 320x240 TILEs.
  * In native-wide mode, grow only primitives that cover the complete native
- * display; ordinary world-space rectangles remain untouched. */
+ * display; ordinary world-space rectangles remain untouched. The wide target
+ * places guest x at x + offset + shift, so the grown rect is moved by -shift
+ * to span both edges of the wide frame for the view this packet is drawn
+ * with (padding stays black under the view scissor). shift is 0 without an
+ * anchor, which leaves the symmetric result unchanged. */
 static void ws_expand_fullscreen_rect(int32_t *x, int32_t y, int *w, int h) {
     if (!ws_native_wide_active()) return;
     int X = (int)ws_disp_x(), W = (int)ws_disp_w(), H = (int)ws_disp_h();
     if (*x <= X && *x + *w >= X + W && y <= 0 && y + h >= H) {
         int off = ws_nw_offset();
-        *x -= off;
+        int shift = ws_view_enabled() ? ws_view_packet_shift : 0;
+        *x -= off + shift;
         *w += 2 * off;
     }
 }
@@ -4599,6 +4708,8 @@ static void gpu_reset_state(int clear_vram) {
 void gpu_init(void) {
     gpu_ws_set_shutter_open(WS_SHUTTER_OPEN_FULL);
     gpu_ws_set_fixed_frame(0);
+    gpu_ws_set_view_reveal(0, 0, 0);
+    ws_view_packet_shift = 0;
     gpu_reset_state(1);
     video_mode = s_power_on_video_mode;
     (void)psx_video_timing_set_pal((int)video_mode);
@@ -6497,7 +6608,27 @@ static void gp0_exec_mono_rect(void) {
         ws_nw_sync_target();
         return;
     }
-    ws_expand_fullscreen_rect(&x0, y0, &w, h);
+    /* A scene can fade its active draw area with two translucent tiles.
+     * Keep their shared edge fixed, growing only the two outer edges.
+     * Use the scissor height, since letterboxed scenes don't cover the
+     * display's inactive scanlines. Restricted to bounded world views. */
+    if (ws_view_reveal && ws_view_enabled() && semi_trans &&
+        w * 2 == ws_disp_w() && (x0 == 0 || x0 == w) &&
+        (int)draw_area_left == draw_offset_x &&
+        (int)(draw_area_right - draw_area_left + 1) == w * 2 &&
+        y0 + draw_offset_y == (int)draw_area_top &&
+        h == (int)(draw_area_bottom - draw_area_top + 1)) {
+        int extra = ws_nw_offset();
+        if (x0 == 0) {
+            int side = extra + ws_view_packet_shift;
+            x0 -= side;
+            w += side;
+        } else {
+            w += extra - ws_view_packet_shift;
+        }
+    } else {
+        ws_expand_fullscreen_rect(&x0, y0, &w, h);
+    }
     /* Same auto_ui squash the textured rect path gets. Without it a flat
      * -coloured HUD mark keeps its 4:3 X while the textured primitives of the
      * same widget move toward their anchor, so at a wide aspect it is left
@@ -6535,11 +6666,15 @@ static void ws_repeat_textured_rect_reveal(int x, int y, int w, int h,
     int32_t period = ws_repeat_rect_tag_lookup(ws_repeat_rect_tags, address,
         gp0_cmd_buf, (uint32_t)gp0_words_needed, (uint32_t)s_frame_count);
     if (!period) return;
+    if (ws_view_enabled()) margin += abs(ws_view_packet_shift);
     WsRepeatSpan spans[128];
     int count = ws_repeat_rect_spans(x, u, w, period, (int)draw_area_left,
                                     width, margin, spans, 128);
     for (int i = 0; i < count; ++i) {
-        if (draw_area_out_rect(spans[i].x, y, spans[i].w, h)) continue;
+        /* n=0 was drawn by the original command, including any portion
+         * already in a side margin. Never blend that portion twice. */
+        if (spans[i].x - spans[i].u == x - u ||
+            draw_area_out_rect(spans[i].x, y, spans[i].w, h)) continue;
         /* Each span is outside the canonical draw area. Backend scissoring
          * discards canonical writes while the native-wide mirror draws it. */
         gr_draw_textured_rect(spans[i].x, y, spans[i].w, h, spans[i].u, v,
@@ -8137,7 +8272,7 @@ static void gp0_execute_command(void) {
     gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
     extern void ws_bg_phase_note(uint32_t op);
     ws_bg_phase_note(opcode);   /* native-wide 2D-backdrop stretch: background-phase latch */
-    if (ws_view_camera_addr || ws_view_manual || g_bg2d_host_size) {
+    if (ws_view_camera_addr || ws_view_manual || ws_view_reveal || g_bg2d_host_size) {
         WsViewAnchor v = ws_view_current();
         /* Draw env packets select the back-buffer band after linked-list
          * begin. Clear narrow-room padding at its first actual draw. */
@@ -8163,6 +8298,7 @@ static void gp0_execute_command(void) {
             (!(g_bg2d_host_size && ws_tagged_world_primitive()) &&
              ws_nw_explicit_hud_delta(&hud_delta)))
             v.shift = v.pad_left = v.pad_right = 0;
+        ws_view_packet_shift = v.shift;
         gr_wide_set_view(ws_view_enabled(), v.shift, v.pad_left, v.pad_right);
     }
 

@@ -192,6 +192,9 @@ struct CodeGenConfig {
     std::vector<PSXRecompV4::WidescreenCullKeepSite> ws_cull_keep_sites;
     // [[widescreen.cull.sxy]] packed-SXY AND folds (left edge widened).
     std::vector<PSXRecompV4::WidescreenSxyCullSite> ws_cull_sxy_sites;
+    // [[widescreen.cull.window]] camera-relative screen-X windows. The lower
+    // site and upper test are widened only where all five words match.
+    std::vector<PSXRecompV4::WidescreenCullWindowSite> ws_cull_window_sites;
     std::vector<PSXRecompV4::WidescreenMaskedRejectSite> ws_cull_masked_reject_sites;
     std::vector<PSXRecompV4::WidescreenPackedXSite> ws_cull_packed_x_sites;
     std::vector<PSXRecompV4::WidescreenCullScaleSite> ws_cull_scale_sites;

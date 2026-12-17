@@ -1106,6 +1106,16 @@ static int wide_index(GLuint fbo) {
         if (s_wide_fbo[i] == fbo) return i;
     return -1;
 }
+/* view_enabled as of the latest packet routed to each wide surface. The guest
+ * double-buffers: the displayed surface can have been drawn under a different
+ * view state than the back buffer now being drawn, so present-time centre
+ * decisions ask the presented surface, not the live view state. */
+static int s_wide_viewed[WIDE_MAX_SURF];
+static int wide_surface_center_is_canonical(GLuint fbo);
+static void wide_note_viewed(void) {
+    const int i = wide_index(g_wide_cur);
+    if (i >= 0) s_wide_viewed[i] = view_enabled;
+}
 static void wst_add(int i, int x0, int y0, int x1, int y1) {
     if (i < 0 || i >= WIDE_MAX_SURF) return;
     if (x0 < 0) x0 = 0;
@@ -2945,9 +2955,9 @@ static void rebuild_mask_stencils(void) {
         }
         /* Wide surfaces: their stale rects (s_wst_*), the centre columns
          * left for later while the centre is spliced from hr. */
-        int defer = wide_fast_center_valid() && !view_enabled;
         for (int i = 0; i < WIDE_MAX_SURF; i++) {
             if (!s_wide_fbo[i]) continue;
+            int defer = wide_surface_center_is_canonical(s_wide_fbo[i]);
             if (wst_full()) wst_all(i);
             wst_rebuild(i, defer && !wst_full());
         }
@@ -3677,6 +3687,12 @@ static int wide_fast_center_valid(void) {
  * pass capture) must ask this, never wide_fast_center_valid() alone. */
 static int wide_center_is_canonical(void) {
     return wide_fast_center_valid() && !view_enabled;
+}
+/* Present / capture form for a specific surface: its centre is canonical
+ * when it was drawn without a view (see s_wide_viewed). */
+static int wide_surface_center_is_canonical(GLuint fbo) {
+    const int i = wide_index(fbo);
+    return wide_fast_center_valid() && !(i >= 0 ? s_wide_viewed[i] : view_enabled);
 }
 static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h); /* def below */
 /* True if [lo,hi] (canonical draw-x) lies strictly inside the 4:3 frame, so the
@@ -6631,6 +6647,7 @@ static int init_gpu_raster(void) {
      * widescreen game calls wide_configure + wide_set_target). */
     for (int i = 0; i < WIDE_MAX_SURF; i++) {
         s_wide_tex[i] = 0; s_wide_fbo[i] = 0; s_wide_base[i] = -1;
+        s_wide_viewed[i] = 0;
     }
     g_wide_w = 0; g_wide_off = 0; g_wide_cur = 0; g_wide_cur_base = 0;
 
@@ -7474,6 +7491,7 @@ static void wide_free_all(void) {
         if (s_wide_rb[i])  { p_glDeleteRenderbuffers(1, &s_wide_rb[i]); s_wide_rb[i] = 0; }
         s_wide_base[i] = -1;
         s_wide_as[i] = 0;
+        s_wide_viewed[i] = 0;
         wst_clear(i);
     }
     g_wide_cur = 0;
@@ -7568,6 +7586,7 @@ static void glb_wide_set_view(int enabled, int shift, int pad_left, int pad_righ
     view_shift = shift;
     view_pad_left = pad_left;
     view_pad_right = pad_right;
+    wide_note_viewed();
 }
 
 static void glb_wide_configure(int wide_w, int offset) {
@@ -7593,6 +7612,7 @@ static void glb_wide_set_target(int base_x) {
     flush_tex_batch();
     g_wide_cur = wide_fbo_for(base_x);
     g_wide_cur_base = base_x;
+    wide_note_viewed();
     s_cw_wide_ms += cw_ms() - t0;
 }
 
@@ -8857,7 +8877,7 @@ int gl_renderer_stereo_end(uint32_t eye, int keep) {
         if(wide){
             /* Same canonical-centre rule as ordinary wide presentation, but
              * restrict the splice to this transaction's journaled band. */
-            if(wide_center_is_canonical()) {
+            if(wide_surface_center_is_canonical(wide)) {
                 const int native_w=g_wide_w-2*g_wide_off,S=s_hr_scale;
                 if(native_w>0){
                     pass_blit(s_hr_fbo,wide,s_pass_x*S,s_pass_y*S,g_wide_off*S,s_pass_y*S,
@@ -10650,7 +10670,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
  * x-translated by the reveal offset. No-op when s_wide_fast is off (then the
  * mirror drew the full surface, as before). Shared by both present paths. */
 static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h) {
-    if (!wide_center_is_canonical() || g_wide_w <= 0) return;
+    if (!wide_surface_center_is_canonical(wide_fbo) || g_wide_w <= 0) return;
     int native_w = g_wide_w - 2 * g_wide_off;
     if (native_w <= 0) return;
     int S = s_out_scale;
@@ -10806,7 +10826,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
                         0, disp_y, g_wide_w, disp_h, linear, lx, ly, lw, lh, 1, 1, s_out_scale);
     postfx_note_source(fbo, tex, (float)g_wide_w * wext, (float)VRAM_H * wext,
                       0, disp_y, g_wide_w, disp_h);
-    if (!s_hiw && wide_center_is_canonical() && g_wide_w > 2 * g_wide_off)
+    if (!s_hiw && wide_surface_center_is_canonical(fbo) && g_wide_w > 2 * g_wide_off)
         postfx_note_center(s_hr_fbo, s_hr_tex, present_alloc_extent(VRAM_W, s_hr_scale),
                            present_alloc_extent(VRAM_H, s_hr_scale), disp_x, disp_y,
                            g_wide_w - 2 * g_wide_off, disp_h, g_wide_off, g_wide_w);
@@ -11207,18 +11227,19 @@ static int dyn_apply(int snew) {
      *    margins need preserving. Explicit backgrounds and shifted views own
      *    their centre pixels too; preserve their full composite. */
     if (g_wide_w > 0) {
-        int cols[2][2], nc = 0;
-        int native_w = g_wide_w - 2 * g_wide_off;
-        if (wide_center_is_canonical() && native_w > 0 && g_wide_off > 0) {
-            cols[0][0] = 0;                     cols[0][1] = g_wide_off;
-            cols[1][0] = g_wide_off + native_w; cols[1][1] = g_wide_w;
-            nc = 2;
-        } else {
-            cols[0][0] = 0; cols[0][1] = g_wide_w;
-            nc = 1;
-        }
+        const int native_w = g_wide_w - 2 * g_wide_off;
         for (int i = 0; i < WIDE_MAX_SURF; i++) {
             if (!s_wide_fbo[i]) continue;
+            int cols[2][2], nc = 0;
+            if (wide_surface_center_is_canonical(s_wide_fbo[i]) &&
+                native_w > 0 && g_wide_off > 0) {
+                cols[0][0] = 0;                     cols[0][1] = g_wide_off;
+                cols[1][0] = g_wide_off + native_w; cols[1][1] = g_wide_w;
+                nc = 2;
+            } else {
+                cols[0][0] = 0; cols[0][1] = g_wide_w;
+                nc = 1;
+            }
             int y0 = s_dyn_wide_y0[i], y1 = s_dyn_wide_y1[i];
             if (y1 <= y0) { y0 = 0; y1 = VRAM_H; }
             /* Reallocated at the new level (s_wide_as): the same rows and

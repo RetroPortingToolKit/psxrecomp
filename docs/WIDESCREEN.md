@@ -476,6 +476,58 @@ Changing a site changes the overlay-cache identity; regenerate after a change.
 Wild 9 (SLUS-00425) is the first user: its triangle and quad rejects use this
 shape, and its shifted-X lower edge is the `slti` form of `screen_x_sites`.
 
+### Camera-relative screen-X window (`[[widescreen.cull.window]]`)
+
+Some renderers keep an object only while its X lies in a window measured from
+a camera or scroll position held in a register:
+
+```
+addiu LO, CAM, -W        ; lower bound = cam - W            [0] lower site
+slt   T, LO, X           ; keep if lower < x                [1] lower test
+beq   T, zero, reject    ;                                  [2] lower branch
+...                      ; (optional delay slot, not part of the record)
+slt   T, X, CAM          ; keep if x < cam                  [3] upper test
+beq   T, zero, reject    ;                                  [4] upper branch
+```
+
+While a widened view is active (`m = psx_ws_x_margin()`, 0 at 4:3 and doubled
+by an enabled view anchor) the lower site computes `LO = CAM - W - m` and the
+upper test `T = X < CAM + m` (compared without 32-bit wraparound). The lower
+test and both branches are the guest's own; at 4:3 every instruction produces
+the vanilla result.
+
+```toml
+[[widescreen.cull.window]]
+# lower site, lower test, lower branch, upper test, upper branch
+addresses = ["0x800A3764", "0x800A3768", "0x800A376C", "0x800A3774", "0x800A3778"]
+expected  = ["0x2482FEB0", "0x0043102A", "0x10400011", "0x0064102A", "0x1040000F"]
+```
+
+The loader derives the shape from the words and refuses anything else:
+`[0]` is `addiu LO, CAM, imm` with a negative `imm`, nonzero `CAM` and a
+separate nonzero `LO`; `[1]` is `slt Tl, LO, X` (`X` not `$zero`, `LO` or
+`CAM`; `Tl` not `$zero`, `X` or `CAM`); `[2]` is `beq Tl, zero`; `[3]` is
+`slt Tu, X, CAM` into a nonzero `Tu`; `[4]` is `beq Tu, zero`. `[1]` and `[2]`
+directly follow `[0]`, `[3]` is the delay slot of `[2]` or the instruction
+after it, `[4]` directly follows `[3]`. All five are word-aligned in one
+segment and no address is shared with another window. At most 64 windows.
+
+All five words are the identity. In the main EXE any mismatch against the
+image is a hard build error (checked up front and again when the lower site or
+upper test is emitted). In captured overlays, overlay shards and the dirty-RAM
+interpreter the lower site and upper test widen only when all five live words
+match; any other word in any slot leaves every instruction vanilla. This is
+what separates it from `bias_lower_sites`, which the interpreter guards by
+address only: code that loads where several overlays take turns (Final
+Fantasy VII's FIELD.BIN window at `0x800A3764`/`0x800A3858`, the first user)
+cannot rewrite another overlay's unrelated `addiu`. Native code
+(`psx_ws_cull_window_lower` / `psx_ws_cull_window_upper`, declared only when
+the list is non-empty), overlay shards (defined in
+`overlay_dispatch_preamble.c.inc` over the shared `ws_cull_edge.h` math) and
+the interpreter use the same helpers; the window takes precedence over every
+single-instruction kind listed at the same address. The list enters the
+overlay-cache identity only when non-empty; regenerate after a change.
+
 ---
 
 ## Strategic direction: native-wide rendering (explored 2026-06-13, shelved)

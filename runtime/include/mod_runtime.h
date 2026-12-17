@@ -94,6 +94,8 @@ bool mod_runtime_feature_host_only(const std::string& package_id,
 bool mod_runtime_local_feature_enabled(const std::string& package_id,
                                        const std::string& feature_id);
 const std::string& mod_runtime_fingerprint();
+/* Empty if the current mount has no verified content identity. */
+std::string mod_runtime_mounted_disc_digest();
 /* Empty scope preserves existing slots. Isolated packages require a committed,
  * verified content plan; resource preparation/preview alone establishes none. */
 bool mod_runtime_savestate_scope(std::string& scope, std::string* error = nullptr);

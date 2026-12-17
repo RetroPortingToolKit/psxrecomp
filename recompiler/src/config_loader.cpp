@@ -213,6 +213,22 @@ uint32_t overlay_codegen_config_hash(const GameConfig& c) {
             h.u32(site.consumer_expected);
         }
     }
+    // Appended only when used, so every other title's hash is unchanged.
+    if (!c.ws_cull_window_sites.empty()) {
+        std::vector<WidescreenCullWindowSite> window_sites = c.ws_cull_window_sites;
+        std::sort(window_sites.begin(), window_sites.end(),
+                  [](const auto& a, const auto& b) {
+                      return (a.addresses[0] & 0x1FFFFFFFu) < (b.addresses[0] & 0x1FFFFFFFu);
+                  });
+        h.tag("cull_window");
+        h.u32((uint32_t)window_sites.size());
+        for (const auto& site : window_sites) {
+            for (size_t i = 0; i < WidescreenCullWindowSite::kSlots; i++) {
+                h.u32(site.addresses[i] & 0x1FFFFFFFu);
+                h.u32(site.expected[i]);
+            }
+        }
+    }
 
     std::vector<WidescreenCullScaleSite> scale_sites = c.ws_cull_scale_sites;
     std::sort(scale_sites.begin(), scale_sites.end(),
@@ -472,6 +488,93 @@ static WidescreenSxyCullSite parse_sxy_cull_site(const toml::value& item,
         !((rs_of(c) == r && rt_of(c) == 0) || (rs_of(c) == 0 && rt_of(c) == r)))
         throw fail(fmt::format("consumer_expected 0x{:08X} must be beq/bne of the "
                                "fold register {} against $zero", c, r));
+    return site;
+}
+
+// One [[widescreen.cull.window]] entry: `addresses` and `expected` list, in
+// order, the lower site, lower test, lower branch, upper test and upper
+// branch. The shape is derived from the words and must chain exactly:
+//   [0] addiu LO, CAM, imm (imm < 0)   [1] slt Tl, LO, X   [2] beq Tl, zero
+//   [3] slt Tu, X, CAM                 [4] beq Tu, zero
+// [1] and [2] follow [0] directly, [3] is the delay slot of [2] or the
+// instruction after it, and [4] follows [3]. `seen` holds the physical
+// addresses claimed by earlier entries.
+static WidescreenCullWindowSite parse_window_cull_site(const toml::value& item,
+                                                       const std::string& path,
+                                                       std::set<uint32_t>& seen) {
+    auto fail = [&](const std::string& why) {
+        return std::runtime_error(fmt::format(
+            "{}: [[widescreen.cull.window]] {}", path, why));
+    };
+    constexpr size_t n = WidescreenCullWindowSite::kSlots;
+    const auto addresses = toml::find<std::vector<std::string>>(item, "addresses");
+    const auto expected = toml::find<std::vector<std::string>>(item, "expected");
+    if (addresses.size() != n || expected.size() != n)
+        throw fail("needs exactly 5 addresses and 5 expected words (lower site, "
+                   "lower test, lower branch, upper test, upper branch)");
+    WidescreenCullWindowSite site;
+    for (size_t i = 0; i < n; i++) {
+        site.addresses[i] = parse_hex(addresses[i], "widescreen.cull.window.addresses");
+        site.expected[i] = parse_hex(expected[i], "widescreen.cull.window.expected");
+    }
+
+    // Addresses: aligned, one segment, the documented spacing.
+    const uint32_t segment = site.addresses[0] & 0xE0000000u;
+    for (size_t i = 0; i < n; i++) {
+        const uint32_t a = site.addresses[i];
+        if ((a & 3u) != 0 || (a & 0xE0000000u) != segment)
+            throw fail(fmt::format("0x{:08X} must be word-aligned and in the "
+                                   "segment of the lower site", a));
+        if (!seen.insert(a & 0x1FFFFFFFu).second)
+            throw fail(fmt::format("address 0x{:08X} is already used by "
+                                   "another window site", a));
+    }
+    const auto& a = site.addresses;
+    if (a[1] != a[0] + 4u || a[2] != a[1] + 4u)
+        throw fail("the lower test and lower branch must directly follow the lower site");
+    if (a[3] != a[2] + 4u && a[3] != a[2] + 8u)
+        throw fail("the upper test must be the lower branch's delay slot or the "
+                   "instruction after it");
+    if (a[4] != a[3] + 4u)
+        throw fail("the upper branch must directly follow the upper test");
+
+    // Words: the register chain.
+    auto op_of = [](uint32_t w) { return w >> 26; };
+    auto rs_of = [](uint32_t w) { return (w >> 21) & 31u; };
+    auto rt_of = [](uint32_t w) { return (w >> 16) & 31u; };
+    auto rd_of = [](uint32_t w) { return (w >> 11) & 31u; };
+    auto is_slt = [&](uint32_t w) {
+        return op_of(w) == 0u && (w & 0x7FFu) == 0x2Au;   // shamt 0, funct SLT
+    };
+    auto is_beq_zero = [&](uint32_t w, uint32_t reg) {
+        return op_of(w) == 0x04u &&
+               ((rs_of(w) == reg && rt_of(w) == 0u) || (rs_of(w) == 0u && rt_of(w) == reg));
+    };
+    const auto& w = site.expected;
+    if (op_of(w[0]) != 0x09u || (int16_t)(w[0] & 0xFFFFu) >= 0)
+        throw fail(fmt::format("lower site 0x{:08X} must be `addiu LO, CAM, -W` "
+                               "with a negative immediate", w[0]));
+    const uint32_t cam = rs_of(w[0]), lo = rt_of(w[0]);
+    if (cam == 0 || lo == 0 || lo == cam)
+        throw fail(fmt::format("lower site 0x{:08X} must read a camera register and "
+                               "write a separate nonzero bound register", w[0]));
+    if (!is_slt(w[1]) || rs_of(w[1]) != lo)
+        throw fail(fmt::format("lower test 0x{:08X} must be `slt T, LO, X` reading "
+                               "the lower site's destination ${}", w[1], lo));
+    const uint32_t x = rt_of(w[1]), tl = rd_of(w[1]);
+    if (x == 0 || x == lo || x == cam)
+        throw fail(fmt::format("lower test 0x{:08X}: X must be a register other than "
+                               "$zero, LO and CAM", w[1]));
+    if (tl == 0 || tl == x || tl == cam)
+        throw fail(fmt::format("lower test 0x{:08X} must not write $zero, X or CAM", w[1]));
+    if (!is_beq_zero(w[2], tl))
+        throw fail(fmt::format("lower branch 0x{:08X} must be `beq ${}, zero`", w[2], tl));
+    if (!is_slt(w[3]) || rs_of(w[3]) != x || rt_of(w[3]) != cam || rd_of(w[3]) == 0)
+        throw fail(fmt::format("upper test 0x{:08X} must be `slt T, ${}, ${}` (X < CAM) "
+                               "into a nonzero register", w[3], x, cam));
+    if (!is_beq_zero(w[4], rd_of(w[3])))
+        throw fail(fmt::format("upper branch 0x{:08X} must be `beq ${}, zero`",
+                               w[4], rd_of(w[3])));
     return site;
 }
 
@@ -2572,6 +2675,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     std::vector<WidescreenSxyCullSite> ws_cull_sxy_sites;
     std::vector<WidescreenMaskedRejectSite> ws_cull_masked_reject_sites;
     std::vector<WidescreenPackedXSite> ws_cull_packed_x_sites;
+    std::vector<WidescreenCullWindowSite> ws_cull_window_sites;
     std::vector<WidescreenCullScaleSite> ws_cull_scale_sites;
     std::vector<WidescreenAngleSite> ws_cull_angle_sites;
     WidescreenAspectConeConfig ws_aspect_cone;
@@ -2703,6 +2807,17 @@ GameConfig load_game_config(const fs::path& config_path_in) {
                     if (ws_cull_sxy_sites.size() > 64)
                         throw std::runtime_error(fmt::format(
                             "{}: [[widescreen.cull.sxy]] supports at most 64 sites",
+                            config_path.string()));
+                }
+            }
+            if (cull.contains("window")) {
+                std::set<uint32_t> seen;
+                for (const auto& item : toml::find<toml::array>(cull, "window")) {
+                    ws_cull_window_sites.push_back(parse_window_cull_site(
+                        item, config_path.string(), seen));
+                    if (ws_cull_window_sites.size() > 64)
+                        throw std::runtime_error(fmt::format(
+                            "{}: [[widescreen.cull.window]] supports at most 64 sites",
                             config_path.string()));
                 }
             }
@@ -3222,6 +3337,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     loaded.ws_cull_clip_edge_width = ws_cull_clip_edge_width;
     loaded.ws_cull_masked_reject_sites = std::move(ws_cull_masked_reject_sites);
     loaded.ws_cull_packed_x_sites = std::move(ws_cull_packed_x_sites);
+    loaded.ws_cull_window_sites = std::move(ws_cull_window_sites);
     loaded.draw_distance_clamp_sites =
         parse_draw_distance_clamps(cfg, config_path);
     if(recomp.contains("geometry_control_frames")) {

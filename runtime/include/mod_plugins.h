@@ -397,6 +397,21 @@ int32_t psx_mod_widescreen_view_x_margin(void);
  * Call after native camera update every frame; disable outside qualified scenes.
  * No guest camera, projection or packet coordinates are changed. */
 void psx_mod_set_widescreen_view_anchor(int enabled, int32_t shift);
+/* Tag a variable-size sprite by DMA packet address. Repeat at its authored
+ * horizontal period only in the side margins, preserving transparency. */
+void psx_mod_tag_widescreen_repeat_rect(uint32_t prim, int32_t period);
+/* Persistent native-wide view from the world available beyond the native
+ * view's left/right edge, in native pixels (negative = 0). The reveal leans
+ * toward the side with world; a room narrower than the wide frame is centred
+ * and the rest is black padding (0, 0 = everything outside the native columns
+ * black). Persists until replaced or disabled, so call once per guest frame.
+ * Outranks the shift anchor above. While enabled, the culling envelope is the
+ * constant doubled one and full-screen fades follow the view. Host-only: no
+ * guest, netplay-digest or savestate effect; inactive at 4:3; reset on plan
+ * activation. The getter returns enabled and the stored values. */
+void psx_mod_set_widescreen_view_reveal(int enabled, int32_t avail_left,
+                                        int32_t avail_right);
+int psx_mod_widescreen_view_reveal(int32_t *avail_left, int32_t *avail_right);
 /* Presentation-only side shutters over a native-wide present. open_q16 = 65536
  * shows the full wide frame, 0 covers everything outside the centred 4:3 area
  * with black, values between cover the outer part of each reveal band

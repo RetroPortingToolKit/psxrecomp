@@ -10,7 +10,7 @@
  * reused only by the exact same mod plan. The adapter keeps its loader hooks,
  * its catalog and its decoders.
  *
- * Cache key: SHA-256 over the active mod plan fingerprint, the adapter's
+ * Cache key: SHA-256 over the mounted disc digest, mod plan, the adapter's
  * format id and the complete spec (paths, stock sizes/hashes, policy). Every
  * blob is re-verified when a cache is loaded; a mismatch rebuilds it. Packs
  * live in LOCALAPPDATA (or XDG_CACHE_HOME / ~/.cache)/<title>/seamless, or in
@@ -112,6 +112,14 @@ typedef struct PSXResidentPack PSXResidentPack;
  * resident_status and the resident.prepare_failed mod counter is bumped. A
  * later prepare for the same title and format releases the earlier pack. */
 const PSXResidentPack* psx_resident_prepare(const PSXResidentSpec* spec);
+
+/* Index effective file extents now, read and verify padded data synchronously
+ * on demand. No derive callbacks. Each file must fit the supplied byte budget.
+ * Returned data is borrowed until the next lookup, re-prepare or disc change.
+ * Re-prepare after changing media. Only verified files contribute to stock
+ * and modification counts. Missing cache entries never cause a decline. */
+const PSXResidentPack* psx_resident_prepare_on_demand(const PSXResidentSpec* spec,
+                                                       uint32_t cache_bytes);
 
 uint32_t psx_resident_file_count(const PSXResidentPack* pack);
 /* Sector-padded effective bytes. `size` receives the file size, `padded` the

@@ -839,6 +839,296 @@ void sxy_read_sites() {
           "on-screen x and any y are unchanged");
 }
 
+// ---- [[widescreen.cull.window]] -------------------------------------------
+// Final Fantasy VII FIELD.BIN, at its load addresses. Layer 1 has an unguarded
+// delay slot (a nop here) between the lower branch and the upper test; in
+// layer 2 the upper test is the lower branch's delay slot. Both branches of
+// each layer land on the `jr ra` placed at their real target.
+//   addiu v0,a0,-0x150 ; slt v0,v0,v1 ; beq v0,zero ; [ds] ; slt v0,v1,a0 ; beq v0,zero
+constexpr uint32_t kWinL1 = 0x800A3764u;
+constexpr uint32_t kWinL2 = 0x800A3858u;
+const std::vector<uint32_t> kWinL1Words = {0x2482FEB0u, 0x0043102Au, 0x10400011u,
+                                           0x0064102Au, 0x1040000Fu};
+const std::vector<uint32_t> kWinL1Addrs = {0x800A3764u, 0x800A3768u, 0x800A376Cu,
+                                           0x800A3774u, 0x800A3778u};
+const std::vector<uint32_t> kWinL2Words = {0x2482FEB0u, 0x0043102Au, 0x1040003Bu,
+                                           0x0064102Au, 0x10400039u};
+const std::vector<uint32_t> kWinL2Addrs = {0x800A3858u, 0x800A385Cu, 0x800A3860u,
+                                           0x800A3864u, 0x800A3868u};
+
+// A function at `base` holding the five window words at `addrs`, nops
+// elsewhere, `jr ra ; nop` at `target` (the branches' target).
+std::vector<uint32_t> window_image(uint32_t base, const std::vector<uint32_t>& addrs,
+                                   const std::vector<uint32_t>& words, uint32_t target) {
+    std::vector<uint32_t> image((target + 8u - base) / 4u, 0u);
+    for (size_t i = 0; i < addrs.size(); i++) image[(addrs[i] - base) / 4u] = words[i];
+    image[(target - base) / 4u] = 0x03E00008u;
+    return image;
+}
+std::vector<uint32_t> window_l1_image(const std::vector<uint32_t>& words = kWinL1Words) {
+    return window_image(kWinL1, kWinL1Addrs, words, 0x800A37B8u);
+}
+std::vector<uint32_t> window_l2_image(const std::vector<uint32_t>& words = kWinL2Words) {
+    return window_image(kWinL2, kWinL2Addrs, words, 0x800A3950u);
+}
+
+PSXRecomp::GeneratedFunction generate_words_at(uint32_t base,
+                                               const std::vector<uint32_t>& words,
+                                               const PSXRecomp::CodeGenConfig& config) {
+    PSXRecomp::PS1Executable exe{};
+    exe.header.load_address = base;
+    exe.header.initial_pc = base;
+    exe.header.file_size = (uint32_t)(4 * words.size());
+    for (uint32_t w : words) append_word(exe.code_data, w);
+    PSXRecomp::Function function{};
+    function.start_addr = base;
+    function.end_addr = base + 4u * (uint32_t)words.size();
+    function.size = 4u * (uint32_t)words.size();
+    function.name = "ws_cull_window_test";
+    PSXRecomp::ControlFlowAnalyzer analyzer(exe);
+    const auto cfg = analyzer.analyze_function(function);
+    PSXRecomp::CodeGenerator generator(exe, config);
+    return generator.generate_function(function, cfg);
+}
+
+std::string hex_list(const std::vector<uint32_t>& values) {
+    std::string out = "[";
+    for (size_t i = 0; i < values.size(); i++) {
+        char buf[16];
+        std::snprintf(buf, sizeof buf, "\"0x%08X\"", values[i]);
+        out += (i ? ", " : "") + std::string(buf);
+    }
+    return out + "]";
+}
+std::string window_toml(const std::vector<uint32_t>& addrs, const std::vector<uint32_t>& words) {
+    return "\n[[widescreen.cull.window]]\naddresses = " + hex_list(addrs) +
+           "\nexpected = " + hex_list(words) + "\n";
+}
+
+size_t count_text(const std::string& code, const char* needle) {
+    size_t n = 0;
+    for (size_t at = code.find(needle); at != std::string::npos;
+         at = code.find(needle, at + 1))
+        ++n;
+    return n;
+}
+
+void window_loader() {
+    const auto both = load(base_config() + window_toml(kWinL1Addrs, kWinL1Words) +
+                           window_toml(kWinL2Addrs, kWinL2Words));
+    check(both.ws_cull_window_sites.size() == 2, "loader reads both FF7 window layers");
+    if (both.ws_cull_window_sites.size() == 2) {
+        const auto& l2 = both.ws_cull_window_sites[1];
+        bool same = true;
+        for (size_t i = 0; i < 5; i++)
+            same = same && l2.addresses[i] == kWinL2Addrs[i] && l2.expected[i] == kWinL2Words[i];
+        check(same, "window site fields");
+    }
+    check(load(base_config()).ws_cull_window_sites.empty(), "window defaults to empty");
+    check(load(base_config() + "window = []\n").ws_cull_window_sites.empty(),
+          "an explicit empty window list loads empty");
+    // beq zero, T (operands swapped) is the same branch.
+    auto swapped = kWinL1Words;
+    swapped[2] = 0x10020011u;
+    check(load(base_config() + window_toml(kWinL1Addrs, swapped)).ws_cull_window_sites.size() == 1,
+          "a beq zero,T branch is accepted");
+
+    auto bad_words = [&](size_t slot, uint32_t word, const char* needle, const char* what) {
+        auto words = kWinL1Words;
+        words[slot] = word;
+        check(load_throws_with(base_config() + window_toml(kWinL1Addrs, words), needle), what);
+    };
+    // Registers that do not chain.
+    bad_words(1, 0x0083102Au, "lower test", "lower test does not read LO (slt v0,a0,v1)");
+    bad_words(3, 0x0065102Au, "upper test", "upper test bound is not CAM (slt v0,v1,a1)");
+    bad_words(3, 0x00A4102Au, "upper test", "upper test reads another X (slt v0,a1,a0)");
+    bad_words(3, 0x0083102Au, "upper test", "upper test operands swapped (slt v0,a0,v1)");
+    bad_words(2, 0x10600011u, "lower branch", "lower branch tests another register");
+    bad_words(4, 0x1060000Fu, "upper branch", "upper branch tests another register");
+    bad_words(2, 0x14400011u, "lower branch", "bne instead of beq");
+    bad_words(2, 0x10430011u, "lower branch", "beq against a register, not zero");
+    bad_words(0, 0x2484FEB0u, "separate nonzero bound", "addiu a0,a0,-W (LO == CAM)");
+    bad_words(0, 0x2402FEB0u, "separate nonzero bound", "addiu v0,zero,-W (CAM is zero)");
+    bad_words(0, 0x24820150u, "negative immediate", "positive addiu immediate");
+    bad_words(0, 0x2082FEB0u, "must be `addiu", "addi instead of addiu");
+    bad_words(1, 0x0043102Bu, "lower test", "sltu instead of slt");
+    bad_words(1, 0x0043106Au, "lower test", "slt with a nonzero shamt");
+    bad_words(1, 0x0043202Au, "must not write", "lower test writes CAM");
+    bad_words(1, 0x0043182Au, "must not write", "lower test writes X");
+    bad_words(1, 0x0044102Au, "X must be", "lower test X is CAM");
+    bad_words(3, 0x0064002Au, "upper test", "upper test writes $zero");
+    {
+        auto words = kWinL1Words;
+        words.pop_back();
+        auto addrs = kWinL1Addrs;
+        addrs.pop_back();
+        check(load_throws_with(base_config() + window_toml(addrs, words), "exactly 5"),
+              "four slots are rejected");
+    }
+    auto bad_addrs = [&](size_t slot, uint32_t addr, const char* needle, const char* what) {
+        auto addrs = kWinL1Addrs;
+        addrs[slot] = addr;
+        check(load_throws_with(base_config() + window_toml(addrs, kWinL1Words), needle), what);
+    };
+    bad_addrs(3, 0x800A37A0u, "delay slot", "upper test far after the lower branch");
+    bad_addrs(1, 0x800A3760u, "directly follow", "lower test not right after the lower site");
+    bad_addrs(4, 0x800A377Cu, "directly follow", "upper branch not right after the upper test");
+    bad_addrs(2, 0x800A376Au, "word-aligned", "misaligned slot");
+    bad_addrs(2, 0xA00A376Cu, "segment of the lower site", "slot in another segment");
+    check(load_throws_with(base_config() + window_toml(kWinL1Addrs, kWinL1Words) +
+                               window_toml(kWinL1Addrs, kWinL1Words),
+                           "already used by another window site"),
+          "two windows sharing an address");
+}
+
+void window_hash_identity() {
+    const auto plain = load(base_config());
+    const uint32_t plain_hash = PSXRecompV4::overlay_codegen_config_hash(plain);
+    check(plain_hash == PSXRecompV4::overlay_codegen_config_hash(load(base_config() + "window = []\n")),
+          "an empty window list leaves the overlay-cache identity unchanged");
+    check(plain_hash == 0xE3B85230u,
+          "a config without windows keeps the pinned pre-change hash");
+    const auto with = load(base_config() + window_toml(kWinL1Addrs, kWinL1Words));
+    const uint32_t with_hash = PSXRecompV4::overlay_codegen_config_hash(with);
+    check(plain_hash != with_hash, "a window site changes the overlay-cache identity");
+    for (size_t i = 0; i < 5; i++) {
+        auto changed = with;
+        changed.ws_cull_window_sites[0].expected[i] ^= 0x1u;
+        check(PSXRecompV4::overlay_codegen_config_hash(changed) != with_hash,
+              "every window word is part of the overlay-cache identity");
+    }
+    check(with_hash != PSXRecompV4::overlay_codegen_config_hash(
+                           load(base_config() + window_toml(kWinL2Addrs, kWinL2Words))),
+          "the window addresses are part of the overlay-cache identity");
+}
+
+void window_codegen() {
+    PSXRecomp::CodeGenConfig config{};
+    const auto vanilla = generate_words_at(kWinL1, window_l1_image(), config).full_code;
+    check(!has_text(vanilla, "psx_ws_cull_window"), "no window site: vanilla code");
+
+    config.ws_cull_window_sites =
+        load(base_config() + window_toml(kWinL1Addrs, kWinL1Words) +
+             window_toml(kWinL2Addrs, kWinL2Words)).ws_cull_window_sites;
+    for (int layer = 1; layer <= 2; layer++) {
+        const uint32_t base = layer == 1 ? kWinL1 : kWinL2;
+        const auto image = layer == 1 ? window_l1_image() : window_l2_image();
+        const auto code = generate_words_at(base, image, config).full_code;
+        check(has_text(code, "cpu->gpr[2] = psx_ws_cull_window_lower(cpu->gpr[4], -336);"),
+              "lower site: v0 = window_lower(a0, -0x150)");
+        check(has_text(code, "cpu->gpr[2] = psx_ws_cull_window_upper(cpu->gpr[3], cpu->gpr[4]);"),
+              "upper test: v0 = window_upper(v1, a0)");
+        // The main-EXE body can be emitted more than once (path variants);
+        // every copy widens the lower site and upper test and nothing else.
+        const size_t nl = count_text(code, "psx_ws_cull_window_lower(");
+        const size_t nu = count_text(code, "psx_ws_cull_window_upper(");
+        const size_t nv = count_text(code, "= ((int32_t)cpu->gpr[2] < (int32_t)cpu->gpr[3]) ? 1 : 0;");
+        const size_t nvu = count_text(code, "= ((int32_t)cpu->gpr[3] < (int32_t)cpu->gpr[4]) ? 1 : 0;");
+        const size_t naddiu = count_text(code, "cpu->gpr[2] = cpu->gpr[4] + -336;");
+        if (nl == 0 || nl != nu || nv != nl || nvu != 0 || naddiu != 0)
+            std::fprintf(stderr, "layer %d: %zu lower, %zu upper, %zu vanilla lower tests, "
+                         "%zu vanilla upper tests, %zu vanilla addiu\n",
+                         layer, nl, nu, nv, nvu, naddiu);
+        check(nl >= 1 && nl == nu, "each emitted copy widens the lower site and the upper test");
+        check(nv == nl, "the lower test stays the vanilla slt in every copy");
+        check(nvu == 0 && naddiu == 0, "no copy keeps a vanilla lower site or upper test");
+        check(!exits_with_failure([&] { generate_words_at(base, image, config); }),
+              "a matching window generates in the main EXE");
+        auto overlay = config;
+        overlay.overlay_mode = true;
+        const auto ocode = generate_words_at(base, image, overlay).full_code;
+        check(count_text(ocode, "psx_ws_cull_window_lower(") == 1 &&
+                  count_text(ocode, "psx_ws_cull_window_upper(") == 1,
+              "an overlay with the exact window emits both helpers");
+    }
+
+    // A different word in any one slot (another overlay's code at the same
+    // address): the main EXE fails, an overlay variant keeps every
+    // instruction vanilla. Branch slots become `bne` with the same offset.
+    for (int layer = 1; layer <= 2; layer++) {
+        const uint32_t base = layer == 1 ? kWinL1 : kWinL2;
+        for (size_t slot = 0; slot < 5; slot++) {
+            auto words = layer == 1 ? kWinL1Words : kWinL2Words;
+            switch (slot) {
+            case 0: words[0] = 0x2482FEB1u; break;            // addiu v0,a0,-0x14F
+            case 1: words[1] = 0x0043182Au; break;            // slt v1,v0,v1
+            case 3: words[3] = 0x0065102Au; break;            // slt v0,v1,a1
+            default: words[slot] |= 0x04000000u; break;       // beq -> bne
+            }
+            const auto image = layer == 1 ? window_l1_image(words) : window_l2_image(words);
+            check(exits_with_failure([&] { generate_words_at(base, image, config); }),
+                  "a window with one mismatching word fails main-EXE generation");
+            auto overlay = config;
+            overlay.overlay_mode = true;
+            const auto code = generate_words_at(base, image, overlay).full_code;
+            if (has_text(code, "psx_ws_cull_window"))
+                std::fprintf(stderr, "FAIL detail: layer %d slot %zu\n", layer, slot);
+            check(!has_text(code, "psx_ws_cull_window"),
+                  "an overlay variant with any mismatching word stays vanilla");
+        }
+    }
+    // Slot 0 holding a different instruction entirely: the upper test still
+    // sees the mismatch.
+    {
+        auto words = kWinL1Words;
+        words[0] = 0x8C820070u;   // lw v0,0x70(a0)
+        auto overlay = config;
+        overlay.overlay_mode = true;
+        check(!has_text(generate_words_at(kWinL1, window_l1_image(words), overlay).full_code,
+                        "psx_ws_cull_window"),
+              "a load at the lower site leaves the upper test vanilla");
+        check(exits_with_failure([&] { generate_words_at(kWinL1, window_l1_image(words), config); }),
+              "a load at the lower site fails main-EXE generation");
+    }
+
+    // Declared only for a config that lists window sites.
+    PSXRecomp::PS1Executable exe{};
+    exe.header.load_address = kBase;
+    std::vector<PSXRecomp::GeneratedFunction> functions;
+    check(!has_text(PSXRecomp::CodeGenerator(exe).build_shared_decls_header(functions),
+                    "psx_ws_cull_window"),
+          "a config without window sites does not declare the helpers");
+    const auto decls = PSXRecomp::CodeGenerator(exe, config).build_shared_decls_header(functions);
+    check(has_text(decls, "extern uint32_t psx_ws_cull_window_lower(uint32_t cam, int32_t imm);") &&
+              has_text(decls, "extern uint32_t psx_ws_cull_window_upper(uint32_t x, uint32_t cam);"),
+          "a config with window sites declares both helpers");
+}
+
+void window_runtime_math() {
+    const int32_t cams[] = {INT32_MIN, -1000, -1, 0, 1, 160, 400, 1000, INT32_MAX};
+    const int32_t imms[] = {-0x150, -1, -32768};
+    int bad0 = 0;
+    for (int32_t cam : cams)
+        for (int32_t imm : imms) {
+            if (psx_ws_window_lower_value((uint32_t)cam, imm, 0) != (uint32_t)cam + (uint32_t)imm)
+                bad0++;
+            if (psx_ws_window_lower_value((uint32_t)cam, imm, -5) != (uint32_t)cam + (uint32_t)imm)
+                bad0++;
+        }
+    for (int32_t cam : cams)
+        for (int32_t x : cams) {
+            const uint32_t vanilla = x < cam ? 1u : 0u;
+            if (psx_ws_window_upper_value((uint32_t)x, (uint32_t)cam, 0) != vanilla) bad0++;
+            if (psx_ws_window_upper_value((uint32_t)x, (uint32_t)cam, -5) != vanilla) bad0++;
+        }
+    check(bad0 == 0, "window helpers are the vanilla addiu and slt at margin <= 0");
+
+    const uint32_t cam = 400;
+    const int32_t m = 53;
+    const uint32_t lo = psx_ws_window_lower_value(cam, -0x150, m);
+    check(lo == 400u - 0x150u - 53u, "widened lower bound = CAM - W - m");
+    // keep iff lo < x: boundary on both sides of the widened lower edge.
+    check(!((int32_t)lo < (int32_t)(cam - 0x150u - 53u)), "x = CAM - W - m: still rejected");
+    check((int32_t)lo < (int32_t)(cam - 0x150u - 52u), "x = CAM - W - m + 1: kept");
+    check(psx_ws_window_upper_value(cam + 52u, cam, m) == 1u, "x = CAM + m - 1: kept");
+    check(psx_ws_window_upper_value(cam + 53u, cam, m) == 0u, "x = CAM + m: rejected");
+    check(psx_ws_window_upper_value(cam - 1u, cam, 0) == 1u &&
+              psx_ws_window_upper_value(cam, cam, 0) == 0u,
+          "vanilla upper edge at margin 0");
+    check(psx_ws_window_upper_value((uint32_t)INT32_MAX, (uint32_t)(INT32_MAX - 10), 53) == 1u,
+          "the widened upper bound does not wrap");
+}
+
 int main(int argc, char** argv) {
     g_self = argv[0];
     if (argc == 3 && std::string(argv[1]) == "--exit-probe") {
@@ -864,6 +1154,11 @@ int main(int argc, char** argv) {
     guarded_nclip_branches();
 
     sxy_read_sites();
+
+    window_loader();
+    window_hash_identity();
+    window_codegen();
+    window_runtime_math();
 
     if (g_exit_probe >= 0) return 3;  // no call had that probe index
     if (failures != 0) {

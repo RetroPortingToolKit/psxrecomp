@@ -355,6 +355,9 @@ uint32_t psx_ws_clip_edge_width(void);
 uint32_t psx_ws_cull_keep_result(uint32_t vanilla, uint32_t forced);
 int psx_ws_cull_keep_site(uint32_t pc, uint32_t instr, uint32_t vanilla,
                           uint32_t *out);
+/* [[widescreen.cull.window]] (ws_cull_edge.h); identity at 4:3. */
+uint32_t psx_ws_cull_window_lower(uint32_t cam, int32_t imm);
+uint32_t psx_ws_cull_window_upper(uint32_t x, uint32_t cam);
 uint32_t psx_ws_angle_widen(uint32_t vanilla);
 int psx_ws_angle_site(uint32_t pc, uint32_t instr, uint32_t *out);
 /* bound * (half_extent + margin) / half_extent; identity at 4:3. */

@@ -3578,6 +3578,19 @@ static std::filesystem::path mounted_disc_path(const PSXRecompV4::RuntimeMods& s
     return s.effective_disc_path.empty() ? s.disc_path : s.effective_disc_path;
 }
 
+std::string PSXRecompV4::mod_runtime_mounted_disc_digest() {
+    const auto& s = state();
+    if (s.disc_sha256.empty() || s.disc_path.empty()) return {};
+    const auto mount = mounted_disc_path(s);
+    const auto& expected = s.effective_disc_path.empty() ? s.disc_path : s.effective_disc_path;
+    std::error_code ec;
+    // Another roster member may have exactly the same directory layout.
+    // Never attach the boot digest to an unverified replacement mount.
+    if (mount.empty() || (mount != expected && !std::filesystem::equivalent(mount, expected, ec)))
+        return {};
+    return s.disc_sha256;
+}
+
 extern "C" int psx_mod_replace_disc_file(const char* path, const void* bytes,
                                          uint32_t size, uint32_t* first_lba) {
     using namespace PSXRecompV4;
@@ -3758,6 +3771,7 @@ extern "C" void mod_runtime_activate_plugins(void) {
     gpu_ws_set_native_scene_predicate(nullptr);
     gpu_ws_set_shutter_open(65536u);
     gpu_ws_set_fixed_frame(0);
+    gpu_ws_set_view_reveal(0, 0, 0);
     psx_ram_reset_size_request();
     psx_mod_clear_function_replacements();
     gpu_hd_textures_shutdown();
@@ -4250,6 +4264,13 @@ extern "C" int32_t psx_mod_widescreen_view_x_margin(void) {
 }
 extern "C" void psx_mod_set_widescreen_view_anchor(int enabled, int32_t shift) {
     gpu_ws_set_manual_view_anchor(enabled, shift);
+}
+extern "C" void psx_mod_set_widescreen_view_reveal(int enabled, int32_t avail_left,
+                                                   int32_t avail_right) {
+    gpu_ws_set_view_reveal(enabled, avail_left, avail_right);
+}
+extern "C" int psx_mod_widescreen_view_reveal(int32_t *avail_left, int32_t *avail_right) {
+    return gpu_ws_view_reveal(avail_left, avail_right);
 }
 extern "C" void psx_mod_set_widescreen_shutter(uint32_t open_q16) {
     gpu_ws_set_shutter_open(open_q16);

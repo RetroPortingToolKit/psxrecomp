@@ -338,6 +338,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
     uint32_t              ws_cull_clip_edge_width = 0; // [widescreen.cull] clip_edge_width
     std::vector<PSXRecompV4::WidescreenCullKeepSite> ws_cull_keep;
     std::vector<PSXRecompV4::WidescreenSxyCullSite> ws_cull_sxy;
+    std::vector<PSXRecompV4::WidescreenCullWindowSite> ws_cull_window;
     std::vector<PSXRecompV4::WidescreenPackedXSite> ws_cull_packed_x;
     std::vector<PSXRecompV4::WidescreenCullScaleSite> ws_cull_scale;
     std::vector<PSXRecompV4::WidescreenAngleSite> ws_cull_angle;
@@ -432,6 +433,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
             ws_cull_clip_edge_width = PSXRecompV4::ws_cull_clip_edge_width(cfg);
         ws_cull_keep = cfg.ws_cull_keep_sites;
         ws_cull_sxy = cfg.ws_cull_sxy_sites;
+        ws_cull_window = cfg.ws_cull_window_sites;
         ws_cull_packed_x = cfg.ws_cull_packed_x_sites;
         ws_cull_masked_reject = cfg.ws_cull_masked_reject_sites;
         ws_cull_scale = cfg.ws_cull_scale_sites;
@@ -570,6 +572,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
             ws_cull_clip_edge_width = PSXRecompV4::ws_cull_clip_edge_width(wscfg);
         if (ws_cull_keep.empty()) ws_cull_keep = wscfg.ws_cull_keep_sites;
         if (ws_cull_sxy.empty()) ws_cull_sxy = wscfg.ws_cull_sxy_sites;
+        if (ws_cull_window.empty()) ws_cull_window = wscfg.ws_cull_window_sites;
         if (ws_cull_packed_x.empty()) ws_cull_packed_x = wscfg.ws_cull_packed_x_sites;
         if (ws_cull_masked_reject.empty()) ws_cull_masked_reject = wscfg.ws_cull_masked_reject_sites;
         if (ws_cull_scale.empty()) ws_cull_scale = wscfg.ws_cull_scale_sites;
@@ -774,8 +777,8 @@ static int psxrecomp_game_main(int argc, char** argv) {
     // EXE parser no longer folds a KUSEG header to KSEG0): refuse it and name
     // the spelling that matches. Not checked, because they are matched by
     // physical address and a foreign spelling already reaches the same bytes:
-    // [[recompiler.patches]] (byte patches), [widescreen.cull] keep, angle and
-    // aspect_cone sites, [[widescreen.signed_x_bound]] (the emitter's
+    // [[recompiler.patches]] (byte patches), [widescreen.cull] keep, sxy,
+    // window, angle and aspect_cone sites, [[widescreen.signed_x_bound]] (the emitter's
     // full-word-guarded substitutions) and [widescreen.dome] call_sites (the
     // runtime masks them). Overlay compiles are not checked: a capture view is
     // wrapped at `segment | phys` in whichever segment it ran (§5.7), and the
@@ -856,6 +859,24 @@ static int psxrecomp_game_main(int argc, char** argv) {
                         "ERROR: [[widescreen.cull.sxy]] expected 0x{:08X} at "
                         "0x{:08X}, found 0x{:08X}\n",
                         want, a, got ? *got : 0u);
+                    return 1;
+                }
+            }
+        }
+        // [[widescreen.cull.window]]: the same whole-record check. Every word
+        // of the window that lies in this image must match; a window in an
+        // overlay (outside the image) is checked when the overlay is compiled.
+        for (const auto& site : ws_cull_window) {
+            for (size_t i = 0; i < site.addresses.size(); i++) {
+                const uint32_t a = exe->link_segment() |
+                                   (site.addresses[i] & PSXRecomp::kPhysMask);
+                if (!exe->contains_phys(a)) continue;
+                const auto got = exe->read_word(a);
+                if (!got || *got != site.expected[i]) {
+                    fmt::print(stderr,
+                        "ERROR: [[widescreen.cull.window]] expected 0x{:08X} at "
+                        "0x{:08X}, found 0x{:08X}\n",
+                        site.expected[i], a, got ? *got : 0u);
                     return 1;
                 }
             }
@@ -1775,6 +1796,7 @@ static int psxrecomp_game_main(int argc, char** argv) {
         codegen_config.ws_cull_clip_edge_width = ws_cull_w_imms.front();
     codegen_config.ws_cull_keep_sites = ws_cull_keep;
     codegen_config.ws_cull_sxy_sites = ws_cull_sxy;
+    codegen_config.ws_cull_window_sites = ws_cull_window;
     codegen_config.ws_cull_packed_x_sites = ws_cull_packed_x;
     codegen_config.ws_cull_scale_sites = ws_cull_scale;
     codegen_config.ws_cull_angle_sites = ws_cull_angle;

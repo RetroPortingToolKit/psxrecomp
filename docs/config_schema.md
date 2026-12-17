@@ -358,6 +358,30 @@ consumer_expected = "0x14200049"
 - Identity at 4:3; while widened only the X-sign bit of each AND changes. See
   `docs/WIDESCREEN.md`.
 
+### Camera-relative screen-X windows
+
+```toml
+[[widescreen.cull.window]]
+# lower site, lower test, lower branch, upper test, upper branch
+addresses = ["0x800A3858", "0x800A385C", "0x800A3860", "0x800A3864", "0x800A3868"]
+expected  = ["0x2482FEB0", "0x0043102A", "0x1040003B", "0x0064102A", "0x10400039"]
+```
+
+- Exactly five `addresses` and `expected` words, in the order shown:
+  `addiu LO, CAM, -W` ; `slt T, LO, X` ; `beq T, zero` ; `slt T, X, CAM` ;
+  `beq T, zero`. The loader checks the register chain and refuses any other
+  shape.
+- The lower test and branch directly follow the lower site; the upper test is
+  the lower branch's delay slot or the instruction after it; the upper branch
+  directly follows the upper test. Word-aligned, one segment, no address
+  shared with another window, at most 64 windows.
+- While widened the lower site computes `CAM - W - m` and the upper test
+  `X < CAM + m`; identity at 4:3.
+- All five words are the identity: a main-EXE mismatch fails the build; an
+  overlay or dirty-RAM variant with any other word in any slot stays vanilla.
+- Enters the overlay-cache identity only when non-empty. Regenerate
+  main/overlay native code after changing the list. See `docs/WIDESCREEN.md`.
+
 Prefer an aspect-derived cone over `keep` when the original predicate is a
 camera-frustum test. `keep` has no queue policy and is appropriate only for a
 separately proven binary verdict.

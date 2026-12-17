@@ -214,6 +214,13 @@ void gpu_ws_set_full_2d(int on);
 void gpu_ws_set_view_anchor(uint32_t camera, uint32_t min, uint32_t max, uint32_t active);
 /* Explicit frame-local origin for titles without bg2d camera sampling hooks. */
 void gpu_ws_set_manual_view_anchor(int enabled, int shift);
+/* Persistent numeric reveal: world pixels available beyond the native view's
+ * left/right edge (negative = 0). Anchor = ws_view_anchor(extra, 0, -left,
+ * right); persists until replaced or disabled; outranks the manual shift, the
+ * address anchor and BG2D views. Host-only; reset on session init and plan
+ * activation. view_reveal() returns enabled and the stored (clamped) values. */
+void gpu_ws_set_view_reveal(int enabled, int32_t avail_left, int32_t avail_right);
+int gpu_ws_view_reveal(int32_t *avail_left, int32_t *avail_right);
 /* Presentation-only side shutters over a native-wide present (Q16: 65536 =
  * fully open, 0 = only the centred native area visible). Atomic, host-only;
  * never part of guest state, digests or savestates. Reset to 65536 on session
@@ -401,6 +408,14 @@ void gpu_ws_set_sxy_cull_sites(const uint32_t *vertices,
                                const uint32_t *vertex_regs,
                                const uint32_t *consumer_addresses,
                                const uint32_t *consumer_expected, int nsites);
+/* [[widescreen.cull.window]]: camera-relative screen-X windows. Per site i,
+ * addresses[i*5 + k] / expected[i*5 + k] are the lower site, lower test, lower
+ * branch, upper test and upper branch (k = 0..4). The recompiler config loader
+ * has validated the shape. */
+#define PSX_WS_CULL_WINDOW_SITES_MAX 64
+#define PSX_WS_CULL_WINDOW_SLOTS 5
+void gpu_ws_set_cull_window_sites(const uint32_t *addresses,
+                                  const uint32_t *expected, int nsites);
 void gpu_ws_set_angle_sites(const uint32_t *addresses,
                             const uint32_t *expected, int nsites);
 /* [[widescreen.cull.scale]]: full-word-guarded SLT/SLTU sites whose rs (0) or
@@ -464,6 +479,19 @@ uint32_t psx_ws_cull_sxy_and(uint32_t acc, uint32_t sxy);
 extern int g_psx_ws_sxy_cull_n;
 uint32_t psx_ws_sxy_cull_vertex_reg(uint32_t pc, uint32_t instr,
                                     uint32_t (*read_word)(uint32_t phys));
+/* [[widescreen.cull.window]] (ws_cull_edge.h); identity at 4:3.
+ * lower: `addiu LO, CAM, imm` widened to CAM + imm - m.
+ * upper: `slt T, X, CAM` widened to X < CAM + m. */
+uint32_t psx_ws_cull_window_lower(uint32_t cam, int32_t imm);
+uint32_t psx_ws_cull_window_upper(uint32_t x, uint32_t cam);
+/* Interpreter lookup: PSX_WS_WINDOW_LOWER when `instr` at `pc` is the lower
+ * site of a configured window, PSX_WS_WINDOW_UPPER when it is the upper test,
+ * and only when all five words, read through `read_word` (physical address),
+ * match; else PSX_WS_WINDOW_NONE. */
+enum { PSX_WS_WINDOW_NONE = 0, PSX_WS_WINDOW_LOWER = 1, PSX_WS_WINDOW_UPPER = 2 };
+extern int g_psx_ws_cull_window_n;
+int psx_ws_cull_window_role(uint32_t pc, uint32_t instr,
+                            uint32_t (*read_word)(uint32_t phys));
 void gpu_ws_set_packed_x_sites(const uint32_t *addresses,
                               const uint32_t *expected, int count);
 int psx_ws_cull_packed_x_site(uint32_t pc, uint32_t instr, uint32_t x,
