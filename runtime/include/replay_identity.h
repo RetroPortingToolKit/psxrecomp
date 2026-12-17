@@ -19,6 +19,11 @@ int replay_identity_set_board(const char *board,const char *game,const char *bio
 /* Fills `id` for the running product. The disc digest is taken once per
  * product and kept for the process. 1, or 0 with the reason in `why`. */
 int replay_identity_current(ReplayIdentity *id, int call_hle, int boot_skip, char *why, size_t why_size);
+/* Warm the mounted product's existing cache during startup, with the host
+ * file hasher. Complete before another identity operation or product change.
+ * Failure leaves the normal checked identity path in place. */
+typedef int (*ReplayHashFile)(const char *path, uint8_t out[32]);
+void replay_identity_prepare_disc(ReplayHashFile hash_file);
 /* The digest of one disc image path, CUE or FILE kind. NULL or the reason. */
 const char *replay_identity_disc_digest(const char *path, uint32_t *kind, uint8_t out[32]);
 /* "lle", "hle", "hle-calls" or "hle-boot". */

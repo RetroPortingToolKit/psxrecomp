@@ -248,6 +248,8 @@ static constexpr bool kLauncherNativeMouseCap = false;
 #include <cerrno>
 #include <mutex>
 #include <thread>
+#include <future>
+#include "psx_sha256_file.h"
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -10707,19 +10709,11 @@ static void replay_product_hash(void) {
     if (s_replay_product_hashed) return;
     s_replay_product_hashed = true;
     std::vector<uint8_t> buf(1u << 20);
-    std::ifstream exe(replay_exe_file(), std::ios::binary);
-    if (exe) {
-        psx_sha256_ctx ctx;
-        uint8_t digest[32];
+    uint8_t digest[32];
+    if (psx_sha256_file(replay_exe_file(), digest) == PsxFileHashResult::Ok) {
         char hex[65];
-        psx_sha256_init(&ctx);
-        while (exe.read(reinterpret_cast<char *>(buf.data()), (std::streamsize)buf.size()) || exe.gcount() > 0)
-            psx_sha256_update(&ctx, buf.data(), (size_t)exe.gcount());
-        if (exe.eof()) {
-            psx_sha256_final(&ctx, digest);
-            for (int i = 0; i < 32; ++i) std::snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-            s_replay_exe_sha256 = hex;
-        }
+        for (int i = 0; i < 32; ++i) std::snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+        s_replay_exe_sha256 = hex;
     }
     std::ifstream bios(s_replay_bios_file, std::ios::binary);
     if (!s_replay_bios_file.empty() && bios) {
@@ -11015,24 +11009,52 @@ extern "C" int replay_host_fast_forward(void) { return g_manual_turbo_latched; }
 extern "C" void replay_host_set_fast_forward(int enabled) { g_manual_turbo_latched = enabled; }
 extern "C" void replay_host_exit(int status, const char *origin) { replay_exit(status, origin); }
 
+static ReplayFrontendConfig replay_startup_config() {
+    ReplayFrontendConfig c{};
+    c.record_boot_anchor = PSX_BOARD_EXTERNAL ? 1 : 0;
+    c.play_path = g_replay_cli_path ? g_replay_cli_path : std::getenv("PSX_REPLAY_FILE");
+    c.verdict_path = g_replay_cli_verdict ? g_replay_cli_verdict : std::getenv("PSX_REPLAY_VERDICT");
+    c.record_path = std::getenv("PSX_REPLAY_RECORD_FILE");
+    const char *boot = std::getenv("PSX_REPLAY_RECORD_BOOT");
+    c.record_boot = boot && std::strcmp(boot, "0") == 0
+        ? false : replay_recording_requested() || (boot && std::strcmp(boot, "1") == 0);
+    const char *exit = std::getenv("PSX_REPLAY_EXIT_AT_END");
+    c.exit_at_end = exit && std::strcmp(exit, "1") == 0;
+    const char *fast = std::getenv("PSX_REPLAY_FAST");
+    c.fast_play = g_replay_cli_fast || (fast && std::strcmp(fast, "1") == 0);
+    const char *at = std::getenv("PSX_REPLAY_RECORD_AT");
+    c.record_at = at ? std::atoll(at) : -1;
+    const char *frames = std::getenv("PSX_REPLAY_RECORD_FRAMES");
+    c.record_frames = frames ? std::atoll(frames) : 0;
+    return c;
+}
+
+static std::future<void> prepare_replay_disc() {
+    const auto c = replay_startup_config();
+    const bool playing = c.play_path && *c.play_path;
+    const bool timed = c.record_path && *c.record_path && c.record_at >= 0;
+    if (!playing && (!c.record_boot || timed)) return {};
+    // Finish file I/O before guest execution. Reading tracks concurrently
+    // with guest seeks can stall early frames even on a separate thread.
+    try {
+        return std::async(std::launch::async, [] {
+            replay_identity_prepare_disc([](const char *path, uint8_t out[32]) -> int {
+                try {
+                    return psx_sha256_file(std::filesystem::path(path), out) == PsxFileHashResult::Ok;
+                } catch (...) {
+                    return 0;
+                }
+            });
+        });
+    } catch (...) {
+        // The normal synchronous identity check still runs on a cache miss.
+        return {};
+    }
+}
+
 static void replay_frame_boundary(int override) {
     if (!replay_frontend_configured()) {
-        ReplayFrontendConfig c{};
-        c.record_boot_anchor = PSX_BOARD_EXTERNAL ? 1 : 0;
-        c.play_path = g_replay_cli_path ? g_replay_cli_path : std::getenv("PSX_REPLAY_FILE");
-        c.verdict_path = g_replay_cli_verdict ? g_replay_cli_verdict : std::getenv("PSX_REPLAY_VERDICT");
-        c.record_path = std::getenv("PSX_REPLAY_RECORD_FILE");
-        const char *boot = std::getenv("PSX_REPLAY_RECORD_BOOT");
-        c.record_boot = boot && std::strcmp(boot, "0") == 0
-            ? false : replay_recording_requested() || (boot && std::strcmp(boot, "1") == 0);
-        const char *exit = std::getenv("PSX_REPLAY_EXIT_AT_END");
-        c.exit_at_end = exit && std::strcmp(exit, "1") == 0;
-        const char *fast = std::getenv("PSX_REPLAY_FAST");
-        c.fast_play = g_replay_cli_fast || (fast && std::strcmp(fast, "1") == 0);
-        const char *at = std::getenv("PSX_REPLAY_RECORD_AT");
-        c.record_at = at ? std::atoll(at) : -1;
-        const char *frames = std::getenv("PSX_REPLAY_RECORD_FRAMES");
-        c.record_frames = frames ? std::atoll(frames) : 0;
+        const auto c = replay_startup_config();
         replay_frontend_configure(&c);
     }
     uint16_t live, b;
@@ -23558,6 +23580,7 @@ session_reboot:
         s_replay_product_hashed=s_replay_bios_crc_ok=false;s_replay_exe_sha256.clear();
     }
 #endif
+    auto replay_disc = disc_path_str.empty() ? std::future<void>{} : prepare_replay_disc();
     gpu_set_power_on_video_mode(power_on_pal);
     sync_guest_cadence_to_video_standard();
     /* Arm the text-image guard now that both possible sources are resolved:
@@ -23627,6 +23650,10 @@ session_reboot:
     }
     debug_server_set_shutdown_callback(shutdown_runtime);
     debug_server_apply_request(debug_port);
+    if (replay_disc.valid()) {
+        replay_disc.get();
+        replay_product_hash();
+    }
     if (!rematch_session) {
         std::atexit(memcard_flush_all);
         /* Persist the game's native OPTION settings on any exit path (belt-and-
