@@ -124,7 +124,7 @@ static int cue_file_line(const char *line, char *name, size_t size)
     return *p ? -1 : 1;
 }
 
-const char *replay_identity_disc_digest(const char *path, uint32_t *kind, uint8_t out[32])
+static const char *disc_digest(const char *path, uint32_t *kind, uint8_t out[32], ReplayHashFile hash_file)
 {
     static char dir[PATH_BYTES], name[PATH_BYTES], track[PATH_BYTES];
     uint8_t digest[32];
@@ -137,7 +137,7 @@ const char *replay_identity_disc_digest(const char *path, uint32_t *kind, uint8_
     char *cue, *line;
     long size;
     if (!path || !path[0]) return "no disc is mounted";
-    if (!file_sha256(path, digest)) return "cannot read the disc image";
+    if (!hash_file(path, digest)) return "cannot read the disc image";
     if (!ends_with_ci(path, ".cue")) {
         *kind = REPLAY_DISC_DIGEST_FILE;
         memcpy(out, digest, 32);
@@ -177,7 +177,7 @@ const char *replay_identity_disc_digest(const char *path, uint32_t *kind, uint8_
             else {
                 memcpy(track, dir, dir_len);
                 strcpy(track + dir_len, name);
-                if (!file_sha256(track, digest)) error = "cannot read a cue track";
+                if (!hash_file(track, digest)) error = "cannot read a cue track";
                 else {
                     hex(digest, 32, text);
                     psx_sha256_update(&ctx, (const uint8_t *)"\n", 1);
@@ -194,6 +194,17 @@ const char *replay_identity_disc_digest(const char *path, uint32_t *kind, uint8_
     psx_sha256_final(&ctx, out);
     *kind = REPLAY_DISC_DIGEST_CUE;
     return NULL;
+}
+
+const char *replay_identity_disc_digest(const char *path, uint32_t *kind, uint8_t out[32])
+{
+    return disc_digest(path, kind, out, file_sha256);
+}
+
+void replay_identity_prepare_disc(ReplayHashFile hash_file)
+{
+    if (hash_file && s_serial[0] && s_bios_stem[0] && !s_digest_cached)
+        s_digest_cached = disc_digest(s_disc, &s_digest_kind, s_digest, hash_file) == NULL;
 }
 
 const char *replay_identity_boot_mode(int call_hle, int boot_skip)
