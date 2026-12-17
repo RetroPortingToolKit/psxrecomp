@@ -179,6 +179,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "mod_runtime.h"
 #include "video_texture_filter.h"
 #include "video_telemetry.h"
+#include "playtest_diagnostic_telemetry.h"
 #include "host_launch_timing.h"
 #include "mod_packages.h"
 #include "present_image_ring.h"
@@ -4865,6 +4866,40 @@ extern "C" int psx_audio_out_stats(double *fill_ms, double *target_ms,
     *overflow_drops = st.overflow_drops;
     *correction = st.last_correction;
     return 1;
+}
+
+namespace psx_playtest_diagnostic {
+PresentationSettings presentation_settings() {
+    PresentationSettings display;
+    display.panel_hz = g_host_refresh_hz;
+    if (g_frame_period_ms > 0) display.pacing_hz = 1000.0 / g_frame_period_ms;
+    if (sdl_window) display.fullscreen_mode = s_window_fullscreen.mode;
+    // This may query the render owner. Only do so once when a session opens.
+    if (g_gl_active) display.gl_swap_interval = gl_renderer_get_swap_interval();
+    return display;
+}
+
+void sample_audio(TelemetryRow& row) {
+#if PSX_HAS_DIAGNOSTIC_RINGS
+    row[44] = psx_bios_hle_boot_turbo_active();
+    if (!sdl_audio_device || !s_drc_ready || audio_legacy_mode()) return;
+    // A coherent VBlank snapshot of the software bridge. The read cursor is
+    // in source frames and does not measure when the device plays a sample.
+    psx_sdl_audio_lock(sdl_audio_device);
+    const auto stats = s_drc.stats;
+    row[36] = 1;
+    row[37] = (int64_t)(rab_fill_ms(&s_drc) * 1000.0);
+    row[38] = (int64_t)(s_drc.cfg.target_ms * 1000.0);
+    row[39] = s_drc.primed;
+    row[40] = (int64_t)s_drc.out_pos;
+    psx_sdl_audio_unlock(sdl_audio_device);
+    row[41] = (int64_t)stats.underrun_events;
+    row[42] = (int64_t)stats.overflow_drops;
+    row[43] = (int64_t)(stats.last_correction * 1000000.0);
+#else
+    (void)row;
+#endif
+}
 }
 
 /* Lightweight production-safe cadence probe. Unlike the TCP debug build this
@@ -11483,9 +11518,11 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * paths cannot fork peers during the episode window. */
     if (!psx_netplay_is_resimulating() && !psx_selfcheck_resim_active()) {
         /* Drop host output only; the canonical SPU/CD simulation keeps running. */
-        const int accelerated_audio_sink = (psx_audio_sync_enabled() &&
-            (psx_bios_hle_boot_turbo_active() ||
-             (manual_turbo_requested && manual_fast_forward_multiplier() != 1.0))) ||
+        // Boot runs unpaced even with audio sync off. Drain the guest SPU
+        // normally, but never build a playback backlog from accelerated BIOS time.
+        const int accelerated_audio_sink = psx_bios_hle_boot_turbo_active() ||
+            (psx_audio_sync_enabled() && manual_turbo_requested &&
+             manual_fast_forward_multiplier() != 1.0) ||
             (turbo_loads_active && g_turbo_audio_sink_enabled);
         const int catchup_audio_sink = sdl_audio_catchup_sink(
             accelerated_audio_sink || fmv_skip_active);

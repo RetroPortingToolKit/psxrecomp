@@ -112,6 +112,11 @@ namespace {std::filesystem::path application_directory() {return std::filesystem
 #define PSX_DIAGNOSTIC_TEST
 #include "../src/playtest_diagnostics.cpp"
 
+namespace psx_playtest_diagnostic {
+PresentationSettings presentation_settings() { return {}; }
+void sample_audio(TelemetryRow&) {}
+}
+
 #define CHECK(x) do {if(!(x)) {fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 1;}} while(0)
 static void env(const char *name,const char *v) {
 #ifdef _WIN32

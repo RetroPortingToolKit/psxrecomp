@@ -291,9 +291,17 @@ void seed_first_row() {
 }
 
 std::string session_json(bool netplay) {
+    const auto display = psx_playtest_diagnostic::presentation_settings();
     std::ostringstream out;
     out << "{\n  \"format_version\": 1,\n  \"input_format\": \"" PSX_DIAGNOSTIC_INPUT_FORMAT "\",\n"
         << "  \"telemetry_format\": \"psxrecomp-telemetry-v2\",\n"
+        << "  \"initial_panel_hz\": " << display.panel_hz
+        << ",\n  \"initial_pacer_hz\": " << display.pacing_hz
+        << ",\n  \"initial_fullscreen_mode\": " << display.fullscreen_mode
+        << ",\n  \"initial_gl_swap_interval\": ";
+    if (display.gl_swap_interval == -2) out << "null";
+    else out << display.gl_swap_interval;
+    out << ",\n"
         << "  \"visual_verification\": \"unavailable: no independent pixel comparison\",\n"
         << "  \"game_id\": \"" PSX_DIAGNOSTIC_GAME_ID "\",\n"
         << "  \"boundary\": \"guest-vblank-sio-pad-state\",\n"
@@ -424,6 +432,7 @@ void capture_telemetry(const Row& input) {
     row[30] = render_pass_verification_enabled(); row[31] = render.verify_checks != 0;
     row[32] = 0; row[33] = 0; // No independent visual oracle is wired here.
     row[35] = video.present_status_available;
+    psx_playtest_diagnostic::sample_audio(row);
     telemetry.native(row);
     if (!telemetry) {
         telemetry_failed = true;
