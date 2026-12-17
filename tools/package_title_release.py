@@ -99,7 +99,7 @@ OWNED_CMAKE = ('CMAKE_BUILD_TYPE', 'PSX_BUILD_MODE', 'PSX_EXECUTION_PROFILE',
 
 # Windows system DLLs a self-contained release executable may import.
 SYSTEM_DLLS = frozenset('''
-advapi32 bcrypt cfgmgr32 comdlg32 crypt32 d2d1 d3d11 d3d12 dbghelp dinput8 dwmapi
+advapi32 bcrypt bcryptprimitives cfgmgr32 comdlg32 crypt32 d2d1 d3d11 d3d12 dbghelp dinput8 dwmapi
 dwrite dxgi gdi32 hid imm32 iphlpapi kernel32 msvcrt ntdll ole32 oleaut32
 opengl32 rpcrt4 setupapi shell32 shlwapi ucrtbase user32 userenv uxtheme
 version winhttp winmm wintrust ws2_32
