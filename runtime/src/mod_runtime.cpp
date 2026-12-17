@@ -1210,17 +1210,32 @@ void copy_text(char* out, size_t capacity, const std::string& value) {
     std::snprintf(out, capacity, "%s", value.c_str());
 }
 
+// Mirror feature visibility in the launcher inventory. Keep user-installed
+// packages manageable and leave the resolver's full catalog intact.
+bool provider_package_visible(const ModPackage* package) {
+    return package && (package->origin != ModPackageOrigin::Bundled ||
+        package->features.empty() ||
+        std::any_of(package->features.begin(), package->features.end(),
+                    [](const ModFeature& feature) { return !feature.hidden; }));
+}
+
 int provider_package_count(void*) {
-    return (int)state().manager.packages().size();
+    int count = 0;
+    for (const auto& item : state().manager.packages())
+        if (provider_package_visible(selected_package(item.first))) ++count;
+    return count;
 }
 
 int provider_package_get(void*, int index, RecompLauncherCModPackage* out) {
     if (!out || index < 0) return 0;
-    const auto& packages = state().manager.packages();
-    if ((size_t)index >= packages.size()) return 0;
-    auto item = packages.begin();
-    std::advance(item, index);
-    const ModPackage* package = selected_package(item->first);
+    const ModPackage* package = nullptr;
+    for (const auto& item : state().manager.packages()) {
+        const auto* candidate = selected_package(item.first);
+        if (provider_package_visible(candidate) && index-- == 0) {
+            package = candidate;
+            break;
+        }
+    }
     if (!package) return 0;
     std::memset(out, 0, sizeof(*out));
     copy_text(out->id, sizeof(out->id), package->id);
