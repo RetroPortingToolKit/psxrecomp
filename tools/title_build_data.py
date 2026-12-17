@@ -110,6 +110,16 @@ def prepare(data: dict, root: Path, build_root: Path, profile: str, *, effects=F
         for name in generator.get('outputs', []):
             output(name)
         dependencies = [script, *map(path, generator.get('inputs', []))]
+        command = [sys.executable, '-B', str(script), *generator.get('arguments', [])]
+        if generator.get('freeze_with_compression'):
+            core = roots['@ENGINE@'] / 'external/shared-cores/recomp-compression-core'
+            freezer = core / 'tools/freeze_python.py'
+            dependencies.extend([core / 'Cargo.toml', core / 'Cargo.lock', core / 'LICENSE', freezer])
+            for pattern in ('src/*.rs', 'python/*.py', 'tools/*.py'):
+                dependencies.extend(core.glob(pattern))
+            work = build_root / 'psx-title' / script.stem / 'compression'
+            command = [sys.executable, '-B', str(freezer), '--work-dir', str(work), '--',
+                       *generator['arguments'], str(script)]
         for pattern in generator.get('input_globs', []):
             dependencies.extend(source for source in
                                 map(Path, sorted(glob.glob(str(root / pattern), recursive=True)))
@@ -132,8 +142,7 @@ def prepare(data: dict, root: Path, build_root: Path, profile: str, *, effects=F
                 continue
         environment = os.environ.copy()
         environment['PYTHONPATH'] = str(roots['@ENGINE@'] / 'tools') + os.pathsep + environment.get('PYTHONPATH', '')
-        subprocess.run([sys.executable, '-B', str(script), *generator.get('arguments', [])],
-                       cwd=root, env=environment, check=True)
+        subprocess.run(command, cwd=root, env=environment, check=True)
         if any(not path(name).is_file() for name in generator.get('outputs', [])):
             raise ValueError('Hook generator did not produce every declared output: ' + str(script))
         write(stamp, json.dumps(dict(fingerprint=fingerprint), sort_keys=True) + '\n')
