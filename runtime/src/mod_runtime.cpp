@@ -3682,6 +3682,32 @@ extern "C" int psx_mod_read_disc_file(const char* path, void* buffer,
     } catch (...) { return 0; }
 }
 
+extern "C" int psx_mod_read_disc_file_span(const char* path, uint32_t lba,
+                                             void* buffer, uint32_t bytes) {
+    using namespace PSXRecompV4;
+    if (!path || !*path || !buffer || !bytes || bytes % 2048u) return 0;
+    try {
+        const auto mount = mounted_disc_path(state());
+        if (mount.empty()) return 0;
+        PS1::ISOReader fresh;
+        auto* reader = mod_disc_read_reader(mount.string(), fresh);
+        uint32_t first = 0, size = 0;
+        bool directory = false;
+        if (!reader || !find_effective_file(*reader, path, first, size, directory) ||
+            directory || lba < first || uint64_t(lba - first) * 2048u + bytes > size ||
+            uint64_t(lba) + bytes / 2048u - 1u > UINT32_MAX) return 0;
+
+        auto* out = static_cast<uint8_t*>(buffer);
+        for (uint32_t offset = 0; offset < bytes; offset += 2048u) {
+            if (g_progress_hook && !(offset % (1024u * 1024u))) g_progress_hook();
+            if (!read_effective_user_sector(*reader, lba + offset / 2048u, out + offset))
+                return 0;
+        }
+        if (g_progress_hook) g_progress_hook();
+        return 1;
+    } catch (...) { return 0; }
+}
+
 extern "C" int psx_mod_disc_file_extent(const char* path, uint32_t* lba,
                                         uint32_t* size) {
     using namespace PSXRecompV4;

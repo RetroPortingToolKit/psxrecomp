@@ -216,6 +216,11 @@ int psx_mod_game_started(void);
  * otherwise capacity must hold the entire file. Active sector mods apply. */
 int psx_mod_read_disc_file(const char* path, void* buffer, uint32_t capacity,
                            uint32_t* size);
+/* Read complete data sectors inside one mounted file, including effective
+ * mod patches. Absolute LBA, byte capacity a nonzero multiple of 2048.
+ * Emulation thread only. Discard the entire scratch buffer on failure. */
+int psx_mod_read_disc_file_span(const char* path, uint32_t lba,
+                                void* buffer, uint32_t bytes);
 /* 1-based roster index of the disc image the guest drive has mounted, or 0
  * for a single-image session. It changes when the player swaps discs; the
  * psx_mod_read_disc_file / psx_mod_disc_file_extent calls read that image. */
