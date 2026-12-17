@@ -164,7 +164,7 @@ int player_settings_option(void* context,const char* package,const char* feature
                   id=="video.fast_boot"?" Skips the boot animation only; kernel initialization and executable loading still run.":
                   id=="video.bios_hle"?" Computes supported BIOS kernel services in the host; this is separate from skipping the animation.":
                   id=="memcard.dir"?" Explicit per-card paths still take precedence.":
-                  id=="video.internal_resolution"?" 1x is native; 4x is used until you choose. default keeps the game's own resolution. Hardware and memory limits may reduce the effective scale.":
+                  id=="video.internal_resolution"?" 1x is native. Choose Game default to use the game's own resolution. Hardware and memory limits may reduce the effective scale.":
                   id=="video.dynamic_resolution"?" Steps the internal resolution down when frames would be missed, between the floor and the Internal resolution choice.":
                   id=="video.crt_filter"?" raw shows the picture unfiltered.":
                   id=="video.texture_filtering"?" Stable 3D filters recognized 3D geometry on OpenGL and keeps untracked UI nearest. Other backends use bilinear, including UI.":

@@ -79,7 +79,7 @@ static std::map<std::string,std::string> player_settings_baseline(bool fast_boot
     values["video.supersample_disable_at_lines"]=player_setting_text(g_video_ss_disable_at_lines);
     values["video.geometry_correction"]=player_setting_flag(g_video_geometry_correction!=0);
     values["video.perspective_texturing"]=player_setting_flag(g_video_perspective_texturing!=0);
-    values["video.internal_resolution"]="4x";
+    values["video.internal_resolution"]=psx_ir_id_for(PSX_HOST_ENH_RESOLUTION_DEFAULT);
     static const char* const kScreens[]={"raw","crt","composite","trinitron"};
     values["video.crt_filter"]=g_title_look.screen_kind>=0 && g_title_look.screen_kind<=3 ? kScreens[g_title_look.screen_kind] : "raw";
     values["video.scanlines"]=player_setting_flag(g_title_look.scanlines!=0);
