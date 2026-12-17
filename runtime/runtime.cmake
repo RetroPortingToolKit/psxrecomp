@@ -1911,6 +1911,11 @@ function(psxrecomp_add_runtime_target target)
         target_compile_definitions(${target} PRIVATE PSX_DISABLE_HEADROOM_COUNTERS=1)
     endif()
     psxrecomp_sha256_file(${target})
+    # Standalone device tools do not link the host timing ring.
+    set_property(SOURCE ${PSXRECOMP_ROOT}/runtime/src/sio.c
+                        ${PSXRECOMP_ROOT}/runtime/src/gpu.c
+                        ${PSXRECOMP_ROOT}/runtime/src/spu.c
+                 APPEND PROPERTY COMPILE_DEFINITIONS PSX_RECORD_GUEST_LATENCY=PSX_HAS_DIAGNOSTIC_RINGS)
     set(_execution_contract
         "${PSXRECOMP_ROOT}/runtime/src/gte.cpp"
         "${PSXRECOMP_ROOT}/runtime/src/pgxp.cpp"

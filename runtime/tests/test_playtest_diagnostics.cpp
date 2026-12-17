@@ -114,7 +114,7 @@ namespace {std::filesystem::path application_directory() {return std::filesystem
 
 namespace psx_playtest_diagnostic {
 PresentationSettings presentation_settings() { return {}; }
-void sample_audio(TelemetryRow&) {}
+void sample_timing(TelemetryRow&) {}
 }
 
 #define CHECK(x) do {if(!(x)) {fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 1;}} while(0)

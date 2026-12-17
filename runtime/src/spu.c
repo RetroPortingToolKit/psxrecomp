@@ -18,6 +18,9 @@
 
 #include "spu.h"
 #include "psx_diagnostics_policy.h"
+#if PSX_RECORD_GUEST_LATENCY
+#include "latency_ring.h"
+#endif
 #include "spu_gauss.h"
 #include "spu_shadow.h"
 #include "audio_trace.h"
@@ -1045,6 +1048,9 @@ static int16_t voice_next_sample(int idx, int16_t previous_sample) {
 }
 
 static void key_on(uint32_t mask) {
+#if PSX_RECORD_GUEST_LATENCY
+    if (mask & 0xffffffu) latency_ring_first(LAT_KEY_ON, mask & 0xffffffu);
+#endif
     for (int i = 0; i < SPU_VOICE_COUNT; i++) {
         if (!(mask & (1u << i))) continue;
         SpuVoice *v = &voices[i];

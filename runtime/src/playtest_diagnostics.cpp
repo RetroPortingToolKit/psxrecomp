@@ -432,7 +432,7 @@ void capture_telemetry(const Row& input) {
     row[30] = render_pass_verification_enabled(); row[31] = render.verify_checks != 0;
     row[32] = 0; row[33] = 0; // No independent visual oracle is wired here.
     row[35] = video.present_status_available;
-    psx_playtest_diagnostic::sample_audio(row);
+    psx_playtest_diagnostic::sample_timing(row);
     telemetry.native(row);
     if (!telemetry) {
         telemetry_failed = true;

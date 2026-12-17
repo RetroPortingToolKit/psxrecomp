@@ -216,3 +216,36 @@ The video tests additionally cover concurrent passive snapshots, composition
 versus completed presentation, failed presents, live scale/aspect changes,
 ordinary activity with no optional checks, legacy coverage reporting and the
 analysis-only CLI.
+
+
+## Timing in player builds with diagnostic rings
+
+The optional timing columns in telemetry v2 leave the input file unchanged.
+Read the header by name. Initial panel and pacing rates, fullscreen mode and
+OpenGL swap interval are recorded in session.json. Zero rates mean unknown.
+A null swap interval means the backend did not supply one.
+
+With `audio_bridge_available` set, each VBlank samples the live software
+queue in microseconds, its target and primed state, the read cursor in
+source frames, and the latest signed correction in parts per million.
+Underruns count depletion episodes. Overflow counts lost source frames.
+These totals belong to one bridge lifetime. A device reopen can reset them.
+The read cursor does not measure audible output.
+
+With `latency_valid` set, use `latency_slot` to align the earlier cycle
+copied from the ring. The first slots around a session boundary may predate
+the recording. Their host timestamps share a monotonic microsecond clock
+separate from the elapsed time column. A negative timestamp means the event
+was unavailable at sampling time. Ignore its corresponding value.
+
+- Pad application reflects the final sample, including late sampling. The
+  button word is active-low. A P1 read marks the first low button byte
+  read from the serial port for a standard digital or DualShock poll.
+- Display change marks the first change to the GP1 display base. The base
+  packs X into the low ten bits and Y above them. A new image may reuse a
+  base, and a changed base alone does not identify a cursor move.
+- Key-on marks the first nonempty voice mask sent to the SPU. Music may
+  also trigger it.
+- Swap times bracket host presentation. A threaded swap can arrive after
+  sampling. A swap can precede the controller read in the same slot.
+  It cannot establish physical input-to-screen latency.

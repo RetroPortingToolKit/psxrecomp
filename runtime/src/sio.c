@@ -13,6 +13,9 @@
  */
 
 #include "sio.h"
+#if PSX_RECORD_GUEST_LATENCY
+#include "latency_ring.h"
+#endif
 #include "digital_pad_snapshot.h"
 #include "psx_cycle_freeze.h"
 #include "psx_bss.h"
@@ -2509,6 +2512,15 @@ uint32_t sio_read(uint32_t addr) {
     switch (addr) {
     case 0x1F801040: /* SIO_RX_DATA */ {
         uint8_t b = sio_rx_data;
+#if PSX_RECORD_GUEST_LATENCY
+        /* The response index advances when the byte is queued. Observe
+         * delivery of the first button byte, excluding IDs, axes and cards. */
+        if ((sio_stat & SIO_STAT_RX_RDY) && active_device == DEV_PAD &&
+            pad_state == PAD_SEND_RESPONSE && pad_active_logical == 0 &&
+            pad_current_cmd == 0x42 && pad_response_idx == 3 &&
+            (pad_response[0] == 0x41 || pad_response[0] == 0x73 || pad_response[0] == 0x79))
+            latency_ring_first(LAT_P1_READ, b);
+#endif
         sio_stat &= ~SIO_STAT_RX_RDY;
         sr_record(SR_EVT_RX_DATA_READ, 0, b);
         if (active_device == DEV_MEMCARD &&

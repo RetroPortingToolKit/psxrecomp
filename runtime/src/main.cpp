@@ -4881,8 +4881,23 @@ PresentationSettings presentation_settings() {
     return display;
 }
 
-void sample_audio(TelemetryRow& row) {
+void sample_timing(TelemetryRow& row) {
 #if PSX_HAS_DIAGNOSTIC_RINGS
+    LatencyObservation frame{};
+    if (latency_ring_previous(&frame)) {
+        row[45] = 1;
+        row[46] = (int64_t)frame.frame;
+        row[47] = frame.us[LAT_INPUT];
+        row[48] = frame.value[LAT_INPUT];
+        row[49] = frame.us[LAT_P1_READ];
+        row[50] = frame.value[LAT_P1_READ];
+        row[51] = frame.us[LAT_DISPLAY_CHANGE];
+        row[52] = frame.value[LAT_DISPLAY_CHANGE];
+        row[53] = frame.us[LAT_KEY_ON];
+        row[54] = frame.value[LAT_KEY_ON];
+        row[55] = frame.us[LAT_SWAP_BEGIN];
+        row[56] = frame.us[LAT_SWAP_END];
+    }
     row[44] = psx_bios_hle_boot_turbo_active();
     if (!sdl_audio_device || !s_drc_ready || audio_legacy_mode()) return;
     // A coherent VBlank snapshot of the software bridge. The read cursor is
@@ -11421,6 +11436,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     /* Latency ring: open this present cycle's slot, stamping when input was
      * sampled into SIO.  Always-on; queried via the debug server "latency". */
     latency_ring_frame_begin();
+#if PSX_HAS_DIAGNOSTIC_RINGS
+    latency_ring_buttons(sio_get_pad_buttons_slot(0));
+#endif
 
     /* Post-savestate CD delay boost (ReadTOC/seek clamp window).
      * Skip during rollback resim — boost is host-local and not in the CD snap. */
@@ -11785,6 +11803,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             apply_input_override_port2(override_p2);
             env_pad_hold_apply();
             latency_ring_restamp_input();
+#if PSX_HAS_DIAGNOSTIC_RINGS
+            latency_ring_buttons(sio_get_pad_buttons_slot(0));
+#endif
         }
     }
 

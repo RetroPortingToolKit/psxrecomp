@@ -12,6 +12,9 @@
 
 #include "gpu.h"
 #include "psx_diagnostics_policy.h"
+#if PSX_RECORD_GUEST_LATENCY
+#include "latency_ring.h"
+#endif
 #include "native_wide_split.h"
 #include "gpu_gl_renderer.h"
 #include "mod_texture_banks.h"
@@ -8687,6 +8690,11 @@ static void gp1_display_area_start(uint32_t val) {
     /* GP1(05h): Start of display area in VRAM
      * bits 0-9: X (in halfwords, 0-1023)
      * bits 10-18: Y (0-511) */
+#if PSX_RECORD_GUEST_LATENCY
+    const uint32_t new_y = (val >> 10) & PSX_GPU_VRAM_Y_MASK;
+    if ((val & 0x3FF) != display_area_x || new_y != display_area_y)
+        latency_ring_first(LAT_DISPLAY_CHANGE, (val & 0x3FF) | (new_y << 10));
+#endif
     display_area_x = val & 0x3FF;
     display_area_y = (val >> 10) & PSX_GPU_VRAM_Y_MASK;
     ws_note_display_base(display_area_x);  /* learn the display buffer set (native-wide) */
