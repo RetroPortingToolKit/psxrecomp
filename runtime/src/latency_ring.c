@@ -15,6 +15,7 @@
 typedef struct {
     _Atomic uint64_t ts[LAT_STAGE_COUNT];
     _Atomic uint64_t frame;
+    uint32_t value[LAT_STAGE_COUNT]; /* emulation thread only */
 } LatSlot;
 
 static LatSlot   s_ring[LAT_RING_SIZE];
@@ -35,6 +36,8 @@ static double   qpc_freq(void) {
 }
 #endif
 
+uint64_t latency_ring_now_us(void) { return (uint64_t)(qpc() * (1e6 / qpc_freq())); }
+
 void latency_ring_frame_begin(void) {
     /* Frame numbering continues without rings; only the stamps are history. */
     if (!PSX_HAS_DIAGNOSTIC_RINGS) { s_head++; return; }
@@ -42,6 +45,7 @@ void latency_ring_frame_begin(void) {
     LatSlot *s = &s_ring[idx];
     s->frame=UINT64_MAX;
     for(unsigned i=0;i<LAT_STAGE_COUNT;++i)s->ts[i]=0;
+    memset(s->value, 0, sizeof s->value);
     s->frame = s_head;
     s->ts[LAT_INPUT] = qpc();
     s_head++;
@@ -67,6 +71,35 @@ int latency_ring_mark_frame(uint64_t frame,LatencyStage stage) {
 void latency_ring_restamp_input(void) {
     if (!PSX_HAS_DIAGNOSTIC_RINGS || s_head == 0) return;
     s_ring[(s_head - 1) % LAT_RING_SIZE].ts[LAT_INPUT] = qpc();
+}
+
+void latency_ring_buttons(uint16_t buttons) {
+    if (PSX_HAS_DIAGNOSTIC_RINGS && s_head)
+        s_ring[(s_head - 1) % LAT_RING_SIZE].value[LAT_INPUT] = buttons;
+}
+
+void latency_ring_first(LatencyStage stage, uint32_t value) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !s_head || stage < LAT_P1_READ || stage >= LAT_STAGE_COUNT) return;
+    LatSlot *s = &s_ring[(s_head - 1) % LAT_RING_SIZE];
+    if (!s->ts[stage]) {
+        s->value[stage] = value;
+        s->ts[stage] = qpc();
+    }
+}
+
+int latency_ring_previous(LatencyObservation *out) {
+    if (!PSX_HAS_DIAGNOSTIC_RINGS || !out || s_head < 2) return 0;
+    const uint64_t frame = s_head - 2;
+    const LatSlot *s = &s_ring[frame % LAT_RING_SIZE];
+    if (s->frame != frame) return 0;
+    out->frame = frame;
+    const double to_us = 1e6 / qpc_freq();
+    for (int i = 0; i < LAT_STAGE_COUNT; ++i) {
+        const uint64_t stamp = s->ts[i];
+        out->us[i] = stamp ? (int64_t)(stamp * to_us) : -1;
+        out->value[i] = s->value[i];
+    }
+    return 1;
 }
 
 void latency_ring_set_backend(const char *name) {

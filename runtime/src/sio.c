@@ -13,6 +13,9 @@
  */
 
 #include "sio.h"
+#if PSX_RECORD_GUEST_LATENCY
+#include "latency_ring.h"
+#endif
 #include "digital_pad_snapshot.h"
 #include "psx_cycle_freeze.h"
 #include "psx_bss.h"
@@ -743,6 +746,16 @@ static PSX_BSS SioTxnEntry sio_txn_buf[SIO_TXN_CAP];
 static int       sio_txn_idx = 0;        /* next-write slot */
 static uint32_t  sio_txn_seq = 0;        /* monotonic id of next-to-close */
 static int sio_txn_open = 0;
+static uint32_t publish_row = UINT32_MAX, publish_count;
+static uint64_t publish_total_us;
+
+void sio_card_publish_sample(uint32_t next_row, uint32_t *count, uint64_t *elapsed_us) {
+    if (count) *count = publish_count;
+    if (elapsed_us) *elapsed_us = publish_total_us;
+    publish_count = 0;
+    publish_total_us = 0;
+    publish_row = next_row;
+}
 static SioTxnEntry sio_txn_cur;          /* in-progress txn, flushed on close */
 
 uint32_t sio_get_card_txns(const SioTxnEntry **buf_out, int *write_idx_out, int *open_out) {
@@ -759,6 +772,11 @@ const SioTxnEntry *sio_get_card_txn_live(void) {
 /* Open a new txn. Caller must have ensured none is currently open. */
 static void txn_open(uint8_t slot, uint32_t start_byte_seq, uint32_t func) {
     memset(&sio_txn_cur, 0, sizeof(sio_txn_cur));
+#if PSX_RECORD_GUEST_LATENCY
+    sio_txn_cur.start_us = latency_ring_now_us();
+#endif
+    sio_txn_cur.publish_result = 1;
+    sio_txn_cur.publish_row = UINT32_MAX;
     sio_txn_cur.txn_seq         = sio_txn_seq;
     sio_txn_cur.start_byte_seq  = start_byte_seq;
     sio_txn_cur.start_func      = func;
@@ -788,6 +806,9 @@ static void txn_record_byte(uint8_t tx, uint8_t rx,
 /* Close the current txn into the ring. Safe to call when no txn open. */
 static void txn_close(uint8_t end_reason, uint8_t terminal_state, uint32_t func) {
     if (!sio_txn_open) return;
+#if PSX_RECORD_GUEST_LATENCY
+    sio_txn_cur.end_us = latency_ring_now_us();
+#endif
     sio_txn_cur.end_reason     = end_reason;
     sio_txn_cur.terminal_state = terminal_state;
     sio_txn_cur.end_func       = func;
@@ -2274,8 +2295,27 @@ static void mc_process_byte(uint8_t tx_byte) {
 
         if (tx_byte == expected && mc_sector < MEMCARD_SECTORS && !(mc_cmd & MC_CARD_REPLACED)) {
             if (memcard_write_sector(mc_slot, mc_sector, mc_data) == 0) {
+#if PSX_RECORD_GUEST_LATENCY
+                const char *path = NULL;
+                memcard_debug_info(mc_slot, &path, NULL, NULL, NULL);
+                const int file_backed = path && *path;
+                const uint64_t start_us = latency_ring_now_us();
+#endif
                 memcard_flush(mc_slot);
-                mc_checksum = memcard_last_flush_result(mc_slot) == 0
+                const int result = memcard_last_flush_result(mc_slot);
+#if PSX_RECORD_GUEST_LATENCY
+                if (file_backed) {
+                    const uint64_t elapsed_us = latency_ring_now_us() - start_us;
+                    ++publish_count;
+                    publish_total_us += elapsed_us;
+                    if (sio_txn_open) {
+                        sio_txn_cur.publish_us = elapsed_us;
+                        sio_txn_cur.publish_result = result;
+                        sio_txn_cur.publish_row = publish_row;
+                    }
+                }
+#endif
+                mc_checksum = result == 0
                     ? 0x47 : 0x4E; /* Good / write failed */
             } else {
                 mc_checksum = 0x4E;
@@ -2440,7 +2480,10 @@ static void sio_process_byte(uint8_t tx_byte) {
                                || mc_state == MC_WRITE_DATA
                                || mc_state >= MC_WRITE_ACK1)
                               ? mc_sector : 0xFFFF;
-        txn_record_byte(tx_byte, sio_rx_data, mc_cmd & MC_CMD_MASK, sector_now,
+        /* Card select leaves the previous command latched until MC_CMD.
+         * Do not attribute a write to a preceding read (or vice versa). */
+        const uint8_t command = txn_pre_state == MC_IDLE ? 0 : (mc_cmd & MC_CMD_MASK);
+        txn_record_byte(tx_byte, sio_rx_data, command, sector_now,
                         got_ack, sio_trace_seq);
 
         /* Natural close: mc_state went IDLE this byte from non-IDLE. */
@@ -2509,6 +2552,15 @@ uint32_t sio_read(uint32_t addr) {
     switch (addr) {
     case 0x1F801040: /* SIO_RX_DATA */ {
         uint8_t b = sio_rx_data;
+#if PSX_RECORD_GUEST_LATENCY
+        /* The response index advances when the byte is queued. Observe
+         * delivery of the first button byte, excluding IDs, axes and cards. */
+        if ((sio_stat & SIO_STAT_RX_RDY) && active_device == DEV_PAD &&
+            pad_state == PAD_SEND_RESPONSE && pad_active_logical == 0 &&
+            pad_current_cmd == 0x42 && pad_response_idx == 3 &&
+            (pad_response[0] == 0x41 || pad_response[0] == 0x73 || pad_response[0] == 0x79))
+            latency_ring_first(LAT_P1_READ, b);
+#endif
         sio_stat &= ~SIO_STAT_RX_RDY;
         sr_record(SR_EVT_RX_DATA_READ, 0, b);
         if (active_device == DEV_MEMCARD &&

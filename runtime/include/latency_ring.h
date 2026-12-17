@@ -25,6 +25,9 @@ typedef enum {
     LAT_PACED,        /* frame_pacer_wait() returned (wall-clock cap done)   */
     LAT_SWAP_BEGIN,   /* immediately before the backend present/swap         */
     LAT_SWAP_END,     /* immediately after the present/swap returned         */
+    LAT_P1_READ,      /* first normal P1 poll button byte read */
+    LAT_DISPLAY_CHANGE, /* first changed GP1 display base */
+    LAT_KEY_ON,       /* first nonempty SPU key-on command */
     LAT_STAGE_COUNT
 } LatencyStage;
 
@@ -38,6 +41,7 @@ void latency_ring_mark(LatencyStage stage);
 /* Stable input slot to retain in an asynchronous present record. UINT64_MAX
  * means none. A replay override is thread-local; clear it after that present. */
 uint64_t latency_ring_current_frame(void);
+uint64_t latency_ring_now_us(void);
 void latency_ring_replay_frame(uint64_t frame);
 int latency_ring_mark_frame(uint64_t frame,LatencyStage stage);
 
@@ -46,6 +50,18 @@ int latency_ring_mark_frame(uint64_t frame,LatencyStage stage);
  * CPU actually reads is this later one, so input_to_swap must measure from it.
  * (With this active, input_to_paced is negative and drops out of the summary.) */
 void latency_ring_restamp_input(void);
+
+/* Guest observations and snapshots are emulation-owner only. Backend swap
+ * stamps may arrive later on a render thread. All times use one host clock.
+ * Slot membership does not imply the swap shows this input. */
+typedef struct {
+    uint64_t frame;
+    int64_t us[LAT_STAGE_COUNT];
+    uint32_t value[LAT_STAGE_COUNT];
+} LatencyObservation;
+void latency_ring_buttons(uint16_t buttons);
+void latency_ring_first(LatencyStage stage, uint32_t value);
+int latency_ring_previous(LatencyObservation *out);
 
 /* Note which present backend produced the most recent swaps ("opengl",
  * "software", "vulkan").  Reported in the summary so a comparison is labelled. */
