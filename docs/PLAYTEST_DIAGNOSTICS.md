@@ -249,3 +249,24 @@ was unavailable at sampling time. Ignore its corresponding value.
 - Swap times bracket host presentation. A threaded swap can arrive after
   sampling. A swap can precede the controller read in the same slot.
   It cannot establish physical input-to-screen latency.
+
+### Memory card writes
+
+With diagnostic rings, `card_publish_count` and `card_publish_us` count
+file-backed card sector flush attempts and their total host time since the
+previous VBlank. This includes extension encoding and failed attempts.
+These counters exclude other operations such as card imports.
+
+On normal close, `card-transactions.csv` contains the last 65,536 completed
+transactions in this recording and any live transaction. Only transaction
+metadata is included. Card slots are zero-based. Command 87 is a write,
+82 is a read, sector 65535 means unknown, and end reason 0 means still open.
+Start and end times use the latency ring clock in microseconds. An end time
+of zero indicates an incomplete transaction.
+
+Join `publish_row` to `sequence` in telemetry.csv. A write can finish its
+acknowledgement later. A row of -1 indicates no recorded attempt. A flush
+after the last sample may have no corresponding telemetry row. The result
+is 0 for success, -1 for I/O or allocation failure, -2 for extension failure
+and 1 for no attempt. Timing is observational and cannot establish when
+sound reached the speakers.

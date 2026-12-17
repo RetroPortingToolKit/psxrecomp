@@ -41,6 +41,7 @@ void latency_ring_mark(LatencyStage stage);
 /* Stable input slot to retain in an asynchronous present record. UINT64_MAX
  * means none. A replay override is thread-local; clear it after that present. */
 uint64_t latency_ring_current_frame(void);
+uint64_t latency_ring_now_us(void);
 void latency_ring_replay_frame(uint64_t frame);
 int latency_ring_mark_frame(uint64_t frame,LatencyStage stage);
 

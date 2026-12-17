@@ -76,6 +76,12 @@ void sio_set_pad_connected(int slot,int connected) {sio_connected.at(slot)=conne
 void sio_get_pad_sticks(int slot,uint8_t out[4]) {memcpy(out,sio_sticks.at(slot).data(),4);}
 void sio_set_pad_state_slot(int slot,uint16_t buttons) {sio_buttons.at(slot)=buttons;}
 void sio_set_pad_sticks(int slot,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry) {sio_sticks.at(slot)={lx,ly,rx,ry};}
+uint32_t sio_get_card_txns(const SioTxnEntry**,int*,int*) {return 0;}
+const SioTxnEntry *sio_get_card_txn_live() {return nullptr;}
+void sio_card_publish_sample(uint32_t,uint32_t *count,uint64_t *elapsed) {
+    if(count) *count=0;
+    if(elapsed) *elapsed=0;
+}
 int memcard_is_present(int slot) {return slot==0;}
 int memcard_export_raw(int,uint8_t *out) {memset(out,0xAB,MEMCARD_SIZE);return 0;}
 void host_osd_set_diagnostics(const char *a,const char *b) {shown[0]=a?a:"";shown[1]=b?b:"";}

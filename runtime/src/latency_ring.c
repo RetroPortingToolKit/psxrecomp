@@ -36,6 +36,8 @@ static double   qpc_freq(void) {
 }
 #endif
 
+uint64_t latency_ring_now_us(void) { return (uint64_t)(qpc() * (1e6 / qpc_freq())); }
+
 void latency_ring_frame_begin(void) {
     /* Frame numbering continues without rings; only the stamps are history. */
     if (!PSX_HAS_DIAGNOSTIC_RINGS) { s_head++; return; }

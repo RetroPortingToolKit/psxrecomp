@@ -9,7 +9,7 @@ struct PresentationSettings {
     int fullscreen_mode = -1, gl_swap_interval = -2;
 };
 PresentationSettings presentation_settings();
-using TelemetryRow = std::array<int64_t,57>;
+using TelemetryRow = std::array<int64_t,59>;
 void sample_timing(TelemetryRow& row);
 constexpr const char *TelemetryHeader =
     "sequence,host_elapsed_us,host_interval_us,incident,cd_reading,cd_pending,"
@@ -23,5 +23,6 @@ constexpr const char *TelemetryHeader =
     "audio_bridge_available,audio_fill_us,audio_target_us,audio_primed,audio_read_frame,"
     "audio_underrun_events,audio_overflow_frames,audio_correction_ppm,boot_turbo,"
     "latency_valid,latency_slot,pad_applied_us,pad_buttons,p1_first_read_us,p1_low_byte,"
-    "display_change_us,display_base,spu_key_on_us,spu_voice_mask,swap_begin_us,swap_end_us\n";
+    "display_change_us,display_base,spu_key_on_us,spu_voice_mask,swap_begin_us,swap_end_us,"
+    "card_publish_count,card_publish_us\n";
 }

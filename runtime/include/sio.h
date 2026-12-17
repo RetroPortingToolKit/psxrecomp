@@ -362,6 +362,10 @@ typedef enum {
 } SioTxnEndReason;
 
 typedef struct {
+    uint64_t start_us, end_us;  /* monotonic host clock, zero when unavailable */
+    uint64_t publish_us;        /* synchronous sector flush including extension */
+    uint32_t publish_row;       /* next diagnostic VBlank, UINT32_MAX outside recording */
+    int32_t publish_result;     /* memcard_last_flush_result, 1 if no disk attempt */
     uint32_t txn_seq;        /* monotonic transaction id */
     uint32_t start_byte_seq; /* SIO byte ring seq at first byte of txn */
     uint32_t end_byte_seq;   /* SIO byte ring seq at last byte (inclusive) */
@@ -387,6 +391,10 @@ uint32_t sio_get_card_txns(const SioTxnEntry **buf_out, int *write_idx_out, int 
 /* Returns pointer to live (open) txn, or NULL if none. Lifetime: pointer
  * is valid until the next sio_process_byte call. */
 const SioTxnEntry *sio_get_card_txn_live(void);
+
+/* Emulation thread. Drain flushes at the VBlank boundary, independently
+ * of when the subsequent card ACK ends the transaction. */
+void sio_card_publish_sample(uint32_t next_row, uint32_t *count, uint64_t *elapsed_us);
 
 /* ---- SIO IRQ #7 delivery ring ----
  *
