@@ -677,9 +677,9 @@ def _build_recompiler_targets(
         "-DCMAKE_BUILD_TYPE=Release",
     ]
     if clang_c is not None:
-        cmake_args.append(f"-DCMAKE_C_COMPILER={clang_c}")
+        cmake_args.append(f"-DCMAKE_C_COMPILER={Path(clang_c).as_posix()}")
     if clang_cxx is not None:
-        cmake_args.append(f"-DCMAKE_CXX_COMPILER={clang_cxx}")
+        cmake_args.append(f"-DCMAKE_CXX_COMPILER={Path(clang_cxx).as_posix()}")
     # Portable llvm-mingw / cmake-clang-v1: static CRT so staged emitters need
     # no MSYS2 GCC DLLs (same as tools/ci/build_emitters.sh).
     if clang_c is not None or clang_cxx is not None:
@@ -1723,9 +1723,9 @@ def _cmake_configure(
 
     compiler_args: list[str] = []
     if clang_c is not None:
-        compiler_args.append(f"-DCMAKE_C_COMPILER={clang_c}")
+        compiler_args.append(f"-DCMAKE_C_COMPILER={Path(clang_c).as_posix()}")
     if clang_cxx is not None:
-        compiler_args.append(f"-DCMAKE_CXX_COMPILER={clang_cxx}")
+        compiler_args.append(f"-DCMAKE_CXX_COMPILER={Path(clang_cxx).as_posix()}")
     compiler_args.extend(_pack_sysroot_cmake_args(clang_c, extra))
 
     cmd = [
