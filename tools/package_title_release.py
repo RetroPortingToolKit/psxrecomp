@@ -234,6 +234,7 @@ class Config:
         if self.zip_folder:
             self._name(product, 'zip_folder')
         self.launcher_boxart = self._file(product, 'launcher_boxart')
+        self.generated_boxart = None
         self.backend_catalog = self._file(product, 'backend_catalog')
         self.backends = []
         backends = data.get('backend', [])
@@ -268,7 +269,11 @@ class Config:
             self.compression = title['build'].get('compression', False)
             if self.launcher_boxart is None:
                 cover = title['title'].get('cover')
-                if cover:
+                if isinstance(cover, str) and cover.startswith('@BUILD@/'):
+                    # Title generators run during CMake configuration. The runtime
+                    # directory also depends on platform and retained-build options.
+                    self.generated_boxart = self._relpath(cover.removeprefix('@BUILD@/'))
+                elif cover:
                     self.launcher_boxart = self._file({'cover': cover}, 'cover')
         self.platform_cmake_args = {'linux': self._args(build, 'linux_cmake_args'),
                                     'windows': self._args(build, 'windows_cmake_args')}
@@ -1264,6 +1269,10 @@ def stage_payload(ctx):
             fail('%s missing: the recomp-ui launcher assets were not staged by the build'
                  % (exe_dir / tree))
     shutil.copytree(exe_dir / 'assets', stage / 'assets')
+    if config.generated_boxart is not None:
+        config.launcher_boxart = ctx.runtime_build / config.generated_boxart
+        if not config.launcher_boxart.is_file():
+            fail('missing generated launcher boxart: %s' % config.launcher_boxart)
     if config.launcher_boxart is not None:
         staged = stage / 'assets/img/boxart.tga'
         if not staged.is_file() or sha256(staged) != sha256(config.launcher_boxart):
