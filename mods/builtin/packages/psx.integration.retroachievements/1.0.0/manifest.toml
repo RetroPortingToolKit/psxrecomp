@@ -1,0 +1,30 @@
+format_version = 5
+id = "psx.integration.retroachievements"
+version = "1.0.0"
+name = "RetroAchievements"
+author = "PSXRecomp contributors / RetroAchievements"
+description = "Optional official rc_client integration. Casual only; sign in below. Sessions use Windows Credential Manager, never plaintext settings."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "retroachievements"
+name = "RetroAchievements"
+description = "Earn achievements during normal gameplay. Requires your own RetroAchievements account and a supported original disc. Fully optional; no sign-in is needed to play."
+group = "Online"
+default_enabled = false
+
+[[option]]
+feature = "retroachievements"
+id = "notifications"
+label = "Show achievement notifications"
+description = "Show badges and achievement titles without interrupting gameplay. Turning this off does not stop achievement evaluation or unlocks."
+type = "boolean"
+default = "true"
+
+[[plugin]]
+feature = "retroachievements"
+id = "psx.retroachievements"

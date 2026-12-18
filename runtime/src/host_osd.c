@@ -389,6 +389,88 @@ static void sdl_logical_size(SDL_Renderer *renderer, int *lw, int *lh) {
 }
 #endif
 
+#if defined(PSX_RETROACHIEVEMENTS) && HOST_OSD_VISUAL
+#define RA_W 520
+#define RA_H 80
+static uint32_t s_ra_image[RA_W * RA_H];
+#define RA_OVERVIEW_H 224
+static uint32_t s_ra_overview[RA_W*RA_OVERVIEW_H];
+static int s_ra_overview_active;
+static Uint32 s_ra_expire;
+static int s_ra_active;
+static int ra_visible(void) {
+    if(s_ra_active && (int32_t)(SDL_GetTicks()-s_ra_expire)>=0) {
+        s_ra_active=0;s_needs_clear=1;
+    }
+    return s_ra_active;
+}
+static void ra_text(const char* text,int x,int y,int scale,int limit) {
+    if(!text)return;
+    for(int i=0;text[i] && i<limit;++i) {
+        unsigned char c=(unsigned char)text[i];if(c<32 || c>126)c='?';
+        for(int row=0;row<8;++row)for(int col=0;col<8;++col)if(FONT8X8[c-32][row]&(1<<col))
+            for(int dy=0;dy<scale;++dy)for(int dx=0;dx<scale;++dx) {
+                int px=x+i*8*scale+col*scale+dx,py=y+row*scale+dy;
+                if((unsigned)px<RA_W && (unsigned)py<RA_H)s_ra_image[py*RA_W+px]=0xFFF2F2F2u;
+            }
+    }
+}
+#else
+static int ra_visible(void){return 0;}
+#endif
+void host_osd_clear_achievement(void) {
+#if defined(PSX_RETROACHIEVEMENTS) && HOST_OSD_VISUAL
+    if(s_ra_active)s_needs_clear=1;s_ra_active=0;
+#endif
+}
+void host_osd_achievement(const char* title,const char* description,unsigned points,
+                          const uint32_t* badge,int bw,int bh,int duration_ms) {
+#if defined(PSX_RETROACHIEVEMENTS) && HOST_OSD_VISUAL
+    if(!title || duration_ms<=0)return;
+    for(int i=0;i<RA_W*RA_H;++i)s_ra_image[i]=0xEE20242Au;
+    if(badge && bw>0 && bh>0 && bw<=256 && bh<=256) {
+        for(int y=0;y<64;++y)for(int x=0;x<64;++x)
+            s_ra_image[(y+8)*RA_W+x+8]=badge[(y*bh/64)*bw+x*bw/64];
+    } else {
+        ra_text("RA",22,27,2,2);
+    }
+    ra_text(title,80,8,2,27);
+    char score[64];snprintf(score,sizeof(score),"RetroAchievements / Casual / %u points",points);
+    ra_text(score,80,34,1,52);ra_text(description,80,54,1,52);
+    s_ra_expire=SDL_GetTicks()+(Uint32)duration_ms;s_ra_active=1;s_needs_clear=0;
+#else
+    (void)title;(void)description;(void)points;(void)badge;(void)bw;(void)bh;(void)duration_ms;
+#endif
+}
+
+void host_osd_achievement_overview(const char* heading,const char* title,const char* description,const uint32_t* badge) {
+#if defined(PSX_RETROACHIEVEMENTS) && HOST_OSD_VISUAL
+    s_ra_overview_active=title!=NULL;s_needs_clear=1;
+    if(!title)return;
+    for(int i=0;i<RA_W*RA_OVERVIEW_H;++i)s_ra_overview[i]=0xF020242Au;
+    if(badge)for(int y=0;y<64;++y)for(int x=0;x<64;++x)s_ra_overview[(y+32)*RA_W+x+8]=badge[y*64+x];
+    const char* texts[]={heading,title,description,"Shift+F6: close   Page Up / Page Down: browse"};
+    const int ys[]={8,32,88,208};
+    const int xs[]={8,80,8,8};
+    const int widths[]={62,53,62,62};
+    const int rows[]={2,6,13,1};
+    for(int n=0;n<4;++n) {
+        const char* text=texts[n]?texts[n]:"";int column=0,line=0;
+        for(int i=0;text[i] && line<rows[n];++i) {
+            unsigned char c=(unsigned char)text[i];
+            if(c=='\n' || column>=widths[n]){column=0;++line;if(c=='\n')continue;if(line>=rows[n])break;}
+            if(c<32 || c>126)c='?';
+            for(int y=0;y<8;++y)for(int x=0;x<8;++x)if(FONT8X8[c-32][y]&(1<<x))
+                s_ra_overview[(ys[n]+line*8+y)*RA_W+xs[n]+column*8+x]=0xFFF2F2F2u;
+            ++column;
+        }
+    }
+#else
+    (void)heading;(void)title;(void)description;(void)badge;
+#endif
+}
+
+
 void host_osd_push(const char *msg, int duration_ms) {
 #if !HOST_OSD_VISUAL
     (void)msg;
@@ -476,7 +558,10 @@ int host_osd_needs_present(void) {
 #if !HOST_OSD_VISUAL
     return 0;
 #else
-    if (msg_visible() || s_status_active || s_diagnostic_active || vol_visible()) return 1;
+#if defined(PSX_RETROACHIEVEMENTS)
+    if (s_ra_overview_active) return 1;
+#endif
+    if (ra_visible() || msg_visible() || s_status_active || s_diagnostic_active || vol_visible()) return 1;
     return s_needs_clear;
 #endif
 }
@@ -488,6 +573,14 @@ int host_osd_image(const uint32_t **pixels, int *w, int *h) {
     if (h) *h = 0;
     return 0;
 #else
+#if defined(PSX_RETROACHIEVEMENTS)
+    if (ra_visible()) {
+        if (pixels) *pixels=s_ra_image; if (w) *w=RA_W; if (h) *h=RA_H; return 1;
+    }
+    if (s_ra_overview_active) {
+        if (pixels) *pixels=s_ra_overview; if (w) *w=RA_W; if (h) *h=RA_OVERVIEW_H; return 1;
+    }
+#endif
     const int show_msg = msg_visible();
     if (!show_msg && !s_status_active && !s_diagnostic_active) {
         if (pixels) *pixels = NULL;
