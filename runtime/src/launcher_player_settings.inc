@@ -206,17 +206,8 @@ int player_settings_choice(void* context,const char* package,const char* feature
     std::string value;
     while (std::getline(list,value,',')) if (index--==0) {
         *out={}; std::snprintf(out->value,sizeof out->value,"%s",value.c_str());
-        const char* label=value.c_str();
-        if (!std::strcmp(option,"video.internal_resolution")) {
-            if (value=="default") label="Game default";
-            else for (const auto& preset:k_psx_ir_presets) if (value==preset.id) label=preset.label;
-        }
-        if (!std::strcmp(option,"video.texture_filtering")) {
-            if (value=="nearest") label="Nearest";
-            else if (value=="bilinear") label="Bilinear";
-            else if (value=="stable") label="Stable 3D (OpenGL)";
-            else if (value=="xbr") label="xBR";
-        }
+        const char* label=PSXRecompV4::player_setting_choice_label(option,value);
+        if (!label) label=value.c_str();
         std::snprintf(out->label,sizeof out->label,"%s",label); return 1;
     }
     return 0;
