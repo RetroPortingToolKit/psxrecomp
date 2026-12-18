@@ -710,6 +710,7 @@ static int           s_present_w = 0, s_present_h = 0;
 static GLuint        s_osd_tex = 0;
 static int           s_osd_tw = 0, s_osd_th = 0;
 static GLuint        s_present_prog = 0, s_present_vao = 0;
+static GLuint        s_transition_prog;
 static GLuint        s_xr_color_prog = 0, s_xr_native_tex = 0;
 static GLuint s_xr_surface_program,s_xr_surface_vao,s_xr_surface_vbo,s_xr_surface_tex[2];
 static GLuint s_capture_read_tex,s_capture_read_fbo;
@@ -6998,6 +6999,7 @@ void gl_renderer_shutdown(void) {
         ensure_cpu();
         /* The upload buffer belongs to this context: a lobby rematch
          * creates a new one, which must create its own. */
+        if (s_transition_prog && p_glDeleteProgram) p_glDeleteProgram(s_transition_prog);
         if (s_raw_pbo) p_glDeleteBuffers(1, &s_raw_pbo);
         SDL_GL_DeleteContext(s_ctx); s_ctx = NULL;
     }
@@ -7016,6 +7018,7 @@ void gl_renderer_shutdown(void) {
     s_depth24_skip_up = 0;
     rect_clear(&s_d24_skip_fb);
     hold_invalidate();
+    s_transition_prog = 0;
     s_hold_tex = 0;
     s_hold_fbo = 0;
     s_hold_tw = 0;
@@ -10468,7 +10471,76 @@ static void present_bezel(int ww, int wh, int lx, int ly, int lw, int lh) {
     p_glUseProgram(0);
 }
 
-int gl_renderer_present_hold_last(void) {
+/* Full-drawable effects sample the previous completed picture. The line
+ * offsets are stable per source row, independent of refresh rate. A live
+ * fade modulates the existing wide target without sampling it. */
+static const char *TRANSITION_FS =
+    "#version 330\n"
+    "in vec2 v_uv; out vec4 frag; uniform sampler2D u_tex;\n"
+    "uniform vec4 u_fx; uniform vec2 u_band;\n"
+    "void main(){\n"
+    "  if(u_band.x>0.){\n"
+    "    frag=vec4(0.,0.,0.,1.-u_fx.x); return;\n"
+    "  }\n"
+    "  vec2 q=v_uv-.5;\n"
+    "  vec3 c=texture(u_tex,.5+q/max(u_fx.z,1.)).rgb;\n"
+    "  float row=floor(v_uv.y*u_band.y);\n"
+    "  float speed=.78+.44*fract(52.982*fract(row*.06711056));\n"
+    "  float edge=u_fx.w*speed*1.5;\n"
+    "  float k=smoothstep(edge-.12,edge,v_uv.x);\n"
+    "  frag=vec4(mix(c,vec3(1.),u_fx.y)*u_fx.x*k,1.);\n"
+    "}\n";
+
+static void draw_transition(const PSXModWideTransition *fx, int x, int y, int w, int h,
+                            int lines, GLuint target) {
+    GLuint p = s_transition_prog;
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, target);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(x, y, w, h);
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, s_hold_image.tex);
+    p_glUseProgram(p);
+    p_glUniform1i(p_glGetUniformLocation(p,"u_tex"),0);
+    p_glUniform4f(p_glGetUniformLocation(p,"u_uv_rect"),0,1,1,0);
+    p_glUniform4f(p_glGetUniformLocation(p,"u_fx"),fx->gain,fx->white,fx->zoom,fx->wipe);
+    p_glUniform2f(p_glGetUniformLocation(p,"u_band"),target ? 1.f : 0.f,(float)lines);
+    if (target) {
+        glEnable(GL_BLEND);
+        p_glBlendEquationSeparate(PSXGL_FUNC_ADD, PSXGL_FUNC_ADD);
+        p_glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ZERO,GL_ONE);
+    } else glDisable(GL_BLEND);
+    p_glBindVertexArray(s_present_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    p_glBindVertexArray(0);
+    p_glUseProgram(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_BLEND);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+}
+
+static int transition_ready(void) {
+    if (s_ctx && !s_transition_prog)
+        s_transition_prog = build_program(PRESENT_VS, TRANSITION_FS);
+    return s_transition_prog && s_present_vao;
+}
+
+int gl_renderer_wide_fade(int y, int height, int gain, int apply) {
+    GL_RT_SYNC("wide_fade");
+    if (!g_wide_cur || !view_enabled || !transition_ready() ||
+        y < 0 || y >= VRAM_H || height <= 0 || height > VRAM_H - y) return 0;
+    if (apply && gain < 128) {
+        flush_flat_batch();
+        flush_tex_batch();
+        hiw_flush_queue();
+        PSXModWideTransition fx = {gain / 128.f, 0, 1, 0};
+        draw_transition(&fx, 0, y * s_out_scale, g_wide_w * s_out_scale,
+                        height * s_out_scale, height, g_wide_cur);
+    }
+    return 1;
+}
+
+static int present_held(const PSXModWideTransition *fx, int lines) {
     GL_RT_SYNC("present_hold_last");
     int ww = 0, wh = 0;
     int lx, ly, lw, lh;
@@ -10504,9 +10576,12 @@ int gl_renderer_present_hold_last(void) {
                 lx = 0;
             }
         }
-        /* v_flip=0: drawable capture is already screen-oriented. */
-        present_target_quad(s_hold_image.tex, s_hold_image.w, s_hold_image.h,
-                            0, 0, s_hold_image.w, s_hold_image.h, 0, lx, ly, lw, lh, 0, 0, 1);
+        if (fx) draw_transition(fx, lx, ly, lw, lh, lines, 0);
+        else {
+            /* v_flip=0: drawable capture is already screen-oriented. */
+            present_target_quad(s_hold_image.tex, s_hold_image.w, s_hold_image.h,
+                                0, 0, s_hold_image.w, s_hold_image.h, 0, lx, ly, lw, lh, 0, 0, 1);
+        }
     } else {
         if (s_hold_force_4_3)
             letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
@@ -10732,6 +10807,10 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
                         bits, GL_NEAREST);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
+}
+
+int gl_renderer_present_hold_last(void) {
+    return present_held(NULL, 0);
 }
 
 /* GPU-direct native-wide present: blit the displayed buffer's wide FBO straight
@@ -11435,6 +11514,17 @@ int gl_renderer_present_wide_fbo_shutter(int disp_x, int disp_y, int disp_h, int
                                   ws_shutter_clamp(shutter_open_q16));
     dyn_after_present();
     return r;
+}
+
+int gl_renderer_present_wide_transition(int x, int y, int h, int linear,
+                                        uint32_t shutter, const PSXModWideTransition *fx) {
+    GL_RT_SYNC("wide_transition");
+    if (s_hold_kind != HOLD_DRAWABLE || !transition_ready())
+        return gl_renderer_present_wide_fbo_shutter(x, y, h, linear, shutter);
+    gpu_fmv_hd_reset_tracking();
+    int result = present_held(fx, h);
+    dyn_after_present();
+    return result;
 }
 
 int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear) {

@@ -321,6 +321,10 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
  * read for. */
 int gl_renderer_present_wide_fbo_shutter(int disp_x, int disp_y, int disp_h, int linear,
                                          uint32_t shutter_open_q16);
+int gl_renderer_wide_fade(int y, int height, int gain, int apply);
+struct PSXModWideTransition;
+int gl_renderer_present_wide_transition(int x, int y, int h, int linear,
+                                        uint32_t shutter, const struct PSXModWideTransition *effect);
 /* Shutter for the next gl_renderer_present() wide frame (CPU-readout fallback);
  * reveal_src/total_src are source columns. Consumed by that present. */
 /* Fixed frame (ws_shutter.h): reveal/total source columns of the wide present,

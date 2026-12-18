@@ -563,6 +563,22 @@ uint32_t psx_mod_display_width(void);
 /* Height companion to psx_mod_display_width(); same conventions. */
 uint32_t psx_mod_display_height(void);
 
+/* Opt-in OpenGL native-wide scanout effect. Called on the emulation thread
+ * with the visible framebuffer's origin. Return zero for normal presentation.
+ * Samples the last complete drawable without feeding the result back.
+ * Gain, white mix and horizontal line wipe are fractions in [0,1], zoom >= 1.
+ * No effect on guest VRAM, native aspect, movies or other backends. */
+typedef struct PSXModWideTransition {
+    float gain, white, zoom, wipe;
+} PSXModWideTransition;
+typedef int (*PSXModWideTransitionProvider)(int x, int y, PSXModWideTransition *out);
+void psx_mod_set_wide_transition_provider(PSXModWideTransitionProvider provider);
+
+/* Mark each 15-bit, monochrome-modulated framebuffer strip in a full
+ * screen fade. On the OpenGL full-view mirror the strip at x=0 applies
+ * the gain once across the whole target. Guest rendering stays intact. */
+void psx_mod_tag_wide_fade_strip(uint32_t primitive);
+
 /* Opt-in presentation hold for a game that retains its previous framebuffer
  * while loading. The pure, cheap emulation-thread predicate returns HOLD
  * only while that SAME scene remains displayed; no GPU/API recursion allowed.

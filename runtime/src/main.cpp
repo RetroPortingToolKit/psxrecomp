@@ -1736,6 +1736,11 @@ extern "C" void debug_get_fmv_config(int *auto_skip, uint32_t *total_table,
 static int           g_video_depth24_trailing_margin = 8;
 static int           g_video_aspect_num = 4;
 static int           g_video_aspect_den = 3;
+static PSXModWideTransitionProvider g_wide_transition;
+extern "C" void psx_mod_set_wide_transition_provider(PSXModWideTransitionProvider provider) {
+    g_wide_transition = provider;
+}
+
 static unsigned      g_vertical_trim_43 = 0;
 extern "C" int psx_mod_set_43_vertical_trim(unsigned lines_per_edge) {
     if (lines_per_edge > 24) return 0;
@@ -1948,6 +1953,7 @@ static void reset_mod_owned_presentation(void) {
     g_ws_adaptive_max_num = 16;
     g_ws_adaptive_max_den = 9;
     gpu_ws_set_auto_ui_proportional(g_ws_auto_ui_proportional_cfg ? 1 : 0);
+    psx_mod_set_wide_transition_provider(nullptr);
     psx_mod_set_world_scene_predicate(nullptr);
     gpu_ws_set_native_scene_predicate(nullptr);
     /* Projection recovery and its clipping belong to this session's mod. */
@@ -12132,9 +12138,15 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                  * the wide surface for this buffer doesn't exist yet. */
                 const int wide_base = local_viewport_wide
                     ? gpu_ws_netplay_local_viewport_base_x() : (int)di.display_x;
-                if (gl_renderer_present_wide_fbo_shutter(wide_base, (int)di.display_y,
-                                                         (int)h, g_video_aa ? 1 : 0,
-                                                         shutter_open)) {
+                PSXModWideTransition effect{};
+                const int y = (int)di.display_y;
+                const bool transition = !local_viewport_wide && g_wide_transition &&
+                    g_wide_transition(wide_base, y, &effect);
+                if (transition
+                        ? gl_renderer_present_wide_transition(wide_base, y, h, g_video_aa,
+                                                             shutter_open, &effect)
+                        : gl_renderer_present_wide_fbo_shutter(wide_base, y, h, g_video_aa,
+                                                              shutter_open)) {
                     netplay_note_present();
                     return ep;
                 }

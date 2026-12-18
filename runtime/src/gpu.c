@@ -3089,6 +3089,20 @@ void gpu_ws_tag_feedback_rect(uint32_t prim) {
                               1, &guard, (uint32_t)s_frame_count);
 }
 
+void psx_mod_tag_wide_fade_strip(uint32_t prim) {
+    if (!ws_native_wide_configured() || (prim & 3u) || prim > UINT32_MAX - 4u)
+        return;
+    uint32_t words[12], count;
+    if (!ws_hud_command_words(prim + 4u, words, &count) || count != 9u ||
+        (words[0] >> 24) != 0x2c || ((words[4] >> 23) & 3) != 2 ||
+        (words[0] & 0xffffffu) != (words[0] & 255u) * 0x010101u ||
+        (words[0] & 255u) > 128) return;
+    /* Flat masks have five words. A textured strip cannot match one. */
+    WsPrepassPacketGuard guard = ws_prepass_packet_guard(words, count);
+    ws_hud_anchor_insert(ws_screen_mask_tags, WS_HUD_ANCHOR_TABLE_SIZE,
+                         GPU_RAM_KEY(prim + 4u), 0, &guard, (uint32_t)s_frame_count);
+}
+
 void gpu_ws_tag_screen_mask_quad(uint32_t prim) {
     if (!ws_native_wide_configured() || (prim & 3u) || prim > UINT32_MAX - 4u)
         return;
@@ -8421,7 +8435,19 @@ static void gp0_dispatch_command(uint8_t opcode) {
             gp0_exec_mono_quad();
             break;
         case 0x2C: case 0x2D: case 0x2E: case 0x2F:
-            gp0_exec_textured_quad();
+            if (opcode == 0x2C && ((gp0_cmd_buf[4] >> 23) & 3) == 2 &&
+                gp0_cmd_source_addr != UINT32_MAX && gr_backend() == GR_BACKEND_OPENGL &&
+                ws_hud_anchor_lookup(ws_screen_mask_tags, WS_HUD_ANCHOR_TABLE_SIZE,
+                    GPU_RAM_KEY(gp0_cmd_source_addr), gp0_cmd_buf, 9u,
+                    (uint32_t)s_frame_count, NULL) && ws_view_enabled() &&
+                gl_renderer_wide_fade(draw_offset_y, (int)(gp0_cmd_buf[5] >> 16),
+                                      gp0_cmd_buf[0] & 255, gp0_cmd_buf[1] == 0)) {
+                gr_wide_disable_target();
+                gp0_exec_textured_quad();
+                ws_nw_sync_target();
+            } else {
+                gp0_exec_textured_quad();
+            }
             break;
         case 0x30: case 0x31: case 0x32: case 0x33:
             gp0_exec_shaded_tri();
