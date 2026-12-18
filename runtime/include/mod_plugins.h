@@ -405,6 +405,9 @@ void psx_mod_set_widescreen_view_anchor(int enabled, int32_t shift);
 /* Tag a variable-size sprite by DMA packet address. Repeat at its authored
  * horizontal period only in the side margins, preserving transparency. */
 void psx_mod_tag_widescreen_repeat_rect(uint32_t prim, int32_t period);
+/* Tag one complete, axis-aligned GT4 tile of a horizontal strip. The strip
+ * must end at the two tiles that cover the first and last display pixels. */
+void psx_mod_tag_widescreen_repeat_quad(uint32_t prim);
 /* Persistent native-wide view from the world available beyond the native
  * view's left/right edge, in native pixels (negative = 0). The reveal leans
  * toward the side with world; a room narrower than the wide frame is centred

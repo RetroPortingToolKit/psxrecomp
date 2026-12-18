@@ -3065,6 +3065,18 @@ void psx_mod_tag_widescreen_repeat_rect(uint32_t prim, int32_t period) {
     ws_tag_repeat_rect(prim, period, 1);
 }
 
+void psx_mod_tag_widescreen_repeat_quad(uint32_t prim) {
+    uint32_t words[12], count = 0;
+    if (!ws_native_wide_configured() || (prim & 3u) || prim > UINT32_MAX - 4u ||
+        !ws_hud_command_words(prim + 4u, words, &count) || count != 12u ||
+        (words[0] >> 26) != 0x0fu) return;
+    int period = (int16_t)words[4] - (int16_t)words[1];
+    if (period <= 0) return;
+    WsPrepassPacketGuard guard = ws_prepass_packet_guard(words, count);
+    ws_repeat_rect_tag_insert(ws_repeat_rect_tags, GPU_RAM_KEY((prim + 4u)),
+                              period, &guard, (uint32_t)s_frame_count);
+}
+
 void gpu_ws_tag_feedback_rect(uint32_t prim) {
     if (!ws_native_wide_configured() || (prim & 3u) || prim > UINT32_MAX - 4u)
         return;
@@ -6539,6 +6551,39 @@ static void gp0_exec_shaded_textured_quad(void) {
                                          vx[1], vy[1], u[1], v[1], c[1],
                                          vx[3], vy[3], u[3], v[3], c[3],
                                          clut_x, clut_y, tpage, raw_texture);
+    }
+
+    /* Continue a tagged strip from its outermost tiles only. Each original
+     * already draws its overhang, so the next copy starts a full tile away.
+     * This keeps scrolling phase and avoids double blending translucent sky. */
+    if (rej_a || rej_b || vx[0] != vx[2] || vx[1] != vx[3] ||
+        vy[0] != vy[1] || vy[2] != vy[3] || gp0_cmd_source_addr == UINT32_MAX)
+        return;
+    int left = (int)draw_area_left, right = (int)draw_area_right + 1;
+    if ((vx[0] > left && vx[1] < right) || right - left != (int)ws_disp_w())
+        return;
+    int margin = draw_area_wide_x_margin();
+    if (margin <= 0) return;
+    int period = ws_repeat_rect_tag_lookup(ws_repeat_rect_tags,
+        gp0_cmd_source_addr & 0x1FFFFFFFu, gp0_cmd_buf,
+        (uint32_t)gp0_words_needed, (uint32_t)s_frame_count);
+    if (period <= 0 || vx[1] - vx[0] != period) return;
+    if (ws_view_enabled()) margin += abs(ws_view_packet_shift);
+    for (int side = -1; side <= 1; side += 2) {
+        int edge = side < 0 ? left : right - 1;
+        if (vx[0] > edge || vx[1] <= edge) continue;
+        for (int dx = side * period;
+             side < 0 ? vx[1] + dx > left - margin : vx[0] + dx < right + margin;
+             dx += side * period) {
+            gr_draw_shaded_textured_triangle(vx[0]+dx, vy[0], u[0], v[0], c[0],
+                                             vx[1]+dx, vy[1], u[1], v[1], c[1],
+                                             vx[2]+dx, vy[2], u[2], v[2], c[2],
+                                             clut_x, clut_y, tpage, raw_texture);
+            gr_draw_shaded_textured_triangle(vx[2]+dx, vy[2], u[2], v[2], c[2],
+                                             vx[1]+dx, vy[1], u[1], v[1], c[1],
+                                             vx[3]+dx, vy[3], u[3], v[3], c[3],
+                                             clut_x, clut_y, tpage, raw_texture);
+        }
     }
 }
 
