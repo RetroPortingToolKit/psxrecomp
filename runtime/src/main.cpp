@@ -10746,6 +10746,12 @@ static const CPUState *s_replay_cpu = nullptr;
 static std::string s_replay_serial;
 
 extern "C" void replay_host_osd(const char *text, int ms) {
+#ifdef PSX_SPEEDRUN
+    // The player exits immediately on refusal, before a toast can be seen.
+    if (*speedrun_input_path && !g_hidden_window && !g_headless &&
+        !std::strncmp(text, "Replay not played:", 18))
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Cannot play replay", text, nullptr);
+#endif
     std::fprintf(stdout, "replay_osd: %s\n", text);
     std::fflush(stdout);
     host_osd_push(text, ms);

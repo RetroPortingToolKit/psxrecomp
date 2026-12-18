@@ -91,10 +91,11 @@ int speedrun_badge_image(const uint32_t **pixels, int *w, int *h) {
 void speedrun_badge_rect(int width, int height, int w, int h, int rect[4]) {
     const int cw = std::min(width, height * 4 / 3);
     const int ch = std::min(height, width * 3 / 4);
-    rect[2] = w * cw / 364;
-    rect[3] = h * ch / 224;
+    // Four fifths of the menu text size, clear of the upper-right edge.
+    rect[2] = w * cw * 4 / (364 * 5);
+    rect[3] = h * ch * 4 / (224 * 5);
     rect[0] = (width + cw) / 2 - rect[2] - cw / 32;
-    rect[1] = (height + ch) / 2 - rect[3] - ch / 24;
+    rect[1] = (height - ch) / 2 + ch / 24;
 }
 
 void speedrun_tick(uint32_t sequence, uint16_t buttons) {
