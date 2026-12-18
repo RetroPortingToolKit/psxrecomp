@@ -9540,10 +9540,15 @@ static void present_image_ring_gl_forget(void) {}  /* no ring in this build */
 /* Host overlays (OSD text, volume bar, rewind strip, savestate menu) are
  * rasterized by the emulation thread. A recorded present carries a copy taken
  * at record time; replay draws that copy (ov_* below), never the live ones. */
+#ifdef PSX_SPEEDRUN
+enum { OVERLAY_COUNT = 5 };
+#else
+enum { OVERLAY_COUNT = 4 };
+#endif
 static struct {
     int valid, needs_present;
-    const uint32_t *px[4];
-    int w[4], h[4];
+    const uint32_t *px[OVERLAY_COUNT];
+    int w[OVERLAY_COUNT], h[OVERLAY_COUNT];
     float slide;
 } s_rth_ov;
 static int ov_image(int i, const uint32_t **px, int *w, int *h) {
@@ -9555,6 +9560,9 @@ static int ov_image(int i, const uint32_t **px, int *w, int *h) {
     case 0: return host_osd_image(px, w, h);
     case 1: return host_osd_volume_image(px, w, h);
     case 2: return psx_rewind_overlay_image(px, w, h);
+#ifdef PSX_SPEEDRUN
+    case 4: return speedrun_badge_image(px, w, h);
+#endif
     default: return psx_host_menu_overlay_image(px, w, h);
     }
 }
@@ -10140,6 +10148,13 @@ static void gl_swap_with_osd(void) {
              * volume bar, rewind strip, save-state menu or overlay menu. The
              * title's HUD layer (psx_host_hud_draw) is part of the image. */
             const int cap_on = psx_capture_active();
+#ifdef PSX_SPEEDRUN
+            if (ov_image(4, &px, &ow, &oh) && px) {
+                int rect[4];
+                speedrun_badge_rect(ww, wh, ow, oh, rect);
+                gl_draw_osd_image(px, ow, oh, rect[2], rect[3], rect[0], rect[1], ww, wh);
+            }
+#endif
             if (!cap_on && ov_image(0, &px, &ow, &oh) && px)
                 gl_draw_osd_image(px, ow, oh, ow * ui, oh * ui,
                                   margin, margin, ww, wh);
@@ -11751,14 +11766,14 @@ typedef struct RthOvHdr {
     uint64_t latency_frame,guest_cycle;
     GeometryTiming geometry_timing;
     uint64_t present_deadline, record_ns;
-    int32_t needs_present, has, w[4], h[4];
+    int32_t needs_present, has, w[OVERLAY_COUNT], h[OVERLAY_COUNT];
     float   slide;
     int32_t args[8], nargs;
 } RthOvHdr;
 
 static int rth_record_present(uint16_t op, int n, const int32_t *v) {
-    const uint32_t *px[4] = { NULL, NULL, NULL, NULL };
-    int w[4] = { 0 }, h[4] = { 0 };
+    const uint32_t *px[OVERLAY_COUNT] = { NULL };
+    int w[OVERLAY_COUNT] = { 0 }, h[OVERLAY_COUNT] = { 0 };
     RthOvHdr hd;
     memset(&hd, 0, sizeof hd);
     hd.latency_frame=latency_ring_current_frame();
@@ -11769,7 +11784,7 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     hd.record_ns = s_present_deadline_record ? rt_now_ns() : 0;
     s_present_deadline_record = 0;
     hd.needs_present = host_osd_needs_present();
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < OVERLAY_COUNT; i++) {
         if (ov_image(i, &px[i], &w[i], &h[i]) && px[i] && w[i] > 0 && h[i] > 0) {
             hd.has |= 1 << i; hd.w[i] = w[i]; hd.h[i] = h[i];
         }
@@ -11778,13 +11793,13 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     hd.nargs = n;
     for (int i = 0; i < n && i < 8; i++) hd.args[i] = v[i];
     size_t bytes = sizeof hd;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < OVERLAY_COUNT; i++)
         if (hd.has & (1 << i)) bytes += (size_t)hd.w[i] * hd.h[i] * 4u;
     uint8_t *p = (uint8_t *)rt_cmd_begin(op, 0, (uint32_t)bytes);
     if (!p) return 0;
     memcpy(p, &hd, sizeof hd);
     uint8_t *q = p + sizeof hd;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < OVERLAY_COUNT; i++)
         if (hd.has & (1 << i)) {
             size_t n4 = (size_t)hd.w[i] * hd.h[i] * 4u;
             memcpy(q, px[i], n4);
@@ -11828,7 +11843,7 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     s_rth_ov.valid = 1;
     s_rth_ov.needs_present = hd.needs_present;
     s_rth_ov.slide = hd.slide;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < OVERLAY_COUNT; i++)
         if (hd.has & (1 << i)) {
             s_rth_ov.px[i] = (const uint32_t *)q;
             s_rth_ov.w[i] = hd.w[i];

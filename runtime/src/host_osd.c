@@ -4,6 +4,9 @@
  * remains available for headless / launcher-less builds. */
 
 #include "host_osd.h"
+#ifdef PSX_SPEEDRUN
+#include "speedrun.h"
+#endif
 #include "host_osd_wrap.h"
 #include "psx_rewind.h"
 #include "psx_savestate_menu.h"
@@ -484,6 +487,9 @@ int host_volume_adjust(int delta) {
 }
 
 int host_osd_needs_present(void) {
+#ifdef PSX_SPEEDRUN
+    if (speedrun_badge_visible()) return 1;
+#endif
     if (psx_rewind_needs_present()) return 1;
     if (psx_savestate_menu_needs_present()) return 1;
 #if !HOST_OSD_VISUAL
@@ -575,6 +581,14 @@ void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
         if (ui < 1) ui = 1;
         if (ui > 8) ui = 8;
         margin = 8 * ui;
+#ifdef PSX_SPEEDRUN
+        if (speedrun_badge_image(&px, &w, &h)) {
+            int rect[4];
+            speedrun_badge_rect(lw, lh, w, h, rect);
+            sdl_blit_argb(renderer, &s_sdl_tex, &s_sdl_tw, &s_sdl_th, px, w, h,
+                          rect[0], rect[1], rect[2], rect[3]);
+        }
+#endif
         if (host_osd_image(&px, &w, &h) && px)
             sdl_blit_argb(renderer, &s_sdl_tex, &s_sdl_tw, &s_sdl_th, px, w, h,
                           margin, margin, w * ui, h * ui);

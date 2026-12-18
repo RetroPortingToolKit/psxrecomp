@@ -24,6 +24,9 @@
 #include "video_telemetry.h"
 #include "gpu_sw_renderer.h"
 #include "host_osd.h"
+#ifdef PSX_SPEEDRUN
+#include "speedrun.h"
+#endif
 #include "psx_savestate_menu.h"
 #include "psx_host_menu.h"
 #include "psx_rewind.h"
@@ -2539,8 +2542,9 @@ static void vk_osd_copy_rect(VkCommandBuffer cb, VkImage sc,
     if (x + dw > (int)s_sc_extent.width) dw = (int)s_sc_extent.width - x;
     if (y + dh > (int)s_sc_extent.height) dh = (int)s_sc_extent.height - y;
     if (dw < 1 || dh < 1) return;
-    memcpy((uint8_t *)s_osd_map + (size_t)buf_off, px,
-           (size_t)w * (size_t)h * 4u);
+    if ((const void *)px != (uint8_t *)s_osd_map + (size_t)buf_off)
+        memcpy((uint8_t *)s_osd_map + (size_t)buf_off, px,
+               (size_t)w * (size_t)h * 4u);
     VkBufferImageCopy bc = {0};
     bc.bufferOffset = buf_off;
     bc.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -2564,7 +2568,16 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
     const int have_rw = psx_rewind_overlay_image(&rw_px, &rw, &rh) && rw_px;
     const int have_ssm =
         psx_host_menu_overlay_image(&ssm_px, &sw, &sh) && ssm_px;
-    if (!have_text && !have_vol && !have_rw && !have_ssm) {
+    VkDeviceSize badge_bytes = 0;
+#ifdef PSX_SPEEDRUN
+    int bw, bh, rect[4];
+    const uint32_t *badge;
+    if (speedrun_badge_image(&badge, &bw, &bh)) {
+        speedrun_badge_rect((int)s_sc_extent.width, (int)s_sc_extent.height, bw, bh, rect);
+        badge_bytes = (VkDeviceSize)rect[2] * rect[3] * 4u;
+    }
+#endif
+    if (!have_text && !have_vol && !have_rw && !have_ssm && !badge_bytes) {
         host_osd_present_done();
         return;
     }
@@ -2582,7 +2595,7 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
         have_rw ? (VkDeviceSize)rw * (VkDeviceSize)rh * 4u : 0;
     VkDeviceSize ssm_bytes =
         have_ssm ? (VkDeviceSize)sw * (VkDeviceSize)sh * 4u : 0;
-    VkDeviceSize bytes = text_bytes + vol_bytes + rw_bytes + ssm_bytes;
+    VkDeviceSize bytes = text_bytes + vol_bytes + rw_bytes + ssm_bytes + badge_bytes;
     if (bytes > s_osd_cap) {
         p_vkQueueWaitIdle(s_queue);
         osd_staging_free();
@@ -2594,6 +2607,16 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
     }
     const int margin = 8;
     VkDeviceSize off = 0;
+#ifdef PSX_SPEEDRUN
+    if (badge_bytes) {
+        uint32_t *dst = (uint32_t *)s_osd_map;
+        for (int j = 0; j < rect[3]; j++)
+            for (int i = 0; i < rect[2]; i++)
+                dst[j*rect[2]+i] = badge[(j*bh/rect[3])*bw + i*bw/rect[2]];
+        vk_osd_copy_rect(cb, sc, dst, rect[2], rect[3], rect[0], rect[1], off);
+        off += badge_bytes;
+    }
+#endif
     if (have_text) {
         vk_osd_copy_rect(cb, sc, text_px, tw, th, margin, margin, off);
         off += text_bytes;

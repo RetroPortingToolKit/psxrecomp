@@ -1,9 +1,9 @@
 format_version = 6
 id = "@PSX_RUN_ID@"
 version = "1.0.0"
-name = "Speedrun Diagnostics"
+name = "Speedrun Graphics"
 author = "psxrecomp"
-description = "Live runs are always recorded. Choose Replay file under Player 1 to watch a run."
+description = "Display options for the speedrun edition."
 save_compatibility = "shared"
 
 [[target]]
@@ -17,14 +17,6 @@ group = "Diagnostics"
 description = "Required for live speedruns."
 default_enabled = true
 hidden = true
-
-[[feature]]
-id = "osd"
-name = "Diagnostics - Input Display"
-channel = "stable"
-group = "Diagnostics"
-description = "Recording is always on. Enable this to also show buttons and frame numbers."
-default_enabled = false
 
 [[feature]]
 id = "resolution"
@@ -83,7 +75,4 @@ id = "psx.speedrun.interpolation"
 feature = "recording"
 id = "@PSX_RUN_ID@"
 
-[[plugin]]
-feature = "osd"
-id = "@PSX_RUN_ID@.osd"
 @PSX_RUN_EXTRA@

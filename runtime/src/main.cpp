@@ -19088,6 +19088,7 @@ namespace {
         gi->assist_binding_count = 0;
         gi->replay_input_path = speedrun_input_path;
         gi->replay_input_capacity = sizeof(speedrun_input_path);
+        gi->replay_show_inputs = &speedrun_show_inputs;
 #endif
 #if defined(RECOMP_LAUNCHER_HAS_FRACTIONAL_FAST_FORWARD)
         gi->assist_fast_forward_min = 10;

@@ -13,6 +13,8 @@ add --speedrun to the engine's normal package and verify commands. Use a
 distinct output and work directory. The suffix distinguishes editions with
 the same VERSION. The package pins the one generated manifest, requires live
 recording, supports the Player 1 replay picker and exits after replay review.
+The optional Show inputs checkbox belongs to the selected file source.
+Only the resolution and interpolation choices appear as mods.
 Use a recomp-ui revision with RECOMP_LAUNCHER_HAS_REPLAY_INPUT.
 
 Record and replay a short representative sequence before distribution.

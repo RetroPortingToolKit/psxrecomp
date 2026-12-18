@@ -573,6 +573,9 @@ std::string input_line(unsigned seat, uint16_t buttons, uint32_t frame) {
     if (!held) text += " -";
     text += "  F" + std::to_string(frame);
     if (replay_failed || recording_failed) text += " ERROR";
+#ifdef PSX_SPEEDRUN
+    else if (speedrun_playback) text += " PLAY";
+#endif
     else if (replaying) text += input_only ? " ROUTE" : " PLAY";
     else if (recording.is_open()) text += " REC";
     return text;
@@ -637,6 +640,13 @@ void tick() {
 #ifdef PSX_SPEEDRUN
     if (recording_failed) speedrun_failure("diagnostics unavailable");
     speedrun_tick(sequence, sio_get_pad_buttons_slot(0));
+#if PSX_DIAGNOSTIC_WITH_OSD
+    // The only speedrun display preference belongs to the replay source.
+    if (speedrun_playback && speedrun_show_inputs) {
+        const auto line = input_line(0, sio_get_pad_buttons_slot(0), sequence);
+        host_osd_set_diagnostics(line.c_str(), nullptr);
+    }
+#endif
 #endif
     Row row = sample(sequence);
     if (replaying) {

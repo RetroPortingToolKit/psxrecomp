@@ -218,6 +218,8 @@ def validate_diagnostics(manifest, name, game_id, diagnostics_id, staged, speedr
     if (diagnostics_id in ("mmx4.diagnostics", "mmx5.diagnostics") and
             recording not in features and "inputs" in features):
         recording = "inputs"  # Preserve the saved public control ID and plugin binding.
+    if speedrun and "osd" in features:
+        raise ValueError("speedrun input display belongs to the replay source: " + name)
     provided = [(recording, diagnostics_id)]
     if "osd" in features:
         provided.append(("osd", diagnostics_id + ".osd"))
@@ -250,7 +252,7 @@ def main():
     parser.add_argument("--mode", required=True, choices=("public", "playtest"),
                         help="release channel; recording defaults on and optional display off in both")
     parser.add_argument("--speedrun", action="store_true",
-                        help="require locked recording and visible display controls")
+                        help="require locked recording with display controlled by replay input")
     parser.add_argument("--no-replay-helper", action="store_true",
                         help="the title records with its own diagnostics package and ships "
                              "no replay-diagnostics.py")

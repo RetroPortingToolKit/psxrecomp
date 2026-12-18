@@ -1,6 +1,7 @@
 #include "speedrun.h"
 #include "mod_plugins.h"
 #include <atomic>
+#include <algorithm>
 #include <cstdlib>
 #include "host_osd.h"
 #include "playtest_diagnostic_paths.h"
@@ -13,12 +14,14 @@
 
 char speedrun_input_path[4096]{};
 int speedrun_playback;
+int speedrun_show_inputs;
 namespace {
 std::filesystem::path folder;
 std::ofstream activity;
 bool failed;
 SpeedrunSample last{};
 uint32_t released;
+SpeedrunBadge badge{};
 }
 
 static std::atomic_bool interpolate{false};
@@ -38,6 +41,7 @@ PSX_MOD_CONSTRUCTOR(register_speedrun_display) {
 
 void speedrun_begin() {
     folder.clear();
+    badge = {};
     if (activity.is_open()) activity.close();
     activity.clear();
     failed = false;
@@ -74,6 +78,25 @@ void speedrun_failure(const char *reason) {
     failed = true;
 }
 
+int speedrun_badge_visible() { return badge.pixels != nullptr; }
+
+int speedrun_badge_image(const uint32_t **pixels, int *w, int *h) {
+    *pixels = badge.pixels;
+    *w = badge.w;
+    *h = badge.h;
+    return *pixels != nullptr;
+}
+
+// Inset from the active 4:3 picture, including in pillarboxed windows.
+void speedrun_badge_rect(int width, int height, int w, int h, int rect[4]) {
+    const int cw = std::min(width, height * 4 / 3);
+    const int ch = std::min(height, width * 3 / 4);
+    rect[2] = w * cw / 364;
+    rect[3] = h * ch / 224;
+    rect[0] = (width + cw) / 2 - rect[2] - cw / 32;
+    rect[1] = (height + ch) / 2 - rect[3] - ch / 24;
+}
+
 void speedrun_tick(uint32_t sequence, uint16_t buttons) {
     SpeedrunSample current{};
     speedrun_sample(&current);
@@ -100,7 +123,8 @@ void speedrun_tick(uint32_t sequence, uint16_t buttons) {
     }
     const char *line = nullptr;
     if (failed) line = "RECORDING ERROR - RUN INCOMPLETE";
-    else if (speedrun_playback) line = "PLAYBACK  psxrecomp v" PSX_RUN_VERSION;
-    else if (current.title) line = "psxrecomp v" PSX_RUN_VERSION;
+    else if (speedrun_playback) line = "PLAYBACK";
+    if (!current.title) badge = {};
+    else if (!badge.pixels) badge = speedrun_title_badge();
     host_osd_set_run_label(line);
 }
