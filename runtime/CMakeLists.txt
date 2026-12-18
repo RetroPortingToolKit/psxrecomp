@@ -76,6 +76,10 @@ if(BUILD_TESTING)
     add_executable(pgxp_player_preferences_test tests/test_pgxp_player_preferences.c)
     target_include_directories(pgxp_player_preferences_test PRIVATE include)
     add_test(NAME pgxp_player_preferences_test COMMAND pgxp_player_preferences_test)
+    # The in-game menu's look rows as player settings (psxrecomp#1063).
+    add_executable(menu_look_choices_test tests/test_menu_look_choices.cpp)
+    target_include_directories(menu_look_choices_test PRIVATE include ../recompiler/src)
+    add_test(NAME menu_look_choices_test COMMAND menu_look_choices_test)
     if(PSX_RECOMP_UI AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
         add_executable(player_settings_provider_test tests/test_player_settings_provider.cpp
             ../recompiler/src/config_loader.cpp ../recompiler/src/ps1_exe_parser.cpp)

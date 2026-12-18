@@ -42,7 +42,9 @@ enum {
 /* Restart game (the provider sets it to 1, then asks for
  * PSX_MENU_EXIT_RELAUNCH, which restarts straight into the mounted disc; the
  * 1 makes that restart a cold boot, without the save state or replay the game
- * was started from) and the look rows. A
+ * was started from) and the look rows. A look row edits the player setting
+ * the launcher shows for it (settings.toml) and saves every change there.
+ * The internal resolution, antialiasing and dithering apply live; a
  * session_set that returns PSX_MENU_SESSION_AT_RESTART was saved and takes
  * effect with the quick restart when the menu closes. */
 #define PSX_MENU_HOST_HAS_LOOK_ROWS 1
@@ -51,11 +53,20 @@ enum { PSX_MENU_SESSION_RESTART_GAME = 5,
        PSX_MENU_SESSION_PGXP = 7,                 /* 0/1, restart */
        PSX_MENU_SESSION_CRT_FILTER = 8,           /* 0/1, restart */
        PSX_MENU_SESSION_ANTIALIASING = 9,         /* 0 off, 1 FXAA, 2 FXAA HQ */
-       PSX_MENU_SESSION_SCANLINES = 10,           /* 0 off, 1 on */
-       PSX_MENU_SESSION_SMOOTHING = 11,           /* 0 game, 1 smooth, 2 sharp */
-       PSX_MENU_SESSION_TEXTURE_FILTERING = 12,   /* 0 game, 1 nearest, 2 bilinear, 3 xBR */
+       PSX_MENU_SESSION_SCANLINES = 10,           /* 0 off, 1 on, restart */
+       PSX_MENU_SESSION_SMOOTHING = 11,           /* 0 game, 1 smooth, 2 sharp, restart */
+       PSX_MENU_SESSION_TEXTURE_FILTERING = 12,   /* 0 game, 1 nearest, 2 bilinear, 3 xBR, restart */
        PSX_MENU_SESSION_DITHERING = 14 };         /* 0 off, 1 console, 2 fine */
 #define PSX_MENU_SESSION_AT_RESTART 2
+/* The look rows with the launcher's choices (PsxMenuHost.session_choice,
+ * appended). OR PSX_MENU_SESSION_LAUNCHER_CHOICES into a look row's setting
+ * for session_get/set/enabled: the value is then the index of one of the
+ * launcher's choices for that player setting, in the launcher's order, and
+ * session_choice(setting, i) names choice i (NULL past the last). A row
+ * whose session_choice(setting, 0) is NULL is on/off (0 off, 1 on). Without
+ * the bit a row keeps the fixed lists above. */
+#define PSX_MENU_HOST_HAS_LOOK_CHOICES 1
+#define PSX_MENU_SESSION_LAUNCHER_CHOICES 0x100
 
 /* request_exit */
 enum {
@@ -136,6 +147,10 @@ typedef struct PsxMenuHost {
     int  (*session_get)(int setting, int *value_out);
     int  (*session_set)(int setting, int value);
     int  (*session_enabled)(int setting);
+    /* The launcher's choices of a look row (PSX_MENU_HOST_HAS_LOOK_CHOICES):
+     * the label of choice index, NULL past the last or for an on/off row.
+     * The text stays valid for the process. */
+    const char *(*session_choice)(int setting, int index);
 } PsxMenuHost;
 
 typedef struct PsxMenuProvider {
