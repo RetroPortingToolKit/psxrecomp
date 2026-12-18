@@ -1736,6 +1736,12 @@ extern "C" void debug_get_fmv_config(int *auto_skip, uint32_t *total_table,
 static int           g_video_depth24_trailing_margin = 8;
 static int           g_video_aspect_num = 4;
 static int           g_video_aspect_den = 3;
+static unsigned      g_vertical_trim_43 = 0;
+extern "C" int psx_mod_set_43_vertical_trim(unsigned lines_per_edge) {
+    if (lines_per_edge > 24) return 0;
+    g_vertical_trim_43 = lines_per_edge;
+    return 1;
+}
 /* [video] fov_scale — VR perspective multiplier on the GTE projection distance
  * H (1.0 = faithful). env PSX_GTE_FOV_SCALE overrides it. */
 static double        g_fov_scale = 1.0;
@@ -11898,6 +11904,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     bool pin_43    = false;  /* pillarbox this present (FMV, or a native-wide
                                 game frame that could not present wide) */
     bool depth24_frame = false;
+    bool trimmed_43 = false;
     bool local_viewport_crop_applied = false;
     bool game_view_applied = false;
     uint32_t gv_x = 0, gv_y = 0, gv_w = 0, gv_h = 0;
@@ -11943,6 +11950,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         }
         s_disabled_frame_presented = false;
         s_force_present_after_load = false;
+        // Trim only the final scanout. Leave the VRAM source intact for
+        // effects that sample it, including transitions and feedback.
+        if (g_vertical_trim_43 && !di.depth24 && di.height == 240 &&
+            g_video_aspect_num * 3 == g_video_aspect_den * 4 &&
+            !g_ws_adaptive_view && !psx_netplay_active() &&
+            fntrace_is_game_started() && !mdec_recently_active(2)) {
+            di.display_y += g_vertical_trim_43;
+            di.height -= 2 * g_vertical_trim_43;
+            di.screen_height = di.height;
+            trimmed_43 = true;
+        }
         w = di.width; h = di.height;
         present_h = psx_display_present_height(
             di.depth24, h, di.screen_height);
@@ -12338,7 +12356,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         dst = { r.x, r.y, r.w, r.h };
     }
     /* Match GL: short display bands letterbox inside the 4:3 rect. */
-    if (pin_43 && present_h > 0 && present_h < 240) {
+    if (!trimmed_43 && pin_43 && present_h > 0 && present_h < 240) {
         int content_h = (dst_h * (int)present_h) / 240;
         if (content_h < 1) content_h = 1;
         dst.y = (dst_h - content_h) / 2;
@@ -22889,6 +22907,7 @@ int main(int argc, char** argv) {
         gpu_ws_set_local_view_only(
             netplay && PSXRecompV4::mod_runtime_netplay_view_active() ? 1 : 0);
         psx_mod_immediate_begin_session(netplay ? 1 : 0);
+        g_vertical_trim_43 = 0;
         mod_runtime_activate_plugins();
         if (const char* error = mod_runtime_activation_error()) {
             std::fprintf(stderr,"psxrecomp: %s\n",error);

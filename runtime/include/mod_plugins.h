@@ -730,6 +730,10 @@ int psx_mod_append_cdda_tracks(const PSXModCDDATrack* tracks, uint32_t count,
  */
 int psx_mod_set_fixed_display_aspect(uint32_t numerator,
                                      uint32_t denominator);
+/* Session-only presentation crop for 240-line, 15-bit 4:3 gameplay.
+ * Removes the same number of scanlines at each edge before the final fit.
+ * Does not change the guest display registers or the rendering surface. */
+int psx_mod_set_43_vertical_trim(unsigned lines_per_edge);
 /*
  * Request resize-driven widescreen, capped at the supplied maximum aspect.
  * Pass (0, 0) for Fit to window with no upper aspect limit. Both modes retain
