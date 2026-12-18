@@ -1,0 +1,89 @@
+format_version = 6
+id = "@PSX_RUN_ID@"
+version = "1.0.0"
+name = "Speedrun Diagnostics"
+author = "psxrecomp"
+description = "Live runs are always recorded. Choose Replay file under Player 1 to watch a run."
+save_compatibility = "shared"
+
+[[target]]
+game_id = "@PSX_RUN_SERIAL@"
+
+[[feature]]
+id = "recording"
+name = "Input Recording"
+channel = "stable"
+group = "Diagnostics"
+description = "Required for live speedruns."
+default_enabled = true
+hidden = true
+
+[[feature]]
+id = "osd"
+name = "Diagnostics - Input Display"
+channel = "stable"
+group = "Diagnostics"
+description = "Recording is always on. Enable this to also show buttons and frame numbers."
+default_enabled = false
+
+[[feature]]
+id = "resolution"
+name = "Internal Resolution"
+channel = "stable"
+group = "Graphics"
+description = "Override the display setting for 3D rendering. Turn off to use the display setting."
+default_enabled = false
+
+[[option]]
+feature = "resolution"
+id = "height"
+label = "Target resolution"
+group = "Graphics"
+type = "choice"
+default = "1080"
+
+[[option.choice]]
+value = "480"
+label = "480p"
+
+[[option.choice]]
+value = "720"
+label = "720p"
+
+[[option.choice]]
+value = "1080"
+label = "1080p"
+
+[[option.choice]]
+value = "1440"
+label = "1440p"
+
+[[option.choice]]
+value = "2160"
+label = "2160p"
+
+[[feature]]
+id = "interpolation"
+name = "Interpolated FPS"
+channel = "stable"
+group = "Graphics"
+description = "OpenGL only. Blend consecutive 3D frames up to 60 FPS. May soften motion and add one refresh of visual delay. Game and input timing stay native."
+default_enabled = false
+
+[[plugin]]
+feature = "resolution"
+id = "psx.speedrun.resolution"
+
+[[plugin]]
+feature = "interpolation"
+id = "psx.speedrun.interpolation"
+
+
+[[plugin]]
+feature = "recording"
+id = "@PSX_RUN_ID@"
+
+[[plugin]]
+feature = "osd"
+id = "@PSX_RUN_ID@.osd"
+@PSX_RUN_EXTRA@

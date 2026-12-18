@@ -34,8 +34,14 @@ extern "C" {
 #define REPLAY_FILE_HEADER_BYTES 28u
 #define REPLAY_FILE_RECORD_BYTES 12u
 #define REPLAY_FILE_MAX_EXT (16u << 20)
+#ifdef PSX_SPEEDRUN
+/* A 24-hour NTSC run, even if the controller changes every frame. */
+#define REPLAY_FILE_MAX_FRAMES 5184000u
+#define REPLAY_FILE_MAX_STEPS REPLAY_FILE_MAX_FRAMES
+#else
 #define REPLAY_FILE_MAX_FRAMES 1000000u
 #define REPLAY_FILE_MAX_STEPS 65536u
+#endif
 #define REPLAY_FILE_MAX_MARKERS 256u
 #define REPLAY_FILE_TEXT 128u
 #include "psx_board_config.h"

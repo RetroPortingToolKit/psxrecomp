@@ -64,7 +64,11 @@ static uint32_t s_openbios_wordsum;   /* bundled OpenBIOS wordsum for migrate */
 static uint32_t s_bios_checksum;
 static uint32_t s_entry_pc;
 static int      s_configured   = 0;
+#ifdef PSX_SPEEDRUN
+static int      s_title_blocked = 1;
+#else
 static int      s_title_blocked;
+#endif
 static int      s_content_scope_valid = 1;
 static char     s_content_token[71]; /* "_mods_" + complete SHA-256 + NUL */
 static int      s_save_pending = -1;   /* slot, or -1 */
@@ -232,6 +236,9 @@ static void cancel_pending_states(void) {
 
 int savestate_title_blocked(void) { return s_title_blocked; }
 void savestate_set_title_blocked(int blocked) {
+#ifdef PSX_SPEEDRUN
+    blocked = 1;
+#endif
     s_title_blocked = blocked != 0;
     if (s_title_blocked) cancel_pending_states();
 }

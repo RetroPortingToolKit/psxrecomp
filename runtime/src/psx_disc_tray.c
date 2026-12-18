@@ -82,6 +82,11 @@ int psx_disc_tray_cycle(int disc_1based, int origin)
     int to = from;
     int rewind_dropped = 0;
 
+#ifdef PSX_SPEEDRUN
+    /* Manual tray actions are not controller events. The title's automatic
+     * switch is deterministic given the same configured disc roster. */
+    if (origin != PSX_DISC_TRAY_ORIGIN_AUTO) return PSX_DISC_TRAY_ERR_RANGE;
+#endif
     if (disc_1based != 0 && count == 0) {
         result = PSX_DISC_TRAY_ERR_NO_ROSTER;
     } else if (disc_1based < 0 || disc_1based > count) {

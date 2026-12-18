@@ -505,6 +505,13 @@ int replay_session_play_file(const char *path)
         replay_host_product(product, sizeof product);
         match = replay_identity_check(&info->id, info->product, &player, product, why, sizeof why);
         if (match == REPLAY_IDENTITY_REFUSE) error = why;
+#ifdef PSX_SPEEDRUN
+        char expected[80], recorded[80];
+        replay_identity_line_value(product, "exe_sha256", expected, sizeof expected);
+        replay_identity_line_value(info->product, "exe_sha256", recorded, sizeof recorded);
+        if (!info->power_on || !expected[0] || strcmp(expected, recorded))
+            error = "choose a power-on run from this exact speedrun executable";
+#endif
     }
     if (!error && s_code_paced) {
         s_code_log_events = (int)s_code_ev_n;

@@ -85,6 +85,10 @@ static void default_stage(char *out, size_t cap)
 
 void input_replay_init(void)
 {
+#ifdef PSX_SPEEDRUN
+    /* Do not mix legacy development streams with the file controller. */
+    return;
+#endif
     if (s_init) return;
     s_init = 1;
     const char *rec = getenv("PSX_X_INPUT_RECORD");

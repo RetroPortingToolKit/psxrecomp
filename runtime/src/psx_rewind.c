@@ -269,7 +269,13 @@ void psx_rewind_set_interval(uint32_t interval)
 
 void psx_rewind_set_enabled(int enabled)
 {
+#ifdef PSX_SPEEDRUN
+    enabled = 0;
+#endif
     const char *e = getenv("PSX_REWIND");
+#ifdef PSX_SPEEDRUN
+    e = "0";
+#endif
     s_enabled_pref = enabled ? 1 : 0;
     /* PSX_REWIND is the operator's override and outranks the UI, so once it
      * has spoken the preference only records intent. Otherwise apply now; the
@@ -290,6 +296,9 @@ static int rewind_wanted(void)
          * for a feature most sessions never open. Order: env wins, then the
          * settings.toml / launcher preference, then off. */
         e = getenv("PSX_REWIND");
+#ifdef PSX_SPEEDRUN
+    e = "0";
+#endif
         if (e && e[0])
             s_enabled = (e[0] == '0') ? 0 : 1;
         else if (s_enabled_pref >= 0)

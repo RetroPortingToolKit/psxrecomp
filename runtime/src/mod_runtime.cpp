@@ -1761,8 +1761,12 @@ RecompLauncherCModProvider provider = {
     provider_choice_get,
     provider_version_count,
     provider_version_get,
+#ifdef PSX_SPEEDRUN
+    nullptr, nullptr,
+#else
     provider_install,
     provider_remove,
+#endif
     provider_enable,
     provider_select,
     provider_set_option,
@@ -3246,6 +3250,9 @@ const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
 }
 
 void mod_runtime_set_hide_hidden_features(bool hide) {
+#ifdef PSX_SPEEDRUN
+    hide = true;
+#endif
     provider.hide_hidden_features = hide ? 1 : 0;
 }
 #endif

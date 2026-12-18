@@ -1,0 +1,5 @@
+#pragma once
+#define PSX_RUN_ID "@PSX_RUN_ID@"
+#define PSX_RUN_SHA256 "@PSX_RUN_HASH@"
+#define PSX_RUN_VERSION "@PSX_RUN_VERSION@-speedrun"
+#define PSX_RUN_COMMIT "@PSX_SOURCE_COMMIT@"

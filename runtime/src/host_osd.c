@@ -136,6 +136,7 @@ static int      s_img_dirty = 1;
 
 static char     s_status_msg[OSD_MSG_BYTES];
 static int      s_status_active;
+static char     s_run_label[OSD_MAX_CHARS];
 static int      s_status_dirty = 1;
 static char     s_diagnostic_msg[2][OSD_MAX_CHARS];
 static int      s_diagnostic_active;
@@ -405,6 +406,18 @@ void host_osd_push(const char *msg, int duration_ms) {
 #endif
 }
 
+void host_osd_set_run_label(const char *msg) {
+#if HOST_OSD_VISUAL
+    if (!msg) msg = "";
+    if (strcmp(s_run_label, msg) == 0) return;
+    snprintf(s_run_label, sizeof s_run_label, "%s", msg);
+    s_status_dirty = 1;
+    s_needs_clear = 1;
+#else
+    (void)msg;
+#endif
+}
+
 void host_osd_set_status(const char *msg) {
 #if !HOST_OSD_VISUAL
     (void)msg;
@@ -476,7 +489,7 @@ int host_osd_needs_present(void) {
 #if !HOST_OSD_VISUAL
     return 0;
 #else
-    if (msg_visible() || s_status_active || s_diagnostic_active || vol_visible()) return 1;
+    if (s_run_label[0] || msg_visible() || s_status_active || s_diagnostic_active || vol_visible()) return 1;
     return s_needs_clear;
 #endif
 }
@@ -489,7 +502,7 @@ int host_osd_image(const uint32_t **pixels, int *w, int *h) {
     return 0;
 #else
     const int show_msg = msg_visible();
-    if (!show_msg && !s_status_active && !s_diagnostic_active) {
+    if (!s_run_label[0] && !show_msg && !s_status_active && !s_diagnostic_active) {
         if (pixels) *pixels = NULL;
         if (w) *w = 0;
         if (h) *h = 0;
@@ -502,7 +515,11 @@ int host_osd_image(const uint32_t **pixels, int *w, int *h) {
             main[0] && s_diagnostic_msg[0][0]?"\n":"",s_diagnostic_msg[0],
             (main[0] || s_diagnostic_msg[0][0]) && s_diagnostic_msg[1][0]?"\n":"",
             s_diagnostic_msg[1]);
-        if (s_diagnostic_active) rasterize_diagnostic_text(text);
+        if (s_run_label[0]) {
+            char marked[sizeof text + OSD_MAX_CHARS + 1];
+            snprintf(marked, sizeof marked, "%s%s%s", s_run_label, text[0] ? "\n" : "", text);
+            rasterize_diagnostic_text(marked);
+        } else if (s_diagnostic_active) rasterize_diagnostic_text(text);
         else rasterize_text(main);
         s_status_dirty=s_diagnostic_dirty=0;
     }

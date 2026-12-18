@@ -169,6 +169,10 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "launcher_device.h"
 #include "guncon_map.h"
 
+#ifdef PSX_SPEEDRUN
+#include "speedrun.h"
+#include "playtest_diagnostic_paths.h"
+#endif
 #include "fast_forward.h"
 #include "game_options.h"
 #include "mod_plugins.h"
@@ -1916,6 +1920,9 @@ static int launcher_vsync_preference(void) {
 
 static void reset_mod_owned_presentation(void) {
     psx_mod_internal_resolution_reset();
+#ifdef PSX_SPEEDRUN
+    speedrun_reset_display();
+#endif
     memcard_set_extension_codec(nullptr, nullptr);
     debug_server_request(0);
     psx_local_mouse_clear();
@@ -9720,6 +9727,9 @@ static void savestate_menu_poll_toggle_buttons(void) {
 static int g_manual_turbo_latched = 0;
 
 static void fast_forward_toggle_flip(void) {
+#ifdef PSX_SPEEDRUN
+    return;
+#endif
     char msg[40];
     g_manual_turbo_latched = !g_manual_turbo_latched;
     if (!g_manual_turbo_latched) {
@@ -10783,6 +10793,9 @@ extern "C" void replay_host_product(char *out, size_t cap) {
     std::string lines;
     char line[96];
     replay_product_hash();
+#ifdef PSX_SPEEDRUN
+    lines += "version=" PSX_RUN_VERSION "\nsource=" PSX_RUN_COMMIT "\n";
+#endif
     if (!s_replay_exe_sha256.empty()) lines += "exe_sha256=" + s_replay_exe_sha256 + "\n";
     std::snprintf(line, sizeof(line), "codegen=%08x\n", (unsigned)overlay_loader_codegen_hash());
     lines += line;
@@ -10797,7 +10810,11 @@ extern "C" void replay_host_product(char *out, size_t cap) {
 
 /* First cold-session vblank, before any state restore. */
 extern "C" int replay_host_at_power_on(void) {
+#ifdef PSX_SPEEDRUN
+    constexpr bool load_slot = false;
+#else
     static const bool load_slot = std::getenv("PSX_LOAD_SLOT") != nullptr;
+#endif
     return replay_frontend_frame() == 0 && !load_slot && !s_replay_guest_restored;
 }
 
@@ -10811,10 +10828,16 @@ extern "C" int replay_host_take_load_result(void) {
 }
 
 static std::string replay_mods_fingerprint(void) {
+#ifdef PSX_SPEEDRUN
+    // All mandatory hooks are fixed by this digest. The only choices the
+    // reviewer may change affect presentation, never the simulation.
+    return PSX_RUN_SHA256;
+#else
     std::string out;
     for (char c : PSXRecompV4::mod_runtime_fingerprint())
         if (c >= 0x21 && c <= 0x7e && out.size() < 200) out.push_back(c);
     return out.empty() ? std::string("none") : out;
+#endif
 }
 
 /* The settings that change guest timing but are not in a save state; a
@@ -11002,6 +11025,14 @@ extern "C" int replay_host_cards_capture(uint8_t *images, uint32_t *mask) {
 /* <save root>/replays/<serial>-boot-<UTC time>.psxrpl; empty when there is
  * no save root. */
 static std::string replay_boot_path(void) {
+#ifdef PSX_SPEEDRUN
+    try {
+        return psx_playtest_diagnostic_utf8(speedrun_directory() / "run-" PSX_RUN_VERSION ".psxrpl");
+    } catch (const std::exception& ex) {
+        speedrun_failure(ex.what());
+        return {};
+    }
+#endif
     const char *root = savestate_root_dir();
     if (!root || !root[0]) return std::string();
     std::filesystem::path dir = std::filesystem::path(root) / "replays";
@@ -11080,6 +11111,27 @@ static ReplayFrontendConfig replay_startup_config() {
     c.record_at = at ? std::atoll(at) : -1;
     const char *frames = std::getenv("PSX_REPLAY_RECORD_FRAMES");
     c.record_frames = frames ? std::atoll(frames) : 0;
+#ifdef PSX_SPEEDRUN
+    // The input file is a one-launch controller, never a persisted setting.
+    if (*speedrun_input_path) c.play_path = speedrun_input_path;
+    speedrun_playback = c.play_path && *c.play_path;
+    c.record_boot = !speedrun_playback;
+    c.record_path = nullptr;
+    c.record_at = -1;
+    c.record_frames = 0;
+    c.fast_play = false;
+    c.exit_at_end = speedrun_playback;
+    c.verdict_path = nullptr;
+    if (speedrun_playback) {
+        static std::string verdict;
+        try {
+            verdict = psx_playtest_diagnostic_utf8(speedrun_directory() / "verdict.json");
+            c.verdict_path = verdict.c_str();
+        } catch (const std::exception& ex) {
+            speedrun_failure(ex.what());
+        }
+    }
+#endif
     return c;
 }
 
@@ -11114,8 +11166,10 @@ static void replay_frame_boundary(int override) {
     uint16_t live, b;
     uint8_t sticks[4], out[4];
     live = 0xFFFFu; std::memset(sticks, 0x80, sizeof sticks);
+#ifndef PSX_SPEEDRUN
     if (replay_session_state() == REPLAY_LOADING || replay_session_state() == REPLAY_PLAYING)
         replay_live_p1(override, &live, sticks);
+#endif
     if (replay_frontend_prepare(live, sticks, &b, out)) {
         g_replay_p1_buttons = b;
         std::memcpy(g_replay_p1_sticks, out, 4);
@@ -11150,6 +11204,15 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         ReplayTerminalBoundary() { s_replay_terminal_boundary = true; }
         ~ReplayTerminalBoundary() { s_replay_terminal_boundary = false; }
     } replay_terminal_boundary;
+#ifdef PSX_SPEEDRUN
+    // The low-latency sampler can replace the first SIO word after pacing.
+    // Commit precisely the last word delivered to the guest, including on
+    // early presentation returns. Playback itself must run before sampling.
+    struct CommitSample {
+        bool pending = false;
+        ~CommitSample() { if (pending) replay_record_sampled_input(); }
+    } sample;
+#endif
     /* Guest quantum for this vblank is complete. Drop top-level-resume armed
      * by any resume_at (savestate / selfcheck / RB) during that quantum — the
      * next tick has a live native chain under its dispatch again. */
@@ -11462,7 +11525,13 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             apply_input_override_port2(override_p2);
             env_pad_hold_apply();
         }
-        if (!psx_selfcheck_input_locked()) replay_record_sampled_input();
+        if (!psx_selfcheck_input_locked()) {
+#ifdef PSX_SPEEDRUN
+            if (replay_session_state() == REPLAY_RECORDING) sample.pending = true;
+            else
+#endif
+                replay_record_sampled_input();
+        }
         /* Offline vblank boundary: record/replay/compare (PSX_RB_SELFCHECK).
          * Defer opening a window while multitap arming is still pending —
          * the arm writes SIO once, host-latched, and would not replay. */
@@ -11588,6 +11657,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                                              g_hotkey_pad_fast_forward)));
     }
 
+#ifdef PSX_SPEEDRUN
+    manual_turbo_requested = false;
+#endif
 #ifndef PSX_SDL_NO_AUDIO
     /* Optional turbo host sink advances the canonical SPU on the exact guest
      * sample budget but drops accelerated output before SDL. This is distinct
@@ -19012,6 +19084,11 @@ namespace {
         gi->settings_bindings = 1;
         gi->assist_binding_labels = kPsxHostShortcutLabels;
         gi->assist_binding_count = PSX_ASSIST_BIND_COUNT;
+#ifdef PSX_SPEEDRUN
+        gi->assist_binding_count = 0;
+        gi->replay_input_path = speedrun_input_path;
+        gi->replay_input_capacity = sizeof(speedrun_input_path);
+#endif
 #if defined(RECOMP_LAUNCHER_HAS_FRACTIONAL_FAST_FORWARD)
         gi->assist_fast_forward_min = 10;
         gi->assist_fast_forward_max = 50;
@@ -21823,6 +21900,10 @@ int main(int argc, char** argv) {
                 game_entry_pc, text_guard_exe_path, &mod_error)) {
             std::fprintf(stderr, "psxrecomp: mods unavailable: %s\n",
                          mod_error.c_str());
+#ifdef PSX_SPEEDRUN
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Speedrun profile", mod_error.c_str(), nullptr);
+            return 1;
+#endif
         }
     }
 
@@ -22888,7 +22969,12 @@ int main(int argc, char** argv) {
         for (unsigned s = 0; s < PSX_MAX_PLAYERS; ++s)
             ri_haptics_set(controller_haptics(), s, 1, 0, 0, RI_HAPTIC_HELD, 0, 0);
         g_p1_claimed_buttons = 0;
+#ifdef PSX_SPEEDRUN
+        psx_rewind_set_title_blocked(1);
+        g_auto_skip_fmv = 0;
+#else
         psx_rewind_set_title_blocked(0);
+#endif
         savestate_set_title_blocked(0);
         for (auto& policy : g_mod_controller_policy)
             policy = ModControllerPresentationPolicy{};
@@ -22921,6 +23007,12 @@ int main(int argc, char** argv) {
         psx_mod_immediate_begin_session(netplay ? 1 : 0);
         g_vertical_trim_43 = 0;
         mod_runtime_activate_plugins();
+#ifdef PSX_SPEEDRUN
+        if (!psx_mod_feature_active(PSX_RUN_ID, "recording") || netplay) {
+            std::fprintf(stderr, "psxrecomp: speedrun requires local recording.\n");
+            return false;
+        }
+#endif
         if (const char* error = mod_runtime_activation_error()) {
             std::fprintf(stderr,"psxrecomp: %s\n",error);
             return false;
@@ -23047,6 +23139,9 @@ int main(int argc, char** argv) {
 session_reboot:
     /* A replay belongs to the session it started in. */
     replay_frontend_reset();
+#ifdef PSX_SPEEDRUN
+    speedrun_begin();
+#endif
     s_replay_guest_restored = false;
     g_ovl_session_disc = resolved_disc.string();
     ovl_look_posted_reset();
@@ -23571,10 +23666,15 @@ session_reboot:
         auto &session = *static_cast<DiscMenuSession*>(ctx);
         if (s_replay_terminal_boundary)
             replay_session_checkpoint_at_boundary();
+#ifndef PSX_SPEEDRUN
         replay_frontend_shutdown();   /* a replay names one disc */
+#endif
         *session.selected = disc;
         *session.mounted = path;
         *session.resolved = path;
+#ifdef PSX_SPEEDRUN
+        if (speedrun_playback) return;
+#endif
         auto settings = PSXRecompV4::load_user_settings(session.settings);
         if (!settings.parse_error) {
             settings.disc_index = disc;

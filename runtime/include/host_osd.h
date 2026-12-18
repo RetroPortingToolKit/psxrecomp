@@ -22,6 +22,8 @@ void host_osd_push(const char *msg, int duration_ms);
 
 /* Persistent top-left status text. Passing NULL/empty clears it. */
 void host_osd_set_status(const char *msg);
+/* Persistent edition / playback indicator independent of FPS and toasts. */
+void host_osd_set_run_label(const char *msg);
 /* Independent diagnostic rows; NULL/empty clears a row. Host presentation
  * only, retaining runtime toasts/status and leaving guest VRAM untouched. */
 void host_osd_set_diagnostics(const char *first, const char *second);

@@ -210,6 +210,7 @@ class Config:
     def __init__(self, path, root):
         self.path = Path(path)
         self.root = Path(root)
+        self.speedrun = False
         if not self.path.is_file():
             fail('release config not found: %s' % self.path)
         try:
@@ -454,6 +455,8 @@ class Config:
 def artifact_name(config, version, channel, plat):
     bare = version[1:] if version.startswith('v') else version
     suffix = '-playtest' if channel == 'playtest' else ''
+    if config.speedrun:
+        suffix += '-speedrun'
     return '%s-v%s%s-%s' % (config.name, bare, suffix, ARTIFACT_SUFFIX[plat])
 
 
@@ -941,6 +944,7 @@ def expected_debug_tools(config, runtime_pgo, rings):
 def configure_and_build(ctx):
     owned = {
         'CMAKE_BUILD_TYPE': 'Release',
+        'PSX_SPEEDRUN': 'ON' if ctx.config.speedrun else 'OFF',
         'PSX_BUILD_MODE': 'release',
         'PSX_EXECUTION_PROFILE': 'ENHANCED',
         'PSX_DEBUG_TOOLS': 'ON' if ctx.config.preserve_diagnostic_rings else 'OFF',
@@ -1319,7 +1323,7 @@ def stage_payload(ctx):
         if not source.is_dir():
             fail('build directory %s missing beside the executable' % rel)
         shutil.copytree(source, stage / rel)
-    if config.diagnostics and config.diagnostics['replay_helper']:
+    if config.diagnostics and config.diagnostics['replay_helper'] and not config.speedrun:
         helper = exe_dir / 'replay-diagnostics.py'
         if not helper.is_file():
             fail('diagnostics replay helper missing beside the executable (%s)' % helper)
@@ -1368,8 +1372,15 @@ def stage_payload(ctx):
             copy(notice_md, stage / 'assets' / sub / 'NOTICE.md')
 
     for source, rel in config.files:
+        if config.speedrun and str(rel).replace('\\', '/') in ('README.md', 'docs/DIAGNOSTICS.md', 'RELEASE_NOTES.md'):
+            continue
         copy(source, stage / rel)
     start_here = platform_start_here(ctx)
+    if config.speedrun:
+        guide = ctx.root / 'packaging/SPEEDRUN.md'
+        text = stamp_start_here(read_text(guide), ctx.version, guide)
+        start_here = text if ctx.platform == 'windows' else start_here + '\n' + text
+        (stage / 'SPEEDRUN.md').write_text(text, encoding='utf-8')
     (stage / 'START_HERE.txt').write_text(start_here, encoding='utf-8', newline='\n')
     run_hooks(ctx, 'post_stage', stage=str(stage))
 
@@ -1709,6 +1720,7 @@ def write_manifest(ctx, extra):
     manifest = dict(
         schema=1, product=ctx.config.name, display_name=ctx.config.display_name,
         version=ctx.version, channel=ctx.channel, public_release=ctx.channel == 'public',
+        speedrun=ctx.config.speedrun,
         platform=ctx.platform, game_id=ctx.game_id, executable=ctx.exe_name,
         source_commit=ctx.prov['source_commit'], source_dirty=ctx.prov['source_dirty'],
         dirty_paths=ctx.prov['dirty_paths'], framework_commit=ctx.prov['framework_commit'],
@@ -1753,7 +1765,9 @@ def diagnostics_audit(ctx, target):
     command = [sys.executable, TOOLS / 'ci/audit_playtest_diagnostics_package.py', target,
                '--game-id', diag['game_id'], '--diagnostics-id', diag['package_id'],
                '--mode', ctx.channel]
-    if not diag['replay_helper']:
+    if ctx.config.speedrun:
+        command.append('--speedrun')
+    if ctx.config.speedrun or not diag['replay_helper']:
         command.append('--no-replay-helper')
     if diag['allow_hd_textures']:
         command.append('--allow-hd-textures')
@@ -1908,6 +1922,11 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
         fail('artifact has no RELEASE_MANIFEST.json')
     manifest = json.loads(read_text(manifest_path))
     problems = []
+    if bool(manifest.get('speedrun')) != config.speedrun:
+        problems.append('manifest speedrun edition does not match the requested edition')
+    if config.speedrun:
+        if not (payload / 'SPEEDRUN.md').is_file() or staged_mod_ids(payload) != [config.diagnostics['package_id']]:
+            problems.append('expected the speedrun guide and only the locked diagnostics catalog')
     if manifest.get('channel') != channel:
         problems.append('manifest channel %r != %s' % (manifest.get('channel'), channel))
     if manifest.get('version') != version:
@@ -2053,6 +2072,8 @@ def run_in_wsl(args, ctx):
             '--platform', 'linux', '--root', to_wsl_path(ctx.root),
             '--config', to_wsl_path(ctx.config.path), '--jobs', str(ctx.jobs),
             '--out-dir', to_wsl_path(ctx.out_dir), '--sources-prepared']
+    if args.speedrun:
+        argv += ['--speedrun']
     if args.work_dir:
         argv += ['--work-dir', to_wsl_path(Path(args.work_dir))]
     if args.bios:
@@ -2081,6 +2102,9 @@ def make_context(args, plat):
     ctx.root = Path(args.root).resolve()
     ctx.config = Config(Path(args.config) if Path(args.config).is_absolute()
                         else ctx.root / args.config, ctx.root)
+    ctx.config.speedrun = args.speedrun
+    if args.speedrun and not (ctx.root / 'packaging/speedrun.cmake').is_file():
+        fail('this title does not declare a speedrun profile')
     ctx.channel = args.channel
     ctx.platform = plat
     ctx.version = ctx.config.version()
@@ -2300,6 +2324,7 @@ def package_platform(ctx, args):
 def verify(args):
     root = Path(args.root).resolve()
     config = Config(Path(args.config) if Path(args.config).is_absolute() else root / args.config, root)
+    config.speedrun = args.speedrun
     objdump = None
     if os.name == 'nt':
         candidate = Path(args.toolchain_bin) / 'objdump.exe'
@@ -2336,6 +2361,7 @@ def parse_args(argv):
     def common(p):
         p.add_argument('--channel', required=True, choices=CHANNELS,
                        help='REQUIRED, no default: public or playtest')
+        p.add_argument('--speedrun', action='store_true', help='Build the locked input-recording edition')
         p.add_argument('--config', default='packaging/release.toml',
                        help='title release config, relative to --root')
         p.add_argument('--root', default='.', help='title repository root (default: cwd)')

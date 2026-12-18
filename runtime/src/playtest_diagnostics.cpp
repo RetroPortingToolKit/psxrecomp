@@ -13,6 +13,9 @@
 #include "mod_netplay.h"
 #include "mod_runtime.h"
 #include "execution_profile.h"
+#ifdef PSX_SPEEDRUN
+#include "speedrun.h"
+#endif
 #include "host_osd.h"
 #include "memcard.h"
 #include "savestate.h"
@@ -107,6 +110,13 @@ std::filesystem::path application_directory() {
 #endif
 
 void recording_location(const std::string& message) {
+#ifdef PSX_SPEEDRUN
+    // Runs and reviews have their own folders. Leave any ordinary install's
+    // troubleshooting pointer untouched.
+    if (message.rfind("Recording FAILED", 0) == 0)
+        std::fprintf(stderr, "speedrun: %s\n", message.c_str());
+    return;
+#endif
     /* Independent of configured memory-card paths, mods paths and cwd. */
     try {
         auto root = application_directory();
@@ -334,6 +344,10 @@ std::string session_json(bool netplay) {
     const auto display = psx_playtest_diagnostic::presentation_settings();
     std::ostringstream out;
     out << "{\n  \"format_version\": 1,\n  \"input_format\": \"" PSX_DIAGNOSTIC_INPUT_FORMAT "\",\n"
+#ifdef PSX_SPEEDRUN
+        << "  \"version\": \"" PSX_RUN_VERSION "\",\n  \"source_commit\": \"" PSX_RUN_COMMIT "\",\n"
+        << "  \"mode\": \"" << (speedrun_playback ? "playback" : "live") << "\",\n"
+#endif
         << "  \"telemetry_format\": \"psxrecomp-telemetry-v2\",\n"
         << "  \"initial_panel_hz\": " << display.panel_hz
         << ",\n  \"initial_pacer_hz\": " << display.pacing_hz
@@ -362,10 +376,14 @@ void begin_recording() {
         // The writer destructor remains an idempotent early-exit fallback.
         static const bool cleanup_registered = std::atexit(close_recording) == 0;
         if (!cleanup_registered) throw std::runtime_error("cannot register diagnostic shutdown");
+#ifdef PSX_SPEEDRUN
+        const auto folder = speedrun_directory();
+#else
         auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         const auto folder = psx_playtest_diagnostic_session_directory(
             application_directory(), PSX_DIAGNOSTIC_GAME_ID, "session-" + std::to_string(stamp));
+#endif
         recording_folder = folder;
         recording.open(folder / "inputs.csv", std::string("# " PSX_DIAGNOSTIC_INPUT_FORMAT "\n# execution ") +
             PSX_EXECUTION_ID + "\n# plan " + plan_identity() + "\n# build " + build_identity() + "\n");
@@ -603,13 +621,23 @@ void tick() {
     /* Never admit rows of a baseline segment from the normal boot while the
      * auto-load is still pending. */
     if (!replay_path.empty() && !baseline_path.empty() && !baseline_loaded) return;
-    if (replay_path.empty() && recording_failed && !recording.is_open()) return;
+    if (replay_path.empty() && recording_failed && !recording.is_open()) {
+#ifdef PSX_SPEEDRUN
+        speedrun_failure("diagnostics error");
+        speedrun_tick(sequence, 0xffff);
+#endif
+        return;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const bool starting = !started;
     if (!started) {
         if (!replay_path.empty()) started = true;
         else begin_recording();
     }
+#ifdef PSX_SPEEDRUN
+    if (recording_failed) speedrun_failure("diagnostics unavailable");
+    speedrun_tick(sequence, sio_get_pad_buttons_slot(0));
+#endif
     Row row = sample(sequence);
     if (replaying) {
         verify(row);
@@ -658,6 +686,10 @@ void reset_session() {
 }
 
 void activate() {
+#ifdef PSX_SPEEDRUN
+    // Only the versioned controller replay may supply recorded inputs.
+    const char *path = nullptr, *baseline = nullptr;
+#else
 #ifndef PSX_NO_DEBUG_TOOLS
     const char* route = getenv("PSX_DIAGNOSTIC_INPUT_ONLY");
     input_only = route && !strcmp(route,"1");
@@ -673,8 +705,9 @@ void activate() {
     }
 #endif
     const char *path = getenv("PSX_DIAGNOSTIC_REPLAY");
-    replay_path = path ? path : "";
     const char *baseline = getenv("PSX_DIAGNOSTIC_BASELINE");
+#endif
+    replay_path = path ? path : "";
     baseline_path = baseline ? baseline : "";
     try { (void)build_identity(); }
     catch(const std::exception& error) {

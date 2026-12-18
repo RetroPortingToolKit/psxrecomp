@@ -1,4 +1,8 @@
 #include "psx_path_utf8.h"
+#ifdef PSX_SPEEDRUN
+#include "speedrun_profile.h"
+#include "psx_sha256_file.h"
+#endif
 #include "mod_packages.h"
 #include "host_launch_timing.h"
 #include "archive_input.h"
@@ -769,6 +773,9 @@ std::string canonical_resolution(const std::vector<const ModPackage*>& ordered,
                     }
                 }
             }
+#ifdef PSX_SPEEDRUN
+            if (feature.id == "recording") enabled = true;
+#endif
             out << "feature:" << feature.id << '='
                 << (enabled ? "enabled" : "disabled") << '\n';
             for (const ModOption& option : package->options) {
@@ -887,6 +894,9 @@ const ModFeatureSelection* find_feature_selection(const ModPackage& package,
 
 bool is_feature_enabled(const ModPackage& package, const ModSelection& selection,
                         const ModFeature& feature) {
+#ifdef PSX_SPEEDRUN
+    if (feature.id == "recording") return true;
+#endif
     if (feature.legacy) return selection.enabled;
     const ModFeatureSelection* selected =
         find_feature_selection(package, selection, feature.id);
@@ -3067,12 +3077,35 @@ bool ModPackageManager::scan_root(const fs::path& packages_root,
 bool ModPackageManager::scan(std::string* error) {
     packages_.clear();
     scan_errors_.clear();
+#ifdef PSX_SPEEDRUN
+    // Only the build-owned, hash-bound hook list is eligible, even if an
+    // ordinary install, old mod state or third-party archives are present.
+    const auto path = bundled_root() / PSX_RUN_ID / "1.0.0" / "manifest.toml";
+    uint8_t digest[32]{};
+    std::string hex;
+    if (psx_sha256_file(path, digest) == PsxFileHashResult::Ok) {
+        for (auto byte : digest) {
+            hex += "0123456789abcdef"[byte >> 4];
+            hex += "0123456789abcdef"[byte & 15];
+        }
+    }
+    if (hex != PSX_RUN_SHA256) {
+        set_error(error, "Missing or modified speedrun profile. Extract the speedrun ZIP into a new folder.");
+        return false;
+    }
+    ModPackage package;
+    if (!read_manifest(path, package, error)) return false;
+    package.origin = ModPackageOrigin::Bundled;
+    packages_[PSX_RUN_ID]["1.0.0"] = std::move(package);
+    return true;
+#else
     migrate_legacy_root();
     /* Bundled first, then installed: an installed package of the same id and
      * version deliberately shadows the build-staged one, and records that it
      * did so, rather than the two racing on directory-iteration order. */
     if (!scan_root(bundled_root(), ModPackageOrigin::Bundled, error)) return false;
     if (!scan_root(installed_root(), ModPackageOrigin::Installed, error)) return false;
+#endif
     return true;
 }
 
@@ -3286,6 +3319,10 @@ bool ModPackageManager::install_archive(const fs::path& archive,
                                         std::string* error) {
     std::vector<uint8_t> bytes;
     std::vector<ZipEntry> entries;
+#ifdef PSX_SPEEDRUN
+    set_error(error, "External mods are unavailable in the speedrun build.");
+    return false;
+#endif
     if (!read_file(archive, bytes, error) || !parse_zip(bytes, entries, error))
         return false;
     const auto manifest_entry = std::find_if(entries.begin(), entries.end(),

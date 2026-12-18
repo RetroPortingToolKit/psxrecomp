@@ -1,0 +1,20 @@
+# Build-only profile. A title declares an allowed set of native hooks,
+# never a second launcher or a second mod loader.
+function(psx_speedrun_profile target)
+    include("${CMAKE_SOURCE_DIR}/packaging/speedrun.cmake")
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/speedrun")
+    set(manifest "${dir}/mods/packages/${PSX_RUN_ID}/1.0.0/manifest.toml")
+    set(PSX_RUN_EXTRA "")
+    foreach(id IN LISTS PSX_RUN_PLUGINS)
+        string(APPEND PSX_RUN_EXTRA "\n[[plugin]]\nfeature = \"recording\"\nid = \"${id}\"\n")
+    endforeach()
+    configure_file("${PSXRECOMP_ROOT}/cmake/Speedrun.toml.in" "${manifest}" @ONLY NEWLINE_STYLE UNIX)
+    file(SHA256 "${manifest}" PSX_RUN_HASH)
+    file(STRINGS "${CMAKE_SOURCE_DIR}/VERSION" PSX_RUN_VERSION LIMIT_COUNT 1)
+    configure_file("${PSXRECOMP_ROOT}/cmake/Speedrun.h.in" "${dir}/speedrun_profile.h" @ONLY)
+    target_include_directories(${target} PRIVATE "${dir}")
+    target_compile_definitions(${target} PRIVATE PSX_SPEEDRUN=1)
+    target_sources(${target} PRIVATE "${PSXRECOMP_ROOT}/runtime/src/speedrun.cpp"
+        "${CMAKE_SOURCE_DIR}/${PSX_RUN_SAMPLE_SOURCE}")
+    set(PSXRT_PRELOADED_MODS_DIR "${dir}/mods" PARENT_SCOPE)
+endfunction()

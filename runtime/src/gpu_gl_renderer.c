@@ -1313,6 +1313,11 @@ static int s_force_present_remaining = 0;
 static int    s_hold_kind = HOLD_NONE;
 static GLuint s_hold_tex = 0;
 static GLuint s_hold_fbo = 0;
+#ifdef PSX_SPEEDRUN
+#include "speedrun.h"
+static GLuint s_run_previous;
+static int s_run_w, s_run_h, s_run_pending;
+#endif
 static int    s_hold_tw = 0, s_hold_th = 0; /* texture size in texels */
 static int    s_hold_force_4_3 = 0;
 static int    s_hold_linear = 0;
@@ -7021,6 +7026,10 @@ void gl_renderer_shutdown(void) {
     s_transition_prog = 0;
     s_hold_tex = 0;
     s_hold_fbo = 0;
+#ifdef PSX_SPEEDRUN
+    s_run_previous = 0;
+    s_run_pending = s_run_w = s_run_h = 0;
+#endif
     s_hold_tw = 0;
     s_hold_th = 0;
     post_aa_release();
@@ -10619,6 +10628,37 @@ static int presentation_display_unobstructed(void) {
         !s_rth_ov.px[2] && !s_rth_ov.px[3];
 }
 
+#ifdef PSX_SPEEDRUN
+/* Present the midpoint on the flip, then the unblended image on the next
+ * repeated VBlank. Use only native drawable captures before OSD. Never feed
+ * an interpolated image back into history, a card, VRAM or a replay. */
+static void speedrun_present(int flip, int ww, int wh) {
+    s_run_pending = 0;
+    if (!speedrun_interpolate() || ww < 1 || wh < 1 || s_hold_kind != HOLD_DRAWABLE ||
+        ww != s_hold_tw || wh != s_hold_th) {
+        s_run_w = s_run_h = 0;
+        return;
+    }
+    if (!s_run_previous) glGenTextures(1, &s_run_previous);
+    if (ww != s_run_w || wh != s_run_h) {
+        glBindTexture(GL_TEXTURE_2D, s_run_previous);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ww, wh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        s_run_w = ww;
+        s_run_h = wh;
+    } else if (flip) {
+        apply_psx_blend(0);
+        present_target_quad(s_run_previous, ww, wh, 0, 0, ww, wh, 0, 0, 0, ww, wh, 0, 0, 1);
+        glDisable(GL_BLEND);
+        s_run_pending = 1;
+    }
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hold_fbo);
+    glBindTexture(GL_TEXTURE_2D, s_run_previous);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, ww, wh);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
+}
+#endif
+
 static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
                               int force_4_3) {
     /* The crop a pass applies (transaction_begin), taken on the emulation
@@ -10646,6 +10686,9 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         geometry_crop,&geometry_fbo,&geometry_tex,&geometry_scale);
     if (!s_native_surface_enabled && s_force_present_remaining <= 0 &&
         !geometry &&
+#ifdef PSX_SPEEDRUN
+        !s_run_pending &&
+#endif
         s_last_present_path == GL_PRES_VRAM &&
         s_last_dx == disp_x && s_last_dy == disp_y &&
         s_last_dw == w && s_last_dh == h &&
@@ -10718,6 +10761,10 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     gpu_timeline_note(GTL_PRESENT, geometry?GTL_PATH_GEOMETRY:GTL_PATH_VRAM_FBO,
                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
     hold_capture_drawable();
+#ifdef PSX_SPEEDRUN
+    speedrun_present(!native_repeated && s_last_present_path == GL_PRES_VRAM &&
+                      s_last_dw == w && s_last_dh == h, ww, wh);
+#endif
     latency_ring_mark(LAT_SWAP_BEGIN);
     gl_swap_with_osd();
     latency_ring_mark(LAT_SWAP_END);

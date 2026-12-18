@@ -110,7 +110,7 @@ def declared_overlay_files(archive, files, read):
     return allowed
 
 
-def audit(path, game_id, diagnostics_id, public, replay_helper=True, allow_hd_textures=False):
+def audit(path, game_id, diagnostics_id, public, replay_helper=True, allow_hd_textures=False, speedrun=False):
     """Audit either release channel: recording defaults on, display off.
     Explicit player choices live outside release archives."""
     with _open_package(path) as archive:
@@ -204,13 +204,13 @@ def audit(path, game_id, diagnostics_id, public, replay_helper=True, allow_hd_te
                     if manifest.get("id") == diagnostics_id:
                         # Only the build-staged runtime copy follows the mode.
                         validate_diagnostics(manifest, name, game_id, diagnostics_id,
-                                             staged=staged)
+                                             staged=staged, speedrun=speedrun)
         if not runtime:
             raise ValueError("runtime mods/bundled catalog is missing " + diagnostics_id)
         return len(runtime)
 
 
-def validate_diagnostics(manifest, name, game_id, diagnostics_id, staged):
+def validate_diagnostics(manifest, name, game_id, diagnostics_id, staged, speedrun=False):
     if not any(target.get("game_id") == game_id for target in manifest.get("target", [])):
         raise ValueError("diagnostics manifest has the wrong game target: " + name)
     features = {feature.get("id"): feature for feature in manifest.get("feature", [])}
@@ -232,8 +232,9 @@ def validate_diagnostics(manifest, name, game_id, diagnostics_id, staged):
         if not isinstance(value, bool) or (staged and value is not wanted) or (feature_id == "osd" and value):
             raise ValueError("diagnostics {} must ship {} by default: {}".format(
                 feature_id, "enabled" if wanted else "disabled", name))
-        if feature.get("hidden") or feature.get("quick"):
-            raise ValueError("diagnostics must be visible on Mods without default Quick Mods cards: " + name)
+        locked = speedrun and feature_id == recording
+        if bool(feature.get("hidden")) != locked or feature.get("quick"):
+            raise ValueError("unexpected diagnostics control visibility for this edition: " + name)
         if not any(plugin.get("feature") == feature_id and plugin.get("id") == plugin_id
                    for plugin in manifest.get("plugin", [])):
             raise ValueError("diagnostics " + feature_id + " plugin is missing: " + name)
@@ -248,6 +249,8 @@ def main():
     parser.add_argument("--diagnostics-id", required=True)
     parser.add_argument("--mode", required=True, choices=("public", "playtest"),
                         help="release channel; recording defaults on and optional display off in both")
+    parser.add_argument("--speedrun", action="store_true",
+                        help="require locked recording and visible display controls")
     parser.add_argument("--no-replay-helper", action="store_true",
                         help="the title records with its own diagnostics package and ships "
                              "no replay-diagnostics.py")
@@ -257,7 +260,7 @@ def main():
     try:
         count = audit(args.zip, args.game_id, args.diagnostics_id, args.mode == "public",
                       replay_helper=not args.no_replay_helper,
-                      allow_hd_textures=args.allow_hd_textures)
+                      allow_hd_textures=args.allow_hd_textures, speedrun=args.speedrun)
     except (ValueError, OSError, zipfile.BadZipFile, KeyError, UnicodeError) as error:
         sys.exit("diagnostics package audit failed: " + str(error))
     print("Diagnostics package audit passed: {} ({} runtime manifest(s), {} mode)".format(
