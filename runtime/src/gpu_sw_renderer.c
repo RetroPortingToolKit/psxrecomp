@@ -836,13 +836,14 @@ void sw_draw_flat_triangle(int x0, int y0, int x1, int y1,
 /* ------------------------------------------------------------------ */
 
 static void raster_gouraud_triangle(const RTarget *t,
-                                    int x0, int y0, uint16_t c0,
-                                    int x1, int y1, uint16_t c1,
-                                    int x2, int y2, uint16_t c2) {
-    /* Extract 5-bit color components for each vertex */
-    int r0 = (c0 >>  0) & 0x1F, g0 = (c0 >>  5) & 0x1F, b0 = (c0 >> 10) & 0x1F;
-    int r1 = (c1 >>  0) & 0x1F, g1 = (c1 >>  5) & 0x1F, b1 = (c1 >> 10) & 0x1F;
-    int r2 = (c2 >>  0) & 0x1F, g2 = (c2 >>  5) & 0x1F, b2 = (c2 >> 10) & 0x1F;
+                                    int x0, int y0, uint32_t c0,
+                                    int x1, int y1, uint32_t c1,
+                                    int x2, int y2, uint32_t c2) {
+    /* The GPU interpolates the 8-bit vertex colours and truncates each pixel
+     * to 5 bits (no dithering here). */
+    int r0 = (c0 >>  0) & 0xFF, g0 = (c0 >>  8) & 0xFF, b0 = (c0 >> 16) & 0xFF;
+    int r1 = (c1 >>  0) & 0xFF, g1 = (c1 >>  8) & 0xFF, b1 = (c1 >> 16) & 0xFF;
+    int r2 = (c2 >>  0) & 0xFF, g2 = (c2 >>  8) & 0xFF, b2 = (c2 >> 16) & 0xFF;
 
     /* Sort vertices by Y coordinate, keeping colors in sync */
     if (y0 > y1) {
@@ -879,7 +880,7 @@ static void raster_gouraud_triangle(const RTarget *t,
         int xa, xb;
         psx_triangle_edges_at_y(x0, y0, x1, y1, x2, y2, y, &xa, &xb);
 
-        /* Interpolate colors along edges (in 5-bit space) */
+        /* Interpolate colors along edges (in 8-bit space) */
         int ra = r0 + (int)((float)(r2 - r0) * alpha);
         int ga = g0 + (int)((float)(g2 - g0) * alpha);
         int ba = b0 + (int)((float)(b2 - b0) * alpha);
@@ -915,21 +916,21 @@ static void raster_gouraud_triangle(const RTarget *t,
                 int r = ra + (int)((float)(rb - ra) * tf);
                 int g = ga + (int)((float)(gb - ga) * tf);
                 int b = ba + (int)((float)(bb - ba) * tf);
-                if (r < 0) r = 0; if (r > 31) r = 31;
-                if (g < 0) g = 0; if (g > 31) g = 31;
-                if (b < 0) b = 0; if (b > 31) b = 31;
-                color = (uint16_t)(r | (g << 5) | (b << 10));
+                if (r < 0) r = 0; if (r > 255) r = 255;
+                if (g < 0) g = 0; if (g > 255) g = 255;
+                if (b < 0) b = 0; if (b > 255) b = 255;
+                color = (uint16_t)((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10));
             } else {
-                color = (uint16_t)(ra | (ga << 5) | (ba << 10));
+                color = (uint16_t)((ra >> 3) | ((ga >> 3) << 5) | ((ba >> 3) << 10));
             }
             put_opaque(t, x, y, color);
         }
     }
 }
 
-void sw_draw_gouraud_triangle(int x0, int y0, uint16_t c0,
-                              int x1, int y1, uint16_t c1,
-                              int x2, int y2, uint16_t c2) {
+void sw_draw_gouraud_triangle(int x0, int y0, uint32_t c0,
+                              int x1, int y1, uint32_t c1,
+                              int x2, int y2, uint32_t c2) {
     RTarget n = rt_native();
     raster_gouraud_triangle(&n, x0, y0, c0, x1, y1, c1, x2, y2, c2);
     if (g_hr) {
@@ -1563,8 +1564,8 @@ void sw_draw_line(int x0, int y0, int x1, int y1, uint16_t color) {
     }
 }
 
-void sw_draw_shaded_line(int x0, int y0, uint16_t c0,
-                         int x1, int y1, uint16_t c1) {
+void sw_draw_shaded_line(int x0, int y0, uint32_t c0,
+                         int x1, int y1, uint32_t c1) {
     RTarget n = rt_native();
     int dx = abs(x1 - x0);
     int dy = -abs(y1 - y0);
@@ -1576,16 +1577,16 @@ void sw_draw_shaded_line(int x0, int y0, uint16_t c0,
     int total = max_i(abs(x1 - x0), abs(y1 - y0));
     if (total == 0) total = 1;
 
-    /* Extract 5-bit color channels */
-    int r0 = c0 & 0x1F, g0 = (c0 >> 5) & 0x1F, b0 = (c0 >> 10) & 0x1F;
-    int r1 = c1 & 0x1F, g1 = (c1 >> 5) & 0x1F, b1 = (c1 >> 10) & 0x1F;
+    /* Interpolate the 8-bit channels, truncate each pixel to 5 bits */
+    int r0 = c0 & 0xFF, g0 = (c0 >> 8) & 0xFF, b0 = (c0 >> 16) & 0xFF;
+    int r1 = c1 & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = (c1 >> 16) & 0xFF;
 
     int step = 0;
     for (;;) {
         int r = r0 + (r1 - r0) * step / total;
         int g = g0 + (g1 - g0) * step / total;
         int b = b0 + (b1 - b0) * step / total;
-        uint16_t color = (uint16_t)(r | (g << 5) | (b << 10));
+        uint16_t color = (uint16_t)((r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10));
         put_opaque(&n, x0, y0, color);
         if (g_hr) hr_put_block_opaque(x0, y0, color);
         wide_put_block_opaque(x0, y0, color);

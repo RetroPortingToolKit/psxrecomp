@@ -1,7 +1,9 @@
 /* Shared link stubs for tests that compile runtime/src/gpu.c directly and
  * execute GP0 packets without a GL context, mod bank or emulator core.
  * Include right after "../src/gpu.c". Define GPU_EXEC_REAL_UI_GROUP before
- * including to link the real ws_ui_group.c instead of the grouping stub.
+ * including to link the real ws_ui_group.c instead of the grouping stub, and
+ * GPU_EXEC_SW_GOURAUD to send Gouraud triangles and shaded lines to the real
+ * software rasterizer (link gpu_sw_renderer.c).
  * Draw calls that tests observe are recorded below. */
 
 uint64_t s_frame_count;
@@ -217,7 +219,9 @@ int gte_precision_load_word(uint32_t addr, uint32_t packed,
     }
     return 0;
 }
+#ifndef GPU_EXEC_SW_GOURAUD
 uint32_t sw_perspective_triangle_count(void) { return 0; }
+#endif
 
 uint32_t psx_ws_widen_angle_q12(uint32_t vanilla, int extent_pixels) {
     (void)extent_pixels;
@@ -336,11 +340,15 @@ void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
     gpu_exec_record_triangle(x0, y0, x1, y1, x2, y2);
     (void)color;
 }
-void gr_draw_gouraud_triangle(int x0, int y0, uint16_t c0,
-                              int x1, int y1, uint16_t c1,
-                              int x2, int y2, uint16_t c2) {
+void gr_draw_gouraud_triangle(int x0, int y0, uint32_t c0,
+                              int x1, int y1, uint32_t c1,
+                              int x2, int y2, uint32_t c2) {
     gpu_exec_record_triangle(x0, y0, x1, y1, x2, y2);
+#ifdef GPU_EXEC_SW_GOURAUD
+    sw_draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
+#else
     (void)c0; (void)c1; (void)c2;
+#endif
 }
 void gr_draw_textured_triangle(int x0, int y0, int u0, int v0,
                                int x1, int y1, int u1, int v1,
@@ -401,9 +409,13 @@ void gr_draw_textured_rect_scaled(int x, int y, int w, int h,
 void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t color) {
     (void)x0; (void)y0; (void)x1; (void)y1; (void)color;
 }
-void gr_draw_shaded_line(int x0, int y0, uint16_t c0,
-                         int x1, int y1, uint16_t c1) {
+void gr_draw_shaded_line(int x0, int y0, uint32_t c0,
+                         int x1, int y1, uint32_t c1) {
+#ifdef GPU_EXEC_SW_GOURAUD
+    sw_draw_shaded_line(x0, y0, c0, x1, y1, c1);
+#else
     (void)x0; (void)y0; (void)c0; (void)x1; (void)y1; (void)c1;
+#endif
 }
 int gr_render_display(uint32_t *out, int pitch, int dx, int dy, int dw, int dh) {
     (void)out; (void)pitch; (void)dx; (void)dy; (void)dw; (void)dh;

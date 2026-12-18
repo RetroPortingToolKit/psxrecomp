@@ -215,8 +215,8 @@ void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint1
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
 }
-void gr_draw_gouraud_triangle(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1,
-                              int x2, int y2, uint16_t c2) {
+void gr_draw_gouraud_triangle(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1,
+                              int x2, int y2, uint32_t c2) {
     g_b->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
@@ -255,7 +255,7 @@ void gr_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, int v0, in
     if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1);
 }
 void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t c) { g_b->draw_line(x0, y0, x1, y1, c); hd_invalidate_triangle(x0,y0,x1,y1,x1,y1); }
-void gr_draw_shaded_line(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1) {
+void gr_draw_shaded_line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1) {
     g_b->draw_shaded_line(x0, y0, c0, x1, y1, c1);
     hd_invalidate_triangle(x0,y0,x1,y1,x1,y1);
 }
