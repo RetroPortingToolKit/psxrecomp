@@ -384,6 +384,84 @@ void memcard_flush(int card) {
     free(updated);
 }
 
+int memcard_block_files_supported(int card) {
+    if (card < 0 || card >= MAX_CARDS || !cards[card].present) return 0;
+    const uint8_t *base = cards[card].data;
+    if (base[0] != 'M' || base[1] != 'C' || frame_checksum(base) != base[127]) return 0;
+    for (int i = 1; i <= 15; ++i) {
+        const uint8_t *p = base + i * MEMCARD_SECTOR_SIZE;
+        if (frame_checksum(p) != p[127] || p[1] || p[2] || p[3]) return 0;
+        if (p[0] >= 0xa0 && p[0] <= 0xa3) continue;
+        /* Leave chained files and unusual layouts to the BIOS. */
+        if (p[0] != 0x51 || p[4] || p[5] != 0x20 || p[6] || p[7] ||
+            p[8] != 0xff || p[9] != 0xff || !p[10]) return 0;
+        for (int j = 1; j < i; ++j) {
+            const uint8_t *other = base + j * MEMCARD_SECTOR_SIZE;
+            if (other[0] == 0x51 && !memcmp(other + 10, p + 10, 20)) return 0;
+        }
+    }
+    for (int i = 16; i < 36; ++i) {
+        const uint8_t *p = base + i * MEMCARD_SECTOR_SIZE;
+        if (p[0] != 255 || p[1] != 255 || p[2] != 255 || p[3] != 255) return 0;
+    }
+    return 1;
+}
+
+static int find_block_file(const uint8_t *base, const uint8_t name[20], int create) {
+    int available = 0;
+    for (int i = 1; i <= 15; ++i) {
+        const uint8_t *p = base + i * MEMCARD_SECTOR_SIZE;
+        if (p[0] == 0x51) {
+            if (!memcmp(p + 10, name, 20)) return i;
+        } else if (!available) available = i;
+    }
+    return create ? available : 0;
+}
+
+int memcard_read_block_file(int card, const uint8_t name[20], uint8_t *dst, uint32_t count) {
+    if (!name || !name[0] || count > MEMCARD_BLOCK_BYTES || (count && !dst) ||
+        !memcard_block_files_supported(card)) return -1;
+    const uint8_t *base = cards[card].data;
+    int block = find_block_file(base, name, 0);
+    if (!block) return 0;
+    if (count) memcpy(dst, base + block * MEMCARD_BLOCK_BYTES, count);
+    return 1;
+}
+
+int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *data) {
+    if (!data || !name || !name[0] || !memcard_block_files_supported(card)) return -1;
+    MemCard *c = &cards[card];
+    if (!replay_active && (!c->filepath[0] || c->dirty || c->extension_read_failed ||
+                           c->extension_codec_failed)) return -1;
+    int block = find_block_file(c->data, name, 1);
+    if (!block) return -1;
+    uint8_t *dir = c->data + block * MEMCARD_SECTOR_SIZE;
+    uint8_t *file = c->data + block * MEMCARD_BLOCK_BYTES;
+    uint8_t prior_dir[MEMCARD_SECTOR_SIZE], prior_file[MEMCARD_BLOCK_BYTES];
+    memcpy(prior_dir, dir, sizeof prior_dir);
+    memcpy(prior_file, file, sizeof prior_file);
+    if (dir[0] != 0x51) {
+        memset(dir, 0, MEMCARD_SECTOR_SIZE);
+        dir[0] = 0x51;
+        dir[5] = 0x20;
+        dir[8] = dir[9] = 0xff;
+        memcpy(dir + 10, name, 20);
+        dir[127] = frame_checksum(dir);
+    }
+    memcpy(file, data, MEMCARD_BLOCK_BYTES);
+    if (replay_active) return 0;
+    c->dirty = 1;
+    memcard_flush(card);
+    if (!c->flush_result) return 0;
+    /* Rebuild codec bindings too, in case encoding succeeded before the
+     * file replacement failed. Do not retry a rejected save on shutdown. */
+    memcpy(dir, prior_dir, sizeof prior_dir);
+    memcpy(file, prior_file, sizeof prior_file);
+    c->dirty = 0;
+    notify_extension_load(card);
+    return c->flush_result;
+}
+
 void memcard_flush_all(void) {
     for (int i = 0; i < MAX_CARDS; i++) {
         memcard_flush(i);

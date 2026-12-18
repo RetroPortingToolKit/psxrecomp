@@ -75,6 +75,15 @@ int memcard_format_file(const char* path);
 int memcard_read_sector(int card, int sector, uint8_t* buf);
 int memcard_write_sector(int card, int sector, const uint8_t* buf);
 
+/* Whole single-block files on ordinary, intact cards. Exact zero-padded
+ * directory names. Read returns 1 for a match, 0 if absent, -1 on error.
+ * A zero-length read tests existence. Store returns 0 only after publishing
+ * the new card and extension together (memory only during replay). */
+#define MEMCARD_BLOCK_BYTES 8192
+int memcard_block_files_supported(int card);
+int memcard_read_block_file(int card, const uint8_t name[20], uint8_t *dst, uint32_t count);
+int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *data);
+
 /* Flush pending writes to disk */
 void memcard_flush(int card);
 void memcard_flush_all(void);
