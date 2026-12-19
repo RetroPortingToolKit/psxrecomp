@@ -234,6 +234,7 @@ static constexpr bool kLauncherNativeMouseCap = false;
 #endif
 #include "psx_sdl.h"
 #include "controller_binding_snapshot.h"
+#include "controller_input_hints.h"
 #include "window_fullscreen.h"
 #if defined(PSX_SDL3)
 /*
@@ -22053,6 +22054,7 @@ int main(int argc, char** argv) {
         (!std::getenv("PSX_NO_LAUNCHER") && !force_no_launcher && !skip_launcher_setting);
     if (want_launcher) {
         launcher_boot_timing_mark("host:before_sdl_init");
+        psx_controller_input_hints(ControllerInit::Launcher);
     /* Per-monitor DPI awareness, BEFORE any SDL_Init.
      *
      * Without it Windows virtualises everything this process sees: on a
@@ -23949,13 +23951,13 @@ session_reboot:
      * Xbox controller (injected by Steam Input / Remote Play) is enumerated
      * as a game controller rather than a raw HID device. */
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
+    psx_controller_input_hints(ControllerInit::Runtime);
     /* SDL3 aliases the SDL2-era PS5 rumble hint to enhanced reports. Enabling
      * it also preserves DualSense rumble on the explicit SDL2 fallback. */
     SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1",
                             SDL_HINT_OVERRIDE);
     /* ...but HIDAPI's Xbox sub-driver is OFF by default on Windows (Xbox pads are
-     * normally RAWINPUT/XInput there). With RAWINPUT disabled above, a PHYSICAL
+     * normally RAWINPUT/XInput there). With RAWINPUT disabled by default, a PHYSICAL
      * Xbox One/Series controller would be claimed by nobody -> not a GameController
      * -> zero input (PS5 DualSense works regardless: its HIDAPI driver is on by
      * default). Enable the HIDAPI Xbox driver so HIDAPI handles Xbox pads too. */

@@ -154,6 +154,8 @@ option(PSX_LOBBY_DEV_LIST "Lobby browser ignores game_version (dev testing only)
 # choices preserved. See runtime/playtest_diagnostics.cmake.
 include("${CMAKE_CURRENT_LIST_DIR}/psx_release_channel.cmake")
 set(PSX_SDL_BACKEND "SDL3" CACHE STRING "SDL backend (SDL3 or SDL2)")
+option(PSX_WINDOWS_RAW_MULTITAP
+    "Use independent Raw Input reports for Windows SDL3 gamepads" OFF)
 set_property(CACHE PSX_SDL_BACKEND PROPERTY STRINGS SDL3 SDL2)
 string(TOUPPER "${PSX_SDL_BACKEND}" _psx_sdl_backend)
 if(NOT _psx_sdl_backend STREQUAL "SDL3" AND
@@ -2339,6 +2341,9 @@ function(psxrecomp_add_runtime_target target)
             "MAX_PLAYERS must be in 1..8 (got ${PSXRT_MAX_PLAYERS})")
     endif()
     message(STATUS "psxrecomp ${target}: PSX_MAX_PLAYERS=${PSXRT_MAX_PLAYERS}")
+    if(WIN32 AND PSX_SDL3 AND PSX_WINDOWS_RAW_MULTITAP)
+        target_compile_definitions(${target} PRIVATE PSX_WINDOWS_RAW_MULTITAP=1)
+    endif()
 
     psxrt_resolve_memcard_slots(PSXRT_MEMCARD_SLOTS "${PSXRT_MEMCARD_SLOTS}")
 
