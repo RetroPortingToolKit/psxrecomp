@@ -191,8 +191,8 @@ DiscPathResolution resolve_disc_path(const fs::path& picked) {
         } else {
             // The usual cause: only the .cue was copied or moved, or its .bin
             // was renamed. The player can fix it either way, so lead with the
-            // missing name (a launcher badge shows only the first ~160
-            // characters) and then say both ways out.
+            // missing name and say both ways out, short enough for the
+            // launcher's 160-character reason field.
             std::string missing;
             size_t missing_count = 0;
             for (const CueFileRef& f : sheet.files) {
@@ -202,11 +202,10 @@ DiscPathResolution resolve_disc_path(const fs::path& picked) {
                 ++missing_count;
             }
             r.files_missing = true;
-            r.note = "This .cue needs " + missing +
-                     (missing_count == 1 ? " in the same folder, and it is not there. "
-                                         : " in the same folder, and they are not there. ") +
-                     (missing_count == 1 ? "Put it" : "Put them") +
-                     " back beside the .cue, or select the .bin itself (or a .chd) instead.";
+            r.note = missing + (missing_count == 1
+                         ? " is missing: it must sit beside this .cue. Put it back"
+                         : " are missing: they must sit beside this .cue. Put them back") +
+                     ", or select the .bin itself (or a .chd).";
         }
         return r;
     }

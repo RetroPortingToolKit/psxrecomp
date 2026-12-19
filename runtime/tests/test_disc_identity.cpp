@@ -250,7 +250,7 @@ int main() {
             PSXRecompV4::required_disc_sha256()=required;
             PSXRecompV4::required_disc_hint()="Needs a clean dump.";
             assert(!PSXRecompV4::required_original_disc_matches(orphan,&error));
-            assert(error.rfind("This .cue needs",0)==0);
+            assert(error.rfind("\"elsewhere.bin\" is missing",0)==0);
             PSXRecompV4::required_disc_sha256().clear();
             PSXRecompV4::required_disc_hint().clear();
             fs::remove(orphan);
