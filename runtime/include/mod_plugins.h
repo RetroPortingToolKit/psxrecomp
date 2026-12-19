@@ -756,7 +756,7 @@ int psx_mod_set_vertical_trim(unsigned lines_per_edge);
 /*
  * Request resize-driven widescreen, capped at the supplied maximum aspect.
  * Pass (0, 0) for Fit to window with no upper aspect limit. Both modes retain
- * the native 4:3 minimum; a single zero is invalid.
+ * the selected base picture as the minimum. A single zero is invalid.
  * The current fixed aspect continues to shape the initial game window, so a
  * plugin may select that first with psx_mod_set_fixed_display_aspect().
  */
