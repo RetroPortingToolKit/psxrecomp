@@ -13179,6 +13179,7 @@ static bool prepare_disc_check(const std::string& disc, const char* title,
     worker.join();
     return result == 1;
 }
+#endif
 
 #if defined(RECOMP_LAUNCHER)
 // Host verification/inspection callbacks for the shared recomp-ui launcher.
