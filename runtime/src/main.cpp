@@ -13426,6 +13426,12 @@ namespace {
             g_session_netplay_disc_ok = false;
             std::snprintf(out->netplay_detail, sizeof(out->netplay_detail),
                           "%s", identity_error.c_str());
+#if defined(RECOMP_LAUNCHER_HAS_DISC_REFUSAL)
+            /* The reason line under the checklist, for every title: offline
+             * titles never show netplay_detail. */
+            std::snprintf(out->refusal, sizeof(out->refusal),
+                          "%s", identity_error.c_str());
+#endif
         }
         {
             /* The row's verdict and its reason, for the run report: a red
