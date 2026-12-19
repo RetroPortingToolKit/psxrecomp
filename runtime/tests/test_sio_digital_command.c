@@ -1,6 +1,7 @@
 /* Plain digital pads shift their ID during every command byte.
  * Synthetic bus transactions over the real sio.c; no BIOS/disc/core fixture. */
 #include "sio.h"
+#include "latency_ring.h"
 #include "digital_pad_snapshot.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -16,7 +17,7 @@ uint32_t i_mask = 0;
 uint32_t g_debug_current_func_addr = 0;
 uint32_t g_debug_last_store_pc = 0;
 int psx_get_in_exception(void) { return 0; }
-uint8_t psx_read_byte(uint32_t addr) { (void)addr; return 0; }
+uint8_t psx_host_read_byte(uint32_t addr) { (void)addr; return 0; }
 uint32_t psx_read_word(uint32_t addr) { (void)addr; return 0; }
 
 /* sio.c gates card-transfer deferral on `psx_get_cycle_count() < deadline`, so
@@ -57,6 +58,11 @@ int memcard_write_sector(int card, int sector, const uint8_t *buf) {
     (void)card; (void)sector; (void)buf; return -1;
 }
 void memcard_flush(int card) { (void)card; }
+int memcard_debug_info(int card, const char **path, uint8_t magic[2], int *present, int *dirty) {
+    (void)card; (void)path; (void)magic; (void)present; (void)dirty; return -1;
+}
+uint64_t latency_ring_now_us(void) { return 0; }
+void latency_ring_first(LatencyStage stage, uint32_t value) { (void)stage; (void)value; }
 
 
 #define DATA 0x1F801040u
@@ -126,7 +132,73 @@ static void test_host_history(void) {
     expect("analog has no digital snapshot",0,sio_get_resolved_digital_pad(0,&b));
 }
 
+#if PSX_MAX_PLAYERS >= 5
+enum TapReply { SLOT_A, FULL, TRUNCATED };
+
+static void tap_poll(unsigned port, enum TapReply reply, uint8_t req,
+                     uint8_t command, uint8_t buttons) {
+    sio_write(CTRL, 0);
+    expect("tap address", 0xFF, transfer(port, 0x01));
+    expect("tap ID", reply == SLOT_A ? 0x41 : 0x80, transfer(port, 0x42));
+    expect("tap marker", 0x5A, transfer(port, req));
+    if (reply == FULL) {
+        for (unsigned slot = 0; slot < 4; ++slot) {
+            expect("pad ID", 0x41, transfer(port, command));
+            expect("pad marker", 0x5A, transfer(port, 0));
+            expect("pad buttons", buttons + 4 * port + slot, transfer(port, 0));
+            expect("pad buttons high", 0xFF, transfer(port, 0));
+            for (int i = 0; i < 4; ++i)
+                expect("digital padding", 0xFF, transfer(port, 0));
+        }
+    } else if (reply == SLOT_A) {
+        expect("slot A buttons", buttons + 4 * port, transfer(port, 0));
+        expect("slot A buttons high", 0xFF, transfer(port, 0));
+    } else {
+        expect("truncated slot A ID", 0x41, transfer(port, command));
+    }
+    expect("end of tap reply", 0, irq);
+}
+
+static void test_repeated_tap_polls(void) {
+    const unsigned ports = PSX_MAX_PLAYERS >= 8 ? 2 : 1;
+    sio_init();
+    sio_set_multitap(1);
+    for (unsigned i = 0; i < 4 * ports; ++i) {
+        sio_connect_pad(i);
+        sio_set_pad_type(i, SIO_PAD_DIGITAL, 0x80, 0x80, 0x80, 0x80);
+        sio_set_pad_state_slot(i, 0xFFF8u + i);
+    }
+    for (unsigned port = 0; port < ports; ++port)
+        tap_poll(port, SLOT_A, 1, 0, 0xF8);
+
+    /* Press, hold, release and press again. Clearing REQ affects only
+     * the next poll, even when this one still returns all four pads. */
+    const uint8_t states[] = { 0x78, 0x78, 0xF8, 0x78 };
+    for (unsigned poll = 0; poll < sizeof(states); ++poll) {
+        for (unsigned i = 0; i < 4 * ports; ++i)
+            sio_set_pad_state_slot(i, 0xFF00u + states[poll] + i);
+        for (unsigned port = 0; port < ports; ++port)
+            tap_poll(port, FULL, poll != 3, 0x42, states[poll]);
+    }
+
+    /* Zero commands in a full exchange leave this port truncated until
+     * REQ is cleared. The other port can still return a full report. */
+    for (unsigned port = 0; port < ports; ++port)
+        tap_poll(port, SLOT_A, 1, 0, 0x78);
+    tap_poll(0, FULL, 1, 0, 0x78);
+    if (ports == 2)
+        tap_poll(1, FULL, 0, 0x42, 0x78);
+    tap_poll(0, TRUNCATED, 1, 0, 0x78);
+    tap_poll(0, TRUNCATED, 0, 0, 0x78);
+    tap_poll(0, SLOT_A, 0, 0, 0x78);
+    sio_set_multitap(0);
+}
+#endif
+
 int main(void) {
+#if PSX_MAX_PLAYERS >= 5
+    test_repeated_tap_polls();
+#endif
     test_host_history();
     for (unsigned slot = 0; slot < 2; ++slot) {
         for (unsigned cmd = 0; cmd < 256; ++cmd) {

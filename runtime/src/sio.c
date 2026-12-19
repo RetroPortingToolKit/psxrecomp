@@ -143,7 +143,7 @@ static uint8_t pad_current_cmd = 0;
 /* Address byte that opened this pad txn (01h=Slot A / bulk, 02h..04h=B..D). */
 static uint8_t pad_mtap_addr = 0x01;
 static int mtap_next_mode[2] = { MTAP_NEXT_SLOT_A, MTAP_NEXT_SLOT_A };
-static int mtap_req_this[2];          /* TAP==1 seen on current 0x42 txn */
+static enum { MTAP_REQ_NONE, MTAP_REQ_FULL, MTAP_REQ_READ } mtap_req_this[2];
 static int mtap_returned[2] = { MTAP_NEXT_SLOT_A, MTAP_NEXT_SLOT_A };
 /* DualShock config-mode latch, per logical pad. A real controller only answers
  * the config commands (0x44/0x45/0x46/0x47/0x4C/0x4D/0x4F) and reports the
@@ -294,14 +294,14 @@ static void mtap_finish_42(void) {
         return;
     p = selected_slot;
     if (p < 0 || p > 1) return;
-    if (!mtap_req_this[p]) {
+    if (mtap_req_this[p] == MTAP_REQ_NONE) {
         mtap_next_mode[p] = MTAP_NEXT_SLOT_A;
-    } else if (mtap_returned[p] == MTAP_NEXT_SLOT_A) {
+    } else if (mtap_returned[p] == MTAP_NEXT_SLOT_A ||
+               mtap_req_this[p] == MTAP_REQ_READ) {
         mtap_next_mode[p] = MTAP_NEXT_BULK;
-    } else if (mtap_returned[p] == MTAP_NEXT_BULK) {
-        mtap_next_mode[p] = MTAP_NEXT_GARBAGE;
     } else {
-        mtap_next_mode[p] = MTAP_NEXT_BULK;
+        /* A truncated reply stays truncated until REQ is cleared. */
+        mtap_next_mode[p] = MTAP_NEXT_GARBAGE;
     }
 }
 
@@ -1083,7 +1083,7 @@ void sio_set_multitap(int enabled) {
     sio_multitap_enabled = enabled ? 1 : 0;
     if (!enabled) {
         mtap_next_mode[0] = mtap_next_mode[1] = MTAP_NEXT_SLOT_A;
-        mtap_req_this[0] = mtap_req_this[1] = 0;
+        mtap_req_this[0] = mtap_req_this[1] = MTAP_REQ_NONE;
         mtap_returned[0] = mtap_returned[1] = MTAP_NEXT_SLOT_A;
     }
 #else
@@ -1100,7 +1100,7 @@ void sio_set_multitap_port(int phys_port) {
 #if PSX_MAX_PLAYERS >= 5
     sio_multitap_port = (phys_port == 1) ? 1 : 0;
     mtap_next_mode[0] = mtap_next_mode[1] = MTAP_NEXT_SLOT_A;
-    mtap_req_this[0] = mtap_req_this[1] = 0;
+    mtap_req_this[0] = mtap_req_this[1] = MTAP_REQ_NONE;
     mtap_returned[0] = mtap_returned[1] = MTAP_NEXT_SLOT_A;
 #else
     (void)phys_port;
@@ -1182,7 +1182,7 @@ void sio_netplay_canonicalize_session_pads(int slot_count)
     memset(pad_response, 0, sizeof(pad_response));
     mtap_next_mode[0] = mtap_next_mode[1] = MTAP_NEXT_SLOT_A;
     mtap_returned[0] = mtap_returned[1] = MTAP_NEXT_SLOT_A;
-    mtap_req_this[0] = mtap_req_this[1] = 0;
+    mtap_req_this[0] = mtap_req_this[1] = MTAP_REQ_NONE;
     if (active_device == DEV_PAD)
         active_device = DEV_NONE;
 
@@ -1655,7 +1655,7 @@ static void pad_process_byte(uint8_t tx_byte) {
         pad_current_cmd = tx_byte;
         pad_response_idx = 1;
         if (selected_slot >= 0 && selected_slot <= 1)
-            mtap_req_this[selected_slot] = 0;
+            mtap_req_this[selected_slot] = MTAP_REQ_NONE;
         /* SCPH-1070 method 1: only when address was 01h AND a prior transfer
          * latched REQ=1. Otherwise Slot A (or garbage) — never force bulk on
          * every 0x42 (that breaks P1 when the tap is present with one pad). */
@@ -1966,9 +1966,18 @@ static void pad_process_byte(uint8_t tx_byte) {
         /* TAP/REQ (third command byte, paired with idhi/5Ah at idx==1): does not
          * change *this* response; it arms the next 0x42 on the multitap port. */
         if (selected_is_mtap_port() && pad_current_cmd == 0x42 &&
-            pad_mtap_addr == 0x01 && pad_response_idx == 1 &&
-            selected_slot >= 0 && selected_slot <= 1)
-            mtap_req_this[selected_slot] = (tx_byte == 0x01) ? 1 : 0;
+            pad_mtap_addr == 0x01 && selected_slot >= 0 && selected_slot <= 1) {
+            if (pad_response_idx == 1) {
+                mtap_req_this[selected_slot] = tx_byte == 0x01 ? MTAP_REQ_FULL : MTAP_REQ_NONE;
+            } else if (pad_response_idx == 2 && tx_byte == 0x42 &&
+                       mtap_returned[selected_slot] == MTAP_NEXT_BULK &&
+                       mtap_req_this[selected_slot] == MTAP_REQ_FULL) {
+                /* PSX-SPX, Multitap Method 1: a read command at the start of
+                 * the slot block keeps full reports armed. Use slot A as
+                 * the effect of different commands in B-D is undocumented. */
+                mtap_req_this[selected_slot] = MTAP_REQ_READ;
+            }
+        }
         /* DualShock rumble: index by the active logical pad (multitap-aware). */
         {
             const int rs = (pad_active_logical >= 0 && pad_active_logical < PSX_MAX_PLAYERS)
