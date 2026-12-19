@@ -238,6 +238,23 @@ int main() {
             fs::remove(cue);
         }
         assert(!PSXRecompV4::required_disc_content_matches(root/"missing.bin",required,&error));
+        assert(error.find("not there any more")!=std::string::npos);
+        {
+            // A .cue copied without its .bin is refused for the missing file,
+            // never as an unsupported dump, and the title hint stays off it.
+            auto orphan=root/"orphan.cue";
+            {std::ofstream file(orphan);file<<"FILE \"elsewhere.bin\" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00\n";}
+            assert(!PSXRecompV4::required_disc_content_matches(orphan,required,&error));
+            assert(error.find("\"elsewhere.bin\"")!=std::string::npos);
+            assert(error.find("Unsupported")==std::string::npos);
+            PSXRecompV4::required_disc_sha256()=required;
+            PSXRecompV4::required_disc_hint()="Needs a clean dump.";
+            assert(!PSXRecompV4::required_original_disc_matches(orphan,&error));
+            assert(error.rfind("This .cue needs",0)==0);
+            PSXRecompV4::required_disc_sha256().clear();
+            PSXRecompV4::required_disc_hint().clear();
+            fs::remove(orphan);
+        }
         assert(!PSXRecompV4::required_disc_content_matches({},required,&error));
         assert(PSXRecompV4::required_disc_content_matches(image,{},&error));
     }

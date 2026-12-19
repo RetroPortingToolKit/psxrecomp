@@ -10,10 +10,12 @@
 // The rule is "prefer the cue, but never require it":
 //
 //   picked a .cue that resolves        -> mount the cue      (keeps the TOC)
-//   picked a .cue with a missing bin   -> mount a sibling image, if one exists
+//   picked a .cue with a missing bin   -> mount a sibling image, if one exists,
+//                                         else files_missing + a note naming it
 //   picked a raw .bin/.iso/.img/.car owned by a cue -> mount that cue
 //   picked a raw .bin/.iso/.img/.car with no cue    -> mount it directly
 //   picked a .chd                                  -> mount it directly (TOC embedded)
+//   picked a file that is not there                -> files_missing + a note
 //
 // Preferring the cue matters beyond tidiness: the cue is the only place the
 // CD-DA track layout lives. Silently swapping a cue for its same-named .bin
@@ -40,6 +42,10 @@ struct DiscPathResolution {
     bool from_cue        = false;   // `mount` is a cue sheet
     bool upgraded_to_cue = false;   // caller picked a bin; we found the cue that owns it
     bool cue_fallback    = false;   // caller picked an unusable cue; fell back to a bin
+    // The picked file, or every payload its cue names, is not on disk (moved,
+    // renamed, deleted, or a .cue copied without its .bin). Nothing can be
+    // read, so this is not a verdict on the dump: `note` says what to do.
+    bool files_missing   = false;
 
     // Human-readable note describing any substitution, "" when `mount` is just
     // `picked`. Suitable for a launcher warning or a startup banner.

@@ -123,6 +123,26 @@ DiscPathResolution resolve_disc_path(const fs::path& picked) {
 
     if (r.picked.empty()) return r;
 
+    // A pick that is gone (the file was moved, renamed or deleted since it
+    // was chosen -- some installers move the file they are handed) is not a
+    // bad dump. Say so, rather than letting every check below fail with a
+    // verdict about the disc's contents. A missing .cue still gets the
+    // sibling-image recovery below first.
+    const auto gone = [](const fs::path& p) {
+        std::error_code ec;
+        return !fs::exists(p, ec) || fs::is_directory(p, ec);
+    };
+    const auto note_gone = [&r] {
+        r.files_missing = true;
+        r.note = "The disc file \"" + r.picked.filename().string() +
+                 "\" is not there any more (moved, renamed or deleted). "
+                 "Select your disc again.";
+    };
+    if (!is_cue(r.picked) && gone(r.picked)) {
+        note_gone();
+        return r;
+    }
+
     // CHD is already a complete image + table of contents. It must not be
     // upgraded to a same-stem cue or treated as that cue's raw payload.
     if (is_chd(r.picked)) return r;
@@ -158,7 +178,9 @@ DiscPathResolution resolve_disc_path(const fs::path& picked) {
             return r;
         }
 
-        if (!sheet.opened) {
+        if (gone(r.picked)) {
+            note_gone();
+        } else if (!sheet.opened) {
             r.note = "The cue sheet \"" + r.picked.filename().string() + "\" could not be read.";
         } else if (sheet.has_non_binary_file()) {
             r.note = "The cue sheet \"" + r.picked.filename().string() +
@@ -167,14 +189,24 @@ DiscPathResolution resolve_disc_path(const fs::path& picked) {
         } else if (sheet.files.empty()) {
             r.note = "The cue sheet \"" + r.picked.filename().string() + "\" names no FILE.";
         } else {
+            // The usual cause: only the .cue was copied or moved, or its .bin
+            // was renamed. The player can fix it either way, so lead with the
+            // missing name (a launcher badge shows only the first ~160
+            // characters) and then say both ways out.
             std::string missing;
+            size_t missing_count = 0;
             for (const CueFileRef& f : sheet.files) {
                 if (f.exists) continue;
                 if (!missing.empty()) missing += ", ";
                 missing += "\"" + f.name + "\"";
+                ++missing_count;
             }
-            r.note = "The cue sheet \"" + r.picked.filename().string() +
-                     "\" references files that are not next to it: " + missing + ".";
+            r.files_missing = true;
+            r.note = "This .cue needs " + missing +
+                     (missing_count == 1 ? " in the same folder, and it is not there. "
+                                         : " in the same folder, and they are not there. ") +
+                     (missing_count == 1 ? "Put it" : "Put them") +
+                     " back beside the .cue, or select the .bin itself (or a .chd) instead.";
         }
         return r;
     }

@@ -153,6 +153,43 @@ void test_cue_with_missing_bin(const fs::path& root) {
     check(!r.note.empty(), "broken cue: explains itself");
 }
 
+// ---- 3b. files that are not there: say what is missing, not "bad dump" ------
+void test_missing_files(const fs::path& root) {
+    const fs::path dir = root / "missing";
+    fs::create_directories(dir);
+
+    // Only the .cue was copied (an installer moved the one file it was given):
+    // nothing to fall back to, so the note names the payload and both fixes.
+    write_text(dir / "lonely.cue",
+               "FILE \"Lonely Game.bin\" BINARY\n"
+               "  TRACK 01 MODE2/2352\n"
+               "    INDEX 01 00:00:00\n");
+    const auto cue = resolve_disc_path(dir / "lonely.cue");
+    check(cue.files_missing, "cue without its bin: files_missing");
+    check(!cue.cue_fallback, "cue without its bin: nothing to fall back to");
+    check(cue.note.find("\"Lonely Game.bin\"") != std::string::npos,
+          "cue without its bin: note names the missing bin");
+    check(cue.note.find("select the .bin itself") != std::string::npos,
+          "cue without its bin: note offers picking the bin");
+
+    // A lone image that was moved away after it was picked.
+    const auto gone = resolve_disc_path(dir / "moved away.bin");
+    check(gone.files_missing, "moved bin: files_missing");
+    check(gone.note.find("\"moved away.bin\"") != std::string::npos,
+          "moved bin: note names the file");
+    check(same(gone.mount, gone.picked), "moved bin: still resolves to itself");
+
+    // A deleted .cue whose same-stem image is still there keeps recovering.
+    write_sectors(dir / "kept.bin", 4, 0x22);
+    const auto kept = resolve_disc_path(dir / "kept.cue");
+    check(!kept.files_missing, "deleted cue with its bin: recovers");
+    check(kept.cue_fallback && same(kept.mount, dir / "kept.bin"),
+          "deleted cue with its bin: mounts the bin");
+
+    // Present files never report missing.
+    check(!resolve_disc_path(dir / "kept.bin").files_missing, "present bin: not missing");
+}
+
 // ---- 4. no cue at all: a bare image mounts as itself ------------------------
 void test_bare_image(const fs::path& root) {
     const fs::path dir = root / "bare";
@@ -164,6 +201,7 @@ void test_bare_image(const fs::path& root) {
     check(same(r.mount, dir / "game.bin"), "bare: mounts itself");
     check(same(r.data, dir / "game.bin"), "bare: identity reads itself");
     check(r.note.empty(), "bare: nothing to report");
+    check(!r.files_missing, "bare: nothing missing");
 
     // .iso is equally acceptable.
     write_sectors(dir / "game2.iso", 4, 0x33);
@@ -257,6 +295,7 @@ int main() {
     test_single_file_dump(root);
     test_multi_track_dump(root);
     test_cue_with_missing_bin(root);
+    test_missing_files(root);
     test_bare_image(root);
     test_cue_syntax_tolerance(root);
 
