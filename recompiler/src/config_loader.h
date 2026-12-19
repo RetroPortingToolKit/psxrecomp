@@ -1786,20 +1786,20 @@ struct UserSettings {
     //                (PS1B-279; pN_mode does not apply)
     //   "<GUID>"   — an SDL game-controller GUID (SDL_JoystickGetGUIDString)
     // Modes (see PadMode): analog / digital. Hybrid is mod-only. Defaults: P1 keyboard,
-    // P2–P5 none. Deadzone default is 10% (3277/32767). TOML keys:
-    // pN_device / pN_mode / pN_deadzone (N=1..5). Legacy bare `deadzone`
+    // P2–P8 none. Deadzone default is 10% (3277/32767). TOML keys:
+    // pN_device / pN_mode / pN_deadzone (N=1..8). Legacy bare `deadzone`
     // still fills any slot that lacks pN_deadzone.
-    static constexpr int kMaxControllerPlayers = 5;
+    static constexpr int kMaxControllerPlayers = 8;
     bool        has_p_device[kMaxControllerPlayers] = {};
     std::string p_device[kMaxControllerPlayers] = {
-        "keyboard", "none", "none", "none", "none"};
+        "keyboard", "none", "none", "none", "none", "none", "none", "none"};
     bool has_p_mode[kMaxControllerPlayers] = {};
     int  p_mode[kMaxControllerPlayers] = {
-        PAD_MODE_ANALOG, PAD_MODE_ANALOG, PAD_MODE_ANALOG,
-        PAD_MODE_ANALOG, PAD_MODE_ANALOG};
+        PAD_MODE_ANALOG, PAD_MODE_ANALOG, PAD_MODE_ANALOG, PAD_MODE_ANALOG,
+        PAD_MODE_ANALOG, PAD_MODE_ANALOG, PAD_MODE_ANALOG, PAD_MODE_ANALOG};
     bool has_p_deadzone[kMaxControllerPlayers] = {};
     int  p_deadzone[kMaxControllerPlayers] = {
-        3277, 3277, 3277, 3277, 3277};  /* ~10% of 32767 */
+        3277, 3277, 3277, 3277, 3277, 3277, 3277, 3277};  /* ~10% of 32767 */
     // Legacy global deadzone (settings.toml `deadzone=`). Applied to slots
     // that do not have an explicit pN_deadzone. Default 10%.
     bool has_deadzone  = false; int  deadzone  = 3277;
