@@ -167,6 +167,19 @@ int main() {
             auto chd=root/"lossless.chd";raw_chd(image,chd);
             std::string chd_digest;
             assert(PSXRecompV4::disc_content_sha256(chd,chd_digest,&error) && chd_digest==digest);
+            // A repeat check reuses the digest; a changed image is read again.
+            assert(PSXRecompV4::disc_content_sha256(chd,chd_digest,&error) && chd_digest==digest);
+            {
+                auto copy=root/"changed.bin";fs::copy_file(image,copy);
+                auto copy_cue=root/"changed.cue";
+                {std::ofstream file(copy_cue);file<<"FILE \"changed.bin\" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00\n";}
+                std::string before, after;
+                assert(PSXRecompV4::disc_content_sha256(copy_cue,before,&error) && before==digest);
+                {std::fstream file(copy,std::ios::in|std::ios::out|std::ios::binary);file.seekp(16*2352+24+100);file.put('\x5a');}
+                fs::last_write_time(copy,fs::last_write_time(copy)+std::chrono::hours(1));
+                assert(PSXRecompV4::disc_content_sha256(copy_cue,after,&error) && after!=digest);
+                fs::remove(copy);fs::remove(copy_cue);
+            }
             assert(PSXRecompV4::required_disc_content_matches(chd,required,&error));
             const std::vector<std::string> required_fps{id.disc_fp};
             assert(!id.disc_fp.empty());

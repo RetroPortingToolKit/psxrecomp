@@ -11,6 +11,8 @@
 #include <cctype>
 #include <filesystem>
 #include <iomanip>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -47,11 +49,9 @@ inline bool disc_file_sha256(PS1::ISOReader& disc, const std::string& path,
 // One byte identity for package targets and mandatory original-disc policy:
 // CUE hashes its data-track file; CHD hashes every decoded raw 2352-byte sector.
 // Host crypto and its portable fallback are shared through psx_sha256_file.
-inline bool disc_content_sha256(const std::filesystem::path& path, std::string& out,
-                 std::string* error) {
+inline bool disc_content_sha256_uncached(const DiscPathResolution& resolved,
+                 std::string& out, std::string* error) {
     out.clear();
-    if (path.empty()) return true;
-    const DiscPathResolution resolved = resolve_disc_path(path);
     const std::filesystem::path input = resolved.data;
     std::string extension = resolved.mount.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
@@ -100,6 +100,43 @@ inline bool disc_content_sha256(const std::filesystem::path& path, std::string& 
     for (uint8_t byte : digest)
         text << std::hex << std::setw(2) << std::setfill('0') << (unsigned)byte;
     out = text.str();
+    return true;
+}
+
+// The whole-image hash is checked at disc selection, at Play and again at
+// boot. A CHD has to be decoded sector by sector to hash, which takes seconds,
+// so a digest is kept for the session and reused while the image's files are
+// unchanged (same paths, sizes and modification times). Only successes are
+// kept: a failed or changed image is always read again.
+inline bool disc_content_sha256(const std::filesystem::path& path, std::string& out,
+                 std::string* error) {
+    out.clear();
+    if (path.empty()) return true;
+    const DiscPathResolution resolved = resolve_disc_path(path);
+    std::string key;
+    for (const auto& file : {resolved.mount, resolved.data}) {
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(file, ec);
+        if (ec) { key.clear(); break; }
+        const auto stamp = std::filesystem::last_write_time(file, ec);
+        if (ec) { key.clear(); break; }
+        const auto name = file.u8string();
+        key.append(reinterpret_cast<const char*>(name.data()), name.size());
+        key += '\n' + std::to_string(size) + '\n' +
+               std::to_string(stamp.time_since_epoch().count()) + '\n';
+    }
+    static std::mutex lock;
+    static std::map<std::string, std::string> digests;
+    if (!key.empty()) {
+        std::lock_guard<std::mutex> guard(lock);
+        const auto found = digests.find(key);
+        if (found != digests.end()) { out = found->second; return true; }
+    }
+    if (!disc_content_sha256_uncached(resolved, out, error)) return false;
+    if (!key.empty()) {
+        std::lock_guard<std::mutex> guard(lock);
+        digests[key] = out;
+    }
     return true;
 }
 
