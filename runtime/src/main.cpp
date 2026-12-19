@@ -109,6 +109,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "../third_party/stb_image.h"
 #include "gpu_vk_renderer.h"
 #include "frame_pacing.h"
+#include <retro_presentation/aspect.hpp>
 #include "present_sync.h"
 #include "latency_ring.h"
 #include "sio.h"
@@ -1745,10 +1746,17 @@ extern "C" void psx_mod_set_wide_transition_provider(PSXModWideTransitionProvide
     g_wide_transition = provider;
 }
 
-static unsigned      g_vertical_trim_43 = 0;
-extern "C" int psx_mod_set_43_vertical_trim(unsigned lines_per_edge) {
+static unsigned g_vertical_trim = 0;
+static bool g_trim_in_widescreen = false;
+extern "C" int psx_mod_set_vertical_trim(unsigned lines_per_edge) {
     if (lines_per_edge > 24) return 0;
-    g_vertical_trim_43 = lines_per_edge;
+    g_vertical_trim = lines_per_edge;
+    g_trim_in_widescreen = true;
+    return 1;
+}
+extern "C" int psx_mod_set_43_vertical_trim(unsigned lines_per_edge) {
+    if (!psx_mod_set_vertical_trim(lines_per_edge)) return 0;
+    g_trim_in_widescreen = false;
     return 1;
 }
 /* [video] fov_scale — VR perspective multiplier on the GTE projection distance
@@ -1756,10 +1764,50 @@ extern "C" int psx_mod_set_43_vertical_trim(unsigned lines_per_edge) {
 static double        g_fov_scale = 1.0;
 /* Resize-driven widescreen. The user's fixed aspect is still used to shape the
  * initial window; after the game window exists these values follow its live
- * aspect, clamped to 4:3..the widest mode offered by the title. */
+ * aspect, clamped between the base picture and the widest mode offered by the title. */
 static bool          g_ws_adaptive_view = false;
 static int           g_ws_adaptive_max_num = 16;
 static int           g_ws_adaptive_max_den = 9;
+
+// The legacy aspect is a mod selection. Fixed 4:3 means expansion off.
+// Keep display pixels, the original frame and the GPU's 4:3 reference distinct.
+using retro::presentation::Aspect;
+static constexpr Aspect kOriginalAspect{4, 3};
+static Aspect g_preferred_base = kOriginalAspect;
+static Aspect g_picture = kOriginalAspect;
+static Aspect g_output = kOriginalAspect;
+static Aspect g_projection = kOriginalAspect;
+
+static int valid_base_aspect(const char* text) {
+    Aspect a{};
+    return retro::presentation::parse_aspect(text, a) &&
+           2 * a.num >= a.den && a.num <= 4 * a.den;
+}
+
+static void select_base_aspect(const char* text) {
+#ifndef PSX_SPEEDRUN
+    if (valid_base_aspect(text))
+        retro::presentation::parse_aspect(text, g_preferred_base);
+#else
+    (void)text;
+#endif
+}
+
+static std::string base_aspect_text() {
+    return std::to_string(g_preferred_base.num) + ":" + std::to_string(g_preferred_base.den);
+}
+
+static void apply_display_aspect() {
+    const Aspect target{g_video_aspect_num, g_video_aspect_den};
+    const bool enabled = g_ws_adaptive_view || wider(target, kOriginalAspect);
+    g_output = enabled && wider(target, g_picture) ? target : g_picture;
+    g_projection = expanded_aspect(g_output, g_picture, kOriginalAspect);
+    gl_renderer_set_base_aspect(g_picture.num, g_picture.den);
+    vk_renderer_set_base_aspect(g_picture.num, g_picture.den);
+    gl_renderer_set_display_aspect(g_output.num, g_output.den);
+    vk_renderer_set_display_aspect(g_output.num, g_output.den);
+}
+
 static bool ensure_sdl_pixel_buf_capacity(size_t pixels) {
     if (pixels <= sdl_pixel_buf_capacity) return true;
     void* next = std::realloc(sdl_pixel_buf, pixels * sizeof(uint32_t));
@@ -1850,8 +1898,7 @@ extern "C" int psx_mod_set_fixed_display_aspect(
     g_ws_adaptive_view = false;
     // A title can select a fixed view after adaptive Fit has already updated
     // the live drawable. Both renderers must finish using the new aspect.
-    gl_renderer_set_display_aspect(g_video_aspect_num, g_video_aspect_den);
-    vk_renderer_set_display_aspect(g_video_aspect_num, g_video_aspect_den);
+    apply_display_aspect();
     std::fprintf(stdout, "psxrecomp: mod selected fixed display aspect %u:%u\n",
                  (unsigned)numerator, (unsigned)denominator);
     return 1;
@@ -1878,7 +1925,7 @@ extern "C" int psx_mod_set_adaptive_display_aspect(
             g_video_aspect_num, g_video_aspect_den);
     } else std::fprintf(stdout,
         "psxrecomp: mod selected adaptive display aspect "
-        "(initial %d:%d, range 4:3 through %u:%u)\n",
+        "(initial %d:%d, up to %u:%u)\n",
         g_video_aspect_num, g_video_aspect_den,
         (unsigned)max_numerator, (unsigned)max_denominator);
     return 1;
@@ -2274,7 +2321,7 @@ static void refresh_widescreen_projection() {
         gte_set_fov_scale(1, 1);
     if (!g_ws_engaged) return;
 
-    const bool wide = g_video_aspect_num * 3 != g_video_aspect_den * 4;
+    const bool wide = wider(g_output, g_picture);
     const bool local_native_wide =
         g_netplay_local_viewport == 1 && !g_netplay_local_viewport_projection &&
         psx_netplay_active() && gpu_last_frame_vertical_split_screen();
@@ -2288,11 +2335,11 @@ static void refresh_widescreen_projection() {
      * widescreen is a netplay peer's own-view presentation. */
     const int mode = wide ? (native_wide ? 2 : (gpu_ws_local_view_only() ? 0 : 1))
                           : 0;
-    int proj_num = g_video_aspect_num;
-    int proj_den = g_video_aspect_den;
+    int proj_num = g_projection.num;
+    int proj_den = g_projection.den;
     if (mode == 1) {
         netplay_local_viewport_projection_aspect(
-            g_video_aspect_num, g_video_aspect_den, &proj_num, &proj_den);
+            g_projection.num, g_projection.den, &proj_num, &proj_den);
     }
 
     if (mode == g_ws_projection_mode &&
@@ -2324,12 +2371,12 @@ static void update_adaptive_widescreen() {
     if(gl_renderer_local_pair_presentation_active())width/=2;
 
     int num = width, den = height;
-    /* A nominal 4:3 client can be one physical pixel wider after fractional-DPI
+    /* A base-aspect client can be one physical pixel wider after fractional-DPI
      * conversion (for example 960x720 -> 2161x1620 at 225%).  Keep that
      * rounding pixel in the identity fallback instead of engaging an almost-
      * identity widescreen squash and its cull guard. */
-    if ((int64_t)(width - 1) * 3 <= (int64_t)height * 4) {
-        num = 4; den = 3;
+    if ((int64_t)(width - 1) * g_picture.den <= (int64_t)height * g_picture.num) {
+        num = g_picture.num; den = g_picture.den;
     } else if (g_ws_adaptive_max_num > 0 && g_ws_adaptive_max_den > 0 &&
                (int64_t)width * g_ws_adaptive_max_den >=
                (int64_t)height * g_ws_adaptive_max_num) {
@@ -2347,16 +2394,21 @@ static void update_adaptive_widescreen() {
      * the margins, so narrow the aspect to the widest the surface holds; the
      * window pillarboxes the rest. A no-op unless the surface would be
      * refused. */
-    if (g_ws_native_wide && (int64_t)num * 3 > (int64_t)den * 4)
-        gl_renderer_fit_wide_aspect(gpu_ws_display_width(), &num, &den);
+    if (g_ws_native_wide && wider(Aspect{num, den}, g_picture)) {
+        auto projection = expanded_aspect(Aspect{num, den}, g_picture, kOriginalAspect);
+        if (gl_renderer_fit_wide_aspect(gpu_ws_display_width(), &projection.num, &projection.den)) {
+            const auto limited = expanded_aspect(projection, kOriginalAspect, g_picture);
+            num = limited.num;
+            den = limited.den;
+        }
+    }
     if (num == g_video_aspect_num && den == g_video_aspect_den) return;
 
     g_video_aspect_num = num;
     g_video_aspect_den = den;
-    gl_renderer_set_display_aspect(num, den);
-    vk_renderer_set_display_aspect(num, den);
+    apply_display_aspect();
     if (sdl_renderer) {
-        g_logical_w = (int)((int64_t)480 * num * g_video_scale / den);
+        g_logical_w = (int)((int64_t)480 * g_output.num * g_video_scale / g_output.den);
         SDL_RenderSetLogicalSize(sdl_renderer, g_logical_w, 480 * g_video_scale);
     }
 
@@ -2414,7 +2466,7 @@ extern "C" int psx_debug_display_aspect(int num, int den, int adaptive) {
     if (adaptive) return psx_mod_set_adaptive_display_aspect(num, den);
     if (!psx_mod_set_fixed_display_aspect(num, den)) return 0;
     if (sdl_renderer) {
-        g_logical_w = 480 * num * g_video_scale / den;
+        g_logical_w = 480 * g_output.num * g_video_scale / g_output.den;
         SDL_RenderSetLogicalSize(sdl_renderer, g_logical_w, 480 * g_video_scale);
     }
     g_ws_projection_mode = -1;
@@ -2507,9 +2559,9 @@ extern "C" void psx_video_config_telemetry(PsxVideoConfigTelemetry *out) {
     out->renderer = g_gl_active ? PSX_VIDEO_OPENGL : g_vk_active ? PSX_VIDEO_VULKAN
                     : g_headless ? PSX_VIDEO_NONE : PSX_VIDEO_SOFTWARE;
     out->resolution_preset = effective_internal_resolution();
-    out->aspect_num = g_video_aspect_num;
-    out->aspect_den = g_video_aspect_den;
-    out->widescreen = g_ws_engaged && g_video_aspect_num * 3 != g_video_aspect_den * 4;
+    out->aspect_num = g_output.num;
+    out->aspect_den = g_output.den;
+    out->widescreen = g_ws_engaged && wider(g_output, g_picture);
 }
 
 #ifndef PSX_SDL_NO_RENDER
@@ -2727,7 +2779,7 @@ static int ensure_sw_sdl_present(void) {
         /* Netplay CPU-auth: size logical/texture at 1× (sim has no hi-res
          * mirror). Offline SSAA preference stays in g_video_scale. */
         const int tex_scale = netplay_cpu_auth_gpu() ? 1 : g_video_scale;
-        g_logical_w = 480 * g_video_aspect_num * tex_scale / g_video_aspect_den;
+        g_logical_w = 480 * g_output.num * tex_scale / g_output.den;
         if (g_logical_w < 1) g_logical_w = 640;
         SDL_RenderSetLogicalSize(sdl_renderer, g_logical_w, 480 * tex_scale);
     }
@@ -9980,7 +10032,7 @@ static void sample_guncon_ports(void) {
         int ww = 0, wh = 0;
         SDL_GetWindowSize(sdl_window, &ww, &wh);
         int rx = 0, ry = 0, rw = 0, rh = 0;
-        guncon_letterbox(ww, wh, g_video_aspect_num, g_video_aspect_den,
+        guncon_letterbox(ww, wh, g_output.num, g_output.den,
                          &rx, &ry, &rw, &rh);
         if (rw > 0 && rh > 0 && !no_light) {
             uint32_t x1 = 0, x2 = 0, y1 = 0, y2 = 0, hr1 = 0, hr2 = 0;
@@ -11988,7 +12040,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     bool pin_43    = false;  /* pillarbox this present (FMV, or a native-wide
                                 game frame that could not present wide) */
     bool depth24_frame = false;
-    bool trimmed_43 = false;
+    bool trimmed_picture = false;
     bool local_viewport_crop_applied = false;
     bool game_view_applied = false;
     uint32_t gv_x = 0, gv_y = 0, gv_w = 0, gv_h = 0;
@@ -12036,14 +12088,14 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         s_force_present_after_load = false;
         // Trim only the final scanout. Leave the VRAM source intact for
         // effects that sample it, including transitions and feedback.
-        if (g_vertical_trim_43 && !di.depth24 && di.height == 240 &&
-            g_video_aspect_num * 3 == g_video_aspect_den * 4 &&
-            !g_ws_adaptive_view && !psx_netplay_active() &&
+        if (g_vertical_trim && !di.depth24 && di.height == 240 &&
+            (g_trim_in_widescreen || (!g_ws_adaptive_view && !wider(g_output, g_picture))) &&
+            !psx_netplay_active() &&
             fntrace_is_game_started() && !mdec_recently_active(2)) {
-            di.display_y += g_vertical_trim_43;
-            di.height -= 2 * g_vertical_trim_43;
+            di.display_y += g_vertical_trim;
+            di.height -= 2 * g_vertical_trim;
             di.screen_height = di.height;
-            trimmed_43 = true;
+            trimmed_picture = true;
         }
         w = di.width; h = di.height;
         present_h = psx_display_present_height(
@@ -12436,17 +12488,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * the widescreen stretch — pillarbox them at native 4:3 instead. Same for
      * native-wide game frames that could not present wide (pin_43): canonical
      * content is never stretched across the wide window. */
-    int dst_w = pin_43 ? 640 * tex_scale : g_logical_w;
+    int dst_w = pin_43 ? 480 * g_picture.num * tex_scale / g_picture.den : g_logical_w;
     int dst_h = 480 * tex_scale;
     SDL_Rect dst = { (g_logical_w - dst_w) / 2, 0, dst_w, dst_h };
-    if (pin_43 && fixed_frame_reveal > 0 && g_logical_w * 3 > dst_h * 4) {
+    if (pin_43 && fixed_frame_reveal > 0 && wider(g_output, g_picture)) {
         /* Fixed frame: the rect a closed shutter leaves on the wide rect. */
         const WsRect r = ws_shutter_closed_rect(WsRect{0, 0, g_logical_w, dst_h},
                                                 fixed_frame_reveal, fixed_frame_total);
         dst = { r.x, r.y, r.w, r.h };
     }
     /* Match GL: short display bands letterbox inside the 4:3 rect. */
-    if (!trimmed_43 && pin_43 && present_h > 0 && present_h < 240) {
+    if (!trimmed_picture && pin_43 && present_h > 0 && present_h < 240) {
         int content_h = (dst_h * (int)present_h) / 240;
         if (content_h < 1) content_h = 1;
         dst.y = (dst_h - content_h) / 2;
@@ -12948,7 +13000,7 @@ static int debug_toggle_key(int key, char *out, int cap) {
         std::snprintf(msg, sizeof msg, "Dynamic resolution: %s", g_dynres.active ? "on" : "off");
         break;
     case SDLK_3: {
-        const bool wide = g_video_aspect_num * 3 != g_video_aspect_den * 4;
+        const bool wide = wider(g_output, g_picture);
         if (!wide) psx_ws_set_native_wide(1);
         const int ok = wide ? psx_debug_display_aspect(4, 3, 0) : psx_debug_display_aspect(16, 9, 0);
         std::snprintf(msg, sizeof msg, "Widescreen: %s%s", wide ? "off (4:3)" : "16:9 native-wide (engine only)",
@@ -19080,6 +19132,12 @@ namespace {
         gi->locked_pad_mode = locked_pad_mode_i;
         gi->lock_device = ctrl_lock_device_b ? 1 : 0;
         gi->aspect_mask = 0;
+#if defined(RECOMP_LAUNCHER_HAS_BASE_ASPECT) && !defined(PSX_SPEEDRUN)
+        static const char* const ratios[] = {"4:3", "10:7", "8:7", nullptr};
+        gi->base_aspect_presets = ratios;
+        gi->valid_base_aspect = valid_base_aspect;
+        gi->base_aspect_hint = "Enter W:H from 1:2 to 4:1, with up to four digits per number.";
+#endif
         const PSXModNetplayProfile *view_profile = psx_mod_netplay_profile();
         if (view_profile && view_profile->loading_plugin_id)
             gi->netplay_mode_changed = [](int active) {
@@ -19802,7 +19860,7 @@ void ovl_session_service(void) {
         if (sdl_window && s_window_fullscreen.mode == 0) {
             const int w = scale * 320;
             SDL_SetWindowSize(sdl_window, w,
-                              w * g_video_aspect_den / std::max(1, g_video_aspect_num));
+                              w * g_output.den / g_output.num);
             g_video_win_w = w;
         }
     }
@@ -20214,7 +20272,7 @@ static int runtime_menu_setting_set(void*, int setting, int value) {
     case PSX_MENU_SETTING_WINDOW_SCALE: {
         if (!sdl_window || s_window_fullscreen.mode != 0 || value < 1 || value > 4) return 0;
         const int w = value * 320;
-        SDL_SetWindowSize(sdl_window, w, w * g_video_aspect_den / std::max(1, g_video_aspect_num));
+        SDL_SetWindowSize(sdl_window, w, w * g_output.den / g_output.num);
         g_video_win_w = w;
         return 1;
     }
@@ -21573,6 +21631,7 @@ int main(int argc, char** argv) {
         settings_chose_fast_boot = us.has_fast_boot;
         settings_chose_bios_hle  = us.has_bios_hle;
         if (us.has_fullscreen)     g_fullscreen      = us.fullscreen;
+        select_base_aspect(us.base_aspect.c_str());
         if (us.has_aspect_ratio) {
             g_video_aspect_num = us.aspect_num;
             g_video_aspect_den = us.aspect_den;
@@ -22257,6 +22316,9 @@ int main(int argc, char** argv) {
             std::snprintf(ls.netplay_player_name, sizeof(ls.netplay_player_name), "%s",
                           has_netplay_player_name ? netplay_player_name.c_str() : "");
             /* aspect_index: 0 = 4:3, 1 = 16:9, 2 = 21:9 (see RecompLauncherCSettings). */
+#if defined(RECOMP_LAUNCHER_HAS_BASE_ASPECT) && !defined(PSX_SPEEDRUN)
+            std::snprintf(ls.base_aspect, sizeof(ls.base_aspect), "%s", base_aspect_text().c_str());
+#endif
             ls.aspect_index   = (seed.aspect_num * 9 == seed.aspect_den * 21) ? 2 :
                                  (seed.aspect_num == 16 && seed.aspect_den == 9) ? 1 : 0;
 
@@ -22472,6 +22534,10 @@ int main(int argc, char** argv) {
                     default: seed.aspect_num = 4;  seed.aspect_den = 3; break;
                 }
                 seed.has_aspect_ratio = true;
+#if defined(RECOMP_LAUNCHER_HAS_BASE_ASPECT) && !defined(PSX_SPEEDRUN)
+                select_base_aspect(ls.base_aspect);
+                seed.base_aspect = base_aspect_text();
+#endif
                 {
                     const int n = std::min(PSX_MAX_PLAYERS, RECOMP_LAUNCHER_MAX_PLAYERS);
                     const int un = std::min(n, PSXRecompV4::UserSettings::kMaxControllerPlayers);
@@ -23012,7 +23078,11 @@ int main(int argc, char** argv) {
         gpu_ws_set_local_view_only(
             netplay && PSXRecompV4::mod_runtime_netplay_view_active() ? 1 : 0);
         psx_mod_immediate_begin_session(netplay ? 1 : 0);
-        g_vertical_trim_43 = 0;
+        // Shared sessions keep the negotiated projection. A local setting
+        // must not change guest-visible culling independently on one peer.
+        g_picture = netplay ? kOriginalAspect : g_preferred_base;
+        g_vertical_trim = 0;
+        g_trim_in_widescreen = false;
         mod_runtime_activate_plugins();
 #ifdef PSX_SPEEDRUN
         if (!psx_mod_feature_active(PSX_RUN_ID, "recording") || netplay) {
@@ -23511,9 +23581,8 @@ session_reboot:
     /* Display aspect. Identity at the default 4:3. The present letterbox uses
      * this aspect; native-wide fills it with a genuinely wider frame (no
      * stretch), squash mode stretches the 4:3 frame into it. */
-    gl_renderer_set_display_aspect(g_video_aspect_num, g_video_aspect_den);
-    vk_renderer_set_display_aspect(g_video_aspect_num, g_video_aspect_den);
-    if (g_video_aspect_num * 3 != g_video_aspect_den * 4) {
+    apply_display_aspect();
+    if (wider(g_output, g_picture)) {
         /* Hold widescreen off through the BIOS boot (authentic 4:3 logos);
          * the per-frame present path engages it at game entry. */
         g_ws_engaged = false;
@@ -24102,7 +24171,7 @@ session_reboot:
      * widescreen hack); the present path letterboxes to the same aspect, so
      * the image scales to fill the larger window with no further distortion. */
     int game_w = g_video_win_w, game_h = 0;
-    clamp_window_aspect(&game_w, &game_h, g_video_aspect_num, g_video_aspect_den);
+    clamp_window_aspect(&game_w, &game_h, g_output.num, g_output.den);
     if (psx_capture_requested()) {
         int cw = 0, ch = 0;
         psx_capture_size(&cw, &ch);
@@ -24336,7 +24405,7 @@ session_reboot:
      * unchanged. Netplay CPU-auth: always 1× (sim has no hi-res mirror). */
     {
         const int tex_scale = netplay_cpu_auth_gpu() ? 1 : g_video_scale;
-        g_logical_w = 480 * g_video_aspect_num * tex_scale / g_video_aspect_den;
+        g_logical_w = 480 * g_output.num * tex_scale / g_output.den;
         SDL_RenderSetLogicalSize(sdl_renderer, g_logical_w, 480 * tex_scale);
     }
   }
@@ -25147,6 +25216,9 @@ soft_return_lobby:
                 title_pad_default(PSX_ASSIST_BIND_FAST_FORWARD));
         ls.assist_pad_bind[PSX_ASSIST_BIND_FAST_FORWARD_TOGGLE] =
             normalize_hotkey_pad_binding(g_hotkey_pad_fast_forward_toggle, 0);
+#if defined(RECOMP_LAUNCHER_HAS_BASE_ASPECT) && !defined(PSX_SPEEDRUN)
+        std::snprintf(ls.base_aspect, sizeof(ls.base_aspect), "%s", base_aspect_text().c_str());
+#endif
         ls.aspect_index = (g_video_aspect_num * 9 == g_video_aspect_den * 21) ? 2
             : (g_video_aspect_num == 16 && g_video_aspect_den == 9) ? 1 : 0;
         ls.language_index = 0;
@@ -25512,6 +25584,10 @@ soft_return_lobby:
                     default: us.aspect_num = 4;  us.aspect_den = 3; break;
                 }
                 us.has_aspect_ratio = true;
+#if defined(RECOMP_LAUNCHER_HAS_BASE_ASPECT) && !defined(PSX_SPEEDRUN)
+                select_base_aspect(ls.base_aspect);
+                us.base_aspect = base_aspect_text();
+#endif
                 if (ls.bios_path[0]) {
                     us.bios_path = ls.bios_path;
                     us.has_bios_path = true;

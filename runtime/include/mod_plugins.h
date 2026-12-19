@@ -750,6 +750,9 @@ int psx_mod_set_fixed_display_aspect(uint32_t numerator,
  * Removes the same number of scanlines at each edge before the final fit.
  * Does not change the guest display registers or the rendering surface. */
 int psx_mod_set_43_vertical_trim(unsigned lines_per_edge);
+/* Same scanout crop across both base and expanded views, so switching
+ * widescreen changes only the horizontal extent of gameplay. */
+int psx_mod_set_vertical_trim(unsigned lines_per_edge);
 /*
  * Request resize-driven widescreen, capped at the supplied maximum aspect.
  * Pass (0, 0) for Fit to window with no upper aspect limit. Both modes retain

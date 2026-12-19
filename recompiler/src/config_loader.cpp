@@ -3531,6 +3531,11 @@ UserSettings load_user_settings(const fs::path& path) {
             if (s.frame_interpolation_fps == 0 || s.frame_interpolation_fps >= 90)
                 s.has_frame_interpolation_fps = true;
         });
+        if (v.contains("base_aspect")) try_get([&]{
+            auto value = toml::find<std::string>(v, "base_aspect");
+            if (value.size() < 16 && value.find_first_not_of("0123456789:") == std::string::npos)
+                s.base_aspect = value;
+        });
         if (v.contains("aspect_ratio")) try_get([&]{
             const auto m = toml::find<std::string>(v, "aspect_ratio");
             int n = 0, d = 0;
@@ -3929,6 +3934,8 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
         f << "frame_interpolation = " << (s.frame_interpolation ? "true" : "false") << "\n";
     if (s.has_frame_interpolation_fps)
         f << "frame_interpolation_fps = " << s.frame_interpolation_fps << "\n";
+    if (!s.base_aspect.empty())
+        f << "base_aspect       = " << std::quoted(s.base_aspect) << "\n";
     if (s.has_aspect_ratio)
         f << "aspect_ratio      = \"" << s.aspect_num << ":" << s.aspect_den << "\"\n";
     if (s.has_adaptive_view)

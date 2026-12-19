@@ -1738,6 +1738,7 @@ struct UserSettings {
     // Netplay Lobbies visit; Change Player Name updates it.
     bool has_netplay_player_name = false; std::string netplay_player_name;
     bool has_netplay_lobby_url = false; std::string netplay_lobby_url;
+    std::string base_aspect; // Shape of the original picture, separate from view expansion.
     bool has_aspect_ratio   = false; int  aspect_num     = 4; // display aspect W:H
                                      int  aspect_den     = 3; // (4:3 = native)
     // Preserved legacy field; no ordinary runtime consumer. No GUI checkbox

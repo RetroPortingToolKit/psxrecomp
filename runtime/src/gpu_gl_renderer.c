@@ -6181,6 +6181,17 @@ static void present_set_scanline(GLint uOn, GLint uStr, GLint uLines,
  * aspect is configured the 4:3 frame is stretched into it — paired with the
  * GTE X-squash (gte_set_display_aspect) this nets a wider field of view. */
 static int s_aspect_num = 4, s_aspect_den = 3;
+static int s_base_num = 4, s_base_den = 3;
+
+void gl_renderer_set_base_aspect(int num, int den) {
+    if (num <= 0 || den <= 0 || (s_base_num == num && s_base_den == den)) return;
+    GL_RT_SYNC("set_base_aspect");
+    s_base_num = num;
+    s_base_den = den;
+    s_last_present_path = -1;
+    s_force_present_remaining = 2;
+    hold_invalidate();
+}
 
 void gl_renderer_set_display_aspect(int num, int den) {
     GL_RT_SYNC("set_display_aspect");
@@ -6258,13 +6269,13 @@ void gl_renderer_set_fixed_frame(int reveal_src, int total_src) {
 }
 static void letterbox_pin_43(int ww, int wh, int *x, int *y, int *w, int *h) {
     if (s_fixed_frame_reveal > 0 && s_fixed_frame_total > 0 &&
-        s_aspect_num * 3 > s_aspect_den * 4) {
+        (int64_t)s_aspect_num * s_base_den > (int64_t)s_aspect_den * s_base_num) {
         const WsRect r = ws_fixed_frame_rect(ww, wh, s_aspect_num, s_aspect_den,
                                              s_fixed_frame_reveal, s_fixed_frame_total);
         *x = r.x; *y = r.y; *w = r.w; *h = r.h;
         return;
     }
-    letterbox_rect_aspect(ww, wh, 4, 3, x, y, w, h);
+    letterbox_rect_aspect(ww, wh, s_base_num, s_base_den, x, y, w, h);
 }
 
 static GLuint make_tex(GLenum internal, int w, int h, GLenum fmt, GLenum type) {
@@ -8884,7 +8895,7 @@ int gl_renderer_stereo_end(uint32_t eye, int keep) {
      * The transaction already journals/restores its wide band. Do not flatten
      * a real wider private view back into its canonical VRAM rectangle. */
     if(s_pass_kind==3 && s_local_pair_wide &&
-       (int64_t)s_aspect_num*3 > (int64_t)s_aspect_den*4 && g_wide_w>s_pass_w) {
+       (int64_t)s_aspect_num*s_base_den > (int64_t)s_aspect_den*s_base_num && g_wide_w>s_pass_w) {
         const GLuint wide=pass_wide_fbo_for(s_pass_x);
         if(wide){
             /* Same canonical-centre rule as ordinary wide presentation, but
@@ -9258,7 +9269,7 @@ static void local_pair_present_shared(int *lx, int *ly, int *lw, int *lh) {
     glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
     glViewport(0, 0, ww, wh);
     glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
-    letterbox_rect_aspect(ww, wh, 8, 3, lx, ly, lw, lh);
+    letterbox_rect_aspect(ww, wh, s_base_num * 2, s_base_den, lx, ly, lw, lh);
     for (int seat = 0; seat < 2; ++seat) {
         int start = seat ? *lw / 2 : 0;
         int width = seat ? *lw - *lw / 2 : *lw / 2;
@@ -9293,8 +9304,8 @@ static int stereo_present(int w, int h) {
     if (solo)
         letterbox_rect_aspect(ww, wh, p->tw[solo_eye], p->th[solo_eye], &lx, &ly, &lw, &lh);
     else
-        letterbox_rect_aspect(ww,wh,s_stereo_mode==2 && image_w<=w?8:s_aspect_num*2,
-                              s_stereo_mode==2 && image_w<=w?3:s_aspect_den,&lx,&ly,&lw,&lh);
+        letterbox_rect_aspect(ww,wh,s_stereo_mode==2 && image_w<=w?s_base_num*2:s_aspect_num*2,
+                              s_stereo_mode==2 && image_w<=w?s_base_den:s_aspect_den,&lx,&ly,&lw,&lh);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST); glViewport(0, 0, ww, wh);
     glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
