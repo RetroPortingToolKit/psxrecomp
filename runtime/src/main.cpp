@@ -13143,6 +13143,43 @@ static std::filesystem::path g_launcher_disc_path;
 static bool        g_session_netplay_disc_ok = false;
 
 #if defined(RECOMP_LAUNCHER)
+/* The original-disc check hashes the whole image. A CHD has to be decoded
+ * sector by sector for that, which takes long enough that the launcher, which
+ * runs the check on its UI thread when it opens, stopped responding. Hash the
+ * starting disc on a worker first, behind the shared loading surface, so the
+ * launcher opens with the digest already cached (disc_content_sha256 keeps it
+ * for the session). A check that finishes within half a second, as a cue/bin
+ * does, shows no surface. Returns false when the player closed or cancelled. */
+static bool prepare_disc_check(const std::string& disc, const char* title,
+                               const RecompLauncherCGameInfo* game,
+                               const char* assets_dir) {
+    if (disc.empty() || PSXRecompV4::required_disc_sha256().empty()) return true;
+    struct Check {
+        std::string disc;
+        std::atomic<bool> done{false};
+    } check;
+    check.disc = disc;
+    std::thread worker([&check] {
+        std::string digest;
+        PSXRecompV4::disc_content_sha256(check.disc, digest, nullptr);
+        check.done = true;
+    });
+    for (int waited = 0; waited < 500 && !check.done; waited += 20) SDL_Delay(20);
+    int result = 1;
+    if (!check.done) {
+        result = recomp_launcher_run_loading(title, game, assets_dir,
+            [](void* context, int cancel, char* status, size_t capacity) -> int {
+                const auto* c = static_cast<const Check*>(context);
+                std::snprintf(status, capacity, "%s", "Checking your disc...");
+                if (!c->done) return 0;
+                return cancel ? -1 : 1;
+            }, &check);
+    }
+    worker.join();
+    return result == 1;
+}
+
+#if defined(RECOMP_LAUNCHER)
 // Host verification/inspection callbacks for the shared recomp-ui launcher.
 // The launcher re-runs these on every disc/memory-card change so the "Disc
 // verified" verdict + memcard block grids reflect the real images. The expected
@@ -22087,6 +22124,14 @@ int main(int argc, char** argv) {
                 return qrc;
             }
 #endif
+            if (!prepare_disc_check(rui_initial_disc,
+                    game_name.empty() ? "PSX" : game_name.c_str(), &gi,
+                    assets_dir_str.c_str())) {
+                psx_crash_trace_set_exit_origin("launcher_closed");
+                if (overlay_init_thread.joinable()) overlay_init_thread.join();
+                SDL_Quit();
+                return 0;
+            }
 #if defined(PSX_LAUNCHER_MOD_COMMIT_WORKER_SAFE)
             // Once per offline preboot: verified receipts make the selected plan
             // ready before the launcher opens. A miss leaves preparation to UI.
