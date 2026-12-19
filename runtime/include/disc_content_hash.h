@@ -122,8 +122,12 @@ inline bool disc_content_sha256(const std::filesystem::path& path, std::string& 
         if (ec) { key.clear(); break; }
         const auto name = file.u8string();
         key.append(reinterpret_cast<const char*>(name.data()), name.size());
-        key += '\n' + std::to_string(size) + '\n' +
-               std::to_string(stamp.time_since_epoch().count()) + '\n';
+        // The clock's tick type differs by library (__int128 in libc++ on
+        // Windows), so its bytes go into the key rather than a decimal string.
+        const auto ticks = stamp.time_since_epoch().count();
+        key += '\n' + std::to_string(size) + '\n';
+        key.append(reinterpret_cast<const char*>(&ticks), sizeof ticks);
+        key += '\n';
     }
     static std::mutex lock;
     static std::map<std::string, std::string> digests;
