@@ -13147,9 +13147,10 @@ static bool        g_session_netplay_disc_ok = false;
  * sector by sector for that, which takes long enough that the launcher, which
  * runs the check on its UI thread when it opens, stopped responding. Hash the
  * starting disc on a worker first, behind the shared loading surface, so the
- * launcher opens with the digest already cached (disc_content_sha256 keeps it
- * for the session). A check that finishes within half a second, as a cue/bin
- * does, shows no surface. Returns false when the player closed or cancelled. */
+ * launcher opens with the digest already cached. disc_content_sha256 also
+ * remembers it across runs (cache/disc-digests.txt), so this happens once per
+ * image; a remembered or cue/bin check finishes within half a second and
+ * shows no surface. Returns false when the player closed or cancelled. */
 static bool prepare_disc_check(const std::string& disc, const char* title,
                                const RecompLauncherCGameInfo* game,
                                const char* assets_dir) {
@@ -20486,6 +20487,9 @@ int main(int argc, char** argv) {
             game_has_disc_crc = gc.has_disc_crc;
             game_disc_crc     = gc.disc_crc;
             PSXRecompV4::required_disc_sha256() = gc.required_disc_sha256;
+            // Remember verified images between runs, so a CHD is hashed once.
+            PSXRecompV4::disc_digest_store() =
+                exe_dir_from_argv(argv[0]) / "cache" / "disc-digests.txt";
             PSXRecompV4::required_disc_hint() = gc.required_disc_hint;
             PSXRecompV4::required_disc_fps() = gc.required_disc_fps;
             resolved_audio_buffer_ms = gc.runtime.audio_buffer_ms;

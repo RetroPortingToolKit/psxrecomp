@@ -10,6 +10,7 @@
 #include <array>
 #include <cctype>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <map>
 #include <mutex>
@@ -103,11 +104,66 @@ inline bool disc_content_sha256_uncached(const DiscPathResolution& resolved,
     return true;
 }
 
+// Where digests are remembered between runs; empty keeps them for the session
+// only. The host sets it once at startup (psxrecomp: <exe dir>/cache).
+inline std::filesystem::path& disc_digest_store() {
+    static std::filesystem::path store;
+    return store;
+}
+
+// The store is one line per image: the hex of its key (below), a tab, its
+// digest. Unreadable or malformed lines are skipped.
+inline void disc_digest_store_load(std::map<std::string, std::string>& digests) {
+    if (disc_digest_store().empty()) return;
+    std::ifstream in(disc_digest_store());
+    auto nibble = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+    };
+    auto unhex = [&](const std::string& hex, std::string& out) {
+        if (hex.empty() || hex.size() % 2) return false;
+        out.clear();
+        for (size_t i = 0; i < hex.size(); i += 2) {
+            const int hi = nibble(hex[i]), lo = nibble(hex[i + 1]);
+            if (hi < 0 || lo < 0) return false;
+            out.push_back(char(hi * 16 + lo));
+        }
+        return true;
+    };
+    for (std::string line; std::getline(in, line);) {
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos || line.size() - tab - 1 != 64) continue;
+        std::string key;
+        if (unhex(line.substr(0, tab), key)) digests[key] = line.substr(tab + 1);
+    }
+}
+
+// Rewrites the whole store through a temporary file, so a crash mid-write
+// leaves the old store. A store that cannot be written is only a slower start.
+inline void disc_digest_store_save(const std::map<std::string, std::string>& digests) {
+    if (disc_digest_store().empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(disc_digest_store().parent_path(), ec);
+    auto temp = disc_digest_store();
+    temp += ".tmp";
+    {
+        std::ofstream out(temp, std::ios::trunc);
+        static const char* digits = "0123456789abcdef";
+        for (const auto& [key, digest] : digests) {
+            for (unsigned char c : key) out << digits[c >> 4] << digits[c & 15];
+            out << '\t' << digest << '\n';
+        }
+        if (!out) { std::filesystem::remove(temp, ec); return; }
+    }
+    std::filesystem::rename(temp, disc_digest_store(), ec);
+    if (ec) std::filesystem::remove(temp, ec);
+}
+
 // The whole-image hash is checked at disc selection, at Play and again at
 // boot. A CHD has to be decoded sector by sector to hash, which takes seconds,
-// so a digest is kept for the session and reused while the image's files are
-// unchanged (same paths, sizes and modification times). Only successes are
-// kept: a failed or changed image is always read again.
+// so a digest is kept and reused while the image's files are unchanged (same
+// paths, sizes and modification times): for the session, and across runs in
+// disc_digest_store() when the host sets one. Only successes are kept: a
+// failed or changed image is always read again.
 inline bool disc_content_sha256(const std::filesystem::path& path, std::string& out,
                  std::string* error) {
     out.clear();
@@ -131,15 +187,25 @@ inline bool disc_content_sha256(const std::filesystem::path& path, std::string& 
     }
     static std::mutex lock;
     static std::map<std::string, std::string> digests;
+    static std::filesystem::path loaded_from;
     if (!key.empty()) {
         std::lock_guard<std::mutex> guard(lock);
+        if (loaded_from != disc_digest_store()) {
+            loaded_from = disc_digest_store();
+            disc_digest_store_load(digests);
+        }
         const auto found = digests.find(key);
         if (found != digests.end()) { out = found->second; return true; }
     }
     if (!disc_content_sha256_uncached(resolved, out, error)) return false;
     if (!key.empty()) {
         std::lock_guard<std::mutex> guard(lock);
+        // One entry per image: drop what this image's earlier files left.
+        const std::string image = key.substr(0, key.find('\n') + 1);
+        for (auto it = digests.begin(); it != digests.end();)
+            it = it->first.compare(0, image.size(), image) == 0 ? digests.erase(it) : std::next(it);
         digests[key] = out;
+        disc_digest_store_save(digests);
     }
     return true;
 }
