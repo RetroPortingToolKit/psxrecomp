@@ -39,6 +39,51 @@ def sys_platform_is_windows() -> bool:
     return sys.platform == "win32"
 
 
+def cmake_path(path) -> str:
+    """A filesystem path spelled the way CMake records it: forward slashes.
+
+    CMake caches a path given with -D as written, but writes the compiler it
+    detects as C:/... (CMakeCCompiler.cmake). Handed C:\\... on the next
+    configure, it sees a different CMAKE_<LANG>_COMPILER, deletes its cache
+    and configures again with only the compiler entries, dropping every other
+    -D (build type, game version, BIOS image). Every path that goes into a -D
+    goes through here, so a reconfigure always sees the value it stored.
+    """
+    return Path(path).as_posix()
+
+
+def drop_cmake_cache_on_compiler_change(build_dir, compilers) -> Optional[str]:
+    """Clear *build_dir*'s CMake cache when its compilers are about to change.
+
+    compilers maps CMAKE_<LANG>_COMPILER to the path about to be passed (None
+    = not passed). When a cached value differs from cmake_path(new), CMake
+    would delete the cache itself mid-configure and drop every other -D on
+    that command line. Removing CMakeCache.txt and CMakeFiles first makes the
+    configure a first configure, with all its options. Returns a sentence
+    saying what was cleared, or None when nothing was.
+    """
+    build_dir = Path(build_dir)
+    cache_file = build_dir / "CMakeCache.txt"
+    try:
+        text = cache_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for key, wanted in compilers.items():
+        if wanted is None:
+            continue
+        match = re.search(r"^%s(?::[A-Z]+)?=(.*)$" % re.escape(key), text, re.M)
+        if not match or not match.group(1).strip():
+            continue
+        cached = match.group(1).strip()
+        if cached == cmake_path(wanted):
+            continue
+        cache_file.unlink(missing_ok=True)
+        shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
+        return ("%s changed (%s -> %s): cleared the CMake cache in %s so this "
+                "configure keeps every option" % (key, cached, cmake_path(wanted), build_dir))
+    return None
+
+
 def host_artifact() -> str:
     if sys_platform_is_windows():
         return "windows-x64"

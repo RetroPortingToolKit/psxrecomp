@@ -36,6 +36,8 @@ from sdk_progress import ProgressReporter  # noqa: E402
 from disc_companion import CompanionError, inspect_companion  # noqa: E402
 import psx_chd  # noqa: E402
 from toolchain_pack import (  # noqa: E402
+    cmake_path,
+    drop_cmake_cache_on_compiler_change,
     ensure_toolchain as _ensure_toolchain_pack,
     resolve_toolchain_bin,
     toolchain_bin_runs,
@@ -661,7 +663,7 @@ def _build_recompiler_targets(
             progress.log(f'Replacing emitters cmake generator "{cached_gen}" with Ninja…')
             shutil.rmtree(build_dir, ignore_errors=True)
             build_dir.mkdir(parents=True, exist_ok=True)
-        gen = ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
+        gen = ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={cmake_path(ninja)}"]
     elif sys.platform == "win32":
         progress.log(
             "warning: ninja not on PATH — emitters cmake may pick NMake Makefiles"
@@ -676,10 +678,14 @@ def _build_recompiler_targets(
         *gen,
         "-DCMAKE_BUILD_TYPE=Release",
     ]
+    cleared = drop_cmake_cache_on_compiler_change(
+        build_dir, {"CMAKE_C_COMPILER": clang_c, "CMAKE_CXX_COMPILER": clang_cxx})
+    if cleared:
+        progress.log(cleared)
     if clang_c is not None:
-        cmake_args.append(f"-DCMAKE_C_COMPILER={Path(clang_c).as_posix()}")
+        cmake_args.append(f"-DCMAKE_C_COMPILER={cmake_path(clang_c)}")
     if clang_cxx is not None:
-        cmake_args.append(f"-DCMAKE_CXX_COMPILER={Path(clang_cxx).as_posix()}")
+        cmake_args.append(f"-DCMAKE_CXX_COMPILER={cmake_path(clang_cxx)}")
     # Portable llvm-mingw / cmake-clang-v1: static CRT so staged emitters need
     # no MSYS2 GCC DLLs (same as tools/ci/build_emitters.sh).
     if clang_c is not None or clang_cxx is not None:
@@ -1646,7 +1652,7 @@ def _pack_sysroot_cmake_args(
     sysroot = Path(clang_path).resolve().parent.parent / "sysroot"
     if not (sysroot / "usr" / "include").is_dir():
         return []
-    return [f"-DCMAKE_SYSROOT={sysroot}", "-DOpenGL_GL_PREFERENCE=LEGACY"]
+    return [f"-DCMAKE_SYSROOT={cmake_path(sysroot)}", "-DOpenGL_GL_PREFERENCE=LEGACY"]
 
 
 def _read_cmake_cache_entry(cache_file: Path, key: str) -> str:
@@ -1714,18 +1720,22 @@ def _cmake_configure(
             progress.log(f'Replacing cmake generator "{cached_gen}" with Ninja…')
             shutil.rmtree(build_dir, ignore_errors=True)
             build_dir.mkdir(parents=True, exist_ok=True)
-        gen = ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
+        gen = ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={cmake_path(ninja)}"]
     elif sys.platform == "win32":
         progress.log(
             "warning: ninja not on PATH — cmake may pick NMake Makefiles "
             "(ensure cmake-clang-v1 bin is active)"
         )
 
+    cleared = drop_cmake_cache_on_compiler_change(
+        build_dir, {"CMAKE_C_COMPILER": clang_c, "CMAKE_CXX_COMPILER": clang_cxx})
+    if cleared:
+        progress.log(cleared)
     compiler_args: list[str] = []
     if clang_c is not None:
-        compiler_args.append(f"-DCMAKE_C_COMPILER={Path(clang_c).as_posix()}")
+        compiler_args.append(f"-DCMAKE_C_COMPILER={cmake_path(clang_c)}")
     if clang_cxx is not None:
-        compiler_args.append(f"-DCMAKE_CXX_COMPILER={Path(clang_cxx).as_posix()}")
+        compiler_args.append(f"-DCMAKE_CXX_COMPILER={cmake_path(clang_cxx)}")
     compiler_args.extend(_pack_sysroot_cmake_args(clang_c, extra))
 
     cmd = [
@@ -2124,7 +2134,7 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
     else:
         for emitter_build in (bios_emitter.parent, bios_emitter.parent.parent):
             if (emitter_build / "CMakeCache.txt").is_file():
-                cmake_extra.append(f"-DPSXRECOMP_BIOS_EMITTER_BUILD_DIR={emitter_build}")
+                cmake_extra.append(f"-DPSXRECOMP_BIOS_EMITTER_BUILD_DIR={cmake_path(emitter_build)}")
                 break
     user_extra = list(args.cmake_extra or [])
 

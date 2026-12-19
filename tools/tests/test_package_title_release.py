@@ -159,6 +159,53 @@ class BaselineProjectHook(unittest.TestCase):
         self.assertNotIn('CMAKE_PROJECT_INCLUDE', ptr.cmake_cache(build))
 
 
+class CMakePathTests(unittest.TestCase):
+    """Compiler paths reach CMake as CMake records them, so a reconfigure of
+    an existing tree never looks like a compiler change (which wipes the
+    cache and drops every other -D)."""
+
+    def test_toolchain_args_use_forward_slashes(self):
+        tc = SimpleNamespace(gcc=str(Path('bin') / 'clang.exe'),
+                             gxx=str(Path('bin') / 'clang++.exe'),
+                             make=str(Path('bin') / 'ninja.exe'))
+        for arg in ptr.native_toolchain_args(tc):
+            self.assertNotIn('\\', arg.split('=', 1)[1], arg)
+
+    def test_cache_kept_when_compiler_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            cc = build / 'tc' / 'clang'
+            (build / 'CMakeFiles').mkdir()
+            (build / 'CMakeCache.txt').write_text(
+                'CMAKE_C_COMPILER:FILEPATH=%s\nCMAKE_BUILD_TYPE:STRING=Release\n' % cc.as_posix())
+            tc = SimpleNamespace(gcc=str(cc), gxx=None)
+            with mock.patch.object(ptr, 'log'):
+                ptr.clear_cache_if_compilers_change(build, tc)
+            self.assertTrue((build / 'CMakeCache.txt').is_file())
+            self.assertTrue((build / 'CMakeFiles').is_dir())
+
+    def test_cache_cleared_before_a_compiler_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            (build / 'CMakeFiles').mkdir()
+            # A tree configured with the old backslash spelling, or another
+            # toolchain: CMake would wipe it mid-configure, so it goes first.
+            (build / 'CMakeCache.txt').write_text(
+                'CMAKE_C_COMPILER:FILEPATH=C:\\\\old\\\\clang.exe\n')
+            tc = SimpleNamespace(gcc=str(build / 'new' / 'clang'), gxx=None)
+            with mock.patch.object(ptr, 'log') as logged:
+                ptr.clear_cache_if_compilers_change(build, tc)
+            self.assertFalse((build / 'CMakeCache.txt').exists())
+            self.assertFalse((build / 'CMakeFiles').exists())
+            self.assertIn('CMAKE_C_COMPILER changed', logged.call_args[0][0])
+
+    def test_no_cache_is_a_first_configure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(ptr, 'log') as logged:
+                ptr.clear_cache_if_compilers_change(Path(tmp), SimpleNamespace(gcc='cc', gxx='c++'))
+            logged.assert_not_called()
+
+
 class ChannelIsRequired(unittest.TestCase):
     def run_main(self, argv):
         err = io.StringIO()
