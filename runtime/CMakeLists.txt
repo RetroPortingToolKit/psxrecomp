@@ -2178,7 +2178,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         src/cue_sheet.cpp
         src/iso_reader.cpp)
     target_include_directories(disc_path_resolve_test PRIVATE include ${PSXRECOMP_ROOT}/recompiler/include)
-    target_link_libraries(disc_path_resolve_test PRIVATE chdr-static)
+    target_link_libraries(disc_path_resolve_test PRIVATE chdr-static recomp-image-core::core)
     add_test(NAME disc_path_resolve_test COMMAND disc_path_resolve_test)
 
     add_executable(regional_selection_test tests/test_regional_selection.cpp)

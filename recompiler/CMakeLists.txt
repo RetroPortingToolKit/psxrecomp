@@ -400,7 +400,8 @@ if(BUILD_TESTING)
         target_compile_options(disc_identity_test PRIVATE
             $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
             $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
-        target_link_libraries(disc_identity_test PRIVATE chdr-static)
+        target_link_libraries(disc_identity_test PRIVATE chdr-static
+            recomp-image-core::core recomp-mod-core::hash)
         include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/psx_sha256_file.cmake")
         psxrecomp_sha256_file(disc_identity_test)
         add_test(NAME disc_identity_test COMMAND disc_identity_test)

@@ -226,8 +226,15 @@ inline bool required_disc_content_matches(const std::filesystem::path& path,
         const std::vector<std::string>& expected, std::string* error = nullptr,
         const std::vector<std::string>& expected_fps = {}) {
     if (expected.empty() && expected_fps.empty()) return true;
+    const DiscPathResolution resolved = resolve_disc_path(path);
+    // Files that are not on disk say nothing about the dump: report what is
+    // missing and how to fix it, not "unsupported disc".
+    if (resolved.files_missing) {
+        if (error) *error = resolved.note;
+        return false;
+    }
     if (!expected_fps.empty()) {
-        const auto mount = resolve_disc_path(path).mount;
+        const auto& mount = resolved.mount;
         PS1::ISOReader reader;
         std::array<uint8_t,2048> pvd{};
         // Geometry alone does not describe every container's data-sector
@@ -270,7 +277,8 @@ inline bool required_original_disc_matches(const std::filesystem::path& path,
         return true;
     // The hint leads: the launcher's disc badge holds 160 characters, and the
     // generic text ends in a 64-character hash. The full text still follows.
-    if (error && !required_disc_hint().empty())
+    // Not for missing files: the dump may be fine, and the note says why.
+    if (error && !required_disc_hint().empty() && !resolve_disc_path(path).files_missing)
         *error = required_disc_hint() + " " + *error;
     return false;
 }
