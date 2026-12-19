@@ -167,6 +167,35 @@ int main() {
             auto chd=root/"lossless.chd";raw_chd(image,chd);
             std::string chd_digest;
             assert(PSXRecompV4::disc_content_sha256(chd,chd_digest,&error) && chd_digest==digest);
+            // A repeat check reuses the digest; a changed image is read again.
+            assert(PSXRecompV4::disc_content_sha256(chd,chd_digest,&error) && chd_digest==digest);
+            {
+                auto copy=root/"changed.bin";fs::copy_file(image,copy);
+                auto copy_cue=root/"changed.cue";
+                {std::ofstream file(copy_cue);file<<"FILE \"changed.bin\" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00\n";}
+                std::string before, after;
+                assert(PSXRecompV4::disc_content_sha256(copy_cue,before,&error) && before==digest);
+                {std::fstream file(copy,std::ios::in|std::ios::out|std::ios::binary);file.seekp(16*2352+24+100);file.put('\x5a');}
+                fs::last_write_time(copy,fs::last_write_time(copy)+std::chrono::hours(1));
+                auto store=root/"cache"/"disc-digests.txt";
+                PSXRecompV4::disc_digest_store()=store;
+                assert(PSXRecompV4::disc_content_sha256(copy_cue,after,&error) && after!=digest);
+                // Across runs: the digest is written to the store, and a store
+                // read later answers without hashing (its digest is taken as-is).
+                std::string stored;
+                std::string text;
+                {std::ifstream in(store);
+                 for(std::string line;std::getline(in,line);)
+                     if(line.size()>65 && line.substr(line.size()-64)==after) text=line;}
+                assert(!text.empty());
+                auto planted=root/"planted.txt";
+                {std::ofstream out(planted);out<<text.substr(0,text.size()-64)<<std::string(64,'f')<<"\n";}
+                PSXRecompV4::disc_digest_store()=planted;
+                assert(PSXRecompV4::disc_content_sha256(copy_cue,stored,&error) && stored==std::string(64,'f'));
+                PSXRecompV4::disc_digest_store().clear();
+                fs::remove_all(root/"cache");fs::remove(planted);
+                fs::remove(copy);fs::remove(copy_cue);
+            }
             assert(PSXRecompV4::required_disc_content_matches(chd,required,&error));
             const std::vector<std::string> required_fps{id.disc_fp};
             assert(!id.disc_fp.empty());
