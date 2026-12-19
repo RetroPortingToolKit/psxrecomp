@@ -11,6 +11,20 @@ cmake -S . -B build-sdl2 -DPSX_SDL_BACKEND=SDL2
 `PSX_SDL_BACKEND` accepts only `SDL3` or `SDL2`; it never silently changes the
 requested backend. `PSX_SDL3_FETCH=OFF` makes an SDL3 build system-package-only.
 
+## Windows multitap input
+
+On Windows with SDL3, configure the game with `-DPSX_WINDOWS_RAW_MULTITAP=ON`
+and rebuild to read compatible controllers independently of the four XInput
+slots. Both launch paths request [Raw Input](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_RAWINPUT)
+without [XInput correlation](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_RAWINPUT_CORRELATE_XINPUT)
+before discovery. The default (`OFF`), SDL2 and other platforms request Raw
+Input off and leave correlation unchanged. The `SDL_JOYSTICK_RAWINPUT` and
+`SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT` environment variables take precedence.
+
+Player limits, multitap settings and bindings stay with the game. Device
+count depends on the driver. Check for duplicate devices and changes to
+triggers, Guide, rumble and player order after reconnecting.
+
 ## Initial Windows A/B exercise
 
 These measurements are smoke-level comparisons, not claims that one SDL

@@ -153,6 +153,8 @@ option(PSX_LOBBY_DEV_LIST "Lobby browser ignores game_version (dev testing only)
 # Diagnostics recording defaults on in every channel, with explicit saved
 # choices preserved. See runtime/playtest_diagnostics.cmake.
 include("${CMAKE_CURRENT_LIST_DIR}/psx_release_channel.cmake")
+option(PSX_WINDOWS_RAW_MULTITAP
+    "Use independent Raw Input reports for Windows SDL3 gamepads" OFF)
 set(PSX_SDL_BACKEND "SDL3" CACHE STRING "SDL backend (SDL3 or SDL2)")
 set_property(CACHE PSX_SDL_BACKEND PROPERTY STRINGS SDL3 SDL2)
 string(TOUPPER "${PSX_SDL_BACKEND}" _psx_sdl_backend)
@@ -2366,6 +2368,9 @@ function(psxrecomp_add_runtime_target target)
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>
         $<$<CXX_COMPILER_ID:MSVC>:SDL_MAIN_HANDLED>
     )
+    if(WIN32 AND PSX_SDL3 AND PSX_WINDOWS_RAW_MULTITAP)
+        target_compile_definitions(${target} PRIVATE PSX_WINDOWS_RAW_MULTITAP=1)
+    endif()
     # Version / git rev change often on package updates. Keep them off the
     # target-wide compile line so Ninja does not rebuild every runtime + shard TU.
     set_source_files_properties(
