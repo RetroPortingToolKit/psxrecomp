@@ -76,6 +76,7 @@ TOOLS = Path(__file__).resolve().parent
 FRAMEWORK = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 import runtime_hot_pgo
+from toolchain_pack import cmake_path, drop_cmake_cache_on_compiler_change
 
 CHANNELS = ('public', 'playtest')
 DIAGNOSTICS_DEFAULTS = {'recording': True, 'osd': False}
@@ -588,6 +589,7 @@ class Context:
 
 def build_emitters(ctx):
     build = getattr(ctx, 'recompiler_build', None) or ctx.work / 'recompiler'
+    clear_cache_if_compilers_change(build, ctx.tc)
     run([ctx.tc.cmake, '-S', FRAMEWORK / 'recompiler', '-B', build, '-G', ctx.tc.generator,
          '-DCMAKE_BUILD_TYPE=Release'] + native_toolchain_args(ctx.tc),
         'emitter configure', env=ctx.tc.env)
@@ -672,10 +674,21 @@ def configured_cmake_value(build, filename, key):
     return match.group(1)
 
 
+def clear_cache_if_compilers_change(build, toolchain):
+    """Before configuring an existing tree: see drop_cmake_cache_on_compiler_change."""
+    cleared = drop_cmake_cache_on_compiler_change(
+        build, {'CMAKE_C_COMPILER': toolchain.gcc, 'CMAKE_CXX_COMPILER': toolchain.gxx})
+    if cleared:
+        log(cleared)
+
+
 def native_toolchain_args(toolchain):
-    return ['-DCMAKE_C_COMPILER=' + toolchain.gcc,
-            '-DCMAKE_CXX_COMPILER=' + toolchain.gxx,
-            '-DCMAKE_MAKE_PROGRAM=' + toolchain.make]
+    # Spelled as CMake records them (cmake_path): C:\... here made every
+    # reconfigure of an existing build tree a "compiler change", which wipes
+    # the cache and drops the release -D options.
+    return ['-DCMAKE_C_COMPILER=' + cmake_path(toolchain.gcc),
+            '-DCMAKE_CXX_COMPILER=' + cmake_path(toolchain.gxx),
+            '-DCMAKE_MAKE_PROGRAM=' + cmake_path(toolchain.make)]
 
 
 def wait_training_guest_frames(process, stdout_path, frames):
@@ -953,6 +966,7 @@ def configure_and_build(ctx):
         args += ['-DPSX_PYTHON=%s' % sys.executable,
                  '-DCMAKE_EXE_LINKER_FLAGS=-Wl,--build-id=none',
                  '-DCMAKE_C_COMPILER_LAUNCHER=', '-DCMAKE_CXX_COMPILER_LAUNCHER=']
+    clear_cache_if_compilers_change(ctx.runtime_build, ctx.tc)
     run([ctx.tc.cmake, '-S', ctx.root, '-B', ctx.runtime_build, '-G', ctx.tc.generator] + args,
         'runtime configure', env=ctx.tc.env)
     cache = cmake_cache(ctx.runtime_build)
