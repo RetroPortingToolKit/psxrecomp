@@ -3318,11 +3318,9 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1;  /* frame skipped/recreated */
 
     int S = s_scale;
-    int native_w = s_wide_w - 2 * s_wide_offset;
-    if (native_w <= 0) native_w = s_wide_w;
     VkOffset3D dst[2];
     letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
-              4 * s_wide_w, 3 * native_w, dst);
+              s_aspect_num, s_aspect_den, dst);
 
     /* Opaque shader present first (see pp_draw); blit only as the fallback. */
     img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

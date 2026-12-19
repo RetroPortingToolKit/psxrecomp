@@ -712,8 +712,10 @@ static int ws_view_manual;
  * manual shift, the address anchor and BG2D packet/layer views while enabled. */
 static int ws_view_reveal;
 static int32_t ws_view_reveal_left, ws_view_reveal_right;
-/* Shift handed to gr_wide_set_view for the GP0 packet being executed. */
-static int ws_view_packet_shift;
+/* Camera shift and clip for the GP0 packet being executed. */
+static WsViewAnchor ws_packet_view;
+static int ws_edge_stretch;
+void gpu_ws_set_edge_stretch(int enabled) { ws_edge_stretch = enabled != 0; }
 static int ws_view_bounds_override, ws_view_bounds_min, ws_view_bounds_max;
 static WsViewAnchor ws_view;
 static uint32_t ws_view_frame = UINT32_MAX;
@@ -3547,7 +3549,7 @@ static void ws_expand_fullscreen_rect(int32_t *x, int32_t y, int *w, int h) {
     int X = (int)ws_disp_x(), W = (int)ws_disp_w(), H = (int)ws_disp_h();
     if (*x <= X && *x + *w >= X + W && y <= 0 && y + h >= H) {
         int off = ws_nw_offset();
-        int shift = ws_view_enabled() ? ws_view_packet_shift : 0;
+        int shift = ws_view_enabled() ? ws_packet_view.shift : 0;
         *x -= off + shift;
         *w += 2 * off;
     }
@@ -4738,7 +4740,7 @@ void gpu_init(void) {
     gpu_ws_set_shutter_open(WS_SHUTTER_OPEN_FULL);
     gpu_ws_set_fixed_frame(0);
     gpu_ws_set_view_reveal(0, 0, 0);
-    ws_view_packet_shift = 0;
+    memset(&ws_packet_view, 0, sizeof(ws_packet_view));
     gpu_reset_state(1);
     video_mode = s_power_on_video_mode;
     (void)psx_video_timing_set_pal((int)video_mode);
@@ -6582,7 +6584,7 @@ static void gp0_exec_shaded_textured_quad(void) {
         gp0_cmd_source_addr & 0x1FFFFFFFu, gp0_cmd_buf,
         (uint32_t)gp0_words_needed, (uint32_t)s_frame_count);
     if (period <= 0 || vx[1] - vx[0] != period) return;
-    if (ws_view_enabled()) margin += abs(ws_view_packet_shift);
+    if (ws_view_enabled()) margin += abs(ws_packet_view.shift);
     for (int side = -1; side <= 1; side += 2) {
         int edge = side < 0 ? left : right - 1;
         if (vx[0] > edge || vx[1] <= edge) continue;
@@ -6682,11 +6684,11 @@ static void gp0_exec_mono_rect(void) {
         h == (int)(draw_area_bottom - draw_area_top + 1)) {
         int extra = ws_nw_offset();
         if (x0 == 0) {
-            int side = extra + ws_view_packet_shift;
+            int side = extra + ws_packet_view.shift;
             x0 -= side;
             w += side;
         } else {
-            w += extra - ws_view_packet_shift;
+            w += extra - ws_packet_view.shift;
         }
     } else {
         ws_expand_fullscreen_rect(&x0, y0, &w, h);
@@ -6714,6 +6716,30 @@ static void gp0_exec_mono_rect(void) {
     gr_draw_flat_rect(x0, y0, w, h, color);
 }
 
+/* Fill only the unused sides of a bounded map. Sample the outer texel
+ * of each background sprite in its own draw order, before actors and HUD
+ * are composited. Both extra spans lie outside the canonical draw area.
+ * Restore the clip before any further draws in this packet. */
+static void ws_extend_sprite_edges(int x, int y, int w, int h, int u, int v,
+                                   uint16_t cx, uint16_t cy) {
+    const WsViewAnchor a = ws_packet_view;
+    if (!ws_view_reveal || !(a.pad_left || a.pad_right) || !ws_view_enabled() ||
+        draw_area_right - draw_area_left + 1u != ws_disp_w()) return;
+    const int l = (int)draw_area_left - a.left;
+    const int r = (int)draw_area_right + a.right;
+    const int left = a.pad_left && x <= l && l < x + w;
+    const int right = a.pad_right && x <= r && r < x + w;
+    if (!left && !right) return;
+    gr_wide_set_view(1, a.shift, 0, 0);
+    if (left)
+        gr_draw_textured_rect_scaled(l - a.pad_left, y, a.pad_left, h,
+            u + l - x, v, u + l - x + 1, v + h, cx, cy, current_texpage());
+    if (right)
+        gr_draw_textured_rect_scaled(r + 1, y, a.pad_right, h,
+            u + r - x, v, u + r - x + 1, v + h, cx, cy, current_texpage());
+    gr_wide_set_view(1, a.shift, a.pad_left, a.pad_right);
+}
+
 static void ws_repeat_textured_rect_reveal(int x, int y, int w, int h,
                                           int u, int v, uint16_t clut_x,
                                           uint16_t clut_y) {
@@ -6728,7 +6754,7 @@ static void ws_repeat_textured_rect_reveal(int x, int y, int w, int h,
     int32_t period = ws_repeat_rect_tag_lookup(ws_repeat_rect_tags, address,
         gp0_cmd_buf, (uint32_t)gp0_words_needed, (uint32_t)s_frame_count);
     if (!period) return;
-    if (ws_view_enabled()) margin += abs(ws_view_packet_shift);
+    if (ws_view_enabled()) margin += abs(ws_packet_view.shift);
     WsRepeatSpan spans[128];
     int count = ws_repeat_rect_spans(x, u, w, period, (int)draw_area_left,
                                     width, margin, spans, 128);
@@ -6870,6 +6896,8 @@ static void gp0_exec_textured_rect(void) {
                                      clut_x, clut_y, current_texpage());
     else
         gr_draw_textured_rect(x0, y0, w, h, u0, v0, clut_x, clut_y, current_texpage());
+    if (ws_edge_stretch && dw == w && ws_h == h && w == h && (w == 16 || w == 32))
+        ws_extend_sprite_edges(x0, y0, w, h, u0, v0, clut_x, clut_y);
     ws_repeat_textured_rect_reveal(x0, y0, w, h, u0, v0, clut_x, clut_y);
     ws_feedback_rect_reveal(x0, y0, w, h, u0, v0, color24, semi_trans, raw_texture);
 }
@@ -6993,6 +7021,8 @@ static void gp0_exec_textured_16x16(void) {
                                      clut_x, clut_y, current_texpage());
     else
         gr_draw_textured_rect(x0, y0, 16, 16, u0, v0, clut_x, clut_y, current_texpage());
+    if (ws_edge_stretch && !host_tile && dw == 16 && ws_h == 16)
+        ws_extend_sprite_edges(x0, y0, 16, 16, u0, v0, clut_x, clut_y);
     if (bank) (void)gl_renderer_select_texture_bank(0);
 }
 
@@ -8360,7 +8390,12 @@ static void gp0_execute_command(void) {
             (!(g_bg2d_host_size && ws_tagged_world_primitive()) &&
              ws_nw_explicit_hud_delta(&hud_delta)))
             v.shift = v.pad_left = v.pad_right = 0;
-        ws_view_packet_shift = v.shift;
+        ws_packet_view = v;
+        /* Let full-screen fades cover the extended columns too. */
+        if (ws_edge_stretch && ws_view_reveal && (opcode & 0xfc) == 0x60 &&
+            (opcode & 2) && (gp0_cmd_buf[2] & 0xffffu) * 2 >= ws_disp_w() &&
+            (gp0_cmd_buf[2] >> 16) >= draw_area_bottom - draw_area_top + 1)
+            v.pad_left = v.pad_right = 0;
         gr_wide_set_view(ws_view_enabled(), v.shift, v.pad_left, v.pad_right);
     }
 

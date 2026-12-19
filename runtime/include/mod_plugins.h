@@ -419,6 +419,9 @@ void psx_mod_tag_widescreen_repeat_quad(uint32_t prim);
  * activation. The getter returns enabled and the stored values. */
 void psx_mod_set_widescreen_view_reveal(int enabled, int32_t avail_left,
                                         int32_t avail_right);
+/* Opt a bounded tile view into extending its outer sprite columns through
+ * unused side margins. Does not rescale the original picture or polygons. */
+void psx_mod_set_widescreen_edge_stretch(int enabled);
 int psx_mod_widescreen_view_reveal(int32_t *avail_left, int32_t *avail_right);
 /* Presentation-only side shutters over a native-wide present. open_q16 = 65536
  * shows the full wide frame, 0 covers everything outside the centred 4:3 area
