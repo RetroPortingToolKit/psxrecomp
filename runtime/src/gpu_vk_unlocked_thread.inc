@@ -681,7 +681,7 @@ static int ut_present_slot(const UtSlot *sl, const UtPair *p, uint64_t target) {
     if (fb) {
         VkOffset3D dst[2];
         letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
-                  p->force43 ? 4 : s_aspect_num, p->force43 ? 3 : s_aspect_den, dst);
+                  p->force43 ? s_base_num : s_aspect_num, p->force43 ? s_base_den : s_aspect_den, dst);
         VkClearValue clear = {0};
         clear.color.float32[3] = 1.0f;
         VkRenderPassBeginInfo rb = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };

@@ -55,6 +55,7 @@ void vk_renderer_restage_vram_after_savestate(void);
  * -1=MAILBOX. Tear-free prefers MAILBOX because the frontend already paces
  * frames; unsupported modes fall back to FIFO (always available). */
 void vk_renderer_set_present_mode(int mode);
+void vk_renderer_set_base_aspect(int num, int den);
 void vk_renderer_set_display_aspect(int num, int den);
 
 /* Display refresh in Hz (for the [vkcadence] diagnostics; 0 = unknown). */

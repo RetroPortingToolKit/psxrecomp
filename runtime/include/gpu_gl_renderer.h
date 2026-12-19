@@ -333,9 +333,9 @@ int gl_renderer_present_wide_transition(int x, int y, int h, int linear,
 void gl_renderer_set_fixed_frame(int reveal_src, int total_src);
 void gl_renderer_set_cpu_wide_shutter(uint32_t open_q16, int reveal_src, int total_src);
 
-/* Display aspect for the present letterbox (default 4:3). A wide aspect
- * stretches the 4:3 frame; pair with gte_set_display_aspect (cpu_state.h)
- * for the widescreen field-of-view hack. */
+/* Original picture (also used for pinned menus and movies) and full
+ * output rectangle. The projection expands by their ratio. */
+void gl_renderer_set_base_aspect(int num, int den);
 void gl_renderer_set_display_aspect(int num, int den);
 
 /* Scanline post-process (host display setting). on toggles the effect; strength

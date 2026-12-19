@@ -419,6 +419,9 @@ void psx_mod_tag_widescreen_repeat_quad(uint32_t prim);
  * activation. The getter returns enabled and the stored values. */
 void psx_mod_set_widescreen_view_reveal(int enabled, int32_t avail_left,
                                         int32_t avail_right);
+/* Opt a bounded tile view into extending its outer sprite columns through
+ * unused side margins. Does not rescale the original picture or polygons. */
+void psx_mod_set_widescreen_edge_stretch(int enabled);
 int psx_mod_widescreen_view_reveal(int32_t *avail_left, int32_t *avail_right);
 /* Presentation-only side shutters over a native-wide present. open_q16 = 65536
  * shows the full wide frame, 0 covers everything outside the centred 4:3 area
@@ -750,10 +753,13 @@ int psx_mod_set_fixed_display_aspect(uint32_t numerator,
  * Removes the same number of scanlines at each edge before the final fit.
  * Does not change the guest display registers or the rendering surface. */
 int psx_mod_set_43_vertical_trim(unsigned lines_per_edge);
+/* Same scanout crop across both base and expanded views, so switching
+ * widescreen changes only the horizontal extent of gameplay. */
+int psx_mod_set_vertical_trim(unsigned lines_per_edge);
 /*
  * Request resize-driven widescreen, capped at the supplied maximum aspect.
  * Pass (0, 0) for Fit to window with no upper aspect limit. Both modes retain
- * the native 4:3 minimum; a single zero is invalid.
+ * the selected base picture as the minimum. A single zero is invalid.
  * The current fixed aspect continues to shape the initial game window, so a
  * plugin may select that first with psx_mod_set_fixed_display_aspect().
  */

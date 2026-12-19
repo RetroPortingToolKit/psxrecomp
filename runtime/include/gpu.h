@@ -219,6 +219,7 @@ void gpu_ws_set_manual_view_anchor(int enabled, int shift);
  * right); persists until replaced or disabled; outranks the manual shift, the
  * address anchor and BG2D views. Host-only; reset on session init and plan
  * activation. view_reveal() returns enabled and the stored (clamped) values. */
+void gpu_ws_set_edge_stretch(int enabled);
 void gpu_ws_set_view_reveal(int enabled, int32_t avail_left, int32_t avail_right);
 int gpu_ws_view_reveal(int32_t *avail_left, int32_t *avail_right);
 /* Presentation-only side shutters over a native-wide present (Q16: 65536 =
