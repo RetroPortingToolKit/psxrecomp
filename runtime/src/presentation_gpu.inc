@@ -415,7 +415,7 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
         presentation_display_cancel();
         return 0;
     }
-    seq_grab(s_pgpu_fbo, crop[0], crop[1], crop[2], crop[3], s_pgpu_scale, 1);
+    seq_grab(s_pgpu_fbo, crop[0], crop[1], crop[2], crop[3], s_pgpu_scale, 2);
     gl_present_swap_at(slot.target_ns, slot.expires_ns);
     atomic_fetch_add(&s_display_rate_submitted, 1);
 
@@ -753,10 +753,12 @@ int psx_presentation_gpu_render(const PsxPresentationTriangle *tri,uint32_t coun
     PGPU_VULKAN_RETURN(vk_geometry_render(tri,count,mat,materials));
     return pgpu_render(tri,count,mat,materials,0);
 }
-/* Display-sequence capture (debug server "present_seq"): the next N images
- * the player sees, in display order -- each native image's source crop and
- * each in-between -- read back on the render thread when composed, at the
- * internal resolution. Rows bottom-up (glReadPixels). */
+/* Display-sequence capture (debug server "present_seq", title debug tools):
+ * the next N images the player sees, in display order, read back on the GL
+ * owner's thread when composed, at the internal resolution. kind 0 = the
+ * game's own image, 1 = a presentation provider's image, 2 = a display-rate
+ * in-between. A present skipped as identical is not an image. Rows bottom-up
+ * (glReadPixels). */
 enum { SEQ_MAX = 32 };
 static struct { uint8_t *px; int w, h, kind; uint64_t t; } s_seq[SEQ_MAX];
 static _Atomic int s_seq_want, s_seq_n;

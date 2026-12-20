@@ -10431,7 +10431,10 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         present_target_quad(src_tex, tw, th,
                             src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);
         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);
-        if (rth_replaying()) seq_grab(src_fbo, src_x, src_y, w, h, src_scale, 0);
+        /* Every composed present, on whichever thread owns GL now (the render
+         * thread, or the emulation thread without one): kind 1 when a
+         * presentation provider supplied the image, 0 for the game's own. */
+        seq_grab(src_fbo, src_x, src_y, w, h, src_scale, geometry ? 1 : 0);
     }
     PSTAGE(2);
     pres_record(geometry?GL_PRES_GEOMETRY:GL_PRES_VRAM, disp_x, disp_y, w, h, lx, ly, lw, lh);

@@ -290,8 +290,9 @@ frames down from their deadline (recorded, reached by the render thread,
 handed over, shown, GPU done; p10..max) and attributes frames handed over
 more than 1.5 ms late to render ops and present stages. `{"cmd":"present_seq","start":N}` /
 `{"cmd":"present_seq","get":i}` capture the next N displayed images in
-display order (native source crops and display-rate in-betweens, read back
-on the render thread when composed).
+display order (kind 0 the game's image, 1 a presentation provider's image,
+2 a display-rate in-between), read back on whichever thread owns GL when the
+image is composed, so they also work without the render thread.
 The pacer event and render-operation rings and GPU latency queries are recorded
 only when development diagnostics are compiled in (`PSX_DEBUG_TOOLS`); ordinary
 player builds retain presentation scheduling without recording these rings.

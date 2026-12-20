@@ -11963,7 +11963,7 @@ static void handle_gl_fbo_peek(int id, const char *json)
  * presentation_gpu.h) in native VRAM pixels. present_shot only ever sees
  * native presents; this is how an in-between image is inspected. */
 /* present_seq: {"cmd":"present_seq","start":N} captures the next N displayed
- * images (native source crops, kind 0, and in-betweens, kind 1) in display
+ * images (kind 0 game image, 1 provider image, 2 display-rate in-between) in display
  * order; {"cmd":"present_seq","get":i} returns image i (w, h, kind, t_ns,
  * rgba hex, rows bottom-up); {"cmd":"present_seq"} the count. */
 extern void psx_present_seq_start(int n);
