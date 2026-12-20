@@ -37,6 +37,9 @@
 #endif
 
 /* ---- link stubs for code reachable from exec_one_fetched ------------------ */
+void debug_server_call_hist_note(uint32_t target, uint32_t pc, int indirect) {
+    (void)target; (void)pc; (void)indirect;
+}
 int psx_pgxp_load_delay_prepare(uint32_t reg) { (void)reg; return 0; }
 void psx_pgxp_load_delay_arm(uint32_t reg) { (void)reg; }
 void psx_pgxp_load_delay_begin(uint32_t reg) { (void)reg; }
