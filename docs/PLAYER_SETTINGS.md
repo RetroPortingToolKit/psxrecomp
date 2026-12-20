@@ -82,7 +82,20 @@ Best can increase GPU demand; every value remains adjustable. Presets make no
 claim of higher simulation speed, widescreen support or compatibility for every
 title. The exact map is `launcher_psx_settings.inc` in the paired UI.
 
-Focused checks are `player_settings_provider_test`,
+The in-game menu's look rows (`psx_menu_host.h`: internal resolution, PGXP,
+CRT filter, antialiasing, scanlines, smoothing, texture filtering, dithering)
+edit the same keys and save every change to `settings.toml`, so the launcher
+shows what was picked in the game (`runtime/include/menu_look_choices.h`). A
+provider that asks with `PSX_MENU_SESSION_LAUNCHER_CHOICES` gets the launcher's
+choices in the launcher's order (`session_choice` names them); PGXP switches
+vertex correction and perspective-correct textures together, and a resolution
+is one `video.internal_resolution` id (the menu removes `video.dynamic_resolution`,
+so only Auto is dynamic). Without the bit a row keeps its fixed list, mapped onto
+the same keys (Game default is the unset key). Internal resolution, antialiasing
+and dithering apply live; the rest at the quick restart. No row changes during a
+netplay match except antialiasing and dithering. The menu's volume is saved too.
+
+Focused checks are `player_settings_provider_test`, `menu_look_choices_test`,
 `legacy_player_settings_test`, `player_settings_composition`, `pgxp_player_preferences_test` and, with the
 paired UI, `player_settings_presets_test`. The last check uses real built-in
 manifests, persistence/reload and software-rendered ImGui draw data; it does not
