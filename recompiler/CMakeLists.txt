@@ -1686,6 +1686,32 @@ if(BUILD_TESTING)
                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
             set_tests_properties(${_t} PROPERTIES DISABLED TRUE)
         endforeach()
+
+        # ---- tests whose inputs a4160b8d removed: DISABLED (#1145) ----------
+        # a4160b8d ("Finish PSX closeout fixes and remove retired setup paths")
+        # deleted the scripts and inputs below but kept their registrations,
+        # so each failed with "No such file or directory". They stay registered
+        # and visible in `ctest -N` until someone restores the coverage or
+        # retires the registration on purpose.
+        #
+        #   bios_selection_guards, codegen_host_bios_stems,
+        #   codegen_host_toolchain_keep_pack, codegen_host_toolchain_steps,
+        #   codegen_host_disc_cfg_handoff    runtime/tests/test_<name>.py
+        #   bios_module_build, bios_module_codegen_hash,
+        #   tcc_module_include_dir           tools/bios_module_build.py
+        #   cli_project_packaging            tools/new_project_layout/
+        #                                    templates/CMakeLists.txt.in
+        set_tests_properties(
+            bios_selection_guards
+            codegen_host_bios_stems
+            codegen_host_toolchain_keep_pack
+            codegen_host_toolchain_steps
+            codegen_host_disc_cfg_handoff
+            bios_module_build
+            bios_module_codegen_hash
+            tcc_module_include_dir
+            cli_project_packaging
+            PROPERTIES DISABLED TRUE)
     endif()
 endif()
 
