@@ -2230,6 +2230,18 @@ extern "C" int pgxp_tag_word_source(uint32_t address, uint32_t expected, uint64_
     return 1;
 }
 
+extern "C" int pgxp_set_word_position(uint32_t address, uint32_t expected,
+                                      int32_t x16, int32_t y16) {
+    if (!g_pgxp_active || !s_enabled || (address & 3u)) return 0;
+    PGXPValue *pv = pgxp_ptr_w(address);
+    if (!pv) return 0;
+    pv_reset(pv, expected);
+    pv->x16 = x16;
+    pv->y16 = y16;
+    pv->flags = PGXP_F_VXY | PGXP_F_DX | PGXP_F_DY;
+    return 1;
+}
+
 extern "C" int pgxp_get_gte_sxy_checked(uint32_t index, uint32_t expect,
                                         int check, int32_t *x16, int32_t *y16) {
     if (index >= 4) return 0;
