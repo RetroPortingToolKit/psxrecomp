@@ -103,6 +103,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "load_transition_ring.h"
 #include "gpu_sw_renderer.h"
 #include "gpu_render.h"
+#include "gpu_hd_textures.h"
 #include "gpu_gl_renderer.h"
 #include "presentation_gpu.h"
 #include "render_pass.h"
@@ -10576,6 +10577,16 @@ static bool drain_host_events() {
             const SDL_Keycode key = ev.key.keysym.sym;
             const SDL_Scancode scancode = ev.key.keysym.scancode;
             const int key_repeat = ev.key.repeat ? 1 : 0;
+#endif
+#ifdef PSX_HD_TEXTURE_TOGGLE_SCANCODE
+            if (scancode == PSX_HD_TEXTURE_TOGGLE_SCANCODE && !key_repeat &&
+                !(mod & (KMOD_SHIFT | KMOD_CTRL | KMOD_ALT | KMOD_GUI)) &&
+                sdl_window && ev.key.windowID == SDL_GetWindowID(sdl_window) &&
+                host_hotkey_input_focused() && !psx_host_ui_capture_active() &&
+                gpu_hd_textures_replacements_enabled()) {
+                gpu_hd_textures_toggle_preview();
+                continue;
+            }
 #endif
             if (!key_repeat && host_hotkey_input_focused() &&
                 host_keymap_match_event(HOST_KEYMAP_ANALOG_MODE, key, scancode, mod)) {

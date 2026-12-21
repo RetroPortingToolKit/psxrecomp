@@ -459,8 +459,30 @@ static void cache_pressure_scene(const char* root) {
         gpu_hd_textures_release_image(&image);if(!composed_key) SDL_Delay(1);
     }
     check(composed_key!=0,"complete composition ready before cache pressure");
-    gr_fill_rect(0,0,16,16,0x03e0);gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
+    /* A blue clear distinguishes a skipped draw from native green and replacement red. */
+    gr_fill_rect(0,0,16,16,0x7c00);
+    gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
     GpuHdTextureDiag before,after;gpu_hd_textures_get_diag(&before);
+    gpu_hd_textures_toggle_preview();
+    check(gpu_hd_textures_native_preview() && gpu_hd_textures_active() && gpu_hd_textures_replacements_enabled(),
+          "native preview preserves upload tracking and pack settings");
+    gr_fill_rect(0,0,16,16,0x7c00);
+    gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
+    check(sample(8,8)[1]>200 && sample(8,8)[0]<20 && sample(8,8)[2]<20,
+          "native draw bypasses the warm GL texture");
+    check(!gpu_hd_textures_acquire_gl_draw(tp,0,0,parts,0,1,&image),
+          "native preview bypasses cached compositions");
+    gpu_hd_textures_release_image(&image);
+    check(!gpu_hd_textures_acquire_draw(tp,0,0,parts,0,1,&image),
+          "native preview bypasses CPU-side compositions too");
+    gpu_hd_textures_release_image(&image);
+    gpu_hd_textures_toggle_preview();
+    gr_fill_rect(0,0,16,16,0x7c00);
+    gr_draw_textured_rect(2,2,4,4,0,0,0,0,texture_page);capture();
+    gpu_hd_textures_get_diag(&after);
+    check(!gpu_hd_textures_native_preview() && sample(8,8)[0]>200 && sample(8,8)[1]<20 &&
+          before.gl_uploads==after.gl_uploads && before.decoded_images==after.decoded_images,
+          "first HD draw reuses the resident replacement without another upload");
     gr_vram_transfer_in(640,64,16,1,pressure_words);int ready=0;
     for(int i=0;i<2000 && !ready;++i) {
         ready=gpu_hd_textures_acquire_draw(10u|(2u<<7),0,0,pressure,0,0,&image);
@@ -528,6 +550,8 @@ int main(int argc,char** argv) {
         return scale_fixture_main(4,native_args);
     }
     if(argc!=2) return 2;
+    gpu_hd_textures_toggle_preview();
+    check(!gpu_hd_textures_native_preview(),"preview without a pack is a no-op");
     for(int i=0;i<16;++i) source_words[i]=i%4==3?0:i%4==2?0x8000:i%4==1?0x83e0:0x03e0;
     pack_png(argv[1],0); pack_png(argv[1],1);pack_parts(argv[1]);pack_config(argv[1],0);
     gr_set_backend(GR_BACKEND_SOFTWARE); gr_init(reference);
