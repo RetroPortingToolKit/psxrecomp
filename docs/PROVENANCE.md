@@ -86,7 +86,7 @@ Passages found in areas the agreed series does not cover yet:
 | PGXP provenance statement | `pgxp.cpp`, `pgxp_hooks.h` | They call the emulators black-box oracles, but `docs/ENHANCEMENTS.md` G1.2 and G1.14 describe behaviour read from emulator source. The two need to be reconciled. |
 
 Comparisons with the references (what the oracle showed, which emulator agrees),
-the oracle tools (`psx-beetle` and its clients), and the DuckStation texture-pack file format
-(`duckstation_texture_pack.*`, `docs/DUCKSTATION_TEXTURE_FORMAT.md`) are not on
-these lists: they compare outputs or read a published file format, which the
-rules allow.
+the oracle tools (`psx-beetle` and its clients), and the hashed-name
+texture-pack file format (`hashed_texture_pack.*`,
+`docs/HASHED_TEXTURE_FORMAT.md`) are not on these lists: they compare
+outputs or read a published file format, which the rules allow.

@@ -2,7 +2,7 @@
 /* Small read-only installer validation. Target metadata is a declaration,
  * never proof that every translated asset has a replacement. */
 #include "gpu_hd_textures.h"
-#include "duckstation_texture_pack.h"
+#include "hashed_texture_pack.h"
 #include "texture_image_decode.h"
 #include "toml.hpp"
 #include <filesystem>
@@ -55,12 +55,12 @@ extern "C" int gpu_hd_textures_validate_install(const char* input,const char* ga
         if(candidates.empty())throw std::runtime_error("Incompatible or unidentified pack: no target for "+std::string(game?game:"")+". Select a matching game-ID folder or a pack declaring game_ids in texture-pack.toml.");
         if(candidates.size()!=1)throw std::runtime_error("Several compatible packs found; select the desired pack folder.");
         root=candidates.front();
-        DuckTexturePack* raw=nullptr;char error[1024]{};
-        if(!duck_texture_pack_create(psx_path::utf8(root).c_str(),&raw,error,sizeof error))throw std::runtime_error(error);
-        std::unique_ptr<DuckTexturePack,decltype(&duck_texture_pack_destroy)> duck(raw,duck_texture_pack_destroy);
-        DuckTexturePackInfo info{};duck_texture_pack_get_info(duck.get(),&info);
+        HashedTexturePack* raw=nullptr;char error[1024]{};
+        if(!hashed_texture_pack_create(psx_path::utf8(root).c_str(),&raw,error,sizeof error))throw std::runtime_error(error);
+        std::unique_ptr<HashedTexturePack,decltype(&hashed_texture_pack_destroy)> hashed(raw,hashed_texture_pack_destroy);
+        HashedTexturePackInfo info{};hashed_texture_pack_get_info(hashed.get(),&info);
         if(info.ambiguous_count || (info.diagnostic&&info.diagnostic[0]))throw std::runtime_error(info.diagnostic&&info.diagnostic[0]?info.diagnostic:"Ambiguous replacement names.");
-        // This installer deliberately accepts the shared DuckStation wire format.
+        // This installer deliberately accepts the shared hashed-name wire format.
         // Beetle packs remain usable by legacy manifests without texture_game_id.
         size_t count=0;uint64_t total=0;
         for(const auto& entry:fs::recursive_directory_iterator(root/"replacements")) {
@@ -68,8 +68,8 @@ extern "C" int gpu_hd_textures_validate_install(const char* input,const char* ga
             if(!entry.is_regular_file())continue;
             std::string ext=psx_path::utf8(entry.path().extension());std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(std::tolower(c));});
             if(ext!=".png"&&ext!=".jpg"&&ext!=".jpeg"&&ext!=".webp")continue;
-            DuckTextureKey key{};
-            if(!duck_texture_parse_name(psx_path::utf8(entry.path().filename()).c_str(),&key))throw std::runtime_error("Invalid replacement filename: "+psx_path::utf8(entry.path().filename()));
+            HashedTextureKey key{};
+            if(!hashed_texture_parse_name(psx_path::utf8(entry.path().filename()).c_str(),&key))throw std::runtime_error("Invalid replacement filename: "+psx_path::utf8(entry.path().filename()));
             auto bytes=entry.file_size();total+=bytes;
             if(!bytes||bytes>TEXTURE_IMAGE_MAX_ENCODED_BYTES||total>4ull*1024*1024*1024||++count>65536)throw std::runtime_error("Replacement image exceeds installer limits.");
             std::vector<uint8_t> encoded(static_cast<size_t>(bytes));std::ifstream in(entry.path(),std::ios::binary);

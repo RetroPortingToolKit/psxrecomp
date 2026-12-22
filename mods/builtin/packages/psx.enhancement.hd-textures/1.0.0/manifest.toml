@@ -3,7 +3,7 @@ id = "psx.enhancement.hd-textures"
 version = "1.0.0"
 name = "HD Texture Packs"
 author = "psxrecomp"
-description = "Load compatible DuckStation PNG/JPEG/WebP packs with OpenGL or capture originals during gameplay. Exit the game to finish capture PNGs. No artwork is bundled."
+description = "Load compatible PNG/JPEG/WebP texture replacement packs with OpenGL or capture originals during gameplay. Exit the game to finish capture PNGs. No artwork is bundled."
 resolver = "declarative"
 save_compatibility = "shared"
 

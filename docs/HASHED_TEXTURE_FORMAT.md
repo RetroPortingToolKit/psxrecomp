@@ -1,20 +1,17 @@
-# DuckStation texture-pack interoperability
+# Hashed-name texture-pack format
 
-psxrecomp implements a bounded subset of modern DuckStation texture packs.
-The parser, matcher, cache and dumper are independently written here. The
-reference version is upstream commit
-`697599c47a646a6cfcc4d246018adf4904d55001`, observed on 2026-10-06.
-This pin matters for palette-range and alpha behavior.
+psxrecomp implements a bounded subset of the modern texture-pack format whose
+file names carry XXH3 texture and palette hashes. The parser, matcher, cache
+and dumper are independently written here. "The reference" below is an emulator
+that reads and writes the same format, observed at one fixed version on
+2026-10-06. The version matters for palette-range and alpha behavior.
 
 ## Provenance
 
-At the reference pin, DuckStation's
-[license](https://github.com/stenzek/duckstation/blob/697599c47a646a6cfcc4d246018adf4904d55001/LICENSE)
-is CC-BY-NC-ND-4.0; its texture-cache and shader files carry the same SPDX
-identifier. This project includes no DuckStation implementation, translated
-implementation, patch, or binary. Its own code retains the project's
+This project includes no emulator implementation, translated implementation,
+patch, or binary for this format. Its own code retains the project's
 PolyForm Noncommercial terms. Reading format behavior does not provide a
-license to incorporate DuckStation's source. Pack artwork has its own rights;
+license to incorporate an emulator's source. Pack artwork has its own rights;
 users supply it separately.
 
 The hash implementation comes directly from
@@ -25,8 +22,8 @@ The unmodified `runtime/third_party/xxhash.h` has SHA-256
 Its license ships as `runtime/licenses/xxhash-NOTICES.txt`.
 The [v0.8.0 release](https://github.com/Cyan4973/xxHash/releases/tag/v0.8.0)
 made XXH3 output stable across future versions. Thus the upstream v0.8.3
-implementation supplies the unseeded XXH3 behavior used by DuckStation's
-vendored v0.8.0 without importing any emulator code.
+implementation supplies the unseeded XXH3 behavior the format uses
+without importing any emulator code.
 
 WebP decoding uses only the static decoder from the official
 [libwebp 1.6.0 tag](https://chromium.googlesource.com/webm/libwebp/+/refs/tags/v1.6.0),
@@ -42,8 +39,6 @@ libwebp DLL is required. PNG/JPEG use the existing shared stb_image implementati
 Choose a game/package folder containing `replacements/` and `dumps/`, or choose
 `replacements/` itself. Replacement PNG/JPEG/static WebP images can live in subdirectories. See the
 [player workflow](HD_TEXTURE_PACKS.md) for dumping, editing and reloading.
-DuckStation documents its serial-based folders and authoring process in its
-[texture replacement wiki](https://github.com/stenzek/duckstation/wiki/Texture-Replacement).
 
 Paletted filename stems follow this grammar:
 
@@ -65,8 +60,6 @@ is accepted. Dimensions, offsets and palette endpoints are decimal. Source
 width is in native VRAM words. Rectangle width and X offset are expanded
 texels: four per word for P4, two for P8, one for C16. Height and Y offset are
 rows. A page's source size is 64x256, 128x256 or 256x256 words respectively.
-These definitions follow the
-[upstream filename documentation](https://github.com/stenzek/duckstation/wiki/Texture-Replacement).
 
 The loader validates nonzero sizes, native VRAM bounds, word-aligned horizontal
 rectangles, page bounds and palette endpoints. The replacement image's actual
@@ -90,9 +83,7 @@ maximum crosses the edge does not match. It does not revalidate used indices
 against the declared range during lookup. psxrecomp preserves this behavior
 for interoperability. Changing a palette entry outside that prefix can leave
 a replacement matched. Set `ReducePaletteRange: false` to capture full ranges
-when that tradeoff is preferable. These
-are observations of the pinned
-[texture-cache behavior](https://github.com/stenzek/duckstation/blob/697599c47a646a6cfcc4d246018adf4904d55001/src/core/gpu_hw_texture_cache.cpp).
+when that tradeoff is preferable. These are observations of the reference.
 
 ## Alpha conventions
 
@@ -102,8 +93,8 @@ ST names encode PSX transparency classification: alpha at most 242 marks
 STP, while alpha at least 243 marks an opaque texel. Exact RGBA zero is cutout;
 ST black with alpha at least 243 also becomes PSX transparent zero. Alpha zero
 with nonzero RGB in an ST image remains a semitransparent texel. Actual blending
-still uses the primitive's PSX transparency mode. These rules follow the pinned
-[replacement merge shader](https://github.com/stenzek/duckstation/blob/697599c47a646a6cfcc4d246018adf4904d55001/src/core/gpu_hw_shadergen.cpp).
+still uses the primitive's PSX transparency mode. These rules follow the
+reference's handling of replacement alpha.
 
 When ordinary and ST records cover the same identity and rectangle, psxrecomp
 prefers the primitive's convention; if only the other convention exists it can
@@ -113,11 +104,10 @@ Distinct matching parts are clipped and composed in a deterministic order.
 The finalized dumper writes rounded 5-bit-to-8-bit native RGB, reduced CLUT
 ranges by default, alpha
 zero for native color zero, alpha 255 for occupied ordinary texels, and alpha
-143 for occupied STP texels in ST dumps, matching the pinned upstream dump's
-mask-expression result. `DumpTextureForceAlphaChannel` instead emits ordinary
+143 for occupied STP texels in ST dumps, matching the reference's dumps.
+`DumpTextureForceAlphaChannel` instead emits ordinary
 names and makes every pixel's alpha 255. Native conversion
-was checked against the pinned
-[GPU helpers](https://github.com/stenzek/duckstation/blob/697599c47a646a6cfcc4d246018adf4904d55001/src/core/gpu_helpers.h).
+was checked against the reference.
 
 ## Current compatibility limits
 
@@ -184,7 +174,7 @@ new captures use reduced ranges. The Tomba example's `config.yaml.example`
 documents the defaults without activating or overwriting a user's config.
 The cache keys are compatibility mappings to this implementation's bounded
 CPU storage: `MaxHashCacheVRAMUsageMB` controls source snapshots, rather than
-reproducing DuckStation's GPU hash-cache allocation.
+reproducing the reference's GPU hash-cache allocation.
 
 ## Bounds and lifecycle
 
@@ -229,13 +219,13 @@ Texture identities describe upload/page pixels, palette ranges, source sizes,
 and used rectangles. A PSX sprite assembled from several uploads or palettes
 can still produce separate parts; palette animation can produce several IDs.
 Different histories, supported options, wrapping, or composition requirements
-can still differ from DuckStation. This is bounded interoperability, not a
+can still differ from the reference. This is bounded interoperability, not a
 promise that every real game's dumps have identical filenames or reconstructed
 sprite images. Alias names can make editing easier without changing identity.
 
 ## Independent validation
 
-`runtime/tests/test_duckstation_texture_pack.cpp` contains fixed XXH3 vectors
+`runtime/tests/test_hashed_texture_pack.cpp` contains fixed XXH3 vectors
 generated with the separate Python xxhash 3.6.0 native wheel. Input word `i`
 is `((i * 7919) ^ 0xa51c) & 0xffff`, serialized little endian. Examples:
 
@@ -262,9 +252,7 @@ dimensions, encoded/decoded bounds, truncated input, and explicit animation
 rejection. Decoders accept bytes supplied by the background loader and perform
 no filesystem access themselves.
 
-An official pinned DuckStation binary was also used as an external oracle:
-`0.1-12074-g697599c47 (dev)`, development ZIP SHA-256
-`4813f22823e6aa262c46a4a516f10b01e1e2ddf6fcea82763e359ef9ac812a9d`.
+An official binary of the reference was also used as an external oracle.
 The owned standalone PS-X probe contains no game artwork. It uploads 10x56
 words at VRAM (640,0), repeating `3210 7654 BA98 FEDC` 140 times. Palette A at
 (0,256) is zero followed by `(i*1537)&0x7fff` for indices 1..15; palette B at

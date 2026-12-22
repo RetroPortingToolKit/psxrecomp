@@ -1,21 +1,18 @@
-# DuckStation texture format, xxHash, and libwebp provenance
+# Hashed-name texture format, xxHash, and libwebp provenance
 
-The independent format integration is described in
-[DuckStation texture format notes](../../DUCKSTATION_TEXTURE_FORMAT.md).
-Reference behavior was observed at DuckStation commit
-[697599c47a646a6cfcc4d246018adf4904d55001](https://github.com/stenzek/duckstation/tree/697599c47a646a6cfcc4d246018adf4904d55001),
-whose [license](https://github.com/stenzek/duckstation/blob/697599c47a646a6cfcc4d246018adf4904d55001/LICENSE)
-is CC-BY-NC-ND-4.0. DuckStation is authored by Stenzek and its contributors;
-its authorship is credited by the pinned reference links. No DuckStation
-implementation, translated implementation, patch, or binary is included,
-and no DuckStation co-author trailer is claimed for this independent work.
+The independent format integration is described in the
+[hashed-name texture format notes](../../HASHED_TEXTURE_FORMAT.md).
+Reference behavior was observed in an emulator that uses the same format, at
+one fixed version. No emulator implementation, translated implementation,
+patch, or binary is included, and no emulator co-author trailer is claimed for
+this independent work.
 
 Implemented behavior: bounded modern texture filenames and palette ranges,
 XXH3 identities over native pixel sources and palettes, alpha classification,
 replacement loading, and source-lifetime original-texture dumping. The fidelity
 followup independently adds root-level authoring options, bounded copy/split
 and coalescing tracking, and multiple replacement parts. Wrapped footprints,
-XXH3-128 background-write images, general YAML, and DuckStation's rendering/cache
+XXH3-128 background-write images, general YAML, and the reference's rendering/cache
 implementation remain excluded. The format guide records the exact limits.
 
 The checked-in hash implementation is unmodified
@@ -47,16 +44,14 @@ JPEG, lossy WebP, header dimensions, encoded/decoded bounds, truncated images,
 and explicit animated-WebP rejection. It reads supplied bytes and performs no
 filesystem access. This focused check does not claim full-game dump parity.
 
-The fidelity reference was additionally run as the official development binary
-`0.1-12074-g697599c47`, ZIP SHA-256
-`4813f22823e6aa262c46a4a516f10b01e1e2ddf6fcea82763e359ef9ac812a9d`.
+The fidelity reference was additionally run as an official development binary.
 An owned synthetic PS-X probe supplies a 10x56-word upload, nested head draws,
 a separate body palette, and a full overwrite. Its input formulas, exact two
 output identities, and decoded RGBA digests are documented in the format guide.
 The reference confirms lifetime unions and ST dump alpha 143 for that controlled
 case. It supplies no proprietary artwork and makes no full-game parity claim.
 
-Validation on current framework master `92c0f3cd`: registered DuckStation
+Validation on current framework master `92c0f3cd`: registered texture-pack
 module and OpenGL renderer tests pass, alongside mod package, builtin
 manifest, runtime, and resident tests. Independent xxHash wheel vectors,
 literal filenames, PNG pixels and file preservation, cache/reload behavior,

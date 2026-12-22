@@ -1402,24 +1402,24 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     find_package(Threads REQUIRED)
     target_link_libraries(hd_texture_pack_test PRIVATE Threads::Threads)
     add_test(NAME hd_texture_pack_test COMMAND hd_texture_pack_test)
-    add_executable(duckstation_texture_pack_test
-        tests/test_duckstation_texture_pack.cpp
-        src/duckstation_texture_pack.cpp)
-    target_include_directories(duckstation_texture_pack_test PRIVATE include)
-    target_link_libraries(duckstation_texture_pack_test PRIVATE Threads::Threads)
-    target_link_libraries(duckstation_texture_pack_test PRIVATE psx_texture_image_decode)
-    add_test(NAME duckstation_texture_pack_test COMMAND duckstation_texture_pack_test)
+    add_executable(hashed_texture_pack_test
+        tests/test_hashed_texture_pack.cpp
+        src/hashed_texture_pack.cpp)
+    target_include_directories(hashed_texture_pack_test PRIVATE include)
+    target_link_libraries(hashed_texture_pack_test PRIVATE Threads::Threads)
+    target_link_libraries(hashed_texture_pack_test PRIVATE psx_texture_image_decode)
+    add_test(NAME hashed_texture_pack_test COMMAND hashed_texture_pack_test)
     # Exercise real discovery/decode (including its Unicode directory) with
     # char8_t enabled, as in newer default consumer compiler dialects (#823).
-    add_executable(duckstation_texture_pack_cpp20_test
-        tests/test_duckstation_texture_pack.cpp
-        src/duckstation_texture_pack.cpp)
-    target_include_directories(duckstation_texture_pack_cpp20_test PRIVATE include)
-    set_target_properties(duckstation_texture_pack_cpp20_test PROPERTIES
+    add_executable(hashed_texture_pack_cpp20_test
+        tests/test_hashed_texture_pack.cpp
+        src/hashed_texture_pack.cpp)
+    target_include_directories(hashed_texture_pack_cpp20_test PRIVATE include)
+    set_target_properties(hashed_texture_pack_cpp20_test PROPERTIES
         CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-    target_link_libraries(duckstation_texture_pack_cpp20_test PRIVATE
+    target_link_libraries(hashed_texture_pack_cpp20_test PRIVATE
         Threads::Threads psx_texture_image_decode)
-    add_test(NAME duckstation_texture_pack_cpp20_test COMMAND duckstation_texture_pack_cpp20_test)
+    add_test(NAME hashed_texture_pack_cpp20_test COMMAND hashed_texture_pack_cpp20_test)
     add_executable(texture_image_decode_test tests/test_texture_image_decode.cpp)
     target_link_libraries(texture_image_decode_test PRIVATE psx_texture_image_decode)
     add_test(NAME texture_image_decode_test COMMAND texture_image_decode_test
@@ -3780,7 +3780,7 @@ if(BUILD_TESTING)
 endif()
 if(BUILD_TESTING)
     foreach(fixture pgxp_session_test pgxp_session_hooks_test mod_runtime_test netplay_view_mods_test mod_runtime_cache_test mod_resident_test)
-        target_sources(${fixture} PRIVATE src/texture_pack_install.cpp src/duckstation_texture_pack.cpp tests/texture_install_stb.cpp)
+        target_sources(${fixture} PRIVATE src/texture_pack_install.cpp src/hashed_texture_pack.cpp tests/texture_install_stb.cpp)
         target_link_libraries(${fixture} PRIVATE psx_texture_image_decode Threads::Threads)
     endforeach()
 endif()

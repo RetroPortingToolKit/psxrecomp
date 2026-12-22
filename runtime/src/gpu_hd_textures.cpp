@@ -2,7 +2,7 @@
 #include "gpu_hd_textures.h"
 #include "gpu_gl_renderer.h"
 #include "hd_texture_pack.h"
-#include "duckstation_texture_pack.h"
+#include "hashed_texture_pack.h"
 
 #include <algorithm>
 #include <array>
@@ -42,7 +42,7 @@ struct Composition {
 struct Session {
     std::string root;
     HdTexturePack* beetle = nullptr;
-    DuckTexturePack* duck = nullptr;
+    HashedTexturePack* hashed = nullptr;
     bool replacements = false;
     bool native_preview = false;
     bool dump = false;
@@ -57,13 +57,13 @@ struct Session {
      * restage can re-verify them against the restored VRAM (bounded). */
     std::vector<std::array<uint16_t, 4>> learned;
     GpuHdTextureDiag diag{};
-    ~Session() { hd_texture_pack_destroy(beetle); duck_texture_pack_destroy(duck); }
+    ~Session() { hd_texture_pack_destroy(beetle); hashed_texture_pack_destroy(hashed); }
 };
 struct Lease {
     HdTexturePixels beetle{};
-    DuckTexturePixels duck{};
+    HashedTexturePixels hashed{};
     std::shared_ptr<Composition> composition;
-    ~Lease() { hd_texture_pixels_release(&beetle); duck_texture_pixels_release(&duck); }
+    ~Lease() { hd_texture_pixels_release(&beetle); hashed_texture_pixels_release(&hashed); }
 };
 std::unique_ptr<Session> session;
 const uint16_t* native_vram = nullptr;
@@ -71,8 +71,8 @@ uint64_t generation = 1;
 uint64_t composition_serial = 0;
 
 struct DecodedParts {
-    std::array<DuckTexturePixels, kMaxParts> pixels{};
-    ~DecodedParts() { for (auto& pixel : pixels) duck_texture_pixels_release(&pixel); }
+    std::array<HashedTexturePixels, kMaxParts> pixels{};
+    ~DecodedParts() { for (auto& pixel : pixels) hashed_texture_pixels_release(&pixel); }
 };
 
 void fail(char* error, size_t capacity, const char* message) {
@@ -123,7 +123,7 @@ uint8_t replacement_class(const uint8_t* pixel, bool semi) {
     if (pixel[3] <= 242) return 128;
     return (pixel[0] | pixel[1] | pixel[2]) ? 255 : 0;
 }
-void replacement_pixel(const DuckTexturePixels& image, bool semi, bool linear,
+void replacement_pixel(const HashedTexturePixels& image, bool semi, bool linear,
                        double x, double y, uint8_t* output) {
     const int nx = std::clamp(static_cast<int>(std::floor(x)), 0, static_cast<int>(image.width) - 1);
     const int ny = std::clamp(static_cast<int>(std::floor(y)), 0, static_cast<int>(image.height) - 1);
@@ -162,7 +162,7 @@ void native_pixel(const HdTextureDrawQuery& query, const std::array<uint16_t,256
     output[3] = !word ? 0 : (word & 0x8000u) ? 128 : 255;
 }
 std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
-    const std::array<DuckTextureMatch,kMaxParts>& matches, size_t count,
+    const std::array<HashedTextureMatch,kMaxParts>& matches, size_t count,
     std::array<uint16_t,256>& palette) {
     const unsigned per_word = 4u >> query.depth;
     const unsigned first_word = query.u_first / per_word, last_word = query.u_last / per_word;
@@ -174,10 +174,10 @@ std::vector<uint64_t> composition_signature(const HdTextureDrawQuery& query,
         static_cast<uint64_t>(query.page_x) | (static_cast<uint64_t>(query.page_y) << 16) | (static_cast<uint64_t>(query.depth) << 32),
         static_cast<uint64_t>(query.u_first) | (static_cast<uint64_t>(query.v_first) << 8) |
             (static_cast<uint64_t>(query.u_last) << 16) | (static_cast<uint64_t>(query.v_last) << 24),
-        duck_texture_hash_rect(query.vram, query.vram_word_count, query.page_x + first_word,
+        hashed_texture_hash_rect(query.vram, query.vram_word_count, query.page_x + first_word,
             query.page_y + query.v_first, last_word - first_word + 1, native_height),
-        duck_texture_hash_words_le(palette.data(), palette_size)};
-    signature.push_back(duck_texture_pack_linear_filter(session->duck) != 0);
+        hashed_texture_hash_words_le(palette.data(), palette_size)};
+    signature.push_back(hashed_texture_pack_linear_filter(session->hashed) != 0);
     for (size_t i = 0; i < count; ++i) {
         const auto& match = matches[i];
         signature.insert(signature.end(), {match.entry_id, static_cast<uint32_t>(match.origin_u),
@@ -196,13 +196,13 @@ std::shared_ptr<Composition> find_composition(const std::vector<uint64_t>& signa
     return {};
 }
 std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
-    const std::array<DuckTextureMatch,kMaxParts>& matches, const DecodedParts& decoded, size_t count,
+    const std::array<HashedTextureMatch,kMaxParts>& matches, const DecodedParts& decoded, size_t count,
     std::vector<uint64_t> signature, const std::array<uint16_t,256>& palette) {
     const unsigned per_word = 4u >> query.depth;
     if (query.page_x + query.u_last / per_word >= 1024 || query.page_y + query.v_last >= 512) return {};
     const uint32_t native_width = query.u_last - query.u_first + 1;
     const uint32_t native_height = query.v_last - query.v_first + 1;
-    const bool linear = duck_texture_pack_linear_filter(session->duck) != 0;
+    const bool linear = hashed_texture_pack_linear_filter(session->hashed) != 0;
     double scale_x = 1, scale_y = 1;
     uint64_t ready_mask = 0;
     for (size_t i = 0; i < count; ++i) {
@@ -262,7 +262,7 @@ bool dumps_suppressed = false;
 void dump_query(const HdTextureDrawQuery& query, int semi) {
     if (!session->dump || session->dump_failed || dumps_suppressed) return;
     char error[256]{};
-    const int status = duck_texture_pack_dump_draw(session->duck, &query, semi, error, sizeof(error));
+    const int status = hashed_texture_pack_dump_draw(session->hashed, &query, semi, error, sizeof(error));
     if (status == HD_TEXTURE_LOOKUP_FOUND) ++session->diag.dumped_textures;
     if (status < 0) {
         /* Keep the configured raster authority until a safe session boundary.
@@ -296,13 +296,13 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
             std::filesystem::create_directories(directory / "replacements");
             std::filesystem::create_directories(directory / "dumps");
         }
-        if (!duck_texture_pack_create(root, &next->duck, error, capacity)) return 0;
+        if (!hashed_texture_pack_create(root, &next->hashed, error, capacity)) return 0;
         if (next->replacements) {
             /* Replacements decoded and resident before the game draws, within
              * kPreloadMaxBytes; the rest stays on the budgeted async path. */
             const auto t0 = std::chrono::steady_clock::now();
             HdTexturePreloadResult dr{}, br{};
-            const int dstatus = duck_texture_pack_preload(next->duck, kPreloadMaxBytes,
+            const int dstatus = hashed_texture_pack_preload(next->hashed, kPreloadMaxBytes,
                                                           kPreloadThreads, &dr);
             int bstatus = 1;
             if (next->beetle) {
@@ -329,13 +329,13 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         if (session) gl_renderer_clear_hd_texture_cache();
         if (session) {
             char dump_error[256]{};
-            if (duck_texture_pack_flush_dumps(session->duck, dump_error, sizeof(dump_error)) < 0) {
+            if (hashed_texture_pack_flush_dumps(session->hashed, dump_error, sizeof(dump_error)) < 0) {
                 session->dump_error = dump_error;
                 fail(error, capacity, dump_error); return 0;
             }
         }
         if (session && (session->replacements || session->dump) && session->root == next->root) {
-            if (!duck_texture_pack_copy_tracking(next->duck, session->duck)) {
+            if (!hashed_texture_pack_copy_tracking(next->hashed, session->hashed)) {
                 fail(error, capacity, "Could not preserve texture-upload tracking during reload."); return 0;
             }
             if (session->beetle && next->beetle) {
@@ -357,8 +357,8 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         gl_renderer_set_hd_texture_mode(next->replacements || next->dump);
         gl_renderer_clear_hd_texture_cache();
         session = std::move(next); ++generation;
-        DuckTexturePackInfo info{};
-        duck_texture_pack_get_info(session->duck, &info);
+        HashedTexturePackInfo info{};
+        hashed_texture_pack_get_info(session->hashed, &info);
         size_t replacements_found = info.replacement_count;
         size_t ambiguous = info.ambiguous_count;
         if (session->beetle) {
@@ -393,7 +393,7 @@ extern "C" void gpu_hd_textures_set_dump_enabled(int enabled) {
     if (enabled && !session->replacements) gpu_hd_textures_reset_tracking();
     if (!enabled) {
         char error[256]{};
-        if (duck_texture_pack_flush_dumps(session->duck, error, sizeof(error)) < 0) {
+        if (hashed_texture_pack_flush_dumps(session->hashed, error, sizeof(error)) < 0) {
             session->dump_error = error; session->dump_failed = true; return;
         }
     }
@@ -422,7 +422,7 @@ extern "C" void gpu_hd_textures_get_diag(GpuHdTextureDiag* out) {
     out->root = session->root.c_str(); out->active = gpu_hd_textures_active();
     out->replacements = session->replacements; out->dump = session->dump && !session->dump_failed;
     out->format = session->beetle ? 1 : 2;
-    DuckTexturePackInfo info{}; duck_texture_pack_get_info(session->duck, &info);
+    HashedTexturePackInfo info{}; hashed_texture_pack_get_info(session->hashed, &info);
     out->decoded_images = info.decoded_images;
     out->decode_evictions = info.decode_evictions;
     out->decoded_bytes = info.decoded_bytes;
@@ -458,7 +458,7 @@ extern "C" void gpu_hd_textures_reset_tracking(void) {
     session->compositions.clear(); session->composition_bytes = 0;
     session->copy_pending = false;
     hd_texture_pack_reset_tracking(session->beetle);
-    duck_texture_pack_reset_tracking(session->duck);
+    hashed_texture_pack_reset_tracking(session->hashed);
 }
 extern "C" void gpu_hd_textures_begin_upload(int x, int y, int width, int height) {
     /* The GP0 header arrives before native payload writes. Complete uploads
@@ -470,15 +470,15 @@ extern "C" void gpu_hd_textures_begin_copy(int sx, int sy, int dx, int dy, int w
     session->copy_pending = false;
     if (width < 1 || width > 1024 || height < 1 || height > 512) { gpu_hd_textures_reset_tracking(); return; }
     hd_texture_pack_invalidate(session->beetle, dx & 1023, dy & 511, width, height);
-    session->copy_pending = duck_texture_pack_begin_copy(session->duck, sx & 1023, sy & 511,
+    session->copy_pending = hashed_texture_pack_begin_copy(session->hashed, sx & 1023, sy & 511,
         dx & 1023, dy & 511, width, height, native_vram, kVramWords) > 0;
     if (!session->copy_pending)
-        duck_texture_pack_invalidate(session->duck, dx & 1023, dy & 511, width, height);
+        hashed_texture_pack_invalidate(session->hashed, dx & 1023, dy & 511, width, height);
 }
 extern "C" void gpu_hd_textures_end_copy(void) {
     if (!session || !session->copy_pending) return;
     session->copy_pending = false;
-    if (duck_texture_pack_end_copy(session->duck, native_vram, kVramWords) < 0)
+    if (hashed_texture_pack_end_copy(session->hashed, native_vram, kVramWords) < 0)
         gpu_hd_textures_reset_tracking();
 }
 namespace {
@@ -518,7 +518,7 @@ extern "C" void gpu_hd_textures_invalidate(int x, int y, int width, int height) 
     if (!session || width < 1 || height < 1) return;
     if (width > 1024 || height > 512) { gpu_hd_textures_reset_tracking(); return; }
     hd_texture_pack_invalidate(session->beetle, x & 1023, y & 511, width, height);
-    duck_texture_pack_invalidate(session->duck, x & 1023, y & 511, width, height);
+    hashed_texture_pack_invalidate(session->hashed, x & 1023, y & 511, width, height);
 }
 extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height,
                                              const uint16_t* words) {
@@ -537,7 +537,7 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
     uint32_t hash = 0;
     hd_texture_pack_track_upload(session->beetle, x & 1023, y & 511, width, height,
                                  applied.get(), count, &hash);
-    duck_texture_pack_track_upload(session->duck, x & 1023, y & 511, width, height,
+    hashed_texture_pack_track_upload(session->hashed, x & 1023, y & 511, width, height,
                                    native_vram, kVramWords);
     if (session->beetle && hd_texture_pack_has_texture(session->beetle, hash)) {
         const std::array<uint16_t, 4> rect{uint16_t(x & 1023), uint16_t(y & 511),
@@ -609,8 +609,8 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
         image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 : 1;
     } else {
         try {
-            std::array<DuckTextureMatch,kMaxParts> matches{}; size_t count = 0;
-            if (duck_texture_pack_match_parts(session->duck, &query, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND || !count) return 0;
+            std::array<HashedTextureMatch,kMaxParts> matches{}; size_t count = 0;
+            if (hashed_texture_pack_match_parts(session->hashed, &query, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND || !count) return 0;
             lease.reset(new (std::nothrow) Lease);
             if (!lease) return 0;
             ++session->diag.matched_draws;
@@ -623,10 +623,10 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                         &image->width, &image->height)) {
                     image->stride = image->width * 4u;
                 } else {
-                    duck_texture_pack_request_decode(session->duck, match.entry_id);
-                    if (duck_texture_pack_acquire_decoded(session->duck, match.entry_id, &lease->duck) != HD_TEXTURE_LOOKUP_FOUND) return 0;
-                    image->rgba = lease->duck.rgba; image->width = lease->duck.width;
-                    image->height = lease->duck.height; image->stride = lease->duck.stride;
+                    hashed_texture_pack_request_decode(session->hashed, match.entry_id);
+                    if (hashed_texture_pack_acquire_decoded(session->hashed, match.entry_id, &lease->hashed) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+                    image->rgba = lease->hashed.rgba; image->width = lease->hashed.width;
+                    image->height = lease->hashed.height; image->stride = lease->hashed.stride;
                 }
                 image->source_width = match.source_width; image->source_height = match.source_height;
                 image->origin_u = match.origin_u; image->origin_v = match.origin_v;
@@ -643,8 +643,8 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                 if (!lease->composition) {
                     DecodedParts decoded; size_t ready = 0;
                     for (size_t i = 0; i < count; ++i) {
-                        duck_texture_pack_request_decode(session->duck, matches[i].entry_id);
-                        if (duck_texture_pack_acquire_decoded(session->duck, matches[i].entry_id, &decoded.pixels[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
+                        hashed_texture_pack_request_decode(session->hashed, matches[i].entry_id);
+                        if (hashed_texture_pack_acquire_decoded(session->hashed, matches[i].entry_id, &decoded.pixels[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
                     }
                     if (!ready) return 0;
                     lease->composition = compose(query, matches, decoded, count, std::move(signature), palette);
