@@ -36,6 +36,9 @@
 #include <stdlib.h>
 
 /* ---- link stubs for code reachable from exec_one_fetched ------------------ */
+void debug_server_call_hist_note(uint32_t target, uint32_t pc, int indirect) {
+    (void)target; (void)pc; (void)indirect;
+}
 uint64_t s_frame_count;
 uint32_t g_debug_current_func_addr;
 uint32_t g_debug_last_store_pc;
