@@ -2,8 +2,8 @@
  *
  * CLEAN-ROOM implementation of the publicly documented PGXP technique
  * (psx-spx GTE docs + public design write-ups + our own G1 measurements).
- * The vendored duckstation/ (CC BY-NC-ND) and beetle-psx/ (GPL) trees are
- * black-box behavioral oracles only — no code from them appears here.
+ * DuckStation (CC BY-NC-ND, not part of this repository) and Beetle PSX (GPL)
+ * are black-box behavioral oracles only — no code from them appears here.
  *
  * Model
  * -----

@@ -8,7 +8,6 @@ tools/psx_gpu_frame.py       transport + GP0 decode + attribution (the library)
 tools/gpu_frame_capture.py   capture a frame from a running game
 tools/gpu_frame_layers.py    render one image per guest function
 tools/gpu_frame_diff.py      diff a good frame against a bad one
-tools/gpu_parity.py          frame-locked image parity vs DuckStation
 tools/tests/test_gpu_frame.py
 ```
 
@@ -217,9 +216,6 @@ python3 $P/gpu_frame_diff.py analysis/frames/good.json analysis/frames/bad.json
 
 # 3. Look at the bad frame one function at a time.
 python3 $P/gpu_frame_layers.py analysis/frames/bad.json --out analysis/frames/bad-layers
-
-# 4. Did the guest even run the same? (needs a patched DuckStation on 4371)
-python3 $P/gpu_parity.py --frame 41230 --out analysis/frames/parity
 ```
 
 `--frames N` also grabs the N-1 frames *before* `--frame`, walking backwards
@@ -295,26 +291,14 @@ Studio's Frames tab has a **Save name** box that calls exactly this, so
 
 ## Parity scope
 
-`gpu_parity.py` compares **images**, not GP0 streams. Only DuckStation is
-driven: it implements `run_to_frame`, psx-runtime does not, so the native side is
-sampled where it already is and DuckStation is advanced to meet it. A residual
-frame mismatch is reported rather than papered over. The DuckStation oracle
-patch (`tools/duckstation/psxrecomp_oracle.patch`) implements `screenshot`,
-`read_vram`, `gpu_state`, `run_to_frame`, `step` and `pause` — but not
-`gpu_frame_dump`, so there is no packet stream to compare on that side. Adding
-one to the patch is the obvious next step if image parity keeps saying "the
-streams must differ" without saying where; until then, `tools/cosim.py` brackets
-the divergence.
+There is no frame-locked image comparison against an oracle. `psx-beetle` serves
+`screenshot` and `vram_peek` ([`TCP_COMMANDS.md`](TCP_COMMANDS.md)), so the two
+pictures can be compared by hand, but it has no command that advances it to a
+chosen frame, no `gpu_state` and no `gpu_frame_dump`. `tools/cosim.py` brackets a
+divergence.
 
-Getting an oracle on Linux: `python3 tools/duckstation_oracle.py all` builds and
-installs a patched DuckStation into `~/.local/share/retcomm/oracle/duckstation/`
-— outside any game repo, shared by every title — and `start --disc <cue>` runs it
-headless on 4371. On Arch-family and NixOS hosts the build runs inside
-`ubuntu:22.04` via podman, because upstream's CMake refuses those hosts outright
-and its build scripts may not be patched. See `tools/duckstation/README.md`.
-
-Both instances must be driven identically — same disc, same starting state.
-Parity between two runs that were not driven the same way means nothing.
+Drive both instances identically — same disc, same starting state. Parity
+between two runs that were not driven the same way means nothing.
 
 ---
 

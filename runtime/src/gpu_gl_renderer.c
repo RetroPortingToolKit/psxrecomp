@@ -2651,8 +2651,8 @@ static void hr_end(void) {
  * no depth; depth_restore then lays down the true depth in a colourless
  * pass. A later polygon within the tolerance of what is already there wins,
  * as in painter order; anything clearly behind is still occluded.
- * DuckStation's depth buffer is a plain LEQUAL with no bias and has this
- * decal problem; this tolerance is our own. Every caller that applies 1 or 2
+ * A plain LEQUAL test with no bias cuts those decals into the surface below
+ * them; this tolerance is our own. Every caller that applies 1 or 2
  * calls depth_restore after its draw (tex: textured program bound). */
 static GLint s_geo_uZbias = -1, s_tex_uZbias = -1;
 static float s_pgxp_depth_tol = -1.0f;

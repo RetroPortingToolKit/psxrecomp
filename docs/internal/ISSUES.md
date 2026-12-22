@@ -337,7 +337,7 @@ shell skips it." Suggested approach:
    table populated at runtime by `lui+addiu` instructions in another
    function. Search Ghidra for `BFC0` `C2E8` halfword pairs.
 2. Look at SystemInit / boot chain (around `0xBFC00150` reset
-   vector). Compare DuckStation/Beetle's static fn_trace through boot
+   vector). Compare Beetle's static fn_trace through boot
    vs recomp's — find where the divergence first occurs.
 3. The goal is a single decision point in shell init code where
    recomp takes the "skip card init" branch and Beetle takes the

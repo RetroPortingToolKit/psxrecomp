@@ -32,7 +32,7 @@ hardware provides.
 - **What:** MDEC registers (0x1F801820, 0x1F801824) read as 0 and
   writes are silently absorbed. No MDEC DMA (ch1 in, ch0 out).
 - **Fix:** Implement MDEC MPEG-style macroblock decompression with
-  DMA input/output. Reference: DuckStation `src/core/mdec.cpp`.
+  DMA input/output. Reference: PSX-SPX `macroblockdecodermdec`.
 - **Impact:** BLOCKING for FMV cutscenes in any game.
 
 ### S4 — SPU has no audio synthesis

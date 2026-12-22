@@ -1,7 +1,10 @@
 /* spu_gauss.h - PS1 SPU hardware Gaussian interpolation table (512 entries).
- * Values from No$PSX docs / DuckStation core/spu.cpp (SPU::Voice::Interpolate).
+ * PSX-SPX soundprocessingunitspu, "4-Point Gaussian Interpolation": all 512
+ * values match the table there.
  * Usage, with i = (phase >> 4) & 0xFF and s[0]=current, s[-1..-3]=history:
  *   out = (g[0x0FF-i]*s[-3] + g[0x1FF-i]*s[-2] + g[0x100+i]*s[-1] + g[i]*s[0]) >> 15
+ * PSX-SPX shifts each product right by 15 before adding; this code adds the
+ * products first and shifts the sum once.
  */
 #ifndef PSX_SPU_GAUSS_H
 #define PSX_SPU_GAUSS_H

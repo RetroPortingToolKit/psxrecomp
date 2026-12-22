@@ -189,8 +189,8 @@ before relying on it for analysis.
 Truth comes from two sources:
 
 - Ghidra for what the code is supposed to do (static analysis)
-- DuckStation for what real PS1 hardware does at runtime (dynamic oracle)
+- psx-beetle for what real PS1 hardware does at runtime (dynamic oracle)
 
 Use both, never just one. Don't guess. Don't say "probably". If you
-cannot answer a question from Ghidra or DuckStation, the answer is
+cannot answer a question from Ghidra or psx-beetle, the answer is
 "I don't know yet" — not a confident guess.

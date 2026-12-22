@@ -7,13 +7,6 @@ bios/*
 !bios/openbios.bin
 !bios/*.LICENSE
 
-# DuckStation — upstream source is a git submodule pointing at stenzek/duckstation.
-# Our custom changes live in tools/duckstation/psxrecomp_oracle.patch (committed).
-# Only the build artefacts and prebuilt binary deps are untracked at the parent level;
-# the submodule's own .gitignore handles in-tree ignores.
-duckstation/build/
-duckstation/dep/prebuilt/
-
 # Ghidra project files (large, regenerable)
 ghidra/
 
@@ -94,8 +87,6 @@ Thumbs.db
 # Python caches
 __pycache__/
 
-# DuckStation oracle (local-only; private fork at git@github.com:mstan/duckstation.git)
-/duckstation/
 _wip/
 
 # Game discs/EXEs and recompiler output (copyrighted, not distributable).

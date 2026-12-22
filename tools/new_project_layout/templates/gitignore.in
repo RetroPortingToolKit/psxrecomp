@@ -45,8 +45,8 @@ disc.cfg
 rom.cfg
 settings.toml
 
-# Local analysis scratch — GPU frame captures / parity dumps (the default
-# --out for tools/gpu_frame_*.py and gpu_parity.py) and asset rips pulled off
+# Local analysis scratch — GPU frame captures (the default --out for
+# tools/gpu_frame_*.py) and asset rips pulled off
 # the disc. Multi-hundred-MB binaries land here and are rejected by GitHub's
 # 100 MB blob limit, and ripped disc content must never be committed at all.
 /analysis/

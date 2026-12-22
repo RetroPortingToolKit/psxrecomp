@@ -32,8 +32,8 @@
  *
  * LICENSING: this is a clean-room implementation of the publicly documented
  * PGXP technique (psx-spx, public design write-ups). Do NOT port code from
- * the vendored duckstation/ (CC BY-NC-ND) or beetle-psx/ (GPL) trees; they
- * are black-box behavioral oracles only. See docs/ENHANCEMENTS.md G1.
+ * DuckStation (CC BY-NC-ND, not part of this repository) or Beetle PSX (GPL);
+ * they are black-box behavioral oracles only. See docs/ENHANCEMENTS.md G1.
  */
 
 #include <stdint.h>

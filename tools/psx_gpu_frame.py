@@ -45,7 +45,6 @@ DUMP_KIND = "psx-gpu-frame"
 DUMP_VERSION = 1
 
 DEFAULT_NATIVE_PORT = 4370
-DEFAULT_DUCKSTATION_PORT = 4371
 
 # Semi-transparency modes, GPUSTAT bits 5-6. The names are the blend the
 # hardware performs, because that is what you compare against the screenshot.
@@ -62,7 +61,7 @@ class DebugError(RuntimeError):
 
 
 class DebugConn:
-    """JSON client for the runtime (and DuckStation) debug server.
+    """JSON client for the runtime's debug server.
 
     ONE REQUEST PER CONNECTION. That is the server's actual contract, not a
     conservative choice: runtime/src/debug_server.c's io_thread_main() accepts,
@@ -143,8 +142,7 @@ class DebugConn:
                     break
                 buf += chunk
                 # The server ends every reply with a newline and then closes.
-                # Stopping at the newline avoids waiting on the close for peers
-                # (DuckStation) that keep the socket around.
+                # Stopping at the newline avoids waiting on that close.
                 if buf.endswith(b"\n") or b"\n" in buf:
                     break
         finally:
@@ -185,28 +183,12 @@ class DebugConn:
     # runtime/src/debug_server.c registers them only as handlers that return an
     # error, because pause-step-read synthesizes a snapshot instead of reading
     # the history the runtime already records, and it once turned a dropped
-    # client into an apparent freeze. They still work on the DuckStation oracle,
-    # which is why these wrappers exist at all; against psx-runtime they raise
-    # with the server's own migration message.
-
-    def run_to_frame(self, frame: int) -> Dict[str, Any]:
-        """DuckStation only. Raises against psx-runtime, which removed it."""
-        return self.cmd("run_to_frame", frame=int(frame))
+    # client into an apparent freeze. There are no wrappers for them here; sent
+    # through cmd() they raise with the server's own migration message.
 
     def screenshot(self, path: str) -> Dict[str, Any]:
-        """Write a PNG of the presented frame.
-
-        The native server calls this `screenshot_file`; the DuckStation oracle
-        patch calls the same operation `screenshot`. Try both so one caller
-        works against either end.
-        """
-        r = self.raw("screenshot_file", path=path)
-        if r.get("ok"):
-            return r
-        r2 = self.raw("screenshot", path=path)
-        if r2.get("ok"):
-            return r2
-        raise DebugError(f"screenshot: {r2.get('error', r.get('error', 'failed'))}")
+        """Write a PNG of the presented frame."""
+        return self.cmd("screenshot_file", path=path)
 
 
 # ---------------------------------------------------------------------------

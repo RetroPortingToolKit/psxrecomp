@@ -150,7 +150,7 @@ presentation. A game opts in via `[video] aspect_ratio` plus an optional
 **Settings → Aspect ratio** toggle selects it at runtime (persisted to
 `settings.toml`).
 
-This is the DuckStation/Beetle "widescreen hack" (squash the GTE projection,
+This is the "widescreen hack" known from emulators (squash the GTE projection,
 present stretched to the wide aspect → wider field of view), but implemented
 in our GTE library + GPU so it covers generated code, the interpreter, and
 overlay DLLs uniformly — and extended well past what emulators ship with

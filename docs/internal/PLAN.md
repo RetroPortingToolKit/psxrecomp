@@ -1140,22 +1140,20 @@ prior versions failed.
 
 ## Verification strategy
 
-### DuckStation as the oracle
+### psx-beetle as the oracle
 
-`duckstation/` (the modified version with TCP debug server, moved from
-v3) serves as the runtime ground truth. For every milestone we run
-the same BIOS boot sequence in v4 and in DuckStation, then diff:
+`psx-beetle` (the Beetle PSX core with a TCP debug server,
+`runtime/src/beetle_debug_server.c`) is the runtime reference. Run the
+same BIOS boot sequence in v4 and in psx-beetle, then diff:
 
-- CPU register state at known PC checkpoints
+- CPU register state
 - RAM contents at known kernel addresses (PCB, TCB, EvCB tables)
-- VRAM contents (byte-for-byte)
+- VRAM contents
 - MMIO read/write sequences
-- Timer counter values
 - Interrupt fire ordering
 
 The diff happens via TCP, not via log files. Both servers have a
-ring buffer of state snapshots; the comparison tool walks both rings
-and reports the first divergence.
+ring buffer of per-frame state.
 
 ### Ghidra as the static oracle
 
@@ -1167,7 +1165,7 @@ instruction does?" not "let me guess from context".
 ### The TCP debug server
 
 In Phase 2 onward, the v4 runtime exposes a TCP debug server (port
-4370 to match v3's convention, separate from DuckStation's 4371). It
+4370 to match v3's convention). It
 provides commands for register dump, RAM read, VRAM dump, MMIO trace,
 function call trace. **There is no fprintf logging anywhere in v4.**
 If you need to inspect something, build a TCP command for it.
@@ -1255,9 +1253,6 @@ F:/Projects/psxrecomp-v4/
 ├── README.md            short summary
 ├── bios/
 │   └── SCPH1001.BIN     524288 bytes, the recompilation target
-├── duckstation/         2.1 GB, modified DuckStation, runtime oracle
-│                        (build via cmake; binary at
-│                         duckstation/build/bin/duckstation-qt.exe)
 └── recompiler/          16 MB, salvaged from v3
     ├── CMakeLists.txt
     ├── src/
@@ -1468,16 +1463,8 @@ Added Pattern 5 to trampoline resolver (runtime/src/traps.c):
 - Shell-copy normalize() in dispatcher: phys [0x30000..0x5AFFF] → 0x1FC18000+offset
 - Primary-copy aliases (69 entries) for [0xBFC10000..0xBFC18BEF] → [0x80000500..0x800090EF]
 - RAM-write-trace ring on configurable range
-- TCP debug server on port 4370 (native), 4371 (DuckStation)
+- TCP debug server on port 4370 (native)
 - VBLANK_INTERVAL = 50000 dispatches
-
-### DuckStation oracle enhancements (in working tree, not yet patched)
-
-- `system_reset` — resets console and re-arms all breakpoints
-- `mem_break` — CPU write breakpoint on a memory address
-- `mem_hit_last` / `mem_hit_clear` — query/clear last write breakpoint hit
-- Refactored breakpoint callback into shared `PcBreakCallback` + `RearmAllBreakpoints()`
-- Removed pause-on-hit (was freezing event loop and killing TCP access)
 
 ### Outstanding issues (priority order)
 
@@ -1485,9 +1472,7 @@ Added Pattern 5 to trampoline resolver (runtime/src/traps.c):
    long enough to reach the FUN_bfc25e8c call site. Poll `read_ram 0xE014`.
 2. **If chain #3 populates:** VSync counter should tick. VSync(0) stops
    timing out. Shell progresses past logo hold.
-3. **Regenerate DuckStation oracle patch.** Changes in working tree need capture:
-   `git -C duckstation diff ffb33c281 > tools/duckstation/psxrecomp_oracle.patch`
-4. **Monitor for new dispatch misses** as shell enters rendering loop.
+3. **Monitor for new dispatch misses** as shell enters rendering loop.
 
 ### Build & run commands
 
@@ -1510,10 +1495,6 @@ cd runtime && cmake -B build && cmake --build build && cd ..
 taskkill //F //IM psx-runtime.exe 2>/dev/null
 ./runtime/build/psx-runtime.exe &
 
-# --- duckstation oracle ---
-taskkill //F //IM duckstation-qt.exe 2>/dev/null
-python3 tools/duckstation/launch.py -bios
-
 # --- test infrastructure ---
 cd recompiler && cmake -B build && cmake --build build --target l1_decoder_test && cd ..
 ./recompiler/build/l1_decoder_test bios/SCPH1001.BIN
@@ -1522,9 +1503,6 @@ cd recompiler && cmake -B build && cmake --build build --target l1_decoder_test 
 NC='/c/Program Files (x86)/Nmap/ncat'
 (printf '{"cmd":"read_ram","addr":"0x0000E014","len":4}\n'; sleep 1) | "$NC" localhost 4370
 (printf '{"cmd":"read_ram","addr":"0x80079D9C","len":4}\n'; sleep 1) | "$NC" localhost 4370
-
-# Regenerate DS patch:
-git -C duckstation diff ffb33c281 > tools/duckstation/psxrecomp_oracle.patch
 ```
 
 ---

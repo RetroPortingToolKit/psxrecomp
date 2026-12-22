@@ -46,31 +46,51 @@ It changed comments and documentation only; no code changed.
   so (GP0 commands 03h and FFh in `gpu.c`, the I-cache tag value in
   `psx_icache.c`).
 
+## What the DuckStation cleanup did
+
+It removed the retired DuckStation oracle tools and changed comments and
+documentation; no runtime or recompiler code changed.
+
+- The DuckStation debug-server patch, its build scripts and the tools that
+  needed it are deleted. The oracle is `psx-beetle`.
+- Quotes of DuckStation source, and names from it, are removed from the
+  comments on sector notification, repeated reads and command cancellation in
+  `cdrom.c` and on key-on addresses in `spu.c`. The code still follows
+  DuckStation there, so each comment says so and the site is listed below.
+- The Gaussian table (`spu_gauss.h`), the pitch 0 rule (`spu.c`) and the 24-bit
+  display width (`gpu.c`) now cite PSX-SPX. All 512 Gaussian values were
+  compared with the PSX-SPX table and match.
+- Where PSX-SPX differs from the code or does not settle the point, the comment
+  now says so (repeated reads and dropped second responses in `cdrom.c`,
+  rounding in `spu_gauss.h`).
+
 ## What is still to do
 
 These passages say that code follows an emulator's source, or they name a
-source file, function or line. Rewording would hide that, so they stay as they
-are until the code itself is replaced. The order is the one agreed on #443.
+source file, function or line. Rewording would hide that, so the attribution
+stays until the code itself is replaced. The order is the one agreed on #443.
 
 | Change | Files | What the comments say today |
 |---|---|---|
-| 2. spu | `spu.c`, `spu_gauss.h` | The envelope rate decoder is "ported verbatim" from Beetle's `CalcVCDelta`; envelope steps follow `RunEnvelope`; several Beetle `spu.cpp` line references; the Gaussian table names DuckStation's `spu.cpp`. |
+| 2. spu | `spu.c` | The envelope rate decoder is "ported verbatim" from Beetle's `CalcVCDelta`; envelope steps follow `RunEnvelope`; several Beetle `spu.cpp` line references; ignoring bit 0 of the start and repeat addresses at key-on follows DuckStation (PSX-SPX does not say what an odd address does). |
 | 3. cpu/icache and memory/cycles | `psx_icache.c`, `psx_icache.h`, `psx_instr_cost.h`, `psx_cyc.h`, `psx_cycles.c`, `memory.c`, `cpu_state.h`, `dirty_ram_interp.c`, `main.cpp`, `docs/internal/CYCLE_MODEL_BEETLE.md` | The fetch, load-timing and I-cache models are "transcribed" from Beetle `cpu.cpp`; MULT/DIV and GTE latencies are transcribed from Beetle; `ReadAbsorb`/`LDWhich` names; the MTC0 software-interrupt check is labelled with a PCSX-Redux function name. |
 | 4. mdec | `mdec.c` | The zig-zag table, IDCT matrix load and passes, dequantisation and RGB packing follow Beetle `mdec.cpp` with line references. |
-| 5. cdrom | `cdrom.c`, `cdrom.h` | Command latencies (ID, ReadTOC, Pause, Init) and the data-ready notification follow Beetle `PS_CDC` functions; DuckStation `cdrom.cpp` handlers are cited for command cancellation and read restarts. |
+| 5. cdrom | `cdrom.c`, `cdrom.h` | Command latencies (ID, ReadTOC, Pause, Init) and the data-ready notification follow Beetle `PS_CDC` functions. Three behaviours follow DuckStation: a waiting data-ready interrupt is always scheduled after the acknowledge (`CDROM_PEND_PRESENT_DELAY`); a Read whose Setloc names the sector due next does not restart the stream; a new command cancels the previous command's second response. |
 
 Passages found in areas the agreed series does not cover yet:
 
 | Area | Files | What the comments say today |
 |---|---|---|
 | GPU rasteriser | `gpu.c` | The triangle edge stepping cites DuckStation `gpu_sw_rasterizer.inl` (`makefp_xy`, `makestep_xy`). |
-| GPU display crop | `gpu.c` | The vertical crop follows DuckStation `GetFullDisplayResolution`. |
+| GPU display crop | `gpu.c`, `display_scanout.h` | The vertical crop follows DuckStation `GetFullDisplayResolution`. PSX-SPX `graphicsprocessingunitgpu`, "GP1(07h) - Vertical Display range (on Screen)", says the register "Specifies the vertical range within which the display area is displayed" and that "The number of lines is Y2-Y1", so Y2 is an exclusive end. Its fullscreen values are NTSC 88h-(240/2) to 88h+(240/2), which is 16 to 256, and PAL A3h-(288/2) to A3h+(288/2), which is 19 to 307. The code clamps Y1 and Y2 to 16 to 256 for NTSC and 20 to 308 for PAL, also with an exclusive end: the same 288 PAL lines, one line later. |
 | Texture sampling | `gpu_uv.h`, `gpu_sw_renderer.c`, `gpu_gl_renderer.c` | The UV offset model and bilinear filter are described as the Beetle / parallel-psx formulation (`Calc_UVOffsets_Adjust_Verts`). |
 | SPU DMA cost | `dma.c` | The 48-cycle per-word cost cites Beetle `dma.cpp` lines. |
 | PGXP cache | `gte.cpp` | The vertex cache layout names Beetle `pgxp_gpu.c` and DuckStation `cpu_pgxp.cpp`. |
+| PGXP depth buffer | `gpu_gl_renderer.c`, `gpu_gl_renderer.h` | The depth clear threshold (4096), the clear conditions and the choice of opaque 3D polygons only follow DuckStation. `docs/ENHANCEMENTS.md` G1.14 records that its source was read for this. |
+| PGXP provenance statement | `pgxp.cpp`, `pgxp_hooks.h` | They call the emulators black-box oracles, but `docs/ENHANCEMENTS.md` G1.2 and G1.14 describe behaviour read from emulator source. The two need to be reconciled. |
 
 Comparisons with the references (what the oracle showed, which emulator agrees),
-the oracle tools themselves, and the DuckStation texture-pack file format
+the oracle tools (`psx-beetle` and its clients), and the DuckStation texture-pack file format
 (`duckstation_texture_pack.*`, `docs/DUCKSTATION_TEXTURE_FORMAT.md`) are not on
 these lists: they compare outputs or read a published file format, which the
 rules allow.

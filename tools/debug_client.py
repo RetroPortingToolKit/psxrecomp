@@ -10,7 +10,6 @@ Usage:
 Options:
     --port PORT     Target port (default: 4370 for native)
     --beetle        Shorthand for --port 4380 (psx-beetle oracle)
-    --ds            Deprecated alias of --beetle (DuckStation/4371 is retired)
     --host HOST     Target host (default: 127.0.0.1)
 
 Commands (shared — identical on both servers):
@@ -59,7 +58,7 @@ Comparison commands (query both servers):
 
 REPL commands:
     target native               Switch to port 4370
-    target beetle               Switch to port 4380 (`ds` is an alias)
+    target beetle               Switch to port 4380
     help                        Show this help
 """
 
@@ -74,9 +73,8 @@ from debug_transport import DebugClient, DebugError
 
 DEFAULT_HOST = "127.0.0.1"
 NATIVE_PORT = 4370
-# Reference oracle: psx-beetle. DuckStation (4371) was retired 2026-05-05;
-# the DS_* names and `--ds` / `target ds` stay as aliases.
-DS_PORT = 4380
+# Reference oracle: psx-beetle.
+BEETLE_PORT = 4380
 
 REG_NAMES = [
     "zero", "at", "v0", "v1", "a0", "a1", "a2", "a3",
@@ -599,12 +597,12 @@ def run_compare(host, args):
         resp_native = {"error": f"Cannot connect to native (port {NATIVE_PORT}): {e}"}
 
     try:
-        resp_ds = query(host, DS_PORT, cmd_dict)
+        resp_beetle = query(host, BEETLE_PORT, cmd_dict)
     except (ConnectionRefusedError, TimeoutError, OSError) as e:
-        resp_ds = {"error": f"Cannot connect to Beetle (port {DS_PORT}): {e}"}
+        resp_beetle = {"error": f"Cannot connect to Beetle (port {BEETLE_PORT}): {e}"}
 
     return diff_json(f"native:{NATIVE_PORT}", resp_native,
-                     f"beetle:{DS_PORT}", resp_ds)
+                     f"beetle:{BEETLE_PORT}", resp_beetle)
 
 
 def run_ts_compare(host, start, end):
@@ -615,12 +613,12 @@ def run_ts_compare(host, start, end):
     except (ConnectionRefusedError, TimeoutError, OSError):
         return f"Cannot connect to native (port {NATIVE_PORT})"
     try:
-        ds = query(host, DS_PORT, cmd)
+        beetle = query(host, BEETLE_PORT, cmd)
     except (ConnectionRefusedError, TimeoutError, OSError):
-        return f"Cannot connect to Beetle (port {DS_PORT})"
+        return f"Cannot connect to Beetle (port {BEETLE_PORT})"
 
     ts_n = native.get("ts", [])
-    ts_d = ds.get("ts", [])
+    ts_d = beetle.get("ts", [])
 
     lines = [f"=== Timeseries Compare: frames {start}-{end} ==="]
     lines.append(f"{'Frame':>8} {'Field':>8} {'Native':>12} {'Beetle':>12}")
@@ -695,7 +693,7 @@ def repl(host, port):
         print(f"Cannot connect to {host}:{port} -- is the target running?")
         sys.exit(1)
 
-    target = "native" if port == NATIVE_PORT else "beetle" if port == DS_PORT else f":{port}"
+    target = "native" if port == NATIVE_PORT else "beetle" if port == BEETLE_PORT else f":{port}"
     print(f"Connected to {host}:{port} ({target})")
     print("Type 'help' for commands, Ctrl-C to exit\n")
 
@@ -719,7 +717,7 @@ def repl(host, port):
                     print(f"Current target: {target} ({host}:{port})")
                     continue
                 new_target = args[1].lower()
-                new_port = NATIVE_PORT if new_target == "native" else DS_PORT if new_target in ("beetle", "ds") else int(new_target)
+                new_port = NATIVE_PORT if new_target == "native" else BEETLE_PORT if new_target == "beetle" else int(new_target)
                 try:
                     sock.close()
                 except Exception:
@@ -762,15 +760,15 @@ def main():
     )
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=None)
-    parser.add_argument("--beetle", "--ds", dest="ds", action="store_true",
-                        help="Target the psx-beetle oracle (port 4380); --ds is a deprecated alias")
+    parser.add_argument("--beetle", action="store_true",
+                        help="Target the psx-beetle oracle (port 4380)")
     parser.add_argument("args", nargs="*")
 
     opts = parser.parse_args()
 
     port = opts.port
     if port is None:
-        port = DS_PORT if opts.ds else NATIVE_PORT
+        port = BEETLE_PORT if opts.beetle else NATIVE_PORT
 
     if not opts.args:
         # REPL mode

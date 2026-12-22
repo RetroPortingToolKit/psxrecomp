@@ -5369,8 +5369,11 @@ void gpu_get_display_info(GpuDisplayInfo* out) {
             screen_source_skip_y, 1);
     }
 
-    /* 24-bit scanout uses the same CRTC pixel width as 15-bit (DuckStation /
-     * Beetle: coordinates stay 16-bit-based; W RGB occupies W*3/2 halfwords).
+    /* 24-bit scanout uses the same CRTC pixel width as 15-bit: the width rule in
+     * PSX-SPX graphicsprocessingunitgpu, "GP1(06h) - Horizontal Display range
+     * (on Screen)", has no colour depth term, and "Framebuffer" lists the same
+     * resolutions for both depths, with two 24-bit pixels in 6 bytes (so W RGB
+     * pixels occupy W*3/2 halfwords). Beetle: coordinates stay 16-bit-based.
      * MotK FMV: GP1(06h) yields 512; the logo is centered in that RGB line.
      * A blanket (W*2)/3 (512→341) left-shifts the frame and clips the right
      * of the video — do not reintroduce it. Right-edge junk is a separate
