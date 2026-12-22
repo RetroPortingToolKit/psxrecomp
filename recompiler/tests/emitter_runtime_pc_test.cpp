@@ -243,9 +243,9 @@ Compiled generate_all(uint32_t image_seg, long long seg_override, Mode mode) {
         if (!kNotKnown.count(fs.start)) known.insert(f.start_addr);
     }
     generator.set_known_functions(known);
-    std::map<uint32_t, PSXRecomp::ControlFlowGraph> cfgs;
+    PSXRecomp::ControlFlowGraphs cfgs;
     for (const auto& f : funcs)
-        if (!f.is_data_section) cfgs[f.start_addr] = analyzer.analyze_function(f);
+        if (!f.is_data_section) cfgs.set(f.start_addr, analyzer.analyze_function(f));
 
     Compiled out;
     std::set<uint32_t> dispatch_addrs;

@@ -4581,7 +4581,7 @@ std::vector<GeneratedFunction> CodeGenerator::generate_alias_group(
 
 std::vector<GeneratedFunction> CodeGenerator::generate_all_functions(
     const std::vector<Function>& functions,
-    const std::map<uint32_t, ControlFlowGraph>& cfgs) {
+    const ControlFlowGraphs& cfgs) {
 
     std::vector<GeneratedFunction> results;
     results.reserve(functions.size());
@@ -4592,11 +4592,18 @@ std::vector<GeneratedFunction> CodeGenerator::generate_all_functions(
     cps_continuation_owner_.clear();
     alias_body_decls_.clear();
     std::vector<PgxpOperationFunction> precision_functions;
+    // Aliases that share one graph share its instruction list as well.
+    std::map<const ControlFlowGraph*, std::shared_ptr<const std::vector<PgxpFlowBlock>>> alias_blocks;
     for(const auto& function:functions) {
         const auto at=cfgs.find(function.start_addr);if(at==cfgs.end())continue;
         PgxpOperationFunction f;f.address=function.start_addr;
         f.opaque=function.is_data_section||function.alias_walk_lo||config_.mod_function_entry_funcs.count(function.start_addr);
-        for(const auto& [pc,block]:at->second.blocks) {
+        const ControlFlowGraph& graph=at->second;
+        if(function.alias_walk_lo) {
+            const auto known=alias_blocks.find(&graph);
+            if(known!=alias_blocks.end()) {f.shared_blocks=known->second;precision_functions.push_back(std::move(f));continue;}
+        }
+        for(const auto& [pc,block]:graph.blocks) {
             PgxpFlowBlock b{pc,{},block.successors};
             const auto type=block.exit_instr.type;
             b.boundary=type==ControlFlowType::Return||type==ControlFlowType::Exception;
@@ -4619,6 +4626,10 @@ std::vector<GeneratedFunction> CodeGenerator::generate_all_functions(
                 if(call!=b.instructions.end()){const auto value=*call;b.instructions.erase(call);b.instructions.push_back(value);}
             }
             f.blocks.push_back(std::move(b));
+        }
+        if(function.alias_walk_lo) {
+            f.shared_blocks=std::make_shared<const std::vector<PgxpFlowBlock>>(std::move(f.blocks));f.blocks.clear();
+            alias_blocks.emplace(&graph,f.shared_blocks);
         }
         precision_functions.push_back(std::move(f));
     }
@@ -4928,7 +4939,7 @@ std::string CodeGenerator::build_shared_decls_header(const std::vector<Generated
 
 std::string CodeGenerator::generate_file(
     const std::vector<Function>& functions,
-    const std::map<uint32_t, ControlFlowGraph>& cfgs) {
+    const ControlFlowGraphs& cfgs) {
 
     std::stringstream ss;
 
@@ -4944,7 +4955,7 @@ std::string CodeGenerator::generate_file(
 
     // Make mutable copies for potential function splitting
     std::vector<Function> functions_mut(functions);
-    std::map<uint32_t, ControlFlowGraph> cfgs_mut(cfgs);
+    ControlFlowGraphs cfgs_mut(cfgs);
 
     // Build initial set of known functions
     std::set<uint32_t> known_addrs;
@@ -5140,7 +5151,7 @@ std::string CodeGenerator::generate_file(
             cfgs_to_scan.clear();
             for (auto& f : functions_mut) {
                 if (affected.count(f.start_addr)) {
-                    cfgs_mut[f.start_addr] = cfg_analyzer.analyze_function(f);
+                    cfgs_mut.set(f.start_addr, cfg_analyzer.analyze_function(f));
                     cfgs_to_scan.insert(f.start_addr);
                 }
             }
@@ -5195,7 +5206,7 @@ std::string CodeGenerator::generate_file(
 
 std::string CodeGenerator::generate_ranges_manifest(
     const std::vector<Function>& functions,
-    const std::map<uint32_t, ControlFlowGraph>& cfgs) {
+    const ControlFlowGraphs& cfgs) {
 
     std::stringstream ss;
     ss << "# psxrecomp overlay code-range manifest v1\n";

@@ -68,7 +68,7 @@ Function rebase_function(const Function& f, uint32_t seg) {
 std::vector<SegmentVariantPlan> plan_segment_variants(
     const PS1Executable& exe,
     const std::vector<Function>& home_functions,
-    const std::map<uint32_t, ControlFlowGraph>& home_cfgs,
+    const ControlFlowGraphs& home_cfgs,
     const std::map<uint32_t, uint32_t>& home_continuations,
     const std::vector<uint32_t>& seeds) {
     const uint32_t link = exe.link_segment();

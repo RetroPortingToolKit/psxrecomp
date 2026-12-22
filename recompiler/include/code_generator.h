@@ -312,7 +312,7 @@ public:
     // Generate C code for all functions
     std::vector<GeneratedFunction> generate_all_functions(
         const std::vector<Function>& functions,
-        const std::map<uint32_t, ControlFlowGraph>& cfgs);
+        const ControlFlowGraphs& cfgs);
 
     // Generate a group of overlapping-alias entries that share one host
     // function: ONE static body holding the host-range blocks (restricted to
@@ -327,7 +327,7 @@ public:
     // Generate complete C file with all functions
     std::string generate_file(
         const std::vector<Function>& functions,
-        const std::map<uint32_t, ControlFlowGraph>& cfgs);
+        const ControlFlowGraphs& cfgs);
 
     // The generated functions from the most recent generate_file() call
     // (post mid-function-split pass). Consumed by main_psx to write the
@@ -359,7 +359,7 @@ public:
     //   R <lo_hex> <len_hex>   one per coalesced code range (virtual addr)
     std::string generate_ranges_manifest(
         const std::vector<Function>& functions,
-        const std::map<uint32_t, ControlFlowGraph>& cfgs);
+        const ControlFlowGraphs& cfgs);
 
     // Exact manifest for the final function/CFG set emitted by the most recent
     // generate_file() call, including functions synthesized by its split pass.
@@ -369,7 +369,7 @@ public:
     // emitted, after its split pass: what a segment variant's direct-edge
     // closure is planned over (docs/SEGMENT_AWARE_CODE.md §5.4).
     const std::vector<Function>& last_functions() const { return last_functions_; }
-    const std::map<uint32_t, ControlFlowGraph>& last_cfgs() const { return last_cfgs_; }
+    const ControlFlowGraphs& last_cfgs() const { return last_cfgs_; }
 
     // Set known functions for this compilation unit (for linking)
     void set_known_functions(const std::set<uint32_t>& functions) {
@@ -430,7 +430,7 @@ private:
     std::set<uint32_t> known_functions_;  // Addresses of functions in this compilation unit
     std::string last_ranges_manifest_;
     std::vector<Function> last_functions_;
-    std::map<uint32_t, ControlFlowGraph> last_cfgs_;
+    ControlFlowGraphs last_cfgs_;
     std::set<uint32_t> extra_labels_;    // Mid-block addresses that need inline labels (jump table targets)
     std::set<uint32_t> precision_dead_alu_; // CFG-proven unused shadow results
     std::set<uint32_t> precision_elided_alu_; // lifetime ends before any observation

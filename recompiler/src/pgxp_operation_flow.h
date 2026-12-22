@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -17,6 +18,9 @@ struct PgxpOperationFunction {
     uint32_t address = 0;
     std::vector<PgxpFlowBlock> blocks;
     bool opaque = false;
+    // Used instead of `blocks` when set: one list for functions with one graph.
+    std::shared_ptr<const std::vector<PgxpFlowBlock>> shared_blocks;
+    const std::vector<PgxpFlowBlock>& body() const { return shared_blocks ? *shared_blocks : blocks; }
 };
 struct PgxpOperationSummary {
     std::array<uint64_t, 32> outputs{};
@@ -38,16 +42,17 @@ inline std::map<uint32_t,PgxpOperationSummary> pgxp_operation_summaries(const st
     while(changed && ++round <= functions.size()*68u+1u) {
         changed=false;
         for(const auto& f:functions) {
+            const auto& body=f.body();
             PgxpOperationSummary s; s.opaque=f.opaque;
             std::map<uint32_t,std::array<uint64_t,32>> incoming;
-            for(const auto& b:f.blocks) incoming[b.address] = {};
-            if(f.blocks.empty()) {s.opaque=true;}
+            for(const auto& b:body) incoming[b.address] = {};
+            if(body.empty()) {s.opaque=true;}
             else if(!incoming.count(f.address))s.opaque=true;
             else for(unsigned r=1;r<32;++r) incoming[f.address][r]=UINT64_C(1)<<r;
             bool local=true; unsigned iteration=0;
-            while(local && ++iteration<=f.blocks.size()*68u+1u) {
+            while(local && ++iteration<=body.size()*68u+1u) {
                 local=false;
-                for(const auto& b:f.blocks) {
+                for(const auto& b:body) {
                     auto state=incoming[b.address];
                     for(const auto& i:b.instructions) {
                         const uint32_t op=i.word>>26,rs=(i.word>>21)&31u,rt=(i.word>>16)&31u;

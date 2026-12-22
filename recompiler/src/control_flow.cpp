@@ -1,5 +1,6 @@
 #include "control_flow.h"
 #include <algorithm>
+#include <tuple>
 #include <fmt/format.h>
 
 namespace PSXRecomp {
@@ -597,10 +598,15 @@ ControlFlowGraph ControlFlowAnalyzer::analyze_function(const Function& func) {
     return cfg;
 }
 
-std::map<uint32_t, ControlFlowGraph> ControlFlowAnalyzer::analyze_all_functions(
+ControlFlowGraphs ControlFlowAnalyzer::analyze_all_functions(
     const std::vector<Function>& functions) {
 
-    std::map<uint32_t, ControlFlowGraph> all_cfgs;
+    ControlFlowGraphs all_cfgs;
+
+    // Everything analyze_function reads from an alias entry whose own address
+    // is one of its group's entries. Equal keys mean equal graphs.
+    using AliasKey = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>>;
+    std::map<AliasKey, std::shared_ptr<const ControlFlowGraph>> alias_graphs;
 
     fmt::print("\n=== Control Flow Analysis ===\n\n");
     fmt::print("Analyzing {} functions...\n", functions.size());
@@ -609,10 +615,19 @@ std::map<uint32_t, ControlFlowGraph> ControlFlowAnalyzer::analyze_all_functions(
     int total_loops = 0;
 
     for (const Function& func : functions) {
-        ControlFlowGraph cfg = analyze_function(func);
+        const auto& group = func.alias_group_entries;
+        if (func.alias_walk_lo &&
+            std::find(group.begin(), group.end(), func.start_addr) != group.end()) {
+            auto& graph = alias_graphs[AliasKey{func.alias_walk_lo, analysis_walk_hi(func),
+                                                func.producer_lo, func.producer_hi, group}];
+            if (!graph) graph = std::make_shared<const ControlFlowGraph>(analyze_function(func));
+            all_cfgs.set(func.start_addr, graph);
+        } else {
+            all_cfgs.set(func.start_addr, analyze_function(func));
+        }
+        const ControlFlowGraph& cfg = all_cfgs.at(func.start_addr);
         total_blocks += static_cast<int>(cfg.blocks.size());
         total_loops += cfg.loop_count;
-        all_cfgs[func.start_addr] = cfg;
     }
 
     fmt::print("✓ Created {} basic blocks\n", total_blocks);
