@@ -2936,6 +2936,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
 
     add_executable(gpu_uv_test tests/test_gpu_uv.c)
     target_include_directories(gpu_uv_test PRIVATE src)
+    if(NOT WIN32)
+        target_link_libraries(gpu_uv_test PRIVATE m)
+    endif()
     add_test(NAME gpu_uv_test COMMAND gpu_uv_test)
 
     # Netplay CPU-authoritative VRAM ignores PGXP overrides and texture
