@@ -2,7 +2,8 @@
 
 `runtime/include/cdrom_seek_time.h` says how long the drive needs to bring the
 pickup to a sector. `runtime/src/cdrom.c` uses it for the first sector of a
-ReadN/ReadS and for SeekL/SeekP. This note is the record that
+ReadN/ReadS and for SeekL/SeekP. There is one method and no option; only a load
+that a mod shortens has no seek time ([MOD_PACKAGES.md](MOD_PACKAGES.md)). This note is the record that
 [PROVENANCE.md](PROVENANCE.md) asks for: the source of every constant, and what
 is assumed because no public source gives it.
 

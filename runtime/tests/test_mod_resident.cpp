@@ -178,6 +178,7 @@ int main() {
     setenv("PSX_RESIDENT_CACHE", (root / "cache").string().c_str(), 1);
 #endif
 
+    check(!psx_resident_any_active(), "nothing prepared: seeks keep their real time");
     /* ISO: root dir @20 -> DATA dir @21 -> A.BIN (3000 bytes @22..23),
      * B.BIN (5000 bytes @24..26). Non-zero bytes after each end of file. */
     std::vector<uint8_t> iso(30 * 2048);
@@ -230,6 +231,7 @@ int main() {
 
     const PSXResidentPack* pack = psx_resident_prepare(&spec);
     check(pack != nullptr, "cold prepare");
+    check(psx_resident_any_active(), "a held pack counts as an active loading mod");
     check(derive_calls == 2, "derive runs once per file on a cold build");
     check(status().find("\"state\":\"prepared\"") != std::string::npos, "status reports a prepared pack");
     uint32_t padded = 0;
@@ -275,6 +277,7 @@ int main() {
     std::string wrong(64, '0');
     files[0].stock_sha256 = wrong.c_str();
     check(!psx_resident_prepare(&spec), "require-stock rejects a differing file");
+    check(!psx_resident_any_active(), "a failed prepare is not a loading mod");
     check(status().find("differs from the original disc") != std::string::npos, "failure reason kept");
     spec.policy = PSX_RESIDENT_ALLOW_MODIFIED;
     pack = psx_resident_prepare(&spec);

@@ -1227,6 +1227,14 @@ int psx_mod_set_load_acceleration(uint32_t wall_clock_multiplier,
                                   uint32_t release_frames);
 
 /*
+ * Say that this session's plugin serves loads from memory. A seek for data the
+ * game still asks of the drive then takes no disc time. A plugin that
+ * prepares its data with mod_resident.h need not call it; one with a cache of
+ * its own must, from its activation callback.
+ */
+void psx_mod_declare_loading_service(void);
+
+/*
  * Select guest-visible CD timing for a game-owned loading feature. divisor
  * divides the emulated sector delay, so it IS the speed multiplier: 1 is
  * authentic timing, higher is faster, up to PSX_MOD_DISC_SPEED_MAX. Zero

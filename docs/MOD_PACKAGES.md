@@ -799,6 +799,14 @@ bounded instant scheduler. Because this changes interrupt timing, packages
 should label it experimental and make it mutually exclusive with host-only
 load acceleration (normally as choices in one default-off feature).
 
+A seek takes the time the drive needs for the distance
+([CD_SEEK_TIME.md](CD_SEEK_TIME.md)). There is no option for it. While a mod
+shortens loads, a seek for data takes no disc time: a held resident pack
+(`mod_resident.h`), Fast Loading or a disc speed other than 1 does this by
+itself, and a plugin that serves loads from a cache of its own calls
+`psx_mod_declare_loading_service()` in its activation callback. Films, XA and CD
+audio always keep the drive's time.
+
 ## Native operations
 
 `main_exe` writes use PSX guest virtual addresses. Expected bytes are checked

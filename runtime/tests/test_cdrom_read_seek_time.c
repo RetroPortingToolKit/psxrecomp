@@ -73,13 +73,15 @@ static double seek_ms(int64_t from, int64_t to, int motor_on, int paused, int x2
     const double stroke = (116 - 50.0) / 2;
     return t + 340 + (mm - stroke / 3) * (530 - 340) / (stroke * 2 / 3);
 }
-static int starts_after(int64_t from, int64_t to, int motor_on, int paused, int x2) {
-    const double want = seek_ms(from, to, motor_on, paused, x2) * 33868.8 +
-                        last_spread() + 33868800 / (x2 ? 150 : 75);
-    if (fabs(read_delay - want) < 100) return 1;
+static int takes(int cycles, int64_t from, int64_t to, int motor_on, int paused, int x2) {
+    const double want = seek_ms(from, to, motor_on, paused, x2) * 33868.8 + last_spread();
+    if (fabs(cycles - want) < 100) return 1;
     fprintf(stderr, "seek %lld to %lld: %d, expected %.0f\n",
-            (long long)from, (long long)to, read_delay, want);
+            (long long)from, (long long)to, cycles, want);
     return 0;
+}
+static int starts_after(int64_t from, int64_t to, int motor_on, int paused, int x2) {
+    return takes(read_delay - 33868800 / (x2 ? 150 : 75), from, to, motor_on, paused, x2);
 }
 
 /* The value the drive drew for the last read start. xorshift32 is a bijection,
@@ -222,6 +224,118 @@ static void motor_off_and_standby(void) {
     ack();
 }
 
+/* SeekL and SeekP take the time a read's own seek takes over that distance.
+ * They used to end after 2048 cycles, or four sectors for any far target. */
+static void explicit_seeks_use_the_same_time(void) {
+    static const int targets[] = { 100, 1500, 60000, 300000 };
+    for (uint8_t cmd = 0x15; cmd <= 0x16; cmd++) {
+        for (int i = 0; i < 4; i++) {
+            setup(); set_mode(0x80);
+            setloc(targets[i]);
+            command(cmd);
+            const int want = pending_rem_cycles();
+            CHECK(pending.pending && takes(want, 0, targets[i], 1, 1, 1));
+            CHECK(stat_reg & CDSTAT_SEEK);
+            ack();
+            advance(want - 1);
+            CHECK(irq_flag != CDIRQ_COMPLETE);
+            advance(1);
+            CHECK(irq_flag == CDIRQ_COMPLETE && !(stat_reg & CDSTAT_SEEK));
+            ack();
+        }
+    }
+    /* From a stopped motor: the spin-up is paid once, not again by the read. */
+    setup(); set_mode(0x80);
+    command(0x08); ack(); wait_complete(); ack();
+    setloc(5000); command(0x15);
+    CHECK(takes(pending_rem_cycles(), 0, 5000, 0, 0, 1));
+    ack(); wait_complete(); ack();
+    CHECK(stat_reg & CDSTAT_MOTOR);
+    setloc(5000); command(0x06);
+    CHECK(starts_after(5000, 5000, 1, 0, 1));
+    ack();
+}
+
+/* One retry loop: the same Setloc, ReadN and Pause again and again. */
+enum { RETRIES = 200 };
+static void retry_read(int *delays, int n) {
+    for (int i = 0; i < n; i++) {
+        setloc(7050); command(0x06);
+        delays[i] = read_delay;
+        ack();
+        command(0x09); ack(); wait_complete(); ack();
+    }
+}
+
+/* With a loading mod on, a seek for data takes no disc time: SeekL/SeekP are
+ * answered at once and a read starts with its first sector's own period. Films,
+ * XA and CD audio are not loads and keep the drive's time. */
+static int s_mod_on;
+static int mod_on(void) { return s_mod_on; }
+static int seek_time(uint8_t mode, uint8_t cmd, int target) {
+    setup(); set_mode(mode);
+    setloc(target);
+    command(cmd);
+    const int rem = pending_rem_cycles();
+    CHECK(stat_reg & CDSTAT_MOTOR);
+    ack(); wait_complete(); ack();
+    CHECK(drive_head_lba == target);
+    return rem;
+}
+static int read_time(uint8_t mode, int target) {
+    setup(); set_mode(mode);
+    setloc(target); command(0x06);
+    const int rem = read_delay;
+    ack();
+    return rem;
+}
+static void seeks_in_covered_loads_are_free(void) {
+    static const uint8_t media[] = { 0xC0, 0xE0, 0x88, 0xC8 };
+    const int period = CDROM_SINGLE_SPEED_SECTOR_CYCLES / 2;
+    cdrom_set_loading_mod_query(mod_on);
+    for (s_mod_on = 0; s_mod_on < 2; s_mod_on++) {
+        for (uint8_t cmd = 0x15; cmd <= 0x16; cmd++) {
+            const int t = seek_time(0x80, cmd, 60000);
+            CHECK(s_mod_on ? t == CDROM_FREE_SEEK_ANSWER : takes(t, 0, 60000, 1, 1, 1));
+            for (int i = 0; i < 4; i++)
+                CHECK(takes(seek_time(media[i], cmd, 60000), 0, 60000, 1, 1, 1));
+            CHECK(takes(seek_time(0x81, cmd, 60000), 0, 60000, 1, 1, 1));   /* CD audio */
+        }
+        const int r = read_time(0x80, 60000);
+        if (s_mod_on) CHECK(r >= period && r <= period + CDROM_SEEK_SPREAD_CYCLES);
+        else CHECK(r > period + CDROM_SEEK_SPREAD_CYCLES);
+        for (int i = 0; i < 4; i++)
+            CHECK(read_time(media[i], 60000) > period + CDROM_SEEK_SPREAD_CYCLES);
+    }
+    s_mod_on = 1;                                      /* a stopped motor costs nothing either */
+    setup(); set_mode(0x80);
+    command(0x08); ack(); wait_complete(); ack();
+    setloc(5000); command(0x06);
+    CHECK(read_delay >= period && read_delay <= period + CDROM_SEEK_SPREAD_CYCLES);
+    ack();
+
+    static int delays[20];                             /* #1149: retries still spread */
+    setup(); set_mode(0x80);
+    retry_read(delays, 20);
+    int same = 0;
+    for (int i = 1; i < 20; i++) same += delays[i] == delays[i - 1];
+    CHECK(same < 3);
+    s_mod_on = 0;
+    cdrom_set_loading_mod_query(NULL);
+
+    for (int divisor = 0; divisor <= 32; divisor = divisor ? divisor * 2 : 2) {   /* CD Speed */
+        setup(); set_mode(0x80);
+        cdrom_set_speed(divisor);
+        setloc(60000); command(0x15);
+        CHECK(pending_rem_cycles() == CDROM_FREE_SEEK_ANSWER);
+        ack(); wait_complete(); ack();
+        cdrom_set_speed(1);
+    }
+    cdrom_set_game_speed(4);                           /* it starts after the BIOS */
+    CHECK(takes(seek_time(0x80, 0x15, 60000), 0, 60000, 1, 1, 1));
+    cdrom_set_game_speed(1);
+}
+
 /* Init resets the pickup to sector 0 in the pause state. */
 static void init_resets_the_pickup(void) {
     setup(); set_mode(0x80);
@@ -275,17 +389,6 @@ static void snapshot_keeps_a_pregap_pickup(void) {
     free(wire);
 }
 
-/* One retry loop: the same Setloc, ReadN and Pause again and again. */
-enum { RETRIES = 200 };
-static void retry_read(int *delays, int n) {
-    for (int i = 0; i < n; i++) {
-        setloc(7050); command(0x06);
-        delays[i] = read_delay;
-        ack();
-        command(0x09); ack(); wait_complete(); ack();
-    }
-}
-
 /* Issue #1149: identical retries must not take identical times. The sequence
  * is the drive's own: the same after a reset and after a restore. */
 static void retries_spread_and_replay(void) {
@@ -330,6 +433,8 @@ int main(void) {
     retries_spread_and_replay();
     far_and_resumed_reads();
     motor_off_and_standby();
+    explicit_seeks_use_the_same_time();
+    seeks_in_covered_loads_are_free();
     init_resets_the_pickup();
     snapshot_keeps_the_pickup();
     snapshot_keeps_a_pregap_pickup();
