@@ -1665,18 +1665,39 @@ static void read_seek_landed(void) {
     last_sector_header_stale = 0;
 }
 
+/* Spread of the seek end. No two seeks on the console take the same time: the
+ * controller polls the pickup from its own main loop. PSX-SPX ("CDROM -
+ * Response Timings") does not list seek times, but measures the sectors of one
+ * double-speed read arriving 322DFh to 3AB2Bh cycles apart, and that spread is
+ * used here. Without any, a read retried from VBlank lands on the same VBlank
+ * phase again and loses the same sector until the game gives up (issue #1149).
+ *
+ * The generator belongs to the emulated drive: seeded by cdrom_init, stepped
+ * once per read start, kept in the snapshot, fed by nothing from the host. A
+ * replay, a rollback and a netplay peer therefore draw the same values. */
+#define CDROM_SEEK_SPREAD_CYCLES (0x3AB2B - 0x322DF)
+#define CDROM_SEEK_SPREAD_SEED 0x50535831u
+static uint32_t seek_spread_state = CDROM_SEEK_SPREAD_SEED;
+static int seek_spread_next(void) {
+    /* xorshift32: full period, never reaches 0 from a non-zero state. */
+    uint32_t x = seek_spread_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    seek_spread_state = x;
+    return (int)(((uint64_t)x * (CDROM_SEEK_SPREAD_CYCLES + 1u)) >> 32);
+}
+
 /* Seek time before a ReadN/ReadS reaches its first sector, from the sector
- * under the pickup to `target`. Beetle PS_CDC::CalcSeekTime (cdc.cpp):
+ * under the pickup to `target`. Beetle PS_CDC::CalcSeekTime (cdc.cpp), except
+ * for the spread above:
  *   - motor stopped: the pickup starts at sector 0, plus one second of
  *     spin-up;
  *   - travel: |distance| * 33868800 / (72*60*75) cycles (the whole disc in
  *     about one second), at least 20000;
  *   - a jump of 2250 sectors or more adds 0.3 s of sled settling; a shorter
  *     one from the pause state adds Beetle's resume delay instead (1237952
- *     cycles at double speed, twice that at single speed);
- *   - PSX_GetRandU32(0, 25000) of jitter, taken at its midpoint so the
- *     runtime stays deterministic (netplay lockstep, save-state replay). */
-#define CDROM_SEEK_JITTER_MID_CYCLES 12500
+ *     cycles at double speed, twice that at single speed). */
 static int read_seek_cycles(int target) {
     const int64_t clk = 33868800;
     int64_t from = drive_head_lba;
@@ -1692,7 +1713,7 @@ static int read_seek_cycles(int target) {
         ret += clk * 300 / 1000;
     else if (drive_paused)
         ret += (mode_reg & 0x80) ? 1237952 : 1237952 * 2;
-    ret += CDROM_SEEK_JITTER_MID_CYCLES;
+    ret += seek_spread_next();
     return (int)ret;
 }
 
@@ -2823,8 +2844,10 @@ static void process_pending(uint32_t cycles) {
 
     case 0x15: /* SeekL complete */
     case 0x16: /* SeekP complete */
-        stat_reg &= ~CDSTAT_SEEK;
-        stat_reg |= CDSTAT_READ;   /* PSX-CD-003: GT1 waits for READ after seek */
+        /* The drive pauses on the target. Seek, Play and Read are never set
+         * together, and Read belongs to ReadN/ReadS (PSX-SPX, "Stat Seek/Play/Read bits");
+         * start_read_stream and read_seek_landed raise it there. */
+        stat_reg &= ~(CDSTAT_SEEK | CDSTAT_READ);
         setloc_seek_far = 0;
         setloc_pending = 0;
         last_sector_have_raw = GETLOCL_NO_HEADER;
@@ -3068,6 +3091,7 @@ void cdrom_init(const char* cue_path) {
     /* Beetle: a disc spins up into DS_PAUSED with the pickup at sector 0. */
     drive_head_lba = 0;
     drive_paused = 1;
+    seek_spread_state = CDROM_SEEK_SPREAD_SEED;
     last_sector_header_stale = 0;
     last_sector_size = 0;
     last_sector_frame = 0;
@@ -3861,6 +3885,8 @@ static int cdrom_snap_emit(PstW *w, int extended) {
         WU(0x41464443u); /* CDFA: XA output resampler, continuous across sectors */
         W8(s_xa_rs.valid); WI(s_xa_rs.phase);
         WI(s_xa_rs.prev[0]); WI(s_xa_rs.prev[1]);
+        WU(0x42464443u); /* CDFB: seek spread generator */
+        WU(seek_spread_state);
     }
 
 #undef W8
@@ -3943,6 +3969,7 @@ static int cdrom_snap_parse(PstR *r) {
     RU(u); RI(drive_head_lba); R8(drive_paused);
     RU(u); R8(s_xa_rs.valid); RI(s_xa_rs.phase);
     RI(s_xa_rs.prev[0]); RI(s_xa_rs.prev[1]);
+    RU(u); RU(seek_spread_state);
 
 #undef R8
 #undef RI
@@ -4018,6 +4045,9 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
         !pst_r_i32(&r, &rs_prev_l) || rs_prev_l < INT16_MIN || rs_prev_l > INT16_MAX ||
         !pst_r_i32(&r, &rs_prev_r) || rs_prev_r < INT16_MIN || rs_prev_r > INT16_MAX)
         return 0;
+    uint32_t spread;
+    if (!pst_r_u32(&r, &magic) || magic != 0x42464443u ||
+        !pst_r_u32(&r, &spread) || spread == 0) return 0;
     return r.p == r.end;
 }
 

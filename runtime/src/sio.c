@@ -143,7 +143,7 @@ static uint8_t pad_current_cmd = 0;
 /* Address byte that opened this pad txn (01h=Slot A / bulk, 02h..04h=B..D). */
 static uint8_t pad_mtap_addr = 0x01;
 static int mtap_next_mode[2] = { MTAP_NEXT_SLOT_A, MTAP_NEXT_SLOT_A };
-static int mtap_req_this[2];          /* TAP==1 seen on current 0x42 txn */
+static enum { MTAP_REQ_NONE, MTAP_REQ_FULL, MTAP_REQ_READ } mtap_req_this[2];
 static int mtap_returned[2] = { MTAP_NEXT_SLOT_A, MTAP_NEXT_SLOT_A };
 /* DualShock config-mode latch, per logical pad. A real controller only answers
  * the config commands (0x44/0x45/0x46/0x47/0x4C/0x4D/0x4F) and reports the
@@ -286,6 +286,12 @@ static int selected_is_mtap_port(void) {
     return selected_slot == sio_multitap_port;
 }
 
+/* 01h selects the pad of a port. On a multitap port 02h..04h select seats B..D
+ * (PSX-SPX, "Multitap Controller Access", method 2). */
+static int selects_pad(uint8_t b) {
+    return b == 0x01 || (b >= 0x02 && b <= 0x04 && selected_is_mtap_port());
+}
+
 /* After a completed 0x42 on the multitap port, arm the next response mode
  * from the REQ bit seen this transfer and what we just returned (psx-spx). */
 static void mtap_finish_42(void) {
@@ -294,14 +300,14 @@ static void mtap_finish_42(void) {
         return;
     p = selected_slot;
     if (p < 0 || p > 1) return;
-    if (!mtap_req_this[p]) {
+    if (mtap_req_this[p] == MTAP_REQ_NONE) {
         mtap_next_mode[p] = MTAP_NEXT_SLOT_A;
-    } else if (mtap_returned[p] == MTAP_NEXT_SLOT_A) {
+    } else if (mtap_returned[p] == MTAP_NEXT_SLOT_A ||
+               mtap_req_this[p] == MTAP_REQ_READ) {
         mtap_next_mode[p] = MTAP_NEXT_BULK;
-    } else if (mtap_returned[p] == MTAP_NEXT_BULK) {
-        mtap_next_mode[p] = MTAP_NEXT_GARBAGE;
     } else {
-        mtap_next_mode[p] = MTAP_NEXT_BULK;
+        /* A truncated reply stays truncated until REQ is cleared. */
+        mtap_next_mode[p] = MTAP_NEXT_GARBAGE;
     }
 }
 
@@ -1083,7 +1089,7 @@ void sio_set_multitap(int enabled) {
     sio_multitap_enabled = enabled ? 1 : 0;
     if (!enabled) {
         mtap_next_mode[0] = mtap_next_mode[1] = MTAP_NEXT_SLOT_A;
-        mtap_req_this[0] = mtap_req_this[1] = 0;
+        mtap_req_this[0] = mtap_req_this[1] = MTAP_REQ_NONE;
         mtap_returned[0] = mtap_returned[1] = MTAP_NEXT_SLOT_A;
     }
 #else
@@ -1100,7 +1106,7 @@ void sio_set_multitap_port(int phys_port) {
 #if PSX_MAX_PLAYERS >= 5
     sio_multitap_port = (phys_port == 1) ? 1 : 0;
     mtap_next_mode[0] = mtap_next_mode[1] = MTAP_NEXT_SLOT_A;
-    mtap_req_this[0] = mtap_req_this[1] = 0;
+    mtap_req_this[0] = mtap_req_this[1] = MTAP_REQ_NONE;
     mtap_returned[0] = mtap_returned[1] = MTAP_NEXT_SLOT_A;
 #else
     (void)phys_port;
@@ -1182,7 +1188,7 @@ void sio_netplay_canonicalize_session_pads(int slot_count)
     memset(pad_response, 0, sizeof(pad_response));
     mtap_next_mode[0] = mtap_next_mode[1] = MTAP_NEXT_SLOT_A;
     mtap_returned[0] = mtap_returned[1] = MTAP_NEXT_SLOT_A;
-    mtap_req_this[0] = mtap_req_this[1] = 0;
+    mtap_req_this[0] = mtap_req_this[1] = MTAP_REQ_NONE;
     if (active_device == DEV_PAD)
         active_device = DEV_NONE;
 
@@ -1655,7 +1661,7 @@ static void pad_process_byte(uint8_t tx_byte) {
         pad_current_cmd = tx_byte;
         pad_response_idx = 1;
         if (selected_slot >= 0 && selected_slot <= 1)
-            mtap_req_this[selected_slot] = 0;
+            mtap_req_this[selected_slot] = MTAP_REQ_NONE;
         /* SCPH-1070 method 1: only when address was 01h AND a prior transfer
          * latched REQ=1. Otherwise Slot A (or garbage) — never force bulk on
          * every 0x42 (that breaks P1 when the tap is present with one pad). */
@@ -1966,9 +1972,18 @@ static void pad_process_byte(uint8_t tx_byte) {
         /* TAP/REQ (third command byte, paired with idhi/5Ah at idx==1): does not
          * change *this* response; it arms the next 0x42 on the multitap port. */
         if (selected_is_mtap_port() && pad_current_cmd == 0x42 &&
-            pad_mtap_addr == 0x01 && pad_response_idx == 1 &&
-            selected_slot >= 0 && selected_slot <= 1)
-            mtap_req_this[selected_slot] = (tx_byte == 0x01) ? 1 : 0;
+            pad_mtap_addr == 0x01 && selected_slot >= 0 && selected_slot <= 1) {
+            if (pad_response_idx == 1) {
+                mtap_req_this[selected_slot] = tx_byte == 0x01 ? MTAP_REQ_FULL : MTAP_REQ_NONE;
+            } else if (pad_response_idx == 2 && tx_byte == 0x42 &&
+                       mtap_returned[selected_slot] == MTAP_NEXT_BULK &&
+                       mtap_req_this[selected_slot] == MTAP_REQ_FULL) {
+                /* PSX-SPX, Multitap Method 1: a read command at the start of
+                 * the slot block keeps full reports armed. Use slot A as
+                 * the effect of different commands in B-D is undocumented. */
+                mtap_req_this[selected_slot] = MTAP_REQ_READ;
+            }
+        }
         /* DualShock rumble: index by the active logical pad (multitap-aware). */
         {
             const int rs = (pad_active_logical >= 0 && pad_active_logical < PSX_MAX_PLAYERS)
@@ -2376,7 +2391,7 @@ static void sio_process_byte(uint8_t tx_byte) {
     if (active_device == DEV_NONE) {
         selected_slot = (sio_ctrl & SIO_CTRL_SLOT) ? 1 : 0;
 
-        if (tx_byte == 0x01) {
+        if (selects_pad(tx_byte)) {
             /* Pad select.  Save any in-flight card state back to its slot
              * so it survives pad polling.  Don't touch mc_state — we need
              * it per-slot, and mc_load_slot will restore it when the card
@@ -2458,7 +2473,7 @@ static void sio_process_byte(uint8_t tx_byte) {
             } else {
                 active_device = DEV_NONE;
                 selected_slot = (sio_ctrl & SIO_CTRL_SLOT) ? 1 : 0;
-                if (tx_byte == 0x01) {
+                if (selects_pad(tx_byte)) {
                     active_device = DEV_PAD;
                     pad_process_byte(tx_byte);
                 } else {
@@ -3518,6 +3533,18 @@ static int sio_snap_emit_peripherals(PstW *w) {
     return pst_w_bytes(w, pad_response + 8, sizeof(pad_response) - 8);
 }
 
+/* Multitap transfer in progress and, per console port, what the tap answers
+ * next. The poll after a restore depends on it. */
+#define SIO_SNAP_MULTITAP_BYTES 7u
+static int sio_snap_emit_multitap(PstW *w) {
+    if (!pst_w_u8(w, pad_mtap_addr)) return 0;
+    for (int p = 0; p < 2; ++p)
+        if (!pst_w_u8(w, (uint8_t)mtap_next_mode[p]) ||
+            !pst_w_u8(w, (uint8_t)mtap_req_this[p]) ||
+            !pst_w_u8(w, (uint8_t)mtap_returned[p])) return 0;
+    return 1;
+}
+
 static int sio_snap_emit_fsm(PstW *w) {
     return sio_snap_emit_fsm_pace(w) && sio_snap_emit_fsm_meta(w);
 }
@@ -3526,12 +3553,13 @@ static int sio_snap_emit(PstW *w) {
     return sio_snap_emit_regs(w) && sio_snap_emit_pads(w) &&
            sio_snap_emit_mc(w) && sio_snap_emit_fsm(w) && sio_snap_emit_rumble(w) &&
            sio_snap_emit_jogcon(w) && sio_snap_emit_pad_mode(w) &&
-           sio_snap_emit_peripherals(w);
+           sio_snap_emit_peripherals(w) && sio_snap_emit_multitap(w);
 }
 
 /* Cumulative section end offsets in the snapshot wire:
  * out[0]=regs, out[1]=pads, out[2]=memcard, out[3]=fsm_pace (netplay),
- * out[4]=full including fsm metadata, rumble, JogCon, pad-mode and peripherals. */
+ * out[4]=full including fsm metadata, rumble, JogCon, pad-mode, peripherals
+ * and multitap. */
 void sio_snapshot_section_ends(uint32_t out[5]) {
     PstW w;
     pst_w_init(&w, NULL, 0);
@@ -3548,6 +3576,7 @@ void sio_snapshot_section_ends(uint32_t out[5]) {
     (void)sio_snap_emit_jogcon(&w);
     (void)sio_snap_emit_pad_mode(&w);
     (void)sio_snap_emit_peripherals(&w);
+    (void)sio_snap_emit_multitap(&w);
     out[4] = (uint32_t)w.written;
 }
 
@@ -3565,6 +3594,11 @@ static int sio_snap_parse(PstR *r) {
     memset(mouse_pressed, 0, sizeof(mouse_pressed));
     memset(mouse_press_cycle, 0, sizeof(mouse_press_cycle));
     for (int s = 0; s < PSX_MAX_PLAYERS; ++s) guncon_reset(s);
+    pad_mtap_addr = 0x01;
+    for (int p = 0; p < 2; ++p) {
+        mtap_next_mode[p] = mtap_returned[p] = MTAP_NEXT_SLOT_A;
+        mtap_req_this[p] = MTAP_REQ_NONE;
+    }
     uint32_t u;
     int32_t i;
     int16_t tr;
@@ -3708,6 +3742,19 @@ static int sio_snap_parse(PstR *r) {
             if (!pst_r_i16(r, &mouse_motion[s][axis])) return 0;
     }
     if (!pst_r_bytes(r, pad_response + 8, sizeof(pad_response) - 8)) return 0;
+    uint8_t tap[SIO_SNAP_MULTITAP_BYTES];
+    if (!pst_r_bytes(r, tap, sizeof(tap))) return 0;
+    if (tap[0] >= 0x02 && tap[0] <= 0x04 && selected_is_mtap_port()) {
+        pad_mtap_addr = tap[0];
+        pad_active_logical = mtap_slot_a_logical() + tap[0] - 1;
+    }
+    for (int p = 0; p < 2; ++p) {
+        const uint8_t *t = &tap[1 + 3 * p];
+        mtap_next_mode[p] = t[0] <= MTAP_NEXT_GARBAGE ? t[0] : MTAP_NEXT_SLOT_A;
+        if (t[1] == MTAP_REQ_FULL) mtap_req_this[p] = MTAP_REQ_FULL;
+        if (t[1] == MTAP_REQ_READ) mtap_req_this[p] = MTAP_REQ_READ;
+        mtap_returned[p] = t[2] <= MTAP_NEXT_GARBAGE ? t[2] : MTAP_NEXT_SLOT_A;
+    }
     if (r->p != r->end) return 0;
     return 1;
 }
@@ -3733,7 +3780,7 @@ int sio_snapshot_validate(const uint8_t *p, uint32_t len) {
     const uint32_t peripheral_bytes = (uint32_t)(sizeof(pad_device_kind) +
         sizeof(mouse_buttons) + sizeof(guncon_data) + sizeof(mouse_motion) +
         sizeof(mouse_pressed) + sizeof(mouse_press_cycle) +
-        sizeof(pad_response) - 8);
+        sizeof(pad_response) - 8 + SIO_SNAP_MULTITAP_BYTES);
     const uint32_t current = sio_snapshot_bytes() - peripheral_bytes;
     const uint32_t rumble_bytes = (uint32_t)(sizeof(pad_rumble_map) +
                                   sizeof(pad_rumble_small) +

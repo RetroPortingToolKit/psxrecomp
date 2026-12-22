@@ -4,7 +4,9 @@
 #include <vector>
 #include <set>
 #include <map>
+#include <memory>
 #include <string>
+#include <utility>
 #include "ps1_exe_parser.h"
 #include "function_analysis.h"
 
@@ -67,6 +69,51 @@ struct ControlFlowGraph {
     int loop_count = 0; // Number of back edges, not distinct/nested loop bodies
 };
 
+// Function start address -> graph. Every alias entry of a host has the host's
+// whole range as its graph, and all of them have the SAME graph: those entries
+// share one object. A large host with thousands of aliases would otherwise
+// hold thousands of full copies (issue #1130). Graphs are read-only here;
+// replacing one entry leaves the others alone.
+class ControlFlowGraphs {
+    using Map = std::map<uint32_t, std::shared_ptr<const ControlFlowGraph>>;
+public:
+    using value_type = std::pair<const uint32_t, const ControlFlowGraph&>;
+    class const_iterator {
+    public:
+        struct Arrow {
+            value_type value;
+            const value_type* operator->() const { return &value; }
+        };
+        value_type operator*() const { return {it_->first, *it_->second}; }
+        Arrow operator->() const { return Arrow{**this}; }
+        const_iterator& operator++() { ++it_; return *this; }
+        bool operator==(const const_iterator& o) const { return it_ == o.it_; }
+        bool operator!=(const const_iterator& o) const { return it_ != o.it_; }
+    private:
+        friend class ControlFlowGraphs;
+        explicit const_iterator(Map::const_iterator it) : it_(it) {}
+        Map::const_iterator it_;
+    };
+
+    const_iterator begin() const { return const_iterator(map_.begin()); }
+    const_iterator end() const { return const_iterator(map_.end()); }
+    const_iterator find(uint32_t start) const { return const_iterator(map_.find(start)); }
+    const ControlFlowGraph& at(uint32_t start) const { return *map_.at(start); }
+    size_t count(uint32_t start) const { return map_.count(start); }
+    size_t size() const { return map_.size(); }
+    bool empty() const { return map_.empty(); }
+
+    void set(uint32_t start, ControlFlowGraph graph) {
+        map_[start] = std::make_shared<const ControlFlowGraph>(std::move(graph));
+    }
+    void set(uint32_t start, std::shared_ptr<const ControlFlowGraph> graph) {
+        map_[start] = std::move(graph);
+    }
+
+private:
+    Map map_;
+};
+
 // Rebuild reverse edges, static reachability and dominance-proven back edges.
 // function_start, is_entry blocks and extra_entries are independent roots.
 // Does not change block ownership, instruction ranges or successor ordering.
@@ -81,7 +128,7 @@ public:
     ControlFlowGraph analyze_function(const Function& func);
 
     // Analyze control flow for all functions
-    std::map<uint32_t, ControlFlowGraph> analyze_all_functions(
+    ControlFlowGraphs analyze_all_functions(
         const std::vector<Function>& functions);
 
     // Identify control flow instruction type and target

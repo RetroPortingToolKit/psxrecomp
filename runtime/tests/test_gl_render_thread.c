@@ -219,12 +219,12 @@ static void frame(int f, int buf_x) {
         gr_set_semi_transparency((int)(rnd() % 4 == 0), (int)(rnd() % 4));
         switch (i % 7) {
         case 0: gr_draw_flat_rect(x, y, w, h, c); break;
-        case 1: gr_draw_gouraud_triangle(x, y, c, x + w, y + 3, (uint16_t)(c ^ 0x1f), x + 2, y + h, (uint16_t)(c ^ 0x3e0)); break;
+        case 1: gr_draw_gouraud_triangle(x, y, c, x + w, y + 3, c ^ 0x1fu, x + 2, y + h, c ^ 0x3e0u); break;
         case 2: gr_draw_textured_rect(x, y, w, h, (int)(rnd() % 32), (int)(rnd() % 32), 512, 256, 0x0008); break;
         case 3: gr_draw_shaded_textured_triangle(x, y, 0, 0, 0x808080, x + w, y, 63, 4, 0x6090b0,
                                                  x, y + h, 8, 63, 0xb09060, 512, 256, 0x0008, (int)(i & 1)); break;
         case 4: gr_draw_line(x, y, x + w * 2, y + h, c); break;
-        case 5: gr_draw_shaded_line(x, y, c, x + 3, y + h, (uint16_t)~c); break;
+        case 5: gr_draw_shaded_line(x, y, c, x + 3, y + h, ~(uint32_t)c & 0xffffffu); break;
         default: gr_draw_flat_triangle(x, y, x + w, y + h, x - 5, y + h / 2, c); break;
         }
         g_prim_id = -1;   /* the next GP0 command is in flight: no tags */

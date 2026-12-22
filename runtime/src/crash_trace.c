@@ -836,6 +836,9 @@ void psx_crash_trace_dump(const char *reason, void *seh_info) {
         append_str(buf, sizeof(buf), &pos, "  \"interp_detail\": ");
         append_str(buf, sizeof(buf), &pos, id_report);
         append_str(buf, sizeof(buf), &pos, ",\n");
+        extern uint64_t g_dirty_ram_refused_text_calls;
+        append_fmt(buf, sizeof(buf), &pos, "  \"refused_text_calls\": %llu,\n",
+                   (unsigned long long)g_dirty_ram_refused_text_calls);
     }
 
     /* Recursion fingerprint (build-independent GUEST addresses): the func entered

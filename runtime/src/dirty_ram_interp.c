@@ -72,6 +72,7 @@ uint64_t g_dirty_window_dispatches = 0;  /* capture-window interp dispatches */
 uint64_t g_dirty_ram_aborts     = 0;
 uint64_t g_dirty_ram_guard_yields = 0;
 uint64_t g_dirty_ram_native_handoffs = 0;
+uint64_t g_dirty_ram_refused_text_calls = 0;   /* calls kept flat, see call_target_stays_flat */
 /* Scheduling-contract pump telemetry (see dirty_ram_dispatch). Always-on:
  * g_dirty_pump_max_gap_insns is the largest interpreted-insn gap ever seen
  * between two interrupt pumps — must stay bounded (~4096 + one block) once the
@@ -1078,6 +1079,19 @@ static int is_local_dirty_target(uint32_t target) {
     return phys_is_overlay_flow_region(ram) && dirty_ram_is_dirty(ram);
 }
 
+/* An interpreted call into code that is interpreted too continues at the target
+ * instead of nesting a host dispatch that waits for the return address. The
+ * guest owns that return: a routine may leave through $ra+12, or loop back
+ * into its caller, and the nested frame would then never be released (issue
+ * #1155). Besides overwritten pages this covers boot-EXE text that dispatch
+ * refuses because a mod patched it: such pages stay clean. */
+static int call_target_stays_flat(uint32_t target) {
+    if (is_local_dirty_target(target)) return 1;
+    if (!interp_refused_game_text(target)) return 0;
+    g_dirty_ram_refused_text_calls++;
+    return 1;
+}
+
 /* Target the last interp run handed back to the dispatch loop (chained
  * continuation). Consumed by the next dirty dispatch to tell apart
  * external entries (from native code) from the interpreter's own
@@ -2081,7 +2095,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
                       CRET(CRES_OV_RET | (_r ? 0x100u : 0u), _r); }
                 }
             }
-            if (!is_local_dirty_target(target)) {
+            if (!call_target_stays_flat(target)) {
                 int _r = dispatch_nonlocal_call(cpu, target, return_pc, next_pc_out);
                 CRET(g_nl_exit_code | ((_r && g_nl_exit_code == CRES_NL_RET) ? 0x100u : 0u), _r);
             }
@@ -2355,7 +2369,7 @@ static int exec_one_fetched_inner(CPUState *cpu, uint32_t pc, uint32_t insn,
                 return dirty_ram_finish_call_return(cpu, return_pc, next_pc_out);
             }
         }
-        if (!is_local_dirty_target(target)) {
+        if (!call_target_stays_flat(target)) {
             XRES(XRES_NONLOCAL);
             return dispatch_nonlocal_call(cpu, target, return_pc, next_pc_out);
         }

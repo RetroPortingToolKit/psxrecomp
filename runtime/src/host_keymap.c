@@ -195,6 +195,7 @@ static HostKeymapAction action_for_key(const char *name) {
     if (ieq(name, "CaptureMark")) return HOST_KEYMAP_CAPTURE_MARK;
     if (ieq(name, "SwapControllerPorts"))
         return HOST_KEYMAP_SWAP_CONTROLLER_PORTS;
+    if (ieq(name, "HdTexturePreview")) return HOST_KEYMAP_HD_TEXTURE_PREVIEW;
     return HOST_KEYMAP_ACTION_COUNT;
 }
 

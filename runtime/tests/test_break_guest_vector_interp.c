@@ -10,6 +10,9 @@
 #include "cpu_state.h"
 #include "psx_break_vector.h"
 
+/* Hooks of the interpreter that this fixture does not look at. */
+void psx_pgxp_load_delay_discard(void) {}
+
 int dirty_ram_dispatch(CPUState *cpu, uint32_t addr, uint32_t stop_addr);
 
 #define MAIN   0x80010100u   /* ori t1 ; break 0xFB42 ; move v0,t0 ; jr ra ; nop */

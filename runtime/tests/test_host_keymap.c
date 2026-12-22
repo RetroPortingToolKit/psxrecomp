@@ -80,6 +80,13 @@ int main(int argc, char **argv) {
           "native Mouse capture uses Ctrl+F10");
     check(!host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, SDLK_F10, 0),
           "plain F10 remains the launcher hotkey");
+    {
+        int bound = 0;
+        for (int sc = 1; sc < SDL_NUM_SCANCODES; ++sc)
+            bound |= host_keymap_match_event(HOST_KEYMAP_HD_TEXTURE_PREVIEW,
+                                             (int)SDLK_UNKNOWN, sc, 0);
+        check(!bound, "HD texture preview has no default key");
+    }
     f = fopen(cfg, "wb");
     check(f != NULL, "create temporary config.ini");
     if (!f) return 1;
@@ -92,7 +99,8 @@ int main(int argc, char **argv) {
           "OpenLauncher = Ctrl+O\n"
           "QuickSave = Ctrl+F3\n"
           "QuickLoad = F4\n"
-          "MouseCapture = Ctrl+M\n",
+          "MouseCapture = Ctrl+M\n"
+          "HdTexturePreview = ]\n",
           f);
     fclose(f);
 
@@ -139,6 +147,12 @@ int main(int argc, char **argv) {
     check(host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, (int)SDLK_m, mod_ctrl()) &&
           !host_keymap_match(HOST_KEYMAP_MOUSE_CAPTURE, (int)SDLK_F10, 0),
           "mouse capture rebind uses Ctrl+M and drops F10");
+
+    check(host_keymap_match_event(HOST_KEYMAP_HD_TEXTURE_PREVIEW, (int)SDLK_UNKNOWN,
+                                  (int)SDL_SCANCODE_RIGHTBRACKET, 0) &&
+          !host_keymap_match_event(HOST_KEYMAP_HD_TEXTURE_PREVIEW, (int)SDLK_UNKNOWN,
+                                   (int)SDL_SCANCODE_RIGHTBRACKET, KMOD_LCTRL),
+          "HD texture preview takes its key from config.ini");
 
     f = fopen(cfg, "wb");
     check(f != NULL, "create temporary explicit-unbind config.ini");

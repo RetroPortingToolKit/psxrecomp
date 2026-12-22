@@ -224,8 +224,9 @@ int main(void) {
     /* JogCon steering[0] sits before steering[1..], the motor bytes, the
      * pad-mode section (lock + device per pad) and the peripheral section
      * (sio_snap_emit_peripherals: device kind, mouse buttons, 6 GunCon bytes
-     * and 21 mouse press/motion bytes per pad, then pad_response[8..34)). */
-    const uint32_t peripheral_bytes = 29u * PSX_MAX_PLAYERS + (34u - 8u);
+     * and 21 mouse press/motion bytes per pad, then pad_response[8..34)),
+     * then the 7 multitap bytes (sio_snap_emit_multitap). */
+    const uint32_t peripheral_bytes = 29u * PSX_MAX_PLAYERS + (34u - 8u) + 7u;
     const uint32_t steering_at = snapshot_len - 2u * PSX_MAX_PLAYERS -
                                  2u * PSX_MAX_PLAYERS - peripheral_bytes;
     uint8_t *snapshot = (uint8_t *)malloc(snapshot_len);

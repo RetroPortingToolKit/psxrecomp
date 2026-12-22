@@ -103,6 +103,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "load_transition_ring.h"
 #include "gpu_sw_renderer.h"
 #include "gpu_render.h"
+#include "gpu_hd_textures.h"
 #include "gpu_gl_renderer.h"
 #include "presentation_gpu.h"
 #include "render_pass.h"
@@ -236,6 +237,7 @@ static constexpr bool kLauncherNativeMouseCap = false;
 #endif
 #endif
 #include "psx_sdl.h"
+#include "host_controller_hints.h"
 #include "controller_binding_snapshot.h"
 #include "window_fullscreen.h"
 #if defined(PSX_SDL3)
@@ -687,6 +689,7 @@ static Uint64   s_fps_last_time = 0;
 static uint64_t s_fps_last_frame = 0;
 static std::string s_fps_base_title;
 static int      s_fps_telemetry_enabled = -1; /* -1 = unread env */
+static int      s_fps_mod = 0;                /* the FPS counter mod is on */
 static FramePacer s_frame_pacer = { 0 };
 static int      s_turbo_present_skip = 0;
 static int      s_fmv_skip_present_skip = 0;
@@ -739,8 +742,7 @@ static int fps_telemetry_enabled(void) {
     return s_fps_telemetry_enabled;
 }
 
-static void fps_telemetry_toggle(void) {
-    const int enabled = fps_telemetry_enabled() ? 0 : 1;
+static void fps_readout_set(int enabled) {
     s_fps_telemetry_enabled = enabled;
     s_fps_last_time = 0;
     s_fps_last_frame = 0;
@@ -749,6 +751,20 @@ static void fps_telemetry_toggle(void) {
     if (!enabled)
         host_osd_set_status(NULL);
     s_fps_base_title.clear();
+}
+
+/* The FPS counter mod: shown from the start of a session, and the hotkey still
+ * hides it. 0 is every session's reset and touches only what the mod switched on. */
+extern "C" void psx_mod_set_fps_counter(int enabled) {
+    if (s_fps_mod == enabled) return;
+    s_fps_mod = enabled;
+    fps_readout_set(enabled);
+    if (!enabled) s_fps_telemetry_enabled = -1;   /* back to the environment's say */
+}
+
+static void fps_telemetry_toggle(void) {
+    const int enabled = fps_telemetry_enabled() ? 0 : 1;
+    fps_readout_set(enabled);
     host_osd_push(enabled ? "FPS readout on" : "FPS readout off", 1500);
 }
 
@@ -3218,6 +3234,19 @@ static std::filesystem::path anchor_card_path(const char* argv0,
                                               const std::filesystem::path& p) {
     if (p.empty() || PSXRecompV4::host_path_is_absolute(p)) return p;
     return anchor_on_exe_dir(argv0, p).lexically_normal();
+}
+
+/* --memcard-dir moves the cards for one run only. What Play saves keeps the
+ * stored card places, or the next ordinary start would open the override. */
+static void keep_stored_card_paths(const char* argv0,
+                                   PSXRecompV4::UserSettings& save,
+                                   const PSXRecompV4::UserSettings& stored) {
+    save.memcard_dir = anchor_card_path(argv0, stored.memcard_dir);
+    save.has_memcard_dir = stored.has_memcard_dir;
+    save.memcard1_path = anchor_card_path(argv0, stored.memcard1_path);
+    save.has_memcard1_path = stored.has_memcard1_path;
+    save.memcard2_path = anchor_card_path(argv0, stored.memcard2_path);
+    save.has_memcard2_path = stored.has_memcard2_path;
 }
 
 static std::filesystem::path read_cached_path(const char* argv0, const char* filename) {
@@ -8980,6 +9009,29 @@ static void apply_input_override_port2(int override_word) {
     }
 }
 
+/* The same for the multitap seats ("port":3..8), on builds that have them.
+ * The game sees them only while its multitap is enabled. */
+static void apply_input_override_tap(const int words[PSX_MAX_PLAYERS]) {
+    static bool s_was_driven[PSX_MAX_PLAYERS];
+    if (replay_session_owns_p1()) return;
+    for (int slot = 2; slot < PSX_MAX_PLAYERS; slot++) {
+        if (words[slot] < 0) {
+            if (s_was_driven[slot]) sio_set_pad_state_slot(slot, 0xFFFFu);
+            s_was_driven[slot] = false;
+            continue;
+        }
+        s_was_driven[slot] = true;
+        const int debug_connected = inject_pad_connected_override(slot);
+        if (debug_connected >= 0) {
+            sio_set_pad_connected(slot, debug_connected);
+        } else if (!sio_get_pad_connected(slot)) {
+            sio_set_pad_connected(slot, 1);
+            sio_set_pad_analog(slot, 0, 0x80, 0x80, 0x80, 0x80);
+        }
+        sio_set_pad_state_slot(slot, (uint16_t)words[slot]);
+    }
+}
+
 static void sample_mouse_ports(void);
 static bool mouse_seat_configured(void);
 static void sample_guncon_ports(void);
@@ -10578,6 +10630,13 @@ static bool drain_host_events() {
             const int key_repeat = ev.key.repeat ? 1 : 0;
 #endif
             if (!key_repeat && host_hotkey_input_focused() &&
+                !psx_host_ui_capture_active() && gpu_hd_textures_replacements_enabled() &&
+                host_keymap_match_event(HOST_KEYMAP_HD_TEXTURE_PREVIEW, (int)key,
+                                        (int)scancode, (int)mod)) {
+                gpu_hd_textures_toggle_preview();
+                continue;
+            }
+            if (!key_repeat && host_hotkey_input_focused() &&
                 host_keymap_match_event(HOST_KEYMAP_ANALOG_MODE, key, scancode, mod)) {
                 toggle_live_pad_mode(0);
                 continue;
@@ -11320,6 +11379,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     const bool capture_input_only = psx_capture_requested();
     int override = 0xFFFF;
     int override_p2 = 0xFFFF;
+    int override_tap[PSX_MAX_PLAYERS];
+    for (int slot = 0; slot < PSX_MAX_PLAYERS; slot++)
+        override_tap[slot] = capture_input_only ? -1 : debug_server_get_input_override_tap(slot);
     if (capture_input_only) {
         psx_capture_input(&override, &override_p2);
         if (override_p2 < 0) override_p2 = 0xFFFF;
@@ -11583,6 +11645,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             else
                 sample_pad_into_sio(override);
             apply_input_override_port2(override_p2);
+            apply_input_override_tap(override_tap);
             env_pad_hold_apply();
         }
         if (!psx_selfcheck_input_locked()) {
@@ -11972,6 +12035,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             }
             sample_pad_into_sio(override);
             apply_input_override_port2(override_p2);
+            apply_input_override_tap(override_tap);
             env_pad_hold_apply();
             latency_ring_restamp_input();
 #if PSX_HAS_DIAGNOSTIC_RINGS
@@ -22202,6 +22266,7 @@ int main(int argc, char** argv) {
 #ifdef SDL_HINT_WINDOWS_DPI_SCALING
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "0");
 #endif
+        psx_host_controller_hints();
         if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) == 0) {
             launcher_boot_timing_mark("host:after_sdl_init");
             recomp_launcher_set_preserve_sdl(1);
@@ -22855,6 +22920,9 @@ int main(int argc, char** argv) {
                 {
                     player_settings_merge(seed);
                     PSXRecompV4::UserSettings save = seed;
+                    if (cli_memcard_dir)
+                        keep_stored_card_paths(argv[0], save, PSXRecompV4::load_user_settings(
+                            exe_dir_from_argv(argv[0]) / "settings.toml"));
                     (void)PSXRecompV4::save_user_settings(
                         exe_dir_from_argv(argv[0]) / "settings.toml", save);
                 }
@@ -23016,6 +23084,9 @@ int main(int argc, char** argv) {
                 {
                     player_settings_merge(seed);
                     PSXRecompV4::UserSettings save = seed;
+                    if (cli_memcard_dir)
+                        keep_stored_card_paths(argv[0], save, PSXRecompV4::load_user_settings(
+                            exe_dir_from_argv(argv[0]) / "settings.toml"));
                     (void)PSXRecompV4::save_user_settings(
                         exe_dir_from_argv(argv[0]) / "settings.toml", save);
                 }
@@ -24085,24 +24156,7 @@ session_reboot:
      * antialiasing is on so the (super)sampled frame stays smooth when the
      * window is resized; nearest preserves crisp pixels otherwise. */
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, g_video_aa ? "1" : "0");
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    /* Prefer SDL's own HIDAPI driver over platform-native so Steam's virtual
-     * Xbox controller (injected by Steam Input / Remote Play) is enumerated
-     * as a game controller rather than a raw HID device. */
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
-    /* SDL3 aliases the SDL2-era PS5 rumble hint to enhanced reports. Enabling
-     * it also preserves DualSense rumble on the explicit SDL2 fallback. */
-    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1",
-                            SDL_HINT_OVERRIDE);
-    /* ...but HIDAPI's Xbox sub-driver is OFF by default on Windows (Xbox pads are
-     * normally RAWINPUT/XInput there). With RAWINPUT disabled above, a PHYSICAL
-     * Xbox One/Series controller would be claimed by nobody -> not a GameController
-     * -> zero input (PS5 DualSense works regardless: its HIDAPI driver is on by
-     * default). Enable the HIDAPI Xbox driver so HIDAPI handles Xbox pads too. */
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "1");
-    /* Direct launches also need SDL's opt-in Steam Controller driver. */
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
+    psx_host_controller_hints();
     if (!SDL_WasInit(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)) {
     /* Per-monitor DPI awareness, BEFORE any SDL_Init.
      *

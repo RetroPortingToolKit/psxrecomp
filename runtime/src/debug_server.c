@@ -350,7 +350,19 @@ static uint8_t s_axis_st[4]    = { 0x80, 0x80, 0x80, 0x80 };
  * selected host device/config; 0/1/2 force digital/DualShock/JogCon. */
 static int s_pad_type_override = -1;
 /* Explicit serial presence while a set_input/press injection is active. */
-static int s_pad_connected_override[2] = { -1, -1 };
+static int s_pad_connected_override[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+/* Ports 3..8 (multitap seats): held word or -1, and the frames left. */
+static int s_input_override_tap[6] = { -1, -1, -1, -1, -1, -1 };
+static int s_input_frames_tap[6];
+
+static int arm_tap_pad(int port, int buttons, int frames, int connected)
+{
+    if (port < 3 || port > PSX_MAX_PLAYERS) return 0;
+    s_pad_connected_override[port - 1] = connected;
+    s_input_override_tap[port - 3] = buttons & 0xFFFF;
+    s_input_frames_tap[port - 3] = frames;
+    return 1;
+}
 
 /*
  * Exact guest-VBlank input route. A client queues run-length encoded digital
@@ -3098,6 +3110,7 @@ static void handle_dirty_ram_stats(int id, const char *json)
     extern uint64_t g_dirty_ram_aborts;
     extern uint64_t g_dirty_ram_guard_yields;
     extern uint64_t g_dirty_ram_native_handoffs;
+    extern uint64_t g_dirty_ram_refused_text_calls;
     extern uint32_t dirty_ram_get_bitmap(void);
     extern uint32_t dirty_ram_get_bitmap_word(uint32_t word_index);
     extern uint32_t dirty_ram_get_bitmap_word_count(void);
@@ -3116,6 +3129,7 @@ static void handle_dirty_ram_stats(int id, const char *json)
              "{\"id\":%d,\"ok\":true,\"blocks_run\":%llu,"
              "\"insns_run\":%llu,\"aborts\":%llu,"
              "\"guard_yields\":%llu,\"native_handoffs\":%llu,"
+             "\"refused_text_calls\":%llu,"
              "\"dirty_bitmap\":\"0x%08X\",\"per_pc\":[",
              id,
              (unsigned long long)g_dirty_ram_blocks_run,
@@ -3123,6 +3137,7 @@ static void handle_dirty_ram_stats(int id, const char *json)
              (unsigned long long)g_dirty_ram_aborts,
              (unsigned long long)g_dirty_ram_guard_yields,
              (unsigned long long)g_dirty_ram_native_handoffs,
+             (unsigned long long)g_dirty_ram_refused_text_calls,
              (unsigned)dirty_ram_get_bitmap());
 
     /* Optional {"lo":"0x..","hi":"0x.."} keeps rows whose PC (compared with
@@ -8648,6 +8663,16 @@ static uint8_t clamp_u8_arg(int v, uint8_t dflt) {
     return (uint8_t)(v > 255 ? 255 : v);
 }
 
+/* A seat the build has no pad for must fail loudly: "ok" would look driven. */
+static int input_port_valid(int id, int port)
+{
+    char text[80];
+    if (port >= 1 && port <= PSX_MAX_PLAYERS) return 1;
+    snprintf(text, sizeof(text), "port must be 1 to %d in this build", PSX_MAX_PLAYERS);
+    send_err(id, text);
+    return 0;
+}
+
 static void handle_set_input(int id, const char *json)
 {
     char val_str[32];
@@ -8677,10 +8702,16 @@ static void handle_set_input(int id, const char *json)
     if (pad_type < -1 || pad_type > 2) {
         send_err(id, "pad_type must be -1 (automatic), 0, 1, or 2"); return;
     }
+    if (!input_port_valid(id, json_get_int(json, "port", 1))) return;
     if (json_get_int(json, "port", 1) == 2) {
         s_pad_connected_override[1] = connected;
         s_input_override_p2 = (int)(hex_to_u32(val_str) & 0xFFFFu);
         s_input_frames_p2 = 0;
+        send_ok(id);
+        return;
+    }
+    if (arm_tap_pad(json_get_int(json, "port", 1),
+                    (int)(hex_to_u32(val_str) & 0xFFFFu), 0, connected)) {
         send_ok(id);
         return;
     }
@@ -8729,10 +8760,15 @@ static void handle_press(int id, const char *json)
     if (pad_type < -1 || pad_type > 2) {
         send_err(id, "pad_type must be -1 (automatic), 0, 1, or 2"); return;
     }
+    if (!input_port_valid(id, json_get_int(json, "port", 1))) return;
     if (json_get_int(json, "port", 1) == 2) {
         s_pad_connected_override[1] = connected;
         s_input_override_p2 = buttons & 0xFFFF;
         s_input_frames_p2   = frames;
+        send_ok(id);
+        return;
+    }
+    if (arm_tap_pad(json_get_int(json, "port", 1), buttons, frames, connected)) {
         send_ok(id);
         return;
     }
@@ -8825,7 +8861,7 @@ static void handle_pad_status(int id, const char *json)
 
 static void handle_clear_input(int id, const char *json)
 {
-    const int port = json_get_int(json, "port", 0);   /* 0 = both */
+    const int port = json_get_int(json, "port", 0);   /* 0 = all */
     if (port == 0 || port == (int)s_input_route_port) {
         s_input_route_active = 0;
         s_input_route_wait_load = 0;
@@ -8837,7 +8873,13 @@ static void handle_clear_input(int id, const char *json)
         s_input_override_p2 = -1;
         s_input_frames_p2 = 0;
     }
-    if (port == 2) { send_ok(id); return; }
+    for (int p = 3; p <= 8; p++) {
+        if (port != 0 && port != p) continue;
+        s_pad_connected_override[p - 1] = -1;
+        s_input_override_tap[p - 3] = -1;
+        s_input_frames_tap[p - 3] = 0;
+    }
+    if (port >= 2 && port <= 8) { send_ok(id); return; }
     s_input_override = -1;
     s_input_frames   = 0;
     s_axis_override  = 0;
@@ -19316,6 +19358,16 @@ int debug_server_get_input_override_port2(void)
     return current;
 }
 
+int debug_server_get_input_override_tap(int slot)
+{
+    if (slot < 2 || slot > 7) return -1;
+    const int i = slot - 2;
+    const int current = s_input_override_tap[i];
+    if (current >= 0 && s_input_frames_tap[i] > 0 && --s_input_frames_tap[i] == 0)
+        s_input_override_tap[i] = -1;
+    return current;
+}
+
 int debug_server_get_axis_override(unsigned char st[4])
 {
     if (!s_axis_override) return 0;
@@ -19342,7 +19394,7 @@ int debug_server_get_pad_type_override(void)
 
 int debug_server_get_pad_connected_override(int slot)
 {
-    return slot >= 0 && slot < 2 ? s_pad_connected_override[slot] : -1;
+    return slot >= 0 && slot < 8 ? s_pad_connected_override[slot] : -1;
 }
 
 int debug_server_turbo_enabled(void)

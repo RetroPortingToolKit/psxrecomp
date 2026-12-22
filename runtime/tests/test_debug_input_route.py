@@ -50,7 +50,13 @@ static int s_input_override=-1,s_input_override_p2=-1;
 static int s_digital_pad_injected_frame;
 static int s_input_frames,s_input_frames_p2,s_axis_override,s_pad_type_override=-1;
 static unsigned char s_axis_st[4],s_host_axes[4],s_host_lt,s_host_rt;
-static int s_pad_connected_override[2]={-1,-1};
+#ifndef PSX_MAX_PLAYERS
+#define PSX_MAX_PLAYERS 8
+#endif
+static int s_pad_connected_override[8]={-1,-1,-1,-1,-1,-1,-1,-1};
+static int s_input_override_tap[6]={-1,-1,-1,-1,-1,-1};
+static int s_input_frames_tap[6];
+static int polled_tap[PSX_MAX_PLAYERS];
 static int s_host_layer;
 static uint16_t s_host_buttons;
 static char response[512];
@@ -79,20 +85,54 @@ static int json_get_int(const char *json,const char *key,int fallback){
     const char *p=strstr(json,name);if(!p)return fallback;
     p=strchr(p,':');assert(p);return atoi(p+1);
 }
+static const char *json_get_str(const char *json,const char *key,char *out,int size){
+    char name[80];snprintf(name,sizeof name,"\"%s\":\"",key);
+    const char *p=strstr(json,name);if(!p)return NULL;
+    p+=strlen(name);int i=0;while(*p&&*p!='"'&&i<size-1)out[i++]=*p++;
+    out[i]=0;return out;
+}
+static uint32_t hex_to_u32(const char *text){return (uint32_t)strtoul(text,NULL,16);}
+static uint8_t clamp_u8_arg(int v,int fallback){return (uint8_t)(v<0?fallback:v>255?255:v);}
+static int s_trigger_override;
+static uint32_t s_trigger_lt,s_trigger_rt;
 '''
     body = '\n'.join(function(source, name) for name in (
+        'input_port_valid', 'arm_tap_pad', 'handle_set_input', 'handle_press',
         'handle_clear_input', 'handle_input_route_clear', 'handle_input_route_append',
         'handle_input_route_start', 'handle_input_route_stop', 'handle_input_route_status',
         'input_route_loaded', 'debug_server_note_savestate_loaded',
         'input_route_next', 'debug_server_get_input_override',
-        'debug_server_get_input_override_port2'))
+        'debug_server_get_input_override_port2',
+        'debug_server_get_input_override_tap'))
     checks = r'''
 static void queue(void){
     handle_input_route_clear(1,"{}");
     handle_input_route_append(1,"{\"frames\":2,\"buttons\":32767}");
     handle_input_route_append(1,"{\"frames\":1,\"buttons\":65535}");
 }
+static void check_ports(void){
+    /* Only seats this build has: anything else is refused and changes nothing. */
+    char text[96];
+    for(int port=0;port<=9;++port){
+        const int valid=port>=1&&port<=PSX_MAX_PLAYERS;
+        snprintf(text,sizeof text,"{\"buttons\":\"0xBFFF\",\"port\":%d}",port);
+        handle_set_input(1,text);
+        assert(!strncmp(response,valid?"ok":"ERROR:port must be 1 to ",valid?3:24));
+        snprintf(text,sizeof text,"{\"buttons\":49151,\"port\":%d}",port);
+        handle_press(1,text);
+        assert(!strncmp(response,valid?"ok":"ERROR:port must be 1 to ",valid?3:24));
+        assert((s_input_override==0xbfff)==(port==1));
+        assert((s_input_override_p2==0xbfff)==(port==2&&PSX_MAX_PLAYERS>=2));
+        for(int seat=3;seat<=8;++seat)
+            assert((s_input_override_tap[seat-3]==0xbfff)==(seat==port&&seat<=PSX_MAX_PLAYERS));
+        handle_clear_input(1,"{}");
+    }
+}
 int main(void){
+    check_ports();
+#if PSX_MAX_PLAYERS < 8
+    return 0;
+#endif
     queue();s_input_override=123;s_input_override_p2=456;
     handle_input_route_start(1,"{\"port\":2,\"at_frame\":10}");
     assert(strstr(response,"\"port\":2"));
@@ -167,12 +207,31 @@ int main(void){
     vblank_input_poll(&p1,&p2);assert(p1==0xfff7&&p2==-1);
     vblank_input_poll(&p1,&p2);assert(p1==-1&&p2==-1);
     assert(poll_calls==3&&s_frame_count==103);
+    /* Multitap seats: ports 3..8 hold or time out one by one, and clear alone. */
+    assert(!arm_tap_pad(1,0,0,-1)&&!arm_tap_pad(2,0,0,-1)&&!arm_tap_pad(9,0,0,-1));
+    for(int port=3;port<=8;++port){
+        assert(debug_server_get_input_override_tap(port-1)==-1);
+        assert(arm_tap_pad(port,0xbf00+port,port==5?1:0,port==8?0:-1));
+    }
+    assert(s_pad_connected_override[7]==0&&s_pad_connected_override[6]==-1);
+    assert(debug_server_get_input_override_tap(1)==-1&&debug_server_get_input_override_tap(8)==-1);
+    assert(debug_server_get_input_override_tap(4)==0xbf05&&debug_server_get_input_override_tap(4)==-1);
+    s_input_override=0xfff7;s_input_override_p2=0xbfff;
+    handle_clear_input(1,"{\"port\":4}");
+    assert(debug_server_get_input_override_tap(3)==-1&&debug_server_get_input_override_tap(2)==0xbf03);
+    assert(s_input_override==0xfff7&&s_input_override_p2==0xbfff);
+    handle_clear_input(1,"{\"port\":1}");
+    assert(s_input_override==-1&&debug_server_get_input_override_tap(7)==0xbf08);
+    handle_clear_input(1,"{}");
+    for(int slot=2;slot<8;++slot)assert(debug_server_get_input_override_tap(slot)==-1);
+    assert(s_input_override_p2==-1&&s_pad_connected_override[7]==-1);
+    assert(polled_tap[0]==-1&&polled_tap[7]==-1);
 #ifdef PSX_NO_DEBUG_TOOLS
     assert(record_calls==0&&watch_calls==0);
 #else
     assert(record_calls==3&&watch_calls==3&&checkpoint_calls==3&&checkpoint_frame==103);
 #endif
-    puts("debug input route: P2 timing, isolation, deferred start, clearing and legacy P1 pass");
+    puts("debug input route: P2 timing, isolation, deferred start, clearing, multitap seats and legacy P1 pass");
     return 0;
 }
 '''
@@ -181,11 +240,13 @@ int main(void){
         path.write_text(preamble + '\n#define INPUT_ROUTE_MAX_STEPS' + declarations +
                         'static uint64_t s_input_route_start_frame = 0;\n' + body +
                         '\nstatic void vblank_input_poll(int *p1,int *p2){\n' +
-                        input_poll + '\n*p1=override;*p2=override_p2;\n}\n' + checks)
+                        input_poll + '\n*p1=override;*p2=override_p2;\n'
+                        'memcpy(polled_tap,override_tap,sizeof polled_tap);\n}\n' + checks)
         executable = Path(directory) / 'route.exe'
-        for lean in (False, True):
+        for defines in ([], ['-DPSX_NO_DEBUG_TOOLS=1'], ['-DPSX_MAX_PLAYERS=2'],
+                        ['-DPSX_MAX_PLAYERS=5']):
             subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
-                            *(['-DPSX_NO_DEBUG_TOOLS=1'] if lean else []), str(path),
+                            *defines, str(path),
                             '-o', str(executable)], check=True)
             subprocess.run([str(executable)], check=True)
 

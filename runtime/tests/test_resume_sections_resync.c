@@ -9,6 +9,10 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Hooks of the interpreter that this fixture does not look at. */
+void psx_interpreted_instruction_check(uint32_t pc) { (void)pc; }
+void psx_pgxp_load_delay_discard(void) {}
+
 int g_boot_state_cpu_timing_restored;
 static uint32_t s_sio_seq = 77;
 uint32_t sio_get_seq(void) { return s_sio_seq; }

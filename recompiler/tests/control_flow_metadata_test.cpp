@@ -101,9 +101,74 @@ static void live_analyzer() {
     cfg = ControlFlowAnalyzer(exe).analyze_function(f);
     check(cfg.blocks.at(base+8).predecessors == std::vector<uint32_t>{base}, "duplicate branch edges duplicated predecessor");
 }
+// Alias entries of one host share one graph object (issue #1130), and it is the
+// graph each of them has on its own.
+static bool same_graph(const ControlFlowGraph& a, const ControlFlowGraph& b) {
+    if (a.function_start != b.function_start || a.function_end != b.function_end ||
+        a.producer_lo != b.producer_lo || a.producer_hi != b.producer_hi ||
+        a.block_order != b.block_order || a.loops != b.loops ||
+        a.loop_count != b.loop_count || a.blocks.size() != b.blocks.size()) return false;
+    for (const auto& [addr, x] : a.blocks) {
+        const auto it = b.blocks.find(addr);
+        if (it == b.blocks.end()) return false;
+        const BasicBlock& y = it->second;
+        if (x.start_addr != y.start_addr || x.end_addr != y.end_addr ||
+            x.instruction_count != y.instruction_count || x.successors != y.successors ||
+            x.predecessors != y.predecessors || x.is_entry != y.is_entry ||
+            x.is_exit != y.is_exit || x.is_loop_header != y.is_loop_header ||
+            x.is_reachable != y.is_reachable || x.exit_instr.address != y.exit_instr.address ||
+            x.exit_instr.instruction != y.exit_instr.instruction ||
+            x.exit_instr.type != y.exit_instr.type || x.exit_instr.target != y.exit_instr.target ||
+            x.exit_instr.has_delay_slot != y.exit_instr.has_delay_slot) return false;
+    }
+    return true;
+}
+static void shared_alias_graphs() {
+    constexpr uint32_t base = 0x80010000;
+    PS1Executable exe{};
+    exe.header.load_address = exe.header.initial_pc = base;
+    exe.header.file_size = 0x80; exe.code_data.resize(0x80);
+    auto word = [&](uint32_t off, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) exe.code_data[off+i] = value >> (i*8);
+    };
+    word(0x08, 0x1000fffd);  // beq zero,zero,-3: back to the host's start
+    word(0x20, 0x1440fffb);  // bne v0,zero,-5: into the middle
+    word(0x38, 0x03e00008);  // jr $ra
+    word(0x78, 0x03e00008);
+    auto fn = [&](uint32_t lo, uint32_t hi, uint32_t host, std::vector<uint32_t> group) {
+        Function f{};
+        f.start_addr = base + lo; f.end_addr = base + hi; f.size = hi - lo;
+        f.alias_walk_lo = host == ~0u ? 0 : base + host;
+        for (uint32_t& e : group) e += base;
+        f.alias_group_entries = std::move(group);
+        return f;
+    };
+    const std::vector<uint32_t> group{0x10, 0x14, 0x24};
+    const std::vector<Function> functions{
+        fn(0x00, 0x40, ~0u, {}), fn(0x10, 0x40, 0, group), fn(0x14, 0x40, 0, group),
+        fn(0x24, 0x40, 0, group),
+        fn(0x2C, 0x40, 0, {0x10, 0x14}),            // not in the group it names
+        fn(0x40, 0x80, ~0u, {}), fn(0x50, 0x80, 0x40, {0x50})};
+    ControlFlowAnalyzer analyzer(exe);
+    auto graphs = analyzer.analyze_all_functions(functions);
+    check(graphs.size() == functions.size(), "one entry per function");
+    for (const Function& f : functions)
+        check(same_graph(graphs.at(f.start_addr), analyzer.analyze_function(f)),
+              "a shared graph differs from the function's own");
+    const auto* shared = &graphs.at(base + 0x10);
+    check(shared == &graphs.at(base + 0x14) && shared == &graphs.at(base + 0x24),
+          "the aliases of one host keep separate copies");
+    check(shared != &graphs.at(base) && shared != &graphs.at(base + 0x2C) &&
+              shared != &graphs.at(base + 0x50), "different graphs were shared");
+    auto copy = graphs;
+    copy.set(base + 0x14, analyzer.analyze_function(functions[0]));
+    check(&graphs.at(base + 0x14) == shared && &copy.at(base + 0x24) == shared,
+          "replacing one entry changed another");
+}
 int main() {
     try {
         live_analyzer();
+        shared_alias_graphs();
         verify(graph(0, {}));
         verify(graph(1, {{0,0}, {0,0}}));
         verify(graph(4, {{0,3}, {3,1}, {1,2}})); // backward, acyclic

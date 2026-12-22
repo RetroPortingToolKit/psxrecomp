@@ -4169,9 +4169,9 @@ static int ws_nw_backdrop_stretch_quad(int32_t *vx, const int32_t *vy) {
 }
 
 /* Polyline state */
-static uint16_t polyline_color;       /* mono polyline: current color */
+static uint32_t polyline_color;       /* polyline: current colour, 0x00BBGGRR */
 static int32_t  polyline_prev_x, polyline_prev_y;  /* previous vertex */
-static uint16_t polyline_prev_c;      /* shaded polyline: previous color */
+static uint32_t polyline_prev_c;      /* shaded polyline: previous colour */
 static int      polyline_semi_trans;  /* semi-transparency flag from command word */
 static int      polyline_has_prev;    /* have we seen at least one vertex? */
 
@@ -6101,10 +6101,10 @@ static void gp0_exec_mono_quad(void) {
 static void gp0_exec_shaded_tri(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     int32_t vx[3], vy[3];
-    uint16_t c[3];
+    uint32_t c[3];   /* 24-bit: the GPU interpolates 8-bit channels */
     /* Layout: C0, V0, C1, V1, C2, V2 */
     for (int i = 0; i < 3; i++) {
-        c[i] = rgb888_to_rgb555(gp0_cmd_buf[i * 2] & 0xFFFFFFu);
+        c[i] = gp0_cmd_buf[i * 2] & 0xFFFFFFu;
         parse_vertex(gp0_cmd_buf[1 + i * 2], &vx[i], &vy[i]);
     }
     if (gpu_triangle_rejected(vx, vy, 0, 1, 2)) return;
@@ -6134,10 +6134,10 @@ int  gpu_get_shaded_quad_capture(const GpuSqCapEntry** out) {
 static void gp0_exec_shaded_quad(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
     int32_t vx[4], vy[4];
-    uint16_t c[4];
+    uint32_t c[4];   /* 24-bit: the GPU interpolates 8-bit channels */
     /* Layout: C0, V0, C1, V1, C2, V2, C3, V3 */
     for (int i = 0; i < 4; i++) {
-        c[i] = rgb888_to_rgb555(gp0_cmd_buf[i * 2] & 0xFFFFFFu);
+        c[i] = gp0_cmd_buf[i * 2] & 0xFFFFFFu;
         parse_vertex(gp0_cmd_buf[1 + i * 2], &vx[i], &vy[i]);
     }
     int rej_a = gpu_triangle_rejected(vx, vy, 0, 1, 2);
@@ -6636,8 +6636,8 @@ static void gp0_exec_mono_line(void) {
 /* Execute shaded line (GP0 0x50-0x57) */
 static void gp0_exec_shaded_line(void) {
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
-    uint16_t c0 = rgb888_to_rgb555(gp0_cmd_buf[0] & 0xFFFFFFu);
-    uint16_t c1 = rgb888_to_rgb555(gp0_cmd_buf[2] & 0xFFFFFFu);
+    uint32_t c0 = gp0_cmd_buf[0] & 0xFFFFFFu;   /* 24-bit, as triangles */
+    uint32_t c1 = gp0_cmd_buf[2] & 0xFFFFFFu;
     int32_t x0, y0, x1, y1;
     parse_vertex(gp0_cmd_buf[1], &x0, &y0);
     parse_vertex(gp0_cmd_buf[3], &x1, &y1);
@@ -8731,7 +8731,8 @@ static void gpu_write_gp0_body(uint32_t val) {
         x += draw_offset_x; y += draw_offset_y;
         if (polyline_has_prev &&
             !psx_gpu_line_oversize(polyline_prev_x, polyline_prev_y, x, y)) {
-            gr_draw_line(polyline_prev_x, polyline_prev_y, x, y, polyline_color);
+            gr_draw_line(polyline_prev_x, polyline_prev_y, x, y,
+                         rgb888_to_rgb555(polyline_color));
         }
         polyline_prev_x = x; polyline_prev_y = y;
         if (polyline_has_prev < 2) polyline_has_prev++;
@@ -8765,7 +8766,7 @@ static void gpu_write_gp0_body(uint32_t val) {
                 gp0_state = GP0_IDLE;
                 return;
             }
-            polyline_color = rgb888_to_rgb555(val & 0xFFFFFFu);
+            polyline_color = val & 0xFFFFFFu;
             polyline_has_prev = 2;
             return;
         }
@@ -8775,8 +8776,8 @@ static void gpu_write_gp0_body(uint32_t val) {
             parse_vertex(val, &x, &y);
             x += draw_offset_x; y += draw_offset_y;
             if (!psx_gpu_line_oversize(polyline_prev_x, polyline_prev_y, x, y))
-                gr_draw_shaded_line(polyline_prev_x, polyline_prev_y,
-                                    polyline_prev_c, x, y, polyline_color);
+                gr_draw_shaded_line(polyline_prev_x, polyline_prev_y, polyline_prev_c,
+                                    x, y, polyline_color);
             polyline_prev_x = x; polyline_prev_y = y;
             polyline_prev_c = polyline_color;
             polyline_has_prev = 3;
@@ -8813,7 +8814,7 @@ static void gpu_write_gp0_body(uint32_t val) {
          * Terminator: (word & 0xF000F000) == 0x50005000 (0x55555555). */
         int shaded = (opcode & 0x10) != 0;  /* 0x58+ = shaded, 0x48+ = mono */
         polyline_semi_trans = (val >> 25) & 1;
-        polyline_color = rgb888_to_rgb555(val & 0xFFFFFFu);
+        polyline_color = val & 0xFFFFFFu;
         polyline_prev_c = polyline_color;
         polyline_has_prev = 0;
         gr_set_semi_transparency(polyline_semi_trans, (int)semi_transparency);
@@ -9160,7 +9161,7 @@ static int gpu_snap_emit(PstW *w) {
     for (int i = 0; i < 16; i++) WU(gp0_cmd_buf[i]);
     WI(gp0_words_collected); WI(gp0_words_needed);
     WU(gp0_next_source_addr); WU(gp0_cmd_source_addr);
-    WH(polyline_color); WI(polyline_prev_x); WI(polyline_prev_y); WH(polyline_prev_c);
+    WU(polyline_color); WI(polyline_prev_x); WI(polyline_prev_y); WU(polyline_prev_c);
     WI(polyline_semi_trans); WI(polyline_has_prev);
     WH(vram_write_x); WH(vram_write_y); WH(vram_write_w); WH(vram_write_h);
     WH(vram_write_col); WH(vram_write_row); WU(vram_write_remaining);
@@ -9204,7 +9205,7 @@ static int gpu_snap_parse(PstR *r) {
     for (int k = 0; k < 16; k++) RU(gp0_cmd_buf[k]);
     RI(gp0_words_collected); RI(gp0_words_needed);
     RU(gp0_next_source_addr); RU(gp0_cmd_source_addr);
-    RH(polyline_color); RI(polyline_prev_x); RI(polyline_prev_y); RH(polyline_prev_c);
+    RU(polyline_color); RI(polyline_prev_x); RI(polyline_prev_y); RU(polyline_prev_c);
     RI(polyline_semi_trans); RI(polyline_has_prev);
     RH(vram_write_x); RH(vram_write_y); RH(vram_write_w); RH(vram_write_h);
     RH(vram_write_col); RH(vram_write_row); RU(vram_write_remaining);

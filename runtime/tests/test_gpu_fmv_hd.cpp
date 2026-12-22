@@ -146,6 +146,31 @@ int main() {
     gpu_fmv_hd_reset_tracking();
     check(lookup() && output.rgba[0]==0,"movie end/skip clears held frame identity");
     gpu_fmv_hd_shutdown();
+    /* A pack has no movie limit: a title may ship several discs of them. The
+     * movie shown is the last listed one, bound to its own sector range. */
+    const int count=200;
+    {
+        std::ofstream list(root/"liste.txt");
+        for(int i=0;i<count;++i) {
+            const auto name="movie"+std::to_string(i);
+            list<<name<<'\n';
+            fs::create_directories(root/name/"frames");
+            auto h=header;h.stream_lba_lo=h.stream_lba_hi=1000*i;
+            std::ofstream out(root/name/"index.bin",std::ios::binary);
+            out.write(reinterpret_cast<const char*>(&h),sizeof h);out.put(0);
+            const int32_t lba=1000*i;out.write(reinterpret_cast<const char*>(&lba),sizeof lba);
+        }
+        list<<"absent\n";
+    }
+    fs::copy_file(root/"movie/frames/000001.png",
+                  root/("movie"+std::to_string(count-1))/"frames/000000.png");
+    timeline={1000,1,5,3,1000*(count-1),1000*(count-1),1};
+    bool last=false;
+    for(int i=0;i<200 && !last;++i){last=lookup() && output.rgba[0]==255;if(!last)SDL_Delay(2);}
+    check(last,"last movie of a large pack is shown in HD");
+    char status[512]; gpu_fmv_hd_debug_json(status,sizeof status);
+    check(std::strstr(status,"\"movies\":200,")!=nullptr,"every movie of a large pack is loaded");
+    gpu_fmv_hd_shutdown();
     fs::remove_all(root);
     if(!failures)std::cout<<"PASS FMV bounds, lifecycle and guest timeline\n";
     return failures?1:0;

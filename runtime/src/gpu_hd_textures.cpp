@@ -44,6 +44,7 @@ struct Session {
     HdTexturePack* beetle = nullptr;
     DuckTexturePack* duck = nullptr;
     bool replacements = false;
+    bool native_preview = false;
     bool dump = false;
     bool dump_failed = false;
     bool copy_pending = false;
@@ -400,6 +401,14 @@ extern "C" void gpu_hd_textures_set_dump_enabled(int enabled) {
     session->dump = enabled != 0;
     session->dump_failed = false;
 }
+extern "C" void gpu_hd_textures_toggle_preview(void) {
+    if (!session || !session->replacements) return;
+    /* Drain queued GL draws and discard held presents. Keep VRAM authority,
+     * upload identities and both decoded and GPU-resident images intact. */
+    gl_renderer_invalidate_present();
+    session->native_preview = !session->native_preview;
+}
+extern "C" int gpu_hd_textures_native_preview(void) { return session && session->native_preview; }
 extern "C" int gpu_hd_textures_replacements_enabled(void) { return session && session->replacements; }
 extern "C" int gpu_hd_textures_dump_enabled(void) { return session && session->dump; }
 extern "C" int gpu_hd_textures_active(void) { return session && (session->replacements || session->dump); }
@@ -576,7 +585,7 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
     HdTextureDrawQuery query{};
     if (!make_query(tp, cx, cy, limits, window, query)) return 0;
     dump_query(query, semi);
-    if (!session->replacements) return 0;
+    if (!session->replacements || session->native_preview) return 0;
     /* The lease is made only for a draw that matched: most textured draws
      * (world geometry) miss, thousands per frame on the render thread. */
     std::unique_ptr<Lease> lease;

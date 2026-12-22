@@ -241,6 +241,11 @@ if(BUILD_TESTING)
     target_compile_features(atomic_file_write_test PRIVATE cxx_std_17)
     add_test(NAME atomic_file_write_test COMMAND atomic_file_write_test)
 
+    add_executable(host_data_dir_test tests/test_host_data_dir.cpp)
+    target_include_directories(host_data_dir_test PRIVATE include)
+    target_compile_features(host_data_dir_test PRIVATE cxx_std_17)
+    add_test(NAME host_data_dir_test COMMAND host_data_dir_test)
+
     add_executable(openxr_ready_state_test tests/test_openxr_ready_state.c)
     target_include_directories(openxr_ready_state_test PRIVATE include)
     add_test(NAME openxr_ready_state_test COMMAND openxr_ready_state_test)
@@ -1331,6 +1336,22 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         SDL_MAIN_HANDLED
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(host_keymap_test PRIVATE ${PSX_SDL_LIBRARIES})
+
+    # One set of controller settings, applied before either launch path starts
+    # SDL's gamepads.
+    add_executable(host_controller_hints_test tests/test_host_controller_hints.c)
+    target_include_directories(host_controller_hints_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(host_controller_hints_test PRIVATE
+        SDL_MAIN_HANDLED
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(host_controller_hints_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME host_controller_hints_test COMMAND host_controller_hints_test)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME host_controller_hints_order
+            COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_controller_hints_order.py)
+    endif()
     add_test(NAME host_keymap_test COMMAND host_keymap_test)
 
     add_executable(host_osd_wrap_test tests/test_host_osd_wrap.c)
@@ -1739,6 +1760,27 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME gpu_textured_dot_nw_shift_exec_test
              COMMAND gpu_textured_dot_nw_shift_exec_test)
+
+    # Gouraud vertex colours reach the software rasterizer with 8-bit channels.
+    add_executable(gpu_gouraud_colour_exec_test
+        tests/test_gpu_gouraud_colour_exec.c
+        src/gpu_sw_renderer.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
+    target_include_directories(gpu_gouraud_colour_exec_test PRIVATE
+        include
+        src)
+    if(UNIX)
+        target_link_libraries(gpu_gouraud_colour_exec_test PRIVATE m)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(gpu_gouraud_colour_exec_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(gpu_gouraud_colour_exec_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME gpu_gouraud_colour_exec_test
+             COMMAND gpu_gouraud_colour_exec_test)
 
     # auto_ui_squash corrects untextured HUD fills with their textured frames.
     add_executable(ws_auto_ui_untextured_exec_test
@@ -3476,6 +3518,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         add_test(NAME mod_bezel_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_bezel.py)
+        add_test(NAME mod_fps_counter_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_fps_counter.py
+                         --cxx ${CMAKE_CXX_COMPILER})
         add_test(NAME rewind_toggle_combo_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rewind_toggle_combo.py)
@@ -3710,6 +3756,28 @@ elseif(NOT MSVC)
 endif()
 
 # Fixtures compiling the real mod runtime also need its read-only installer.
+# Symbols the real sio.c needs that its standalone tests do not all bring. One
+# symbol group per archive member: a test's own definition always wins.
+if(BUILD_TESTING)
+    add_library(sio_test_stubs STATIC
+        tests/sio_stubs/latency_ring_stub.c
+        tests/sio_stubs/host_read_stub.c
+        tests/sio_stubs/memcard_debug_stub.c)
+    target_include_directories(sio_test_stubs PRIVATE include)
+    foreach(fixture
+            sio_dualshock_p2_p3_test sio_dualshock_config_replies_test
+            sio_card_irq_integrity_test sio_digital_command_test
+            sio_digital_command_multitap_test sio_digital_command_dual_multitap_test
+            sio_port_swap_1p_test sio_port_swap_2p_test sio_port_swap_5p_test
+            sio_dualshock_rumble_test sio_jogcon_protocol_test
+            sio_guncon_p2_test sio_guncon_p5_test sio_mouse_p2_test sio_mouse_p5_test
+            sio_negcon_protocol_test sio_negcon_protocol_multitap_test
+            psx_pad_apply_test sio_spu_istat_ownership_test sio_card_protocol_test)
+        if(TARGET ${fixture})
+            target_link_libraries(${fixture} PRIVATE sio_test_stubs)
+        endif()
+    endforeach()
+endif()
 if(BUILD_TESTING)
     foreach(fixture pgxp_session_test pgxp_session_hooks_test mod_runtime_test netplay_view_mods_test mod_runtime_cache_test mod_resident_test)
         target_sources(${fixture} PRIVATE src/texture_pack_install.cpp src/duckstation_texture_pack.cpp tests/texture_install_stb.cpp)

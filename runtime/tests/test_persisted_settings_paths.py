@@ -46,6 +46,15 @@ def main():
                  'anchor_on_exe_dir', 'anchor_card_path'):
         start = text.index('static std::filesystem::path ' + name + '(')
         adapters.append(text[start:text.index('\n}\n', start) + 2])
+    # --memcard-dir is for one run: every save of the launcher's result puts
+    # the stored card places back.
+    start = text.index('static void keep_stored_card_paths(')
+    adapters.append(text[start:text.index('\n}\n', start) + 2])
+    saves = text.split('PSXRecompV4::UserSettings save = seed;')[1:]
+    assert len(saves) == 2, len(saves)
+    for save in saves:
+        assert save.index('if (cli_memcard_dir)') < save.index('keep_stored_card_paths(argv[0], save,') \
+            < save.index('save_user_settings('), 'a launcher save keeps the --memcard-dir override'
     config = (root.parent / 'recompiler/src/config_loader.cpp').read_text(encoding='utf-8')
     start = config.index('fs::path relative_to_folder(')
     relative_adapter = config[start:config.index('\n}\n', start) + 2]
@@ -74,6 +83,10 @@ namespace fs = std::filesystem;
 namespace PSXRecompV4 {
 fs::path relative_to_folder(const fs::path& p, const fs::path& folder,
                             const fs::path& install_root = {});
+struct UserSettings {
+    bool has_memcard_dir = false, has_memcard1_path = false, has_memcard2_path = false;
+    fs::path memcard_dir, memcard1_path, memcard2_path;
+};
 ''' + relative_adapter + '''
 }
 static std::filesystem::path exe_dir_from_argv(const char* dir) {
@@ -92,6 +105,19 @@ int main(int argc, char** argv) {
       : mode == "anchor"    ? anchor_on_exe_dir(argv[3], path)
       : mode == "card"      ? anchor_card_path(argv[3], path)
       :                       normalize_disc_path_for_launch(path);
+    if (mode == "override") {
+        /* The run used /override; settings.toml named only a folder. */
+        PSXRecompV4::UserSettings save, stored;
+        save.has_memcard_dir = save.has_memcard1_path = save.has_memcard2_path = true;
+        save.memcard_dir = save.memcard1_path = save.memcard2_path = "/override";
+        stored.memcard_dir = path;
+        stored.has_memcard_dir = !path.empty();
+        keep_stored_card_paths(argv[3], save, stored);
+        if (save.has_memcard_dir != !path.empty() || save.has_memcard1_path ||
+            save.has_memcard2_path || !save.memcard1_path.empty() ||
+            !save.memcard2_path.empty()) return 1;
+        resolved = save.memcard_dir;
+    }
     if (mode == "sidecar") {
         write_cached_path(argv[3], "disc.cfg", path);
         resolved = read_cached_path(argv[3], "disc.cfg");
@@ -149,6 +175,9 @@ int main(int argc, char** argv) {
         check('card', '../saves', (base/'saves').as_posix())
         check('card', product/'cards', (product/'cards').as_posix())
         check('card', '', '')
+        check('override', '', '')
+        check('override', '../saves', (base/'saves').as_posix())
+        check('override', product/'cards', (product/'cards').as_posix())
         print('persisted paths: disc consumers and sidecar save/reopen '
               '(relative, absolute, empty, missing, CLI cwd, Windows UNC) '
               'and BIOS/memory card (".", relative, absolute, empty) passed')
