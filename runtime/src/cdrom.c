@@ -2823,8 +2823,10 @@ static void process_pending(uint32_t cycles) {
 
     case 0x15: /* SeekL complete */
     case 0x16: /* SeekP complete */
-        stat_reg &= ~CDSTAT_SEEK;
-        stat_reg |= CDSTAT_READ;   /* PSX-CD-003: GT1 waits for READ after seek */
+        /* The drive pauses on the target. Seek, Play and Read are never set
+         * together, and Read belongs to ReadN/ReadS (PSX-SPX, "Stat Seek/Play/Read bits");
+         * start_read_stream and read_seek_landed raise it there. */
+        stat_reg &= ~(CDSTAT_SEEK | CDSTAT_READ);
         setloc_seek_far = 0;
         setloc_pending = 0;
         last_sector_have_raw = GETLOCL_NO_HEADER;

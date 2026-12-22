@@ -89,6 +89,13 @@ int main(void) {
     /* Standby after SeekL: the seek completed, no data sector since [C6]. */
     setup(); target(1000); command(0x15); ack(); wait_complete(); ack();
     CHECK(!(stat_reg&CDSTAT_SEEK),"SeekL completed");
+    CHECK(!(stat_reg&(CDSTAT_READ|CDSTAT_PLAY)),"a finished SeekL does not claim to read");
+    target(1000); command(0x16); ack(); wait_complete(); ack();
+    CHECK(!(stat_reg&(CDSTAT_SEEK|CDSTAT_READ|CDSTAT_PLAY)),"nor does SeekP");
+    command(6); ack();
+    for(int i=0;i<4000 && irq_flag!=CDIRQ_DATA_READY;i++) advance(1000);
+    CHECK((stat_reg&(CDSTAT_SEEK|CDSTAT_READ))==CDSTAT_READ,"ReadN after the seek does");
+    setup(); target(1000); command(0x15); ack(); wait_complete(); ack();
     CHECK(getlocl()==CDIRQ_ERROR && error80(),"standby after SeekL is INT5 80h");
     ack();
 
