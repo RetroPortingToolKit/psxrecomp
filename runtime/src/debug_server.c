@@ -357,7 +357,7 @@ static int s_input_frames_tap[6];
 
 static int arm_tap_pad(int port, int buttons, int frames, int connected)
 {
-    if (port < 3 || port > 8) return 0;
+    if (port < 3 || port > PSX_MAX_PLAYERS) return 0;
     s_pad_connected_override[port - 1] = connected;
     s_input_override_tap[port - 3] = buttons & 0xFFFF;
     s_input_frames_tap[port - 3] = frames;
@@ -8660,6 +8660,16 @@ static uint8_t clamp_u8_arg(int v, uint8_t dflt) {
     return (uint8_t)(v > 255 ? 255 : v);
 }
 
+/* A seat the build has no pad for must fail loudly: "ok" would look driven. */
+static int input_port_valid(int id, int port)
+{
+    char text[80];
+    if (port >= 1 && port <= PSX_MAX_PLAYERS) return 1;
+    snprintf(text, sizeof(text), "port must be 1 to %d in this build", PSX_MAX_PLAYERS);
+    send_err(id, text);
+    return 0;
+}
+
 static void handle_set_input(int id, const char *json)
 {
     char val_str[32];
@@ -8689,6 +8699,7 @@ static void handle_set_input(int id, const char *json)
     if (pad_type < -1 || pad_type > 2) {
         send_err(id, "pad_type must be -1 (automatic), 0, 1, or 2"); return;
     }
+    if (!input_port_valid(id, json_get_int(json, "port", 1))) return;
     if (json_get_int(json, "port", 1) == 2) {
         s_pad_connected_override[1] = connected;
         s_input_override_p2 = (int)(hex_to_u32(val_str) & 0xFFFFu);
@@ -8746,6 +8757,7 @@ static void handle_press(int id, const char *json)
     if (pad_type < -1 || pad_type > 2) {
         send_err(id, "pad_type must be -1 (automatic), 0, 1, or 2"); return;
     }
+    if (!input_port_valid(id, json_get_int(json, "port", 1))) return;
     if (json_get_int(json, "port", 1) == 2) {
         s_pad_connected_override[1] = connected;
         s_input_override_p2 = buttons & 0xFFFF;
