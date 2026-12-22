@@ -3407,6 +3407,11 @@ GameOptions load_game_options(const fs::path& path, const std::string& game_id) 
 
 // ---- UserSettings (settings.toml) — launcher-written override layer ----
 
+/* settings.toml key of a zero-based player slot: p1_device, p8_mode, ... */
+static std::string player_key(int slot, const char* name) {
+    return "p" + std::to_string(slot + 1) + "_" + name;
+}
+
 UserSettings load_user_settings(const fs::path& path) {
     UserSettings s;
     std::error_code ec;
@@ -3702,21 +3707,13 @@ UserSettings load_user_settings(const fs::path& path) {
     }
     if (doc.contains("controller")) {
         const toml::value& ct = toml::find(doc, "controller");
-        static const char* kDevKeys[] = {
-            "p1_device", "p2_device", "p3_device", "p4_device",
-            "p5_device", "p6_device", "p7_device", "p8_device"};
-        static const char* kModeKeys[] = {
-            "p1_mode", "p2_mode", "p3_mode", "p4_mode",
-            "p5_mode", "p6_mode", "p7_mode", "p8_mode"};
-        static const char* kDzKeys[] = {
-            "p1_deadzone", "p2_deadzone", "p3_deadzone", "p4_deadzone",
-            "p5_deadzone", "p6_deadzone", "p7_deadzone", "p8_deadzone"};
-        static const char* kAnalogKeys[] = {
-            "p1_analog", "p2_analog", "p3_analog", "p4_analog",
-            "p5_analog", "p6_analog", "p7_analog", "p8_analog"};
         for (int i = 0; i < UserSettings::kMaxControllerPlayers; ++i) {
-            if (ct.contains(kDevKeys[i])) try_get([&]{
-                const auto v = toml::find<std::string>(ct, kDevKeys[i]);
+            const std::string dev_key = player_key(i, "device");
+            const std::string mode_key = player_key(i, "mode");
+            const std::string dz_key = player_key(i, "deadzone");
+            const std::string analog_key = player_key(i, "analog");
+            if (ct.contains(dev_key)) try_get([&]{
+                const auto v = toml::find<std::string>(ct, dev_key);
                 if (!v.empty()) {
                     s.p_device[i] = v;
                     s.has_p_device[i] = true;
@@ -3724,18 +3721,18 @@ UserSettings load_user_settings(const fs::path& path) {
             });
             // Legacy boolean form first (true->analog, false->digital); the
             // string `*_mode` keys override when present.
-            if (ct.contains(kAnalogKeys[i])) try_get([&]{
-                s.p_mode[i] = toml::find<bool>(ct, kAnalogKeys[i])
+            if (ct.contains(analog_key)) try_get([&]{
+                s.p_mode[i] = toml::find<bool>(ct, analog_key)
                                   ? PAD_MODE_ANALOG : PAD_MODE_DIGITAL;
                 s.has_p_mode[i] = true;
             });
-            if (ct.contains(kModeKeys[i])) try_get([&]{
+            if (ct.contains(mode_key)) try_get([&]{
                 s.p_mode[i] = pad_mode_from_settings_string(
-                    toml::find<std::string>(ct, kModeKeys[i]), PAD_MODE_ANALOG);
+                    toml::find<std::string>(ct, mode_key), PAD_MODE_ANALOG);
                 s.has_p_mode[i] = true;
             });
-            if (ct.contains(kDzKeys[i])) try_get([&]{
-                const auto n = toml::find<int64_t>(ct, kDzKeys[i]);
+            if (ct.contains(dz_key)) try_get([&]{
+                const auto n = toml::find<int64_t>(ct, dz_key);
                 if (n >= 0 && n <= 32767) {
                     s.p_deadzone[i] = (int)n;
                     s.has_p_deadzone[i] = true;
@@ -4014,25 +4011,16 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
                 any_ctrl = true;
         }
         if (any_ctrl) {
-            static const char* kDevKeys[] = {
-                "p1_device", "p2_device", "p3_device", "p4_device",
-                "p5_device", "p6_device", "p7_device", "p8_device"};
-            static const char* kModeKeys[] = {
-                "p1_mode", "p2_mode", "p3_mode", "p4_mode",
-                "p5_mode", "p6_mode", "p7_mode", "p8_mode"};
-            static const char* kDzKeys[] = {
-                "p1_deadzone", "p2_deadzone", "p3_deadzone", "p4_deadzone",
-                "p5_deadzone", "p6_deadzone", "p7_deadzone", "p8_deadzone"};
             f << "\n[controller]\n";
             write_extra("controller",false);
             for (int i = 0; i < UserSettings::kMaxControllerPlayers; ++i) {
                 if (s.has_p_device[i])
-                    f << kDevKeys[i] << " = \"" << s.p_device[i] << "\"\n";
+                    f << player_key(i, "device") << " = \"" << s.p_device[i] << "\"\n";
                 if (s.has_p_mode[i])
-                    f << kModeKeys[i] << "   = \""
+                    f << player_key(i, "mode") << "   = \""
                       << pad_mode_to_string(s.p_mode[i]) << "\"\n";
                 if (s.has_p_deadzone[i])
-                    f << kDzKeys[i] << " = " << s.p_deadzone[i] << "\n";
+                    f << player_key(i, "deadzone") << " = " << s.p_deadzone[i] << "\n";
             }
             if (s.has_multitap_enabled)
                 f << "multitap  = " << (s.multitap_enabled ? "true" : "false")
