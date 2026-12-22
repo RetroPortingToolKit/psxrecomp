@@ -165,7 +165,7 @@ static void explicit_consumer_hold(void) {
         uint8_t* before = malloc(size); uint8_t* after = malloc(size);
         CHECK(before && after); cdrom_snapshot_write(before);
         wire[size - 1 - CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF9_BYTES -
-             CDROM_SNAP_CDFA_BYTES] = 2; /* CDF7 held flag */
+             CDROM_SNAP_CDFA_BYTES - CDROM_SNAP_CDFB_BYTES] = 2; /* CDF7 held flag */
         CHECK(!cdrom_snapshot_validate(wire, size));
         CHECK(!cdrom_snapshot_read(wire, size));
         cdrom_snapshot_write(after); CHECK(!memcmp(before, after, size));

@@ -7,12 +7,13 @@
 #include "cdrom_test_latency.h"
 /* Byte sizes of the trailing snapshot sections (see cdrom_snap_emit): CDF7
  * (tag + held flag), CDF8 (tag + command latency), CDF9 (tag + pickup
- * position + pause flag) and CDFA (tag + XA output resampler). The CDF6
+ * position + pause flag), CDFA (tag + XA output resampler) and CDFB. The CDF6
  * pickup window ends just before them. */
 #define CDROM_SNAP_CDF7_BYTES 5u
 #define CDROM_SNAP_CDF8_BYTES 8u
 #define CDROM_SNAP_CDF9_BYTES 9u
 #define CDROM_SNAP_CDFA_BYTES 17u
+#define CDROM_SNAP_CDFB_BYTES 8u /* tag + seek spread generator */
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -178,7 +179,7 @@ static void snapshot_keeps_pickup_relative(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* An impossible window is rejected before the controller changes. */
-    memset(wire + size - CDROM_SNAP_CDFA_BYTES - CDROM_SNAP_CDF9_BYTES -
+    memset(wire + size - CDROM_SNAP_CDFB_BYTES - CDROM_SNAP_CDFA_BYTES - CDROM_SNAP_CDF9_BYTES -
            CDROM_SNAP_CDF8_BYTES - CDROM_SNAP_CDF7_BYTES - 4, 0x7f, 4);
     CHECK(!cdrom_snapshot_validate(wire, size));
     CHECK(!cdrom_snapshot_read(wire, size));
@@ -234,7 +235,7 @@ static void snapshot_keeps_command_latency(void) {
     CHECK(!queued_cmd.pending && irq_flag == CDIRQ_ACK);
 
     /* A latency longer than any command's is rejected. */
-    memset(wire + size - CDROM_SNAP_CDFA_BYTES - CDROM_SNAP_CDF9_BYTES - 4, 0x7f, 4);
+    memset(wire + size - CDROM_SNAP_CDFB_BYTES - CDROM_SNAP_CDFA_BYTES - CDROM_SNAP_CDF9_BYTES - 4, 0x7f, 4);
     CHECK(!cdrom_snapshot_validate(wire, size));
 
     free(wire); free(after);
