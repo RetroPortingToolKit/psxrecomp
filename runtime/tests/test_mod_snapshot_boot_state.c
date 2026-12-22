@@ -76,6 +76,12 @@ int main(void) {
     cpu.pc=0x80050044;
     assert(boot_state_save_buffer_raw(&cpu,123,0x801b0000,&legacy,&legacy_len));
     assert(test_u32(legacy + 4)==BOOT_STATE_VERSION_WITHOUT_HOST);
+    /* Every older layout is refused at the header; nothing is converted. */
+    for(uint32_t v=1;v<BOOT_STATE_VERSION_WITHOUT_HOST;++v) {
+        u32(legacy+4,v);
+        assert_refused_untouched(legacy,legacy_len,&cpu);
+    }
+    u32(legacy+4,BOOT_STATE_VERSION_WITHOUT_HOST);
     assert(psx_mod_register_snapshot_guard("test.guard",NULL,1,guard_validate));
     for(unsigned enabled=0;enabled<2;++enabled) {
         guard_active=enabled;
