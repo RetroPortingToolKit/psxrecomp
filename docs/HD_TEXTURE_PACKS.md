@@ -34,6 +34,26 @@ and select OpenGL to see the example title textures.
 You can also select a pack's `replacements` directory directly, with `dumps`
 beside it. Keep editable packs outside `mods/bundled`, which builds regenerate.
 
+## Compare replacements in place
+
+A game can opt into a temporary preview key on its runtime target. For
+example, after calling `psxrecomp_add_game_runtime`, add
+
+```cmake
+target_compile_definitions(psx-runtime PRIVATE
+    PSX_HD_TEXTURE_TOGGLE_SCANCODE=SDL_SCANCODE_RIGHTBRACKET)
+```
+
+With replacements enabled, press the physical key once to see the original
+textures and again to restore the pack. The focused game window handles
+unmodified presses only. The shortcut has no default binding, on-screen
+message or saved setting. It also works in Release builds.
+
+The renderer keeps tracking uploads and collecting any requested dumps.
+The next textured draw uses the selected mode, including for cached images.
+Pixels already drawn into a retained background change when the game redraws
+that background.
+
 ## Dump and edit textures
 
 1. Enable **HD Texture Packs**, disable **Load replacements**, and enable

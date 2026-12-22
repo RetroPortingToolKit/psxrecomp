@@ -21,6 +21,10 @@ int gpu_hd_textures_validate_install(const char* input, const char* game_id,
 void gpu_hd_textures_shutdown(void);
 int gpu_hd_textures_reload(char* error, size_t capacity);
 void gpu_hd_textures_set_dump_enabled(int enabled);
+/* Emulation thread: preview native textures without changing the pack or its tracking. */
+void gpu_hd_textures_toggle_preview(void);
+/* Whether draws currently bypass the configured replacements. */
+int gpu_hd_textures_native_preview(void);
 int gpu_hd_textures_replacements_enabled(void);
 int gpu_hd_textures_dump_enabled(void);
 int gpu_hd_textures_active(void);
