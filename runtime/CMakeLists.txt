@@ -3710,6 +3710,28 @@ elseif(NOT MSVC)
 endif()
 
 # Fixtures compiling the real mod runtime also need its read-only installer.
+# Symbols the real sio.c needs that its standalone tests do not all bring. One
+# symbol group per archive member: a test's own definition always wins.
+if(BUILD_TESTING)
+    add_library(sio_test_stubs STATIC
+        tests/sio_stubs/latency_ring_stub.c
+        tests/sio_stubs/host_read_stub.c
+        tests/sio_stubs/memcard_debug_stub.c)
+    target_include_directories(sio_test_stubs PRIVATE include)
+    foreach(fixture
+            sio_dualshock_p2_p3_test sio_dualshock_config_replies_test
+            sio_card_irq_integrity_test sio_digital_command_test
+            sio_digital_command_multitap_test sio_digital_command_dual_multitap_test
+            sio_port_swap_1p_test sio_port_swap_2p_test sio_port_swap_5p_test
+            sio_dualshock_rumble_test sio_jogcon_protocol_test
+            sio_guncon_p2_test sio_guncon_p5_test sio_mouse_p2_test sio_mouse_p5_test
+            sio_negcon_protocol_test sio_negcon_protocol_multitap_test
+            psx_pad_apply_test sio_spu_istat_ownership_test sio_card_protocol_test)
+        if(TARGET ${fixture})
+            target_link_libraries(${fixture} PRIVATE sio_test_stubs)
+        endif()
+    endforeach()
+endif()
 if(BUILD_TESTING)
     foreach(fixture pgxp_session_test pgxp_session_hooks_test mod_runtime_test netplay_view_mods_test mod_runtime_cache_test mod_resident_test)
         target_sources(${fixture} PRIVATE src/texture_pack_install.cpp src/duckstation_texture_pack.cpp tests/texture_install_stb.cpp)
