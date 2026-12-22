@@ -12,6 +12,7 @@
 
 #include "cdrom.h"
 #include "cdrom_seek_time.h"
+#include "psx_video_timing.h"
 #include "cdrom_irq.h"
 #include "cdrom_lid.h"
 #include "dma.h"
@@ -425,7 +426,7 @@ uint32_t g_cd_overwrite_last_frame = 0;
 /* 'instant' disc speed (divisor 0): as fast as the engine can absorb WITHOUT
  * starving the 60Hz VBLANK or the main loop. A flat CDROM_MIN_DELAY collapses
  * every sector read to 500cy, so a multi-sector load fires ~1100 DMA-completion
- * IRQs per VBLANK frame (564480/500). That buries VBLANK and the main loop
+ * IRQs per VBLANK frame (566204/500). That buries VBLANK and the main loop
  * under a DMA-IRQ storm — the field loop is pinned and the watchdog reports a
  * freeze. Floor the per-response period so at most ~CDROM_INSTANT_MAX_PER_FRAME
  * sector IRQs land per frame. At 32/frame this is still ~3x faster than 4x
@@ -434,7 +435,7 @@ uint32_t g_cd_overwrite_last_frame = 0;
  * guarantee in interrupts.c (the real anti-starvation fix); this floor keeps
  * the exception VOLUME sane so the framerate doesn't collapse. Tunable via the
  * MAX_PER_FRAME knob. */
-#define VBLANK_CYCLES_NTSC          564480   /* 33.8688 MHz / 60 Hz; matches interrupts.c */
+#define VBLANK_CYCLES_NTSC          ((int)PSX_VBLANK_CYCLES_NTSC)
 #define CDROM_INSTANT_MAX_PER_FRAME_DEFAULT 32
 #define CDROM_SINGLE_SPEED_SECTOR_CYCLES 451584
 

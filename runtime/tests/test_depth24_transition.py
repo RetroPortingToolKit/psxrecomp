@@ -39,6 +39,7 @@ FIXTURE = r'''
 #include <stdlib.h>
 #include "psx_video_timing.h"
 int psx_video_timing_set_pal(int pal) { return pal; }
+int psx_video_timing_set_interlaced(int on) { return on; }
 static uint32_t hres1, hres2, vres, video_mode, display_depth;
 static uint32_t vertical_interlace, interlace_field, reverse_flag, s_d24_upload_x1;
 static int s_depth24_skip_up, s_up_nrects, s_d24_skip_fb, s_cpu_auth_dual, s_raster_ok = 1;

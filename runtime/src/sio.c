@@ -13,6 +13,7 @@
  */
 
 #include "sio.h"
+#include "psx_video_timing.h"
 #if PSX_RECORD_GUEST_LATENCY
 #include "latency_ring.h"
 #endif
@@ -657,10 +658,9 @@ int sio_card_handoff_cap(void) { return CARD_HANDOFF_CAP; }
 int sio_card_handoff_armed(void) { return s_card_handoff_armed; }
 
 int sio_hold_present_for_card(void) {
-    /* NTSC VBlank period — matches interrupts.c VBLANK_CYCLES. */
     enum { SIO_PRESENT_HOLD_STALE_VB = 10 };
     static const uint64_t stale_cycles =
-        564480ull * (uint64_t)SIO_PRESENT_HOLD_STALE_VB;
+        (uint64_t)PSX_VBLANK_CYCLES_NTSC * SIO_PRESENT_HOLD_STALE_VB;
     static uint32_t s_hold_seq;
     static uint64_t s_hold_progress_cyc;
     static int s_hold_armed;

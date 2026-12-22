@@ -4708,6 +4708,7 @@ static void gpu_reset_state(int clear_vram) {
     (void)psx_video_timing_set_pal(0);
     display_depth = 0;
     vertical_interlace = 0;
+    (void)psx_video_timing_set_interlaced(0);
 
     display_disabled = 1;  /* display is OFF after reset */
     irq1_flag = 0;
@@ -9005,6 +9006,7 @@ static void gp1_display_mode(uint32_t val) {
     }
     display_depth = new_depth;
     vertical_interlace = (val >> 5) & 1;
+    (void)psx_video_timing_set_interlaced((int)vertical_interlace);
     /* GPUSTAT.13 holds the legacy constant 0 in progressive (see the vblank
      * field flip); clear it on the switch so a title that toggles interlace
      * on and back off doesn't leave the field bit latched at 1. */
@@ -9296,6 +9298,7 @@ int gpu_snapshot_read(const uint8_t *p, uint32_t len) {
     pst_r_init(&r, p, len);
     if (!gpu_snap_parse(&r)) return 0;
     (void)psx_video_timing_set_pal((int)video_mode);
+    (void)psx_video_timing_set_interlaced((int)vertical_interlace);
     ws_reset_scene_history();
     ws_scene_hold_reset(&s_ws_scene_hold);
     ws_world_scale_reset(&ws_world_scale, (uint32_t)s_frame_count);

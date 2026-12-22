@@ -234,6 +234,7 @@ uint32_t g_psx_ram_mask = 0x001FFFFFu;
 int gte_nclip_zero_positive(int32_t mac0, uint32_t pc)
 { (void)mac0; (void)pc; return 0; }
 void psx_video_timing_set_pal(int pal) { (void)pal; }
+void psx_video_timing_set_interlaced(int on) { (void)on; }
 GrBackend gr_backend(void) { return GR_BACKEND_SOFTWARE; }
 int gl_renderer_texture_banks_supported(void) { return 0; }
 int gl_renderer_select_texture_bank(uint16_t id) { return id == 0; }

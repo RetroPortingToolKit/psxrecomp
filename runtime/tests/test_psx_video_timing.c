@@ -39,6 +39,7 @@ static void run_until(uint64_t t) {
 /* Mirrors gpu.c gp1_display_mode: decode the GP1(08h) word, report it. */
 static void gp1_display_mode(uint32_t word) {
     (void)psx_video_timing_set_pal(psx_gp1_display_mode_is_pal(word));
+    (void)psx_video_timing_set_interlaced((int)((word >> 5) & 1u));
     /* A write is serviced at the guest cycle it happens: an edge that became
      * due on the switch is taken there. */
     while (psx_vblank_edge_due(s_since_vblank)) {
@@ -69,9 +70,9 @@ int main(void) {
 
     /* Power-on default and the derived clocks for each standard. */
     expect_u64("default ntsc", (uint64_t)psx_video_timing_is_pal(), 0u);
-    expect_u64("ntsc period", g_psx_vblank_cycles, 564480u);
+    expect_u64("ntsc period", g_psx_vblank_cycles, 566204u);
     expect_u64("ntsc lines", g_psx_lines_per_frame, 263u);
-    expect_u64("ntsc hblank", g_psx_hblank_cycles, 2146u);
+    expect_u64("ntsc hblank", g_psx_hblank_cycles, 2152u);
     expect_u64("gp1 0x08000008 is pal",
                (uint64_t)psx_gp1_display_mode_is_pal(0x08000008u), 1u);
     expect_u64("gp1 0x08000002 is ntsc",
@@ -84,7 +85,7 @@ int main(void) {
                    psx_video_timing_generation(), gen);
     }
 
-    /* 1. NTSC frames: 564480 cycles each. */
+    /* 1. NTSC frames: 566204 cycles each. */
     run_until(2u * N);
     expect_edge(0, N);
     expect_edge(1, 2u * N);
@@ -107,13 +108,13 @@ int main(void) {
     expect_edge(4, 2u * N + 3u * P);
 
     /* 3. PAL -> NTSC before the NTSC period elapsed (WipEout 3 PAL + NTSC
-     * patch writes GP1(08h)=0x08000002): the frame ends 564480 from its
-     * start, then every frame is 564480. */
+     * patch writes GP1(08h)=0x08000002): the frame ends 566204 from its
+     * start, then every frame is 566204. */
     {
         const uint64_t start = 2u * N + 3u * P;
         run_until(start + 200000u);
         gp1_display_mode(0x08000002u);
-        expect_u64("ntsc after GP1(08h) bit 3 clear", g_psx_vblank_cycles, 564480u);
+        expect_u64("ntsc after GP1(08h) bit 3 clear", g_psx_vblank_cycles, 566204u);
         run_until(start + 3u * N);
         expect_u64("edges through ntsc", s_edge_count, 8u);
         expect_edge(5, start + N);
@@ -123,11 +124,11 @@ int main(void) {
 
     /* 4. PAL -> NTSC after the NTSC period already elapsed: the frame in
      * progress ends at the switch; the overshoot carries, so the frame grid
-     * stays on start + k * 564480. */
+     * stays on start + k * 566204. */
     {
         const uint64_t start = 2u * N + 3u * P + 3u * N;
         gp1_display_mode(0x08000008u);           /* back to PAL at an edge */
-        run_until(start + 600000u);              /* past 564480, short of PAL */
+        run_until(start + 600000u);              /* past 566204, short of PAL */
         expect_u64("no edge yet in pal frame", s_edge_count, 8u);
         gp1_display_mode(0x08000000u);           /* NTSC */
         expect_u64("edge at switch", s_edge_count, 9u);
@@ -136,6 +137,26 @@ int main(void) {
         expect_edge(9, start + 2u * N);
         expect_edge(10, start + 3u * N);
         expect_u64("edges through late switch", s_edge_count, 11u);
+    }
+
+    /* 5. Interlace (GP1(08h) bit 5): NTSC fields are half a line shorter, a
+     * line is as long. PAL keeps its period. */
+    {
+        const uint64_t I = PSX_VBLANK_CYCLES_NTSC_INTERLACED;
+        const uint64_t start = 2u * N + 3u * P + 6u * N;
+        const uint32_t gen = psx_video_timing_generation();
+        expect_u64("half a line", N - I, 1077u);
+        gp1_display_mode(0x08000024u);           /* NTSC, 480i */
+        expect_u64("interlaced period", g_psx_vblank_cycles, 565127u);
+        expect_u64("interlaced hblank", g_psx_hblank_cycles, 2152u);
+        expect_u64("interlace is a change", psx_video_timing_generation(), gen + 1u);
+        run_until(start + 2u * I);
+        expect_edge(11, start + I);
+        expect_edge(12, start + 2u * I);
+        gp1_display_mode(0x0800002Cu);           /* PAL, interlaced */
+        expect_u64("pal interlaced period", g_psx_vblank_cycles, 680823u);
+        gp1_display_mode(0x08000000u);
+        expect_u64("progressive again", g_psx_vblank_cycles, 566204u);
     }
 
     if (s_failures) {

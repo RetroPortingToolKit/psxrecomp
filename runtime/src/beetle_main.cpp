@@ -3,6 +3,7 @@
  * Beetle's framebuffer, keyboard input, TCP debug server on port 4382
  * (--port N). */
 
+#include "psx_video_timing.h"
 #include "psx_sdl.h"
 #include "frame_pacing.h"
 #include "parity_trace.h"
@@ -261,7 +262,7 @@ int main(int argc, char** argv) {
             SDL_RenderPresent(ren);
         }
 
-        /* Wall-clock pacing to PSX-native 59.94 Hz for apples-to-apples
+        /* Wall-clock pacing to PSX-native rate for apples-to-apples
          * comparison with psx-runtime. Press TAB on the Beetle window to
          * sustain unlocked rate (turbo). */
         const Uint8* keys = SDL_GetKeyboardState(NULL);
@@ -273,7 +274,7 @@ int main(int argc, char** argv) {
             return (u && u[0] && u[0] != '0') ? 1 : 0;
         }();
         if (unpaced) continue;
-        constexpr double FRAME_MS = 1000.0 / 59.94;
+        constexpr double FRAME_MS = 1000.0 * PSX_VBLANK_CYCLES_NTSC / 33868800.0;
         static FramePacer pacer = { 0 };
         frame_pacer_wait(&pacer, FRAME_MS);
     }
