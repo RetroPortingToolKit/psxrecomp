@@ -27,7 +27,6 @@ extern SDL_Thread *fmv_hd_test_start_thread(SDL_ThreadFunction, void *);
 #define realloc fmv_hd_test_realloc
 #endif
 
-#define FMV_MAX_MOVIES   64     /* one pack can hold the movies of every disc of a title */
 #define FMV_RING         32
 #define FMV_WORKERS      6
 #define FMV_FILE_MAX     (64u * 1024u * 1024u)
@@ -58,8 +57,10 @@ typedef struct Slot {
 } Slot;
 
 static int s_init = 0, s_enabled = 0;
-static Movie s_movies[FMV_MAX_MOVIES];
-static int s_nmovies = 0;
+/* Grows while the pack loads and is fixed before the workers start: they index
+ * it without the lock. FMV_FILE_MAX bounds what all the indexes may hold. */
+static Movie *s_movies = NULL;
+static int s_nmovies = 0, s_movies_cap = 0;
 static Slot s_ring[FMV_RING];
 static SDL_mutex *s_mutex;
 static SDL_cond *s_cond;
@@ -165,26 +166,29 @@ static int worker(void *arg) {
     return 0;
 }
 
-static void load_movie(const char *dir) {
-    if (s_nmovies >= FMV_MAX_MOVIES) return;
+/* Returns NULL, or why the movie stays native. */
+static const char *load_movie(const char *dir) {
     const size_t dir_len = strlen(dir);
-    if (dir_len >= sizeof s_movies[0].dir) return;
+    if (dir_len >= sizeof ((Movie *)0)->dir) return "path too long";
     char path[1100];
     snprintf(path, sizeof path, "%s/index.bin", dir);
     uint8_t *b = NULL; size_t len = 0;
-    if (!read_file(path, &b, &len)) return;
+    if (!read_file(path, &b, &len)) return "index.bin missing or too large";
     FmvHdIndexHeader h;
     const size_t v2_size = offsetof(FmvHdIndexHeader, stream_lba_lo);
-    if (len < v2_size) { free(b); return; }
+    if (len < v2_size) { free(b); return "index.bin truncated"; }
     memset(&h, 0, sizeof h);
     memcpy(&h, b, len >= sizeof h ? sizeof h : v2_size);
     const int v3 = memcmp(h.magic, "FMVHD003", 8) == 0;
-    if (v3 && len < sizeof h) { free(b); return; }
+    if (v3 && len < sizeof h) { free(b); return "index.bin truncated"; }
     /* Legacy indexes have no guest stream binding. Refuse by default: two
      * movies with the same image must never select each other's HD frame. */
     if (!v3) {
         const char *legacy = getenv("PSX_FMV_HD_LEGACY");
-        if (!legacy || strcmp(legacy, "1") != 0) { free(b); return; }
+        if (!legacy || strcmp(legacy, "1") != 0) {
+            free(b);
+            return "not an FMVHD003 index";
+        }
     }
     const size_t header_bytes = v3 ? sizeof h : v2_size;
     const uint64_t sig = (uint64_t)h.sig_w * h.sig_h;
@@ -198,38 +202,47 @@ static void load_movie(const char *dir) {
         h.off_x < -1 || h.off_x > 8192 || h.off_y < -1 || h.off_y > 8192 ||
         bytes > FMV_FILE_MAX - header_bytes ||
         lba_bytes > FMV_FILE_MAX - header_bytes - bytes ||
-        bytes + lba_bytes > len - header_bytes ||
-        bytes + lba_bytes > FMV_FILE_MAX - s_index_bytes) { free(b); return; }
+        bytes + lba_bytes > len - header_bytes) { free(b); return "invalid index.bin"; }
+    if (bytes + lba_bytes > FMV_FILE_MAX - s_index_bytes) { free(b); return "pack indexes too large"; }
     if (v3) {
         for (uint32_t i = 0; i < h.frames; ++i) {
             int32_t lba;
             memcpy(&lba, b + header_bytes + (size_t)bytes + (size_t)i * sizeof lba, sizeof lba);
             /* SetLoc names the stream start; decoded frames arrive at later
              * delivered sectors, potentially far beyond that target. */
-            if (lba < 0 || lba > (1 << 30)) { free(b); return; }
+            if (lba < 0 || lba > (1 << 30)) { free(b); return "invalid sector table"; }
             if (i) {
                 int32_t previous;
                 memcpy(&previous, b + header_bytes + (size_t)bytes + (size_t)(i - 1) * sizeof previous,
                        sizeof previous);
-                if (lba <= previous) { free(b); return; }
+                if (lba <= previous) { free(b); return "invalid sector table"; }
             }
         }
     }
+    if (s_nmovies == s_movies_cap) {
+        const int cap = s_movies_cap ? s_movies_cap * 2 : 16;
+        Movie *grown = (Movie *)realloc(s_movies, (size_t)cap * sizeof *grown);
+        if (!grown) { free(b); return "out of memory"; }
+        s_movies = grown;
+        s_movies_cap = cap;
+    }
     Movie *m = &s_movies[s_nmovies];
+    memset(m, 0, sizeof *m);
     memcpy(m->dir, dir, dir_len + 1);
     m->h = h;
     m->bound_stream = v3;
     m->sigs = (uint8_t *)malloc((size_t)bytes);
-    if (!m->sigs) { free(b); return; }
+    if (!m->sigs) { free(b); return "out of memory"; }
     memcpy(m->sigs, b + header_bytes, (size_t)bytes);
     if (v3) {
         m->frame_lbas = (int32_t *)malloc((size_t)lba_bytes);
-        if (!m->frame_lbas) { free(m->sigs); memset(m, 0, sizeof *m); free(b); return; }
+        if (!m->frame_lbas) { free(m->sigs); free(b); return "out of memory"; }
         memcpy(m->frame_lbas, b + header_bytes + (size_t)bytes, (size_t)lba_bytes);
     }
     s_index_bytes += (size_t)(bytes + lba_bytes);
     free(b);
     ++s_nmovies;
+    return NULL;
 }
 
 static void init_once(void) {
@@ -265,7 +278,8 @@ static void init_once(void) {
         char dir[1100];
         int dir_len = snprintf(dir, sizeof dir, "%s/%s", root, line);
         if (dir_len < 0 || (size_t)dir_len >= sizeof dir) continue;
-        load_movie(dir);
+        const char *refused = load_movie(dir);
+        if (refused) fprintf(stderr, "[fmv-hd] %s stays native: %s\n", line, refused);
     }
     free(txt);
     if (!s_nmovies) return;
@@ -303,7 +317,9 @@ void gpu_fmv_hd_shutdown(void) {
         free(s_movies[i].frame_lbas);
     }
     memset(s_ring, 0, sizeof s_ring);
-    memset(s_movies, 0, sizeof s_movies);
+    free(s_movies);
+    s_movies = NULL;
+    s_movies_cap = 0;
     if (s_cond) SDL_DestroyCond(s_cond);
     if (s_mutex) SDL_DestroyMutex(s_mutex);
     s_cond = NULL; s_mutex = NULL;
