@@ -5046,15 +5046,12 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         ((s_tex_filter==2 && untracked ? 0 : s_tex_filter) |
          (s_tex_lod && !untracked ? 16 : 0));
     int lim_buf[4];
-    int uv_buf[6];
+    float uv_off[2] = { 0.0f, 0.0f };
     if (!lim) {
         /* World polygons keep authored UVs and inclusive atlas bounds.
-         * Affine primitives keep the PS1 center-sampling compensation (rects
+         * Affine triangles get the center-sampling compensation (rects
          * arrive with their own precomputed bounds and compensated UVs). */
-        int *mu = uv_buf, *mv = uv_buf + 3;
-        for (int i = 0; i < 3; i++) { mu[i] = us[i]; mv[i] = vs[i]; }
-        psx_uv_tri_center_sample(xs, ys, mu, mv, s_pq_valid, lim_buf);
-        us = mu; vs = mv;
+        psx_uv_tri_center_sample(xs, ys, us, vs, s_pq_valid, uv_off, lim_buf);
         lim = lim_buf;
     }
     s_scene_prims_tex++;
@@ -5138,8 +5135,8 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         for (int i = 0; i < 3; i++, vp += TEXV) {
             vp[0] = s_pc_valid ? s_pc_x[i] : (float)xs[i];
             vp[1] = s_pc_valid ? s_pc_y[i] : (float)ys[i];
-            vp[2] = s_projected_uv_valid ? s_projected_u[i] : (float)us[i];
-            vp[3] = s_projected_uv_valid ? s_projected_v[i] : (float)vs[i];
+            vp[2] = s_projected_uv_valid ? s_projected_u[i] : (float)us[i] + uv_off[0];
+            vp[3] = s_projected_uv_valid ? s_projected_v[i] : (float)vs[i] + uv_off[1];
             vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
             vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
             vp[10] = (float)clut_x;  vp[11] = (float)clut_y;        /* a_clut   */

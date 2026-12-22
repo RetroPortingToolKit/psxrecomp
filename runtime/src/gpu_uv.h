@@ -26,14 +26,30 @@
  *     prim's uv +1 along each decreasing axis. The software rasterizer's
  *     own DDA truncates exactly like the PS1 and must NOT apply this.
  *
- * Derivative direction is area2-normalized (winding-independent); diagonal
- * (3D-ish) mappings — both derivatives nonzero on an axis — get no
- * compensation and no back-off tightening on that axis. Like Beetle, a rare
- * affine poly that happens to be axis-aligned accepts a one-texel shift in
- * exchange for correct 2D sprites. Perspective-correct world primitives must
- * retain their authored UVs: rounding their screen positions can make just
- * one triangle of a quad appear axis-aligned, moving its shared edge by a
- * texel. Their sampling bounds include both authored UV endpoints.
+ *     This whole-texel form is for RECTS, where the mapping is known to be a
+ *     2D sprite. Triangles use psx_uv_tri_center_offset.
+ *
+ *   psx_uv_tri_center_offset
+ *     The same compensation for an affine triangle of any shape, without a
+ *     special case for level ones. The PS1 seeds u/v half a texel in and
+ *     reads them at a pixel's top-left corner; a center-sampled rasterizer
+ *     above 1x reads the pixel's middle. The difference is half a texel minus
+ *     half the step across one native pixel: 0 for an unscaled forward
+ *     mapping, 1 for an unscaled mirrored one (what the rect form does), and
+ *     in between for a scaled one. Held to 0..1, so it never exceeds one
+ *     texel or leaves the authored range at its start.
+ *
+ *     It replaced a rule that bumped a triangle by a whole texel only when an
+ *     axis was exactly level. 3D triangles meet that by chance: rounding
+ *     their corners to whole pixels makes one half of a flat piece level in
+ *     one frame and not in the next, and that half's texture jumped (Nile
+ *     turtles in SLUS-01128, MediEvil II's Museum doorway).
+ *
+ * Perspective-correct world primitives keep their authored UVs. Their
+ * sampling bounds include both authored UV endpoints.
+ *
+ * The limits still use the direction test (psx_uv_tri_dirs, area2-normalized,
+ * so winding-independent): a diagonal mapping gets no tightening on its axis.
  *
  * History: GL, VK and SW each carried a private copy of this math; the
  * copies drifted (the mirrored back-off bug lived only in the GPU backends)
@@ -97,15 +113,26 @@ static inline void psx_uv_rect_limits(int u0, int v0, int u1, int v1, int lim[4]
     psx_uv_axis_limits(lo_v, hi_v, (long)(v1 - v0), &lim[1], &lim[3]);
 }
 
-/* Mirrored-2D compensation for center-sampled rasterizers (GL/VK ONLY —
- * never the software DDA): bump the uv +1 along each decreasing axis.
- * Triangle form mutates the 3-vertex uv arrays in place. */
-static inline void psx_uv_tri_mirror_offset(const int *xs, const int *ys,
-                                            int *us, int *vs) {
-    long du, dv;
-    psx_uv_tri_dirs(xs, ys, us, vs, &du, &dv);
-    if (du < 0) { us[0]++; us[1]++; us[2]++; }
-    if (dv < 0) { vs[0]++; vs[1]++; vs[2]++; }
+/* Center-sampling compensation for an affine triangle (GL/VK ONLY, never the
+ * software DDA): the fraction of a texel to add to all three corners. */
+static inline float psx_uv_center_offset(double step) {
+    double c = 0.5 - 0.5 * step;   /* step = d/dx + d/dy, texels per native px */
+    return (float)(c < 0.0 ? 0.0 : c > 1.0 ? 1.0 : c);
+}
+static inline void psx_uv_tri_center_offset(const int *xs, const int *ys,
+                                            const int *us, const int *vs,
+                                            float off[2]) {
+    const double x1 = xs[1] - xs[0], y1 = ys[1] - ys[0];
+    const double x2 = xs[2] - xs[0], y2 = ys[2] - ys[0];
+    const double area2 = x1 * y2 - x2 * y1;
+    const int *a[2] = { us, vs };
+    off[0] = off[1] = 0.0f;
+    if (area2 == 0.0) return;
+    for (int i = 0; i < 2; i++) {
+        const double d1 = a[i][1] - a[i][0], d2 = a[i][2] - a[i][0];
+        if (d1 == 0.0 && d2 == 0.0) continue;   /* constant: nothing to step */
+        off[i] = psx_uv_center_offset(((d1 * y2 - d2 * y1) + (d2 * x1 - d1 * x2)) / area2);
+    }
 }
 
 /* Rect form: bump each mirrored axis' corner pair. */
@@ -126,15 +153,16 @@ static inline void psx_uv_tri_world_limits(const int *us, const int *vs, int lim
     psx_uv_axis_limits(lo_v,hi_v,0,&lim[1],&lim[3]);
 }
 
-/* GL/VK polygon sampling: preserve world UVs; apply the existing PS1
- * center-sampling compensation only to affine primitives. */
+/* GL/VK polygon sampling: world UVs stay as authored; affine triangles get
+ * the center-sampling compensation in off, to add to every corner's u and v. */
 static inline void psx_uv_tri_center_sample(const int *xs, const int *ys,
-    int *us, int *vs, int perspective, int lim[4]) {
+    const int *us, const int *vs, int perspective, float off[2], int lim[4]) {
     if (perspective) {
+        off[0] = off[1] = 0.0f;
         psx_uv_tri_world_limits(us,vs,lim);
     } else {
         psx_uv_tri_limits(xs,ys,us,vs,lim);
-        psx_uv_tri_mirror_offset(xs,ys,us,vs);
+        psx_uv_tri_center_offset(xs,ys,us,vs,off);
     }
 }
 
