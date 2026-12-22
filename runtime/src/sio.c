@@ -286,6 +286,12 @@ static int selected_is_mtap_port(void) {
     return selected_slot == sio_multitap_port;
 }
 
+/* 01h selects the pad of a port. On a multitap port 02h..04h select seats B..D
+ * (PSX-SPX, "Multitap Controller Access", method 2). */
+static int selects_pad(uint8_t b) {
+    return b == 0x01 || (b >= 0x02 && b <= 0x04 && selected_is_mtap_port());
+}
+
 /* After a completed 0x42 on the multitap port, arm the next response mode
  * from the REQ bit seen this transfer and what we just returned (psx-spx). */
 static void mtap_finish_42(void) {
@@ -2385,7 +2391,7 @@ static void sio_process_byte(uint8_t tx_byte) {
     if (active_device == DEV_NONE) {
         selected_slot = (sio_ctrl & SIO_CTRL_SLOT) ? 1 : 0;
 
-        if (tx_byte == 0x01) {
+        if (selects_pad(tx_byte)) {
             /* Pad select.  Save any in-flight card state back to its slot
              * so it survives pad polling.  Don't touch mc_state — we need
              * it per-slot, and mc_load_slot will restore it when the card
@@ -2467,7 +2473,7 @@ static void sio_process_byte(uint8_t tx_byte) {
             } else {
                 active_device = DEV_NONE;
                 selected_slot = (sio_ctrl & SIO_CTRL_SLOT) ? 1 : 0;
-                if (tx_byte == 0x01) {
+                if (selects_pad(tx_byte)) {
                     active_device = DEV_PAD;
                     pad_process_byte(tx_byte);
                 } else {
