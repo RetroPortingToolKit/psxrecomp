@@ -3110,6 +3110,7 @@ static void handle_dirty_ram_stats(int id, const char *json)
     extern uint64_t g_dirty_ram_aborts;
     extern uint64_t g_dirty_ram_guard_yields;
     extern uint64_t g_dirty_ram_native_handoffs;
+    extern uint64_t g_dirty_ram_refused_text_calls;
     extern uint32_t dirty_ram_get_bitmap(void);
     extern uint32_t dirty_ram_get_bitmap_word(uint32_t word_index);
     extern uint32_t dirty_ram_get_bitmap_word_count(void);
@@ -3128,6 +3129,7 @@ static void handle_dirty_ram_stats(int id, const char *json)
              "{\"id\":%d,\"ok\":true,\"blocks_run\":%llu,"
              "\"insns_run\":%llu,\"aborts\":%llu,"
              "\"guard_yields\":%llu,\"native_handoffs\":%llu,"
+             "\"refused_text_calls\":%llu,"
              "\"dirty_bitmap\":\"0x%08X\",\"per_pc\":[",
              id,
              (unsigned long long)g_dirty_ram_blocks_run,
@@ -3135,6 +3137,7 @@ static void handle_dirty_ram_stats(int id, const char *json)
              (unsigned long long)g_dirty_ram_aborts,
              (unsigned long long)g_dirty_ram_guard_yields,
              (unsigned long long)g_dirty_ram_native_handoffs,
+             (unsigned long long)g_dirty_ram_refused_text_calls,
              (unsigned)dirty_ram_get_bitmap());
 
     /* Optional {"lo":"0x..","hi":"0x.."} keeps rows whose PC (compared with

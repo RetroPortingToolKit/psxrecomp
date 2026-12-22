@@ -1742,6 +1742,11 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND AND CMAKE_C_COMPILER_ID STREQUAL 
         COMMAND ${Python3_EXECUTABLE}
             "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_interp_refused_game_text.py"
             --cc ${CMAKE_C_COMPILER})
+    # Calls inside such text do not nest a host frame per guest call.
+    add_test(NAME interp_refused_text_call
+        COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/tests/test_interp_refused_text_call.py"
+            --cc ${CMAKE_C_COMPILER})
 endif()
 
 # A checkpoint state's IRQ timing and pending load survive the load resyncs
