@@ -613,6 +613,11 @@ extern "C" const PSXResidentPack* psx_resident_prepare_on_demand(
     return rec.pack.get();
 }
 
+extern "C" int psx_resident_any_active(void) {
+    for (const auto& rec : records()) if (rec.pack) return 1;
+    return 0;
+}
+
 static const uint8_t* demand_file(const PSXResidentPack& pack, uint32_t index) {
     auto& c = *pack.demand;
     const int current = psx_mod_mounted_disc();

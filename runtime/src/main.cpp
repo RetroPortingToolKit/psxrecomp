@@ -36,6 +36,7 @@
 #include "device_trace.h"    /* general two-process device-event cycle ring */
 #include "psx_interpreter.h"
 #include "cdrom.h"
+#include "mod_resident.h"
 #include "turbo_loads_gate.h"
 #include "fntrace.h"
 #include "text_xlate.h"
@@ -1710,8 +1711,13 @@ static_assert((int)PSX_MOD_CONTROLLER_DIGITAL ==
               (int)PSXRecompV4::PAD_MODE_DIGITAL);
 static double        g_host_refresh_hz = 0.0;
 static double        g_host_refresh_max_hz = 0.0;   /* panel maximum (VRR) */
+/* The host shows frames at the guest VBlank rate (psx_video_timing.h). */
+#if PSX_BOARD_EXTERNAL
 static constexpr double PSX_FRAME_PERIOD_MS = 1000.0 / 59.94;
-/* PAL host cadence: the guest VBlank rate (psx_video_timing.h), ~49.75 Hz. */
+#else
+static constexpr double PSX_FRAME_PERIOD_MS =
+    1000.0 * PSX_VBLANK_CYCLES_NTSC / (double)PSX_BOARD_CPU_HZ;
+#endif
 static constexpr double PSX_PAL_FRAME_HZ = (double)PSX_BOARD_CPU_HZ / PSX_VBLANK_CYCLES_PAL;
 static double        g_guest_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static double        g_frame_period_ms = PSX_FRAME_PERIOD_MS;
@@ -1724,6 +1730,7 @@ static int           g_mod_load_wall_multiplier = -1;
 static int           g_mod_load_release_frames = -1;
 static int           g_mod_disc_speed_divisor = -1;
 static int           g_mod_disc_instant_rate = -1;
+static bool          g_mod_loading_service = false;
 
 static int present_vsync_owns_cadence(void);
 static int present_effective_swap_interval(void);
@@ -2165,6 +2172,18 @@ extern "C" int psx_mod_set_load_acceleration(
     g_mod_load_wall_multiplier = (int)wall_clock_multiplier;
     g_mod_load_release_frames = (int)release_frames;
     return 1;
+}
+
+extern "C" void psx_mod_declare_loading_service(void) { g_mod_loading_service = true; }
+
+extern "C" int g_turbo_loads_enabled;
+/* Does a mod shorten this session's loads? The BIOS boot is not one of them.
+ * Netplay runs without Fast Loading, and its peers share the plan that decides
+ * the rest. */
+static int loading_mod_active(void) {
+    return fntrace_is_game_started() &&
+           (g_mod_loading_service || psx_resident_any_active() ||
+            (g_turbo_loads_enabled && !psx_netplay_active()));
 }
 
 extern "C" int psx_mod_set_disc_speed(
@@ -4217,7 +4236,9 @@ static void refresh_host_display_cadence(int force_log, int force_probe) {
 static uint32_t g_video_timing_generation_seen = 0;
 
 static double guest_video_standard_hz(void) {
-    return psx_video_timing_is_pal() ? PSX_PAL_FRAME_HZ : 1000.0 / PSX_FRAME_PERIOD_MS;
+    if (psx_video_timing_is_pal()) return PSX_PAL_FRAME_HZ;
+    /* The interlaced period is half a scanline shorter. */
+    return 1000.0 / PSX_FRAME_PERIOD_MS * PSX_VBLANK_CYCLES_NTSC / g_psx_vblank_cycles;
 }
 
 static void sync_guest_cadence_to_video_standard(void) {
@@ -4227,9 +4248,7 @@ static void sync_guest_cadence_to_video_standard(void) {
     g_video_timing_generation_seen = gen;
     if (g_mod_native_vblank_rate)
         return;
-    const double period_ms = psx_video_timing_is_pal()
-        ? 1000.0 / PSX_PAL_FRAME_HZ
-        : PSX_FRAME_PERIOD_MS;
+    const double period_ms = 1000.0 / guest_video_standard_hz();
     if (period_ms == g_guest_frame_period_ms)
         return;
     g_guest_frame_period_ms = period_ms;
@@ -23198,6 +23217,7 @@ int main(int argc, char** argv) {
         g_mod_load_release_frames = -1;
         g_mod_disc_speed_divisor = -1;
         g_mod_disc_instant_rate = -1;
+        g_mod_loading_service = false;
         g_turbo_audio_sink_enabled = g_turbo_audio_sink_config_enabled;
         g_turbo_load_wall_multiplier = 0;
         g_turbo_load_release_frames = TURBO_LOADS_RELEASE_FRAMES;
@@ -24021,6 +24041,7 @@ session_reboot:
         /* Store for post-BIOS application; boot always runs at 1x so the
          * BIOS disc-init sequence sees correct timing. */
         cdrom_set_game_speed(divisor);
+        cdrom_set_loading_mod_query(loading_mod_active);
         if (g_mod_disc_instant_rate > 0)
             cdrom_set_instant_rate(g_mod_disc_instant_rate);
         else if (instant_rate > 0)
@@ -24143,7 +24164,7 @@ session_reboot:
             return 1;
         }
         if (!netplay_cpu_auth_gpu()) g_video_scale = gr_scale();
-        gl_renderer_set_interpolation(0, 0, 0, 59.94, 0);
+        gl_renderer_set_interpolation(0, 0, 0, 1000.0 / PSX_FRAME_PERIOD_MS, 0);
         latency_ring_set_backend("opengl");
         latency_ring_set_present_mode(0);
         std::fprintf(stdout, "psxrecomp: hidden OpenGL headless enabled (backend=opengl hidden=1 audio=0 controllers=0)\n");
@@ -24458,7 +24479,7 @@ session_reboot:
                                       (double)g_frame_interpolation_fps,
                                       g_frame_period_ms > 0.0
                                           ? 1000.0 / g_frame_period_ms
-                                          : 59.94,
+                                          : 1000.0 / PSX_FRAME_PERIOD_MS,
                                       g_frame_interpolation_blend);
         gl_renderer_set_interpolation_source(g_frame_interpolation_source);
     }

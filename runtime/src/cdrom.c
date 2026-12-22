@@ -11,6 +11,8 @@
  */
 
 #include "cdrom.h"
+#include "cdrom_seek_time.h"
+#include "psx_video_timing.h"
 #include "cdrom_irq.h"
 #include "cdrom_lid.h"
 #include "dma.h"
@@ -224,12 +226,11 @@ static uint64_t command_history_seq;
 static uint8_t seek_min, seek_sec, seek_sect;
 static int     s_setloc_lba = -1;  /* LBA captured at SetLoc time */
 static uint64_t s_stream_generation = 1;
-static int     setloc_seek_far;
+static int     setloc_seek_far;  /* nothing reads it; the save-state layout has it */
 static int     setloc_pending;   /* a Setloc has been issued and not consumed */
 
 /* Drive mechanism, for the seek time of a read: the sector under the pickup
- * and whether the drive is in its pause state (Beetle PS_CDC CurSector and
- * DriveStatus == DS_PAUSED). */
+ * and whether the drive is in its pause state. */
 static int     drive_head_lba;
 static uint8_t drive_paused;
 
@@ -425,7 +426,7 @@ uint32_t g_cd_overwrite_last_frame = 0;
 /* 'instant' disc speed (divisor 0): as fast as the engine can absorb WITHOUT
  * starving the 60Hz VBLANK or the main loop. A flat CDROM_MIN_DELAY collapses
  * every sector read to 500cy, so a multi-sector load fires ~1100 DMA-completion
- * IRQs per VBLANK frame (564480/500). That buries VBLANK and the main loop
+ * IRQs per VBLANK frame (566204/500). That buries VBLANK and the main loop
  * under a DMA-IRQ storm — the field loop is pinned and the watchdog reports a
  * freeze. Floor the per-response period so at most ~CDROM_INSTANT_MAX_PER_FRAME
  * sector IRQs land per frame. At 32/frame this is still ~3x faster than 4x
@@ -434,7 +435,7 @@ uint32_t g_cd_overwrite_last_frame = 0;
  * guarantee in interrupts.c (the real anti-starvation fix); this floor keeps
  * the exception VOLUME sane so the framerate doesn't collapse. Tunable via the
  * MAX_PER_FRAME knob. */
-#define VBLANK_CYCLES_NTSC          564480   /* 33.8688 MHz / 60 Hz; matches interrupts.c */
+#define VBLANK_CYCLES_NTSC          ((int)PSX_VBLANK_CYCLES_NTSC)
 #define CDROM_INSTANT_MAX_PER_FRAME_DEFAULT 32
 #define CDROM_SINGLE_SPEED_SECTOR_CYCLES 451584
 
@@ -699,13 +700,21 @@ static int sector_delay_cycles(void) {
     return apply_read_speed(base);
 }
 
-static int seek_complete_delay_cycles(void) {
-    /* PCSX carries a far-SetLoc seek state and explicitly calls out Rockman X5:
-     * far SeekL/SeekP completes after roughly four 1x sector periods, while a
-     * near/already-settled seek returns quickly. */
-    int base = setloc_seek_far ? (CDROM_SINGLE_SPEED_SECTOR_CYCLES * 4) : 0x800;
-    return apply_speed(base);
+/* Something shortens this session's loads (resident data, Fast Loading, CD
+ * Speed, a warm route): a seek for data then takes no disc time at all. Films,
+ * XA and CD audio are not loads and keep the drive's own time; `media` names
+ * the mode bits that tell them apart, as in apply_read_speed. */
+static int (*s_loading_mod_active)(void);
+void cdrom_set_loading_mod_query(int (*query)(void)) { s_loading_mod_active = query; }
+
+static int seek_is_free(unsigned media) {
+    if (xa_stream_active || (mode_reg & media)) return 0;
+    return g_disc_speed_divisor != 1 || s_warm_route_active ||
+           (s_loading_mod_active && s_loading_mod_active());
 }
+
+/* The controller's answer to SeekL/SeekP when the seek itself is free. */
+#define CDROM_FREE_SEEK_ANSWER 0x800
 
 /* Pending second-response command. due_cyc is an absolute guest deadline —
  * the drive clock never freezes while irq_flag is set (ack only gates
@@ -1693,43 +1702,25 @@ static int seek_spread_next(void) {
     return (int)(((uint64_t)x * (CDROM_SEEK_SPREAD_CYCLES + 1u)) >> 32);
 }
 
-/* Seek time before a ReadN/ReadS reaches its first sector, from the sector
- * under the pickup to `target`. Beetle PS_CDC::CalcSeekTime (cdc.cpp), except
- * for the spread above:
- *   - motor stopped: the pickup starts at sector 0, plus one second of
- *     spin-up;
- *   - travel: |distance| * 33868800 / (72*60*75) cycles (the whole disc in
- *     about one second), at least 20000;
- *   - a jump of 2250 sectors or more adds 0.3 s of sled settling; a shorter
- *     one from the pause state adds Beetle's resume delay instead (1237952
- *     cycles at double speed, twice that at single speed). */
-static int read_seek_cycles(int target) {
-    const int64_t clk = 33868800;
-    int64_t from = drive_head_lba;
-    int64_t ret = 0;
-    if (!(stat_reg & CDSTAT_MOTOR)) {
-        from = 0;
-        ret += clk;
-    }
-    int64_t dist = from > target ? from - target : (int64_t)target - from;
-    int64_t travel = dist * clk / (72 * 60 * 75);
-    ret += travel < 20000 ? 20000 : travel;
-    if (dist >= 2250)
-        ret += clk * 300 / 1000;
-    else if (drive_paused)
-        ret += (mode_reg & 0x80) ? 1237952 : 1237952 * 2;
-    ret += seek_spread_next();
-    return (int)ret;
+/* Seek time of SeekL/SeekP, and of a ReadN/ReadS before its first sector: one
+ * drive, one pickup, one time. From the sector under the pickup to `target`, by
+ * the model in cdrom_seek_time.h (docs/CD_SEEK_TIME.md). */
+static int cdrom_seek_cycles(int target) {
+    return (int)cdrom_seek_time(drive_head_lba, target,
+                                (stat_reg & CDSTAT_MOTOR) != 0, drive_paused,
+                                (mode_reg & 0x80) != 0);
 }
 
-/* Delay from a ReadN/ReadS that (re)starts the drive to its first sector.
- * Beetle ReadBase arms the seek (above); when the seek lands, the drive
- * reads its first sector one sector period later, at the current speed. */
+/* Delay from a ReadN/ReadS that (re)starts the drive to its first sector: the
+ * seek (above), then one sector period to read it, at the current speed, plus
+ * the spread. A free seek keeps the spread: it belongs to the sector's arrival
+ * and stops a retry loop from landing on the same moment for ever (#1149). */
 static int read_start_delay_cycles(int target) {
     int period = (mode_reg & 0x80)
         ? (CDROM_SINGLE_SPEED_SECTOR_CYCLES / 2)
         : CDROM_SINGLE_SPEED_SECTOR_CYCLES;
-    return apply_read_speed(read_seek_cycles(target) + period);
+    const int seek = seek_is_free(0x48u) ? 0 : cdrom_seek_cycles(target);
+    return apply_read_speed(seek + seek_spread_next() + period);
 }
 
 static void start_read_stream(uint8_t cmd) {
@@ -2697,15 +2688,19 @@ static void exec_command(uint8_t cmd) {
         read_min = seek_min;
         read_sec = seek_sec;
         read_sect = seek_sect;
-        /* Beetle PreSeekHack moves the pickup to the target at once; the seek
-         * ends in DS_STANDBY. */
-        drive_head_lba = msf_to_lba(seek_min, seek_sec, seek_sect);
-        drive_paused = 0;
-        stat_reg |= CDSTAT_SEEK;
-        response_push(stat_reg);
-        set_irq(CDIRQ_ACK);
+        /* The time is taken from where the pickup, the motor and the pause
+         * state are now. Then: Beetle PreSeekHack moves the pickup to the
+         * target at once; the seek ends in DS_STANDBY. */
         {
-            int lat = seek_complete_delay_cycles();
+            int target = msf_to_lba(seek_min, seek_sec, seek_sect);
+            /* Mode bit 0 (CD-DA) means the seek is for music, not for a load. */
+            int lat = seek_is_free(0x49u) ? CDROM_FREE_SEEK_ANSWER
+                                          : cdrom_seek_cycles(target) + seek_spread_next();
+            drive_head_lba = target;
+            drive_paused = 0;
+            stat_reg |= CDSTAT_SEEK | CDSTAT_MOTOR;   /* a spin-up is in the time */
+            response_push(stat_reg);
+            set_irq(CDIRQ_ACK);
             pending_arm(cmd, lat, 1); /* 0x15/0x16 — completed in process_pending */
             s_cd_probe_seek_count++;
             s_cd_probe_seek_cycles += (uint64_t)lat;

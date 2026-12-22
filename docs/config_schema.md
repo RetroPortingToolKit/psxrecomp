@@ -638,8 +638,8 @@ memcard_dir   = "."             # memcard files location, relative to project ro
 Per-game read acceleration is disabled unless the game explicitly declares
 one or more strict routes. Each route arms on one `SetLoc`, then requires every
 later file start to match `lbas` in order. A mismatch immediately restores the
-normal configured disc timing. Only data-read cadence is accelerated; XA/CDDA,
-seek, and motor timing remain authentic.
+normal configured disc timing. Data reads are accelerated and the seeks between
+them take no disc time; XA/CDDA and motor timing remain authentic.
 
 ```toml
 [[runtime.warm_cd_routes]]

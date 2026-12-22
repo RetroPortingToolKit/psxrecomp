@@ -2704,6 +2704,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
 
     add_executable(cdrom_read_seek_time_test tests/test_cdrom_read_seek_time.c)
     target_include_directories(cdrom_read_seek_time_test PRIVATE include src)
+    if(NOT WIN32)
+        target_link_libraries(cdrom_read_seek_time_test PRIVATE m)
+    endif()
     add_test(NAME cdrom_read_seek_time_test COMMAND cdrom_read_seek_time_test)
 
     add_executable(cdrom_read_motor_test tests/test_cdrom_read_motor.c)

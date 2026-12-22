@@ -50,6 +50,22 @@
       }
     ]
   },
+  "bzip2": {
+    "component": "bzip2",
+    "version": "1.0.8, in recomp-image-core",
+    "markers": [
+      "bzip2/libbzip2: internal error number"
+    ],
+    "symbols": "^BZ2_",
+    "evidence": [],
+    "notices": [
+      {
+        "file": "bzip2-bzip2-NOTICES.txt",
+        "sha256": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+        "upstream": "https://github.com/RetroPortingToolKit/psxrecomp/blob/master/THIRD_PARTY_ATTRIBUTION.md"
+      }
+    ]
+  },
   "libjuice": {
     "component": "libjuice",
     "version": "1.7.2",

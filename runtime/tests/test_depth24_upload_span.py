@@ -34,6 +34,7 @@ static void __attribute__((unused)) gr_display_mode_changed(void) {}
 static void __attribute__((unused)) depth24_reset_rows(void) {}
 static int psx_gp1_display_mode_is_pal(uint32_t val) { return (int)((val >> 3) & 1u); }
 static int psx_video_timing_set_pal(int pal) { return pal; }
+static int psx_video_timing_set_interlaced(int on) { return on; }
 static void depth24_note_upload(uint32_t x, uint32_t w) { NOTE }
 static void gpu_depth24_upload_span_reset(void) { RESET }
 static void gp1_v_display_range(uint32_t val) { RANGE }

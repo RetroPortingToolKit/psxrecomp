@@ -15,11 +15,12 @@
  * frame on the period is exactly the new standard's. No extra state is
  * needed across savestates: the GPU snapshot carries the mode bit.
  *
- * The NTSC period keeps the framework's round 60 Hz constant so NTSC timing
- * is bit-identical to the region-only model this replaces. The PAL period is
- * the hardware frame: 314 lines x 3406 GPU dots at 53.203425 MHz is 680823
- * CPU cycles (49.75 Hz). SPU and CD-ROM run on the CPU clock, so a round
- * 50 Hz PAL VBlank ran 0.5% fast against audio. */
+ * Both periods are the hardware frame. NTSC: 263 lines x 3413 GPU dots at
+ * 53.693175 MHz is 566204 CPU cycles (59.82 Hz); with GP1(08h) bit 5
+ * (interlace) a field is 262.5 lines, 565127 cycles (59.93 Hz). PAL: 314
+ * lines x 3406 dots at 53.203425 MHz is 680823 cycles (49.75 Hz). SPU and
+ * CD-ROM run on the CPU clock, so a round 60 Hz or 50 Hz VBlank runs fast
+ * against audio. */
 
 #include <stdint.h>
 #include "psx_board_config.h"
@@ -32,20 +33,23 @@ extern "C" {
 /* Board-relative CPU time. The nominal frame model is inherited from the
  * shared runtime; actual arcade scanout qualification is a separate observer. */
 #define PSX_VBLANK_CYCLES_NTSC   (PSX_BOARD_CPU_HZ / 60u)
+#define PSX_VBLANK_CYCLES_NTSC_INTERLACED PSX_VBLANK_CYCLES_NTSC
 #define PSX_VBLANK_CYCLES_PAL    (PSX_BOARD_CPU_HZ / 50u)
 #else
-#define PSX_VBLANK_CYCLES_NTSC   564480u  /* 33.8688 MHz / 60 Hz */
+#define PSX_VBLANK_CYCLES_NTSC   566204u  /* 33.8688 MHz * 263 * 3413 / 53.693175 MHz */
+#define PSX_VBLANK_CYCLES_NTSC_INTERLACED 565127u  /* the same with 262.5 lines */
 #define PSX_VBLANK_CYCLES_PAL    680823u  /* 33.8688 MHz * 314 * 3406 / 53.203425 MHz */
 #endif
 #define PSX_LINES_PER_FRAME_NTSC 263u
 #define PSX_LINES_PER_FRAME_PAL  314u
 /* Timer 1 HBlank clock: one frame's cycles spread over its scanlines,
- * truncated (NTSC 564480 / 263 = 2146, PAL 680823 / 314 = 2168). */
+ * truncated (NTSC 566204 / 263 = 2152, PAL 680823 / 314 = 2168). A line is
+ * as long in interlaced modes. */
 #define PSX_HBLANK_CYCLES_NTSC   (PSX_VBLANK_CYCLES_NTSC / PSX_LINES_PER_FRAME_NTSC)
 #define PSX_HBLANK_CYCLES_PAL    (PSX_VBLANK_CYCLES_PAL / PSX_LINES_PER_FRAME_PAL)
 
 /* Live values for the current standard. Written only through
- * psx_video_timing_set_pal(); read on hot paths. */
+ * psx_video_timing_set_pal() and _set_interlaced(); read on hot paths. */
 extern uint32_t g_psx_vblank_cycles;
 extern uint32_t g_psx_hblank_cycles;
 extern uint32_t g_psx_lines_per_frame;
@@ -58,6 +62,9 @@ static inline int psx_gp1_display_mode_is_pal(uint32_t word) {
 /* Select the video standard. Returns 1 when it changed. */
 int      psx_video_timing_set_pal(int pal);
 int      psx_video_timing_is_pal(void);
+/* GP1(08h) bit 5: NTSC fields are half a line shorter. Returns 1 when the
+ * frame period changed. */
+int      psx_video_timing_set_interlaced(int interlaced);
 /* Bumped on every change; host-side observers (pacing) compare it. */
 uint32_t psx_video_timing_generation(void);
 

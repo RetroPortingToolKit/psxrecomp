@@ -33,6 +33,9 @@ void cdrom_set_game_speed(int divisor);
 /* The divisors set by the two calls above. */
 int cdrom_get_speed(void);
 int cdrom_get_game_speed(void);
+/* Asked at each seek for data: 1 while a mod shortens this session's loads.
+ * The seek then takes no disc time. NULL: never. */
+void cdrom_set_loading_mod_query(int (*query)(void));
 /* Called by fntrace on first game-range dispatch; switches to game speed. */
 void cdrom_notify_game_started(void);
 /* LBA of the most recent SetLoc command (-1 if none yet). Used by the DMA
