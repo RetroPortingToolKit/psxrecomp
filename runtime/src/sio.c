@@ -3527,6 +3527,18 @@ static int sio_snap_emit_peripherals(PstW *w) {
     return pst_w_bytes(w, pad_response + 8, sizeof(pad_response) - 8);
 }
 
+/* Multitap transfer in progress and, per console port, what the tap answers
+ * next. The poll after a restore depends on it. */
+#define SIO_SNAP_MULTITAP_BYTES 7u
+static int sio_snap_emit_multitap(PstW *w) {
+    if (!pst_w_u8(w, pad_mtap_addr)) return 0;
+    for (int p = 0; p < 2; ++p)
+        if (!pst_w_u8(w, (uint8_t)mtap_next_mode[p]) ||
+            !pst_w_u8(w, (uint8_t)mtap_req_this[p]) ||
+            !pst_w_u8(w, (uint8_t)mtap_returned[p])) return 0;
+    return 1;
+}
+
 static int sio_snap_emit_fsm(PstW *w) {
     return sio_snap_emit_fsm_pace(w) && sio_snap_emit_fsm_meta(w);
 }
@@ -3535,12 +3547,13 @@ static int sio_snap_emit(PstW *w) {
     return sio_snap_emit_regs(w) && sio_snap_emit_pads(w) &&
            sio_snap_emit_mc(w) && sio_snap_emit_fsm(w) && sio_snap_emit_rumble(w) &&
            sio_snap_emit_jogcon(w) && sio_snap_emit_pad_mode(w) &&
-           sio_snap_emit_peripherals(w);
+           sio_snap_emit_peripherals(w) && sio_snap_emit_multitap(w);
 }
 
 /* Cumulative section end offsets in the snapshot wire:
  * out[0]=regs, out[1]=pads, out[2]=memcard, out[3]=fsm_pace (netplay),
- * out[4]=full including fsm metadata, rumble, JogCon, pad-mode and peripherals. */
+ * out[4]=full including fsm metadata, rumble, JogCon, pad-mode, peripherals
+ * and multitap. */
 void sio_snapshot_section_ends(uint32_t out[5]) {
     PstW w;
     pst_w_init(&w, NULL, 0);
@@ -3557,6 +3570,7 @@ void sio_snapshot_section_ends(uint32_t out[5]) {
     (void)sio_snap_emit_jogcon(&w);
     (void)sio_snap_emit_pad_mode(&w);
     (void)sio_snap_emit_peripherals(&w);
+    (void)sio_snap_emit_multitap(&w);
     out[4] = (uint32_t)w.written;
 }
 
@@ -3574,6 +3588,11 @@ static int sio_snap_parse(PstR *r) {
     memset(mouse_pressed, 0, sizeof(mouse_pressed));
     memset(mouse_press_cycle, 0, sizeof(mouse_press_cycle));
     for (int s = 0; s < PSX_MAX_PLAYERS; ++s) guncon_reset(s);
+    pad_mtap_addr = 0x01;
+    for (int p = 0; p < 2; ++p) {
+        mtap_next_mode[p] = mtap_returned[p] = MTAP_NEXT_SLOT_A;
+        mtap_req_this[p] = MTAP_REQ_NONE;
+    }
     uint32_t u;
     int32_t i;
     int16_t tr;
@@ -3717,6 +3736,19 @@ static int sio_snap_parse(PstR *r) {
             if (!pst_r_i16(r, &mouse_motion[s][axis])) return 0;
     }
     if (!pst_r_bytes(r, pad_response + 8, sizeof(pad_response) - 8)) return 0;
+    uint8_t tap[SIO_SNAP_MULTITAP_BYTES];
+    if (!pst_r_bytes(r, tap, sizeof(tap))) return 0;
+    if (tap[0] >= 0x02 && tap[0] <= 0x04 && selected_is_mtap_port()) {
+        pad_mtap_addr = tap[0];
+        pad_active_logical = mtap_slot_a_logical() + tap[0] - 1;
+    }
+    for (int p = 0; p < 2; ++p) {
+        const uint8_t *t = &tap[1 + 3 * p];
+        mtap_next_mode[p] = t[0] <= MTAP_NEXT_GARBAGE ? t[0] : MTAP_NEXT_SLOT_A;
+        if (t[1] == MTAP_REQ_FULL) mtap_req_this[p] = MTAP_REQ_FULL;
+        if (t[1] == MTAP_REQ_READ) mtap_req_this[p] = MTAP_REQ_READ;
+        mtap_returned[p] = t[2] <= MTAP_NEXT_GARBAGE ? t[2] : MTAP_NEXT_SLOT_A;
+    }
     if (r->p != r->end) return 0;
     return 1;
 }
@@ -3742,7 +3774,7 @@ int sio_snapshot_validate(const uint8_t *p, uint32_t len) {
     const uint32_t peripheral_bytes = (uint32_t)(sizeof(pad_device_kind) +
         sizeof(mouse_buttons) + sizeof(guncon_data) + sizeof(mouse_motion) +
         sizeof(mouse_pressed) + sizeof(mouse_press_cycle) +
-        sizeof(pad_response) - 8);
+        sizeof(pad_response) - 8 + SIO_SNAP_MULTITAP_BYTES);
     const uint32_t current = sio_snapshot_bytes() - peripheral_bytes;
     const uint32_t rumble_bytes = (uint32_t)(sizeof(pad_rumble_map) +
                                   sizeof(pad_rumble_small) +

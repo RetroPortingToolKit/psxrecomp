@@ -193,11 +193,49 @@ static void test_repeated_tap_polls(void) {
     tap_poll(0, SLOT_A, 0, 0, 0x78);
     sio_set_multitap(0);
 }
+
+/* A restored state answers the next poll as the saved one would have, both
+ * between polls and in the middle of a transfer to seat C (address 03h). */
+static void test_tap_state_restore(void) {
+    const uint32_t size = sio_snapshot_bytes();
+    uint8_t *saved = malloc(size), *again = malloc(size);
+    if (!saved || !again) { ++failures; free(saved); free(again); return; }
+    sio_init();
+    sio_set_multitap(1);
+    for (unsigned i = 0; i < 4; ++i) {
+        sio_connect_pad(i);
+        sio_set_pad_type(i, SIO_PAD_DIGITAL, 0x80, 0x80, 0x80, 0x80);
+        sio_set_pad_config_capable(i, 0);
+        sio_set_pad_state_slot(i, 0xFFF8u + i);
+    }
+    tap_poll(0, SLOT_A, 1, 0, 0xF8);
+    sio_snapshot_write(saved);
+    tap_poll(0, FULL, 0, 0, 0xF8);
+    tap_poll(0, SLOT_A, 0, 0, 0xF8);
+    expect("restore an armed tap", 1, sio_snapshot_read(saved, size));
+    sio_snapshot_write(again);
+    expect("armed tap round trip", 0, !!memcmp(saved, again, size));
+    tap_poll(0, FULL, 0, 0, 0xF8);
+
+    sio_write(CTRL, 0);
+    expect("seat C address", 0xFF, transfer(0, 0x03));
+    sio_snapshot_write(saved);
+    sio_write(CTRL, 0);
+    expect("seat A address", 0xFF, transfer(0, 0x01));
+    expect("restore a seat C transfer", 1, sio_snapshot_read(saved, size));
+    expect("seat C ID", 0x41, transfer(0, 0x42));
+    expect("seat C marker", 0x5A, transfer(0, 0));
+    expect("seat C buttons", 0xFA, transfer(0, 0));
+    sio_write(CTRL, 0);
+    sio_set_multitap(0);
+    free(saved); free(again);
+}
 #endif
 
 int main(void) {
 #if PSX_MAX_PLAYERS >= 5
     test_repeated_tap_polls();
+    test_tap_state_restore();
 #endif
     test_host_history();
     for (unsigned slot = 0; slot < 2; ++slot) {
