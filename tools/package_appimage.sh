@@ -87,6 +87,10 @@ install -m 0755 "$PAYLOAD/$EXE_NAME" "$APPDIR/usr/bin/$EXE_NAME"
 install -m 0755 "$APP_RUN" "$APPDIR/AppRun"
 install -m 0644 "$DESKTOP" "$APPDIR/$DESKTOP_ID.desktop"
 install -m 0644 "$ICON" "$APPDIR/$DESKTOP_ID.png"
+# RecompLauncher reads its manifest from the AppImage root.
+if [[ -f "$PAYLOAD/recomplauncher.json" ]]; then
+  install -m 0644 "$PAYLOAD/recomplauncher.json" "$APPDIR/recomplauncher.json"
+fi
 ln -s "$DESKTOP_ID.png" "$APPDIR/.DirIcon"
 # SDL resolves UI resources from the real ELF, rather than writable argv[0].
 ln -s "../share/$PAYLOAD_NAME/assets" "$APPDIR/usr/bin/assets"
