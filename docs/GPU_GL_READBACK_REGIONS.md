@@ -42,7 +42,7 @@ coherence defect (including the depth24 clear) is correctly rejected too. Each c
 ## Prior art and scope
 
 Existing renderer coherence code supplied the ordering and dirty-area rules.
-DuckStation's software readback path was consulted as an alternative. This correction keeps the frozen branch's GPU
+Another emulator's software readback path was consulted as an alternative. This correction keeps the frozen branch's GPU
 authority and needs no title hook or controller policy change. Future work can
 reduce row submissions or use a more precise dirty set if measured demand
 justifies it.

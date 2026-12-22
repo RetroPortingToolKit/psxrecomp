@@ -858,7 +858,7 @@ static float   s_pz[3];
  * and the seam expansion of opaque 3D polygons (0 off, 1 = 1 output px
  * above 1x, 2 = half a native px). */
 static int     s_pgxp_depth = 0, s_pgxp_cpersp = 0, s_pgxp_seam = 0;
-static float   s_pgxp_depth_threshold = 4096.0f;   /* SZ units, as DuckStation */
+static float   s_pgxp_depth_threshold = 4096.0f;   /* SZ units; follows a reference emulator, see docs/PROVENANCE.md */
 static int     s_depth_need_clear = 1, s_depth_used = 0;
 static float   s_depth_last_avg = 0.0f;
 static uint64_t s_depth_clears = 0, s_depth_tris = 0, s_seam_tris = 0;
@@ -2651,8 +2651,8 @@ static void hr_end(void) {
  * no depth; depth_restore then lays down the true depth in a colourless
  * pass. A later polygon within the tolerance of what is already there wins,
  * as in painter order; anything clearly behind is still occluded.
- * DuckStation's depth buffer is a plain LEQUAL with no bias and has this
- * decal problem; this tolerance is our own. Every caller that applies 1 or 2
+ * A plain LEQUAL test with no bias cuts those decals into the surface below
+ * them; this tolerance is our own. Every caller that applies 1 or 2
  * calls depth_restore after its draw (tex: textured program bound). */
 static GLint s_geo_uZbias = -1, s_tex_uZbias = -1;
 static float s_pgxp_depth_tol = -1.0f;
@@ -4737,8 +4737,9 @@ static void pgxp_tri_log_tri(char kind, int dmode, int semi, const float *v, int
         fprintf(f, " %.3f %.3f %.1f", v[i * stride], v[i * stride + 1], s_pz_valid ? s_pz[i] : 0.0f);
     fprintf(f, " area %d %d %d %d\n", s_area_x1, s_area_y1, s_area_x2, s_area_y2);
 }
-/* Depth mode of the next triangle: opaque 3D polygons only (DuckStation's
- * default; semi-transparent polygons neither test nor write). */
+/* Depth mode of the next triangle: opaque 3D polygons only (semi-transparent
+ * polygons neither test nor write). Follows a reference emulator's default;
+ * scheduled for replacement, see docs/PROVENANCE.md. */
 /* Near-camera triangles (any vertex SZ below s_pgxp_depth_near) stay out of
  * the depth buffer: there SZ quantisation and R4's near subdivision make a
  * road decal's depth disagree with its road by more than any sane tolerance
@@ -4799,9 +4800,10 @@ static void depth_clear_now(void) {
     { FILE *f = pgxp_tri_log(); if (f) fprintf(f, "C\n"); }
 }
 /* Before a depth-tested triangle: clear when the drawing area changed since
- * the last one (a new frame buffer) or after a fill, and, like DuckStation's
- * PGXP depth clear threshold, when the average SZ jumps back by the
- * threshold or more (the game started a new 3D pass over the same area). */
+ * the last one (a new frame buffer) or after a fill, and when the average SZ
+ * jumps back by the threshold or more (the game started a new 3D pass over the
+ * same area). Follows a reference emulator's handling; scheduled for
+ * replacement, see docs/PROVENANCE.md. */
 static void depth_before_tri(void) {
     const float avg = (s_pz[0] + s_pz[1] + s_pz[2]) * (1.0f / 3.0f);
     if (s_depth_used && s_pgxp_depth_threshold > 0.0f &&

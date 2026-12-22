@@ -11,7 +11,7 @@ static void fg_fixture_present(int generated);
 #include "test_gl_scale_invariance.c"
 #undef main
 #include "gpu_render.c"
-#include "duckstation_texture_pack.h"
+#include "hashed_texture_pack.h"
 #include "hd_texture_pack.h"
 #include "png_write.h"
 
@@ -38,9 +38,9 @@ static uint16_t part_words[16];
 static uint16_t part_palette[16];
 static const uint16_t part_p4_words[2]={0x1010,0x1132};
 
-static void part_png(const char* root,const DuckTextureKey* key,int width,int height,int pattern) {
+static void part_png(const char* root,const HashedTextureKey* key,int width,int height,int pattern) {
     char stem[256],path[2048];
-    check(duck_texture_format_name(key,stem,sizeof(stem)),"partial fixture filename");
+    check(hashed_texture_format_name(key,stem,sizeof(stem)),"partial fixture filename");
     snprintf(path,sizeof(path),"%s/replacements/%s.png",root,stem);
     uint8_t rgba[8*8*4];
     for(int y=0;y<height;++y) for(int x=0;x<width;++x) {
@@ -69,34 +69,34 @@ static void pack_parts(const char* root) {
     for(int y=0;y<2;++y) for(int x=0;x<8;++x)
         part_words[y*8+x]=x==2?0x83e0:x==4?0:x==5?0x8000:x==6?0x7c00:0x03e0;
     for(int i=0;i<16;++i) part_palette[i]=i==2?0x83e0:i==3?0x7c00:0x03e0;
-    DuckTextureKey key={0};
-    key.source_hash=duck_texture_hash_words_le(part_words,16);
+    HashedTextureKey key={0};
+    key.source_hash=hashed_texture_hash_words_le(part_words,16);
     key.source_width_words=8;key.source_height=2;key.width=2;key.height=2;
-    key.depth=HD_TEXTURE_DEPTH_16BPP;key.kind=DUCK_TEXTURE_UPLOAD;
+    key.depth=HD_TEXTURE_DEPTH_16BPP;key.kind=HASHED_TEXTURE_UPLOAD;
     part_png(root,&key,8,8,0);
     key.offset_x=2;key.semitransparent=1;part_png(root,&key,4,4,1);
     /* This image is added later to test reload/filtering, including reruns. */
     key.offset_x=6;key.semitransparent=0;
     char stem[256],path[2048];
-    if(duck_texture_format_name(&key,stem,sizeof(stem))) {
+    if(hashed_texture_format_name(&key,stem,sizeof(stem))) {
         snprintf(path,sizeof(path),"%s/replacements/%s.png",root,stem);remove(path);
     }
-    key=(DuckTextureKey){0};
-    key.source_hash=duck_texture_hash_words_le(part_p4_words,2);
+    key=(HashedTextureKey){0};
+    key.source_hash=hashed_texture_hash_words_le(part_p4_words,2);
     key.source_width_words=2;key.source_height=1;key.width=4;key.height=1;
-    key.depth=HD_TEXTURE_DEPTH_4BPP;key.kind=DUCK_TEXTURE_UPLOAD;
-    key.palette_max=1;key.palette_hash=duck_texture_hash_words_le(part_palette,2);
+    key.depth=HD_TEXTURE_DEPTH_4BPP;key.kind=HASHED_TEXTURE_UPLOAD;
+    key.palette_max=1;key.palette_hash=hashed_texture_hash_words_le(part_palette,2);
     part_png(root,&key,8,4,2);
 }
 
 static void pack_png(const char* root,int st) {
-    DuckTextureKey key={0};
-    key.source_hash=duck_texture_hash_words_le(source_words,16);
+    HashedTextureKey key={0};
+    key.source_hash=hashed_texture_hash_words_le(source_words,16);
     key.source_width_words=4; key.source_height=4;
-    key.width=4; key.height=4; key.kind=DUCK_TEXTURE_UPLOAD;
+    key.width=4; key.height=4; key.kind=HASHED_TEXTURE_UPLOAD;
     key.depth=HD_TEXTURE_DEPTH_16BPP; key.semitransparent=st;
     char stem[256],path[2048];
-    check(duck_texture_format_name(&key,stem,sizeof(stem)),"fixture filename");
+    check(hashed_texture_format_name(&key,stem,sizeof(stem)),"fixture filename");
     snprintf(path,sizeof(path),"%s/replacements/%s.png",root,stem);
     uint8_t rgba[16*16*4];
     for(int y=0;y<16;++y) for(int x=0;x<16;++x) {
@@ -416,9 +416,9 @@ static void composition_scene(const char* root) {
 
     /* Adding another lower-density image exercises scale filtering. The
      * native guest still sees blue; the replacement alternates red and blue. */
-    DuckTextureKey key={0};key.source_hash=duck_texture_hash_words_le(part_words,16);
+    HashedTextureKey key={0};key.source_hash=hashed_texture_hash_words_le(part_words,16);
     key.source_width_words=8;key.source_height=2;key.offset_x=6;key.width=2;key.height=2;
-    key.depth=HD_TEXTURE_DEPTH_16BPP;key.kind=DUCK_TEXTURE_UPLOAD;
+    key.depth=HD_TEXTURE_DEPTH_16BPP;key.kind=HASHED_TEXTURE_UPLOAD;
     part_png(root,&key,4,4,3);char error[256]={0};
     for(int linear=0;linear<2;++linear) {
         pack_config(root,linear);check(gpu_hd_textures_reload(error,sizeof(error)),"mixed-density filtering reload");
@@ -439,11 +439,11 @@ static void composition_scene(const char* root) {
 
 static void cache_pressure_scene(const char* root) {
     uint16_t pressure_words[16]; for(int i=0;i<16;++i) pressure_words[i]=0x1234;
-    DuckTextureKey key={0}; key.kind=DUCK_TEXTURE_UPLOAD;key.depth=HD_TEXTURE_DEPTH_16BPP;
-    key.source_hash=duck_texture_hash_words_le(pressure_words,16);
+    HashedTextureKey key={0}; key.kind=HASHED_TEXTURE_UPLOAD;key.depth=HD_TEXTURE_DEPTH_16BPP;
+    key.source_hash=hashed_texture_hash_words_le(pressure_words,16);
     key.source_width_words=key.width=16; key.source_height=key.height=1;
     char stem[256],path[2048],error[256]={0};
-    check(duck_texture_format_name(&key,stem,sizeof(stem)),"eviction fixture identity");
+    check(hashed_texture_format_name(&key,stem,sizeof(stem)),"eviction fixture identity");
     snprintf(path,sizeof(path),"%s/replacements/%s.png",root,stem);
     uint8_t* rgba=(uint8_t*)malloc(1024*256*4);memset(rgba,255,1024*256*4);
     FILE* file=fopen(path,"wb");check(file!=NULL,"eviction fixture PNG opens");

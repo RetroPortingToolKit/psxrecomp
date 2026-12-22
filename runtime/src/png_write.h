@@ -115,7 +115,7 @@ static int png_write_channels(FILE *f, const uint8_t *pixels, uint32_t w,
 static int png_write_rgb(FILE *f, const uint8_t *rgb, uint32_t w, uint32_t h) {
     return png_write_channels(f, rgb, w, h, 3);
 }
-/* Preserve raw 8-bit RGBA, including DuckStation's ST alpha convention. */
+/* Preserve raw 8-bit RGBA, including the ST texture-name alpha convention. */
 static int png_write_rgba(FILE *f, const uint8_t *rgba, uint32_t w, uint32_t h) {
     return png_write_channels(f, rgba, w, h, 4);
 }

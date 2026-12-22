@@ -1035,8 +1035,9 @@ static int16_t voice_next_sample(int idx, int16_t previous_sample) {
      * parks its two ambience voices that way when the pause menu opens: pitch
      * 0, envelope frozen mid-sustain, no key-off. Coerced, they ran ~0x790
      * bytes past their own repeat address and turned the menu into a
-     * continuous mid-band buzz. DuckStation and Beetle both just add the
-     * pitch to the counter, so zero holds. */
+     * continuous mid-band buzz. PSX-SPX soundprocessingunitspu,
+     * "0x1f801c04 + 0x10*N: PITCH", gives rate 0 as stop, and "Pitch Counter"
+     * just adds the step to the counter, so zero holds. Beetle does the same. */
     uint32_t pitch = voice_pitch_step(idx, previous_sample);
     v->phase += pitch;
     /* A step can cross a block by up to three samples. Retain that integer
@@ -1058,9 +1059,13 @@ static void key_on(uint32_t mask) {
         memset(v, 0, sizeof(*v));
         v->sample_bank=bank;
         v->active = 1;
-        /* Address registers count 8-byte units but hardware ignores bit0
-         * — block fetches are 16-byte aligned (DuckStation Voice::KeyOn
-         * `adpcm_start_address & ~1u`; Beetle aligns identically). */
+        /* Address registers count 8-byte units and ADPCM blocks are 16 bytes
+         * (PSX-SPX soundprocessingunitspu, "0x1f801c06 + 0x10*N: SSA (sample
+         * start address)" and "Sample Data (BRR/SPU-ADPCM)"). PSX-SPX does not
+         * say what an odd address does. Dropping bit 0, so that block fetches
+         * are 16-byte aligned, follows a reference emulator's handling;
+         * scheduled for replacement, see docs/PROVENANCE.md. Beetle aligns
+         * identically. */
         v->cur_addr = ((uint32_t)(voice_reg(i, 3) & ~1u) << 3) & (SPU_RAM_SIZE - 1u);
         v->repeat_addr = ((uint32_t)(voice_reg(i, 7) & ~1u) << 3) & (SPU_RAM_SIZE - 1u);
         v->sample_idx = SPU_BLOCK_SAMPLES;

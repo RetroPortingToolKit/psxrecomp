@@ -30,7 +30,7 @@ presentation bug (present before today's work), not MDEC — its own axis-5 item
 - Every item gets: **status**, the **external comparative(s)** to cross-reference
   it against, and a **validation method**. "Looks good" is NOT a status — an item
   is only GREEN once cross-referenced against a reference (psx-spx / Beetle source
-  / DuckStation / a hardware test ROM) AND validated against the oracle at runtime.
+  / a hardware test ROM) AND validated against the oracle at runtime.
   Self-agreement (compiled == our interp) proves backend-equivalence, NOT
   correctness — both can be identically wrong (CLAUDE.md §15).
 - Don't do it all in one pass. Tomba 2 is the **stomping ground**: validate
@@ -46,8 +46,6 @@ presentation bug (present before today's work), not MDEC — its own axis-5 item
   oracle's own source: cpu.cpp, gte.cpp, gpu.cpp, spu.cpp, cdrom.cpp, dma.cpp,
   timer.cpp, frontio.cpp/`input/`, mdec.cpp, sio.cpp, spu/reverb. Read for the
   exact model; run as the oracle on port 4382 for runtime diff.
-- **DuckStation** source — clean, heavily-commented; excellent cross-check for GTE
-  cycle table, GPU rasterization rules, CD timing (use as a 2nd opinion vs Beetle).
 - **Hardware test ROMs** (ground truth above emulators): Amidog CPU & GTE tests,
   PeterLemon/PSX, the psx-spx test suite, GPU/timing test ROMs. Running these on
   native vs Beetle is the strongest single validation we can add.
@@ -56,8 +54,7 @@ presentation bug (present before today's work), not MDEC — its own axis-5 item
 
 ## Validation infrastructure to BUILD (prerequisite tooling)
 
-- [ ] **Native↔Beetle cycle/first-divergence comparator** (replaces stale
-  DuckStation-era find_divergence.py port 4371). Needs additive guest-cycle
+- [ ] **Native↔Beetle cycle/first-divergence comparator**. Needs additive guest-cycle
   exposure in beetle_debug_server.c. The backbone measure for axes 2/3.
 - [x] **`PSX_FORCE_INTERP=1` restored (2026-09-29).** It marks pages dirty, and the
   native-safety checks decide flagged pages by their bytes, so clean game text kept
@@ -83,7 +80,7 @@ Status: STRONG (recompiler core; proven byte-identical to interp on many funcs).
 - [ ] Branch-delay slot (incl. branch-likely absence on R3000) — done; spot-check.
 - [ ] COP0 (mtc0/mfc0/rfe, Status/Cause/EPC/BadVaddr) — psx-spx "COP0".
 - [ ] GTE/COP2 math: fixed-point, saturation, FLAG register, all 30+ ops —
-  cross-ref Amidog **GTE test ROM** (the definitive validator) + DuckStation gte.cpp.
+  cross-ref Amidog **GTE test ROM** (the definitive validator).
 
 ## Axis 2 — Cycle/timing  ← ACTIVE (see FAITHFUL_TIMING_PLAN.md)
 
@@ -304,7 +301,7 @@ bug**, not timing.
     share the unified shifter path.
 - [ ] **GPU**: GP0/GP1 command set, rasterization rules (top-left fill, dithering,
   semi-transparency modes, mask bit, texture windows, blending), VRAM-as-texture —
-  cross-ref DuckStation gpu_*, Beetle gpu.cpp, GPU test ROMs; validate by VRAM diff.
+  cross-ref Beetle gpu.cpp, GPU test ROMs; validate by VRAM diff.
 - [ ] **SPU**: 24 voices, ADSR, pitch/sample-rate, reverb, volume sweeps, IRQ —
   Beetle spu.cpp; psx-spx "SPU"; validate by audio-sample diff.
 - [ ] **CDROM**: command set, response timing, sector read (data/XA/CD-DA), seek,

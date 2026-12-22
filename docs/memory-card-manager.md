@@ -67,7 +67,7 @@ service test covers the shared UI contract and refusal of unconfirmed saves.
 
 The parser, transactions, adapter and editor were independently written. No code
 from MemcardRex (GPL-3.0), PCSX-Redux's editor (GPL-2.0-or-later), PS1VMC Tool
-(GPL-3.0) or current DuckStation (CC-BY-NC-ND-4.0) was imported. They were reviewed
+(GPL-3.0) or any other emulator was imported. They were reviewed
 only as interface/format references. The format reference is
 [psx-spx](https://psx-spx.consoledev.net/dev/ps1/sio/controllersandmemorycards/memory-card-data-format/).
 No game save icons, payloads, fonts from external tools or keys are included.

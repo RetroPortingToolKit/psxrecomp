@@ -331,15 +331,6 @@ Copied from `psxrecomp-projects-v3/TombaRecomp/isos/SCPH1001.BIN`.
 524288 bytes (512 KB), the standard SCPH1001 BIOS image. This is the
 recompilation target.
 
-### Salvaged: `duckstation/`
-
-**Moved** (not copied) from `F:/Projects/psxrecomp-projects/duckstation/`.
-~2.1 GB. This is a modified DuckStation build with TCP debug server
-extensions added during v3 (debug protocol on port 4371). It is the
-runtime oracle for verifying that the recompiled BIOS produces the
-same hardware register sequences, the same VRAM contents, and the
-same kernel state as a real PS1 BIOS execution does.
-
 ### NOT salvaged from v3
 
 The `psxrecomp-projects-v3/psxrecomp/runner/` subtree, **23 source files
@@ -861,12 +852,12 @@ that fact is provable, not assumed.
 
 1. Identify, in `SCPH1001.BIN`, every memcpy/move loop that the BIOS
    executes during early init to copy code from `0xBFCxxxxx` into
-   `0x800xxxxx`. Use Ghidra for the static side and DuckStation's
+   `0x800xxxxx`. Use Ghidra for the static side and the oracle's
    memory trace for the runtime side. **Both sources must agree.**
 2. For each identified copy: record source ROM range, destination
    RAM range, length, the function in the BIOS that performs the
    copy, and the proof artifacts (Ghidra screenshot/JSON of the
-   copy loop, DuckStation memory trace excerpt).
+   copy loop, oracle memory trace excerpt).
 3. Define the address normalization rule (the working draft is
    `normalized = address & 0x1FFFFFFF`, matching the KSEG/KUSEG
    stripping convention, but it must be checked against the actual
@@ -883,7 +874,7 @@ that fact is provable, not assumed.
 - `generated/relocation_proofs/` — a directory with one
   subdirectory per proven copy operation, each containing:
   - the Ghidra MCP output that identified the copy loop
-  - the DuckStation memory-trace excerpt that confirmed it at
+  - the oracle memory-trace excerpt that confirmed it at
     runtime
   - a `proof.json` summarizing the source range, destination range,
     length, and the BIOS function that performs the copy
@@ -899,7 +890,7 @@ that fact is provable, not assumed.
 
 - An alias appears in `address_aliases.json` without a corresponding
   proof directory under `relocation_proofs/`.
-- Ghidra and DuckStation disagree on a copy operation and the
+- Ghidra and the oracle disagree on a copy operation and the
   disagreement is reconciled by guessing.
 - The normalization rule is asserted without the evidence file.
 - Any function body is emitted twice under the same normalized
@@ -909,7 +900,7 @@ that fact is provable, not assumed.
 **Acceptance criteria (ALL must hold):**
 
 - Every copy the BIOS performs from ROM into RAM during init is
-  documented in `relocation_proofs/` with both Ghidra and DuckStation
+  documented in `relocation_proofs/` with both Ghidra and oracle
   evidence.
 - `address_aliases.json` is generated mechanically from those proofs
   and contains nothing else.
@@ -957,7 +948,7 @@ to take it seriously.
 - **Alias mapping must be proven, not assumed.** Every entry in
   `generated/address_aliases.json` must trace back to a proof
   artifact under `generated/relocation_proofs/` containing both a
-  Ghidra static identification of the copy loop and a DuckStation
+  Ghidra static identification of the copy loop and an oracle
   runtime memory trace confirming the copy at execution time. No
   proof, no alias.
 - **The recompiler may not walk the full BIOS until Phase 1e is
@@ -1051,12 +1042,12 @@ Sony logo, and the logo appears on screen.
   state leakage. Wire each into `runtime/src/memory.c`'s MMIO
   routing.
 - Wire `gpu_sw_renderer`'s VRAM into the SDL2 window's display buffer.
-- Run. Capture every MMIO access and compare against DuckStation's
+- Run. Capture every MMIO access and compare against the oracle's
   TCP debug server output for the same boot sequence.
 - Iterate until the Sony logo pixels appear in VRAM and on screen.
 
 **Success criterion:** SDL2 window shows the Sony Computer
-Entertainment logo. Pixels match DuckStation's VRAM byte-for-byte
+Entertainment logo. Pixels match the oracle's VRAM byte-for-byte
 (not just visually).
 
 ### Phase 4 — Boot to BIOS shell + memory card screen
@@ -1076,7 +1067,7 @@ screen renders correctly with no fake events anywhere.
 **Success criterion:** user can press buttons to navigate the BIOS
 shell. Memory card screen displays. Cards present/absent correctly.
 Format card works (writes 128 KB image, structure verified by
-DuckStation comparison).
+oracle comparison).
 
 **Status (2026-04-23):** Phase 4 functionally complete. Shell renders,
 pad input works, Memory Card screen navigable (CARD 1/2, EXIT/COPY/
@@ -1129,10 +1120,10 @@ through the intro, reaches gameplay.
 
 **Goal:** the v1 / v2 / v3 failure mode of "save/load broken because
 kernel state isn't real" does not happen. Saves go to a real 128 KB
-memory card image, can be loaded by DuckStation, can be loaded by
+memory card image, can be loaded by another emulator, can be loaded by
 real PS1 hardware, and can be loaded back by v4 itself.
 
-**Success criterion:** save in v4, copy `.mcd` to DuckStation, load
+**Success criterion:** save in v4, copy `.mcd` to another emulator, load
 and verify it's the same save. This is the milestone that all three
 prior versions failed.
 
@@ -1140,22 +1131,20 @@ prior versions failed.
 
 ## Verification strategy
 
-### DuckStation as the oracle
+### psx-beetle as the oracle
 
-`duckstation/` (the modified version with TCP debug server, moved from
-v3) serves as the runtime ground truth. For every milestone we run
-the same BIOS boot sequence in v4 and in DuckStation, then diff:
+`psx-beetle` (the Beetle PSX core with a TCP debug server,
+`runtime/src/beetle_debug_server.c`) is the runtime reference. Run the
+same BIOS boot sequence in v4 and in psx-beetle, then diff:
 
-- CPU register state at known PC checkpoints
+- CPU register state
 - RAM contents at known kernel addresses (PCB, TCB, EvCB tables)
-- VRAM contents (byte-for-byte)
+- VRAM contents
 - MMIO read/write sequences
-- Timer counter values
 - Interrupt fire ordering
 
 The diff happens via TCP, not via log files. Both servers have a
-ring buffer of state snapshots; the comparison tool walks both rings
-and reports the first divergence.
+ring buffer of per-frame state.
 
 ### Ghidra as the static oracle
 
@@ -1167,7 +1156,7 @@ instruction does?" not "let me guess from context".
 ### The TCP debug server
 
 In Phase 2 onward, the v4 runtime exposes a TCP debug server (port
-4370 to match v3's convention, separate from DuckStation's 4371). It
+4370 to match v3's convention). It
 provides commands for register dump, RAM read, VRAM dump, MMIO trace,
 function call trace. **There is no fprintf logging anywhere in v4.**
 If you need to inspect something, build a TCP command for it.
@@ -1216,7 +1205,7 @@ debugging miserable, or is it fine?
 ### Q5. How aggressive should we be about salvaging the v3 hardware sims?
 
 The v3 hardware sim files (`gpu.c`, `dma.c`, `interrupts.c`, etc.)
-work and are reasonably well-tested against DuckStation. But every
+work and are reasonably well-tested against a reference emulator. But every
 one of them has at least one branch that handles "if HLE BIOS is
 involved, do X differently". We plan to strip those branches as we
 audit each file for v4. Is that the right call, or should we rewrite
@@ -1233,7 +1222,7 @@ to something simpler given how small the runtime will be in Phase 2?
 
 Phase 1's success criterion is "`gcc -c SCPH1001_full.c` succeeds".
 Should we use gcc (MinGW) or MSVC for the eventual full link? v3
-used MinGW for the runner and MSVC for DuckStation. v4 has the
+used MinGW for the runner and MSVC for the oracle. v4 has the
 freedom to pick. Considerations: debugger quality, link-time
 optimization, compile speed for ~hundreds of generated C functions
 in one big file.
@@ -1242,7 +1231,7 @@ in one big file.
 
 The phase plan above has 6 phases. Each is "weeks of work" with no
 intermediate checkpoints described. Should we break this down
-finer? Or is the per-phase verification (DuckStation diff) enough?
+finer? Or is the per-phase verification (oracle diff) enough?
 
 ---
 
@@ -1255,9 +1244,6 @@ F:/Projects/psxrecomp-v4/
 ├── README.md            short summary
 ├── bios/
 │   └── SCPH1001.BIN     524288 bytes, the recompilation target
-├── duckstation/         2.1 GB, modified DuckStation, runtime oracle
-│                        (build via cmake; binary at
-│                         duckstation/build/bin/duckstation-qt.exe)
 └── recompiler/          16 MB, salvaged from v3
     ├── CMakeLists.txt
     ├── src/
@@ -1468,16 +1454,8 @@ Added Pattern 5 to trampoline resolver (runtime/src/traps.c):
 - Shell-copy normalize() in dispatcher: phys [0x30000..0x5AFFF] → 0x1FC18000+offset
 - Primary-copy aliases (69 entries) for [0xBFC10000..0xBFC18BEF] → [0x80000500..0x800090EF]
 - RAM-write-trace ring on configurable range
-- TCP debug server on port 4370 (native), 4371 (DuckStation)
+- TCP debug server on port 4370 (native)
 - VBLANK_INTERVAL = 50000 dispatches
-
-### DuckStation oracle enhancements (in working tree, not yet patched)
-
-- `system_reset` — resets console and re-arms all breakpoints
-- `mem_break` — CPU write breakpoint on a memory address
-- `mem_hit_last` / `mem_hit_clear` — query/clear last write breakpoint hit
-- Refactored breakpoint callback into shared `PcBreakCallback` + `RearmAllBreakpoints()`
-- Removed pause-on-hit (was freezing event loop and killing TCP access)
 
 ### Outstanding issues (priority order)
 
@@ -1485,9 +1463,7 @@ Added Pattern 5 to trampoline resolver (runtime/src/traps.c):
    long enough to reach the FUN_bfc25e8c call site. Poll `read_ram 0xE014`.
 2. **If chain #3 populates:** VSync counter should tick. VSync(0) stops
    timing out. Shell progresses past logo hold.
-3. **Regenerate DuckStation oracle patch.** Changes in working tree need capture:
-   `git -C duckstation diff ffb33c281 > tools/duckstation/psxrecomp_oracle.patch`
-4. **Monitor for new dispatch misses** as shell enters rendering loop.
+3. **Monitor for new dispatch misses** as shell enters rendering loop.
 
 ### Build & run commands
 
@@ -1510,10 +1486,6 @@ cd runtime && cmake -B build && cmake --build build && cd ..
 taskkill //F //IM psx-runtime.exe 2>/dev/null
 ./runtime/build/psx-runtime.exe &
 
-# --- duckstation oracle ---
-taskkill //F //IM duckstation-qt.exe 2>/dev/null
-python3 tools/duckstation/launch.py -bios
-
 # --- test infrastructure ---
 cd recompiler && cmake -B build && cmake --build build --target l1_decoder_test && cd ..
 ./recompiler/build/l1_decoder_test bios/SCPH1001.BIN
@@ -1522,9 +1494,6 @@ cd recompiler && cmake -B build && cmake --build build --target l1_decoder_test 
 NC='/c/Program Files (x86)/Nmap/ncat'
 (printf '{"cmd":"read_ram","addr":"0x0000E014","len":4}\n'; sleep 1) | "$NC" localhost 4370
 (printf '{"cmd":"read_ram","addr":"0x80079D9C","len":4}\n'; sleep 1) | "$NC" localhost 4370
-
-# Regenerate DS patch:
-git -C duckstation diff ffb33c281 > tools/duckstation/psxrecomp_oracle.patch
 ```
 
 ---

@@ -17,5 +17,5 @@ as its display-info stub, allowing the standalone renderer to link.
 
 Windows x64, Clang 22.1.8 and SDL3 validation covered the GL HD pack in both
 high-resolution modes, the native baseline, texture filtering, HD pack and
-DuckStation pack tests, host key mapping and compilation with and without
+hashed-name pack tests, host key mapping and compilation with and without
 the shortcut. A Micro Machines V3 PAL replay stayed in sync for 1,962 frames.

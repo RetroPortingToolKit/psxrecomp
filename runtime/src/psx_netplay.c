@@ -2438,7 +2438,8 @@ static void decode_pad(const RNetInputSample *in, PsxNetPad *pad)
 /* PSX digital Start = bit 3 (active-low). Rising press: bit goes 1→0. */
 #define NP_PAD_BTN_START 0x0008u
 /* §34 dig / Start sticky removed — intentional taps must not be merged.
- * Post-match taunt double-pause is an in-game MotK bug (also DuckStation). */
+ * Post-match taunt double-pause is an in-game MotK bug (also seen on another
+ * emulator). */
 
 static int np_pad_log_enabled(void)
 {

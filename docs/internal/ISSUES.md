@@ -154,10 +154,10 @@ filtered query for a small range returns immediately.
 **On recomp NONE of `FUN_bfc24640`, `FUN_bfc24a48`, `FUN_bfc1cdd8`,
 `FUN_bfc09914`, `FUN_bfc08b3c`, `FUN_bfc0c2e8` are ever called.**
 The shell never reaches the call sites. Per
-`memory/phase4_b0_trampoline_findings.md`: "The shell has a conditional
-code path for card init. On DuckStation, the shell enters the card
+`memory/phase4_b0_trampoline_findings.md`, the shell has a conditional
+code path for card init. On the reference emulator, the shell enters the card
 detection path. In our runtime, this condition fails, so card init is
-skipped." This is the same blocker.
+skipped. This is the same blocker.
 
 **Static caller of FUN_bfc0c2e8 (BootInitMemcards) is NOT static.** It
 has zero static xrefs, and the literal `0xBFC0C2E8` does not appear
@@ -337,7 +337,7 @@ shell skips it." Suggested approach:
    table populated at runtime by `lui+addiu` instructions in another
    function. Search Ghidra for `BFC0` `C2E8` halfword pairs.
 2. Look at SystemInit / boot chain (around `0xBFC00150` reset
-   vector). Compare DuckStation/Beetle's static fn_trace through boot
+   vector). Compare Beetle's static fn_trace through boot
    vs recomp's — find where the divergence first occurs.
 3. The goal is a single decision point in shell init code where
    recomp takes the "skip card init" branch and Beetle takes the

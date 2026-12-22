@@ -453,7 +453,7 @@ class TestDebugConn(unittest.TestCase):
         self.addCleanup(srv.stop)
         conn = GF.DebugConn("127.0.0.1", srv.port, timeout=5.0)
         with self.assertRaises(GF.DebugError) as cm:
-            conn.run_to_frame(10)
+            conn.cmd("run_to_frame", frame=10)
         self.assertIn("frame_range", str(cm.exception))
         with self.assertRaises(GF.DebugError) as cm2:
             conn.cmd("pause")

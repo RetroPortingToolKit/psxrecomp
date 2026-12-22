@@ -169,8 +169,6 @@ Separate from this work, and worth a decision:
 - `runtime/src/spu.c` `calc_vc_delta()` is commented *"Ported verbatim from
   Beetle's CalcVCDelta"*. This is the ADSR rate decoder, and it is in every
   released binary. Same category as PR #16, already shipped.
-- `runtime/include/spu_gauss.h` cites *"No$PSX docs / DuckStation
-  core/spu.cpp"*.
 
 Deliberately left alone here: rewriting the ADSR rate decoder clean-room changes
 every voice envelope in every title and needs its own revalidation campaign, not

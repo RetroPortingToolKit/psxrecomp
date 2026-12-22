@@ -87,7 +87,7 @@ typedef struct GpuHdTextureImage {
     uint64_t generation;
     int32_t origin_u, origin_v;
     uint32_t source_width, source_height;
-    /* 1: Beetle (native STP), 2: Duck non-ST, 3: Duck ST alpha encoding,
+    /* 1: Beetle (native STP), 2: hashed non-ST, 3: hashed ST alpha encoding,
      * 4: composed cutout/STP/opaque classes (alpha 0/128/255). */
     int alpha_mode;
     void* lease;

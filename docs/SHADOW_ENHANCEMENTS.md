@@ -10,8 +10,8 @@ off `master`). It does not touch the in-flight `feat/gl-renderer`,
 
 - **Core chosen:** `psxrecomp` — the real git repo
   (`origin git@github.com:mstan/psxrecomp.git`, default branch `master`, current
-  to 2026-06-10). `<psxrecomp-v4>` is a stale stub (symlink to
-  `psxrecomp/duckstation` + an empty `recompiler/build`), NOT a maintained core.
+  to 2026-06-10). `<psxrecomp-v4>` is a stale stub (a symlink
+  + an empty `recompiler/build`), NOT a maintained core.
 - **Language:** runtime is **C99** (`spu.c`, `gpu.c`, …) with a little C++17
   (`main.cpp`, `gte.cpp`). All shadow code is written in **C** to match the
   files it integrates with (SPU + GPU are C). This also matches the snesrecomp

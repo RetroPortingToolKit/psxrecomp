@@ -2,7 +2,7 @@
 #define PSX_TEXTURE_PACK_PRELOAD_HPP
 
 /* Shared machinery for the elective full texture-pack preload
- * (hd_texture_pack_preload, duck_texture_pack_preload): an aggregate
+ * (hd_texture_pack_preload, hashed_texture_pack_preload): an aggregate
  * decoded-byte reservation and a bounded worker pool that can neither leak a
  * joinable std::thread nor let an exception escape a thread entry. */
 

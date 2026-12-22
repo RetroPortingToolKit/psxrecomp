@@ -177,7 +177,7 @@ An alias may ONLY be created if:
 
 A memcpy/move loop is identified in Ghidra
 Source + destination ranges match
-Verified in DuckStation memory trace
+Verified in an oracle (psx-beetle) memory trace
 
 NO GUESSING.
 

@@ -45,7 +45,8 @@ Before TCP exists (Phase 1), use structured JSON artifacts only.
 
 # PSX-SPECIFIC INSPECTION TARGETS
 
-When comparing native vs DuckStation oracle:
+When comparing native vs the psx-beetle oracle (where psx-beetle has no command
+for one of these yet, the TOOLING RULE below applies):
 
 - CPU registers (32 GPRs, HI, LO, PC, COP0)
 - RAM contents at known kernel addresses (PCB, TCB, EvCB tables)
@@ -137,8 +138,7 @@ Instead:
 4. **BUILD the tooling** if approved, then resume
 
 Adding a new command is cheap — the pattern is one handler in `runtime/src/debug_server.c`
-(native) and a matching handler in `duckstation/src/core/psxrecomp_debug_server.cpp`
-(DuckStation oracle, then regenerate `tools/duckstation/psxrecomp_oracle.patch`).
+(native) and a matching handler in `runtime/src/beetle_debug_server.c` (psx-beetle oracle).
 See [`../TCP_COMMANDS.md`](../TCP_COMMANDS.md) for the protocol.
 
 A wrong answer from missing tooling costs MORE than the time to build the tool.
@@ -151,10 +151,11 @@ Every workaround becomes technical debt that hides the real bug longer.
 Claude builds, launches, and closes ALL tools. The user NEVER gatekeeps this.
 
 - Build native: `(cd runtime && cmake --build build)` (with `PATH=/c/msys64/mingw64/bin:$PATH`)
-- Build DuckStation oracle: `bash tools/duckstation/build.sh`
+- Build psx-beetle oracle: `(cd runtime && cmake --build build --target psx-beetle)`; the target
+  exists only once `beetle-psx/libmednafen_psx.a` has been built (see `runtime/CMakeLists.txt`)
 - Launch native: `./runtime/build/psx-runtime.exe &`
-- Launch DuckStation oracle: `./duckstation/build/bin/duckstation-qt.exe -bios -nogui -fastboot &`
-- Close / restart: `taskkill //F //IM psx-runtime.exe` or `//IM duckstation-qt.exe`
+- Launch psx-beetle oracle: `./runtime/build/psx-beetle.exe bios/SCPH1001.BIN &` (port 4382, or `--port N`)
+- Close / restart: `taskkill //F //IM psx-runtime.exe` or `//IM psx-beetle.exe`
 
 Do NOT ask the user to launch, close, or restart anything.
 Do NOT tell the user what commands to run — just run them.
@@ -167,7 +168,7 @@ Always use this sequence:
 ```bash
 # 1. Kill any running instance
 taskkill //F //IM psx-runtime.exe 2>/dev/null
-taskkill //F //IM duckstation-qt.exe 2>/dev/null
+taskkill //F //IM psx-beetle.exe 2>/dev/null
 
 # 2. If linker still fails with "Permission denied", delete the exe first
 rm -f runtime/build/psx-runtime.exe

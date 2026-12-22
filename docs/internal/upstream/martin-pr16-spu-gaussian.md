@@ -26,4 +26,4 @@ Last evaluated: 2026-07-14
 
 ## Provenance note
 
-The source header identifies the coefficient values as the documented PS1 hardware table from No$PSX documentation and DuckStation's `core/spu.cpp`. The values are hardware data; this branch preserves Martin Penkava's implementation provenance and exact authorship trailers. No DuckStation implementation code was imported here.
+The source header identifies the coefficient values as the documented PS1 hardware table from No$PSX documentation and a reference emulator. The values are hardware data; this branch preserves Martin Penkava's implementation provenance and exact authorship trailers. No emulator implementation code was imported here.

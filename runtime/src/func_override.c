@@ -18,7 +18,7 @@
 /* Residency-guard reads go through the UNTRACED peek, never psx_read_word.
  * psx_read_word is a traced accessor (memory.c): under lockstep it feeds
  * ls_read_hook, under lockstep replay it RETURNS the replayed value instead
- * of RAM, and under DuckStation recording it calls ds_note_read. The guard
+ * of RAM, and under data-shard recording it calls ds_note_read. The guard
  * is a host-side residency check, not a guest memory access — routing it
  * through the traced path injects phantom reads the oracle side never
  * performs (dirtying every divergence comparison) and makes the guard

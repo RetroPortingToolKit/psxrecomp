@@ -569,22 +569,22 @@ seams move. That is exactly the reported jitter.
 
 ### G1.2 — What the reference implementations actually do
 
-Both vendored emulators (`beetle-psx/pgxp/`, `duckstation/src/core/cpu_pgxp.cpp`)
+Two emulators, Beetle (`beetle-psx/pgxp/`) and a second reference emulator,
 implement PGXP the same way, and it is **not** what is parked here:
 
 1. **A complete shadow of the dataflow.** A `PGXP_value {x,y,z,flags,value}` per
-   32-bit word of RAM + scratchpad (Beetle mirrors all 2 MB; DuckStation the
+   32-bit word of RAM + scratchpad (Beetle mirrors all 2 MB; the other the
    same), plus a shadow per CPU GPR and per GTE register.
 2. **Propagation through every instruction.** Beetle registers **47 CPU hooks** —
    LW/LH/LB/LWL/LWR, SW/SH/SB/SWL/SWR, ADD(I)(U)/SUB(U)/AND/OR/XOR/NOR/SLT(U),
-   SLL/SRL/SRA(+V), MULT(U)/DIV(U), MFHI/MTHI/MFLO/MTLO, LUI. DuckStation carries
+   SLL/SRL/SRA(+V), MULT(U)/DIV(U), MFHI/MTHI/MFLO/MTLO, LUI. The other carries
    the same set. High precision therefore survives any route the game takes from
    GTE output to the GP0 packet.
 3. **`Validate(value)`.** Every shadow read checks the tracked `value` against
    the *actual* current word and drops the shadow on mismatch. This is what stops
    stale precision from corrupting geometry.
 4. **The value-keyed cache is only a LAST-RESORT FALLBACK**, and even then it is
-   fully direct-indexed — Beetle `vertexCache[0x800*2][0x800*2]`, DuckStation
+   fully direct-indexed — Beetle `vertexCache[0x800*2][0x800*2]`, the other
    2048×2048 — so distinct screen positions **never collide**; it is gated on an
    ambiguity flag (`gFlags == 1`, "only one value was recorded at this position")
    and it disables perspective (`valid_w = 0`) because its w is untrustworthy.
@@ -804,12 +804,11 @@ re-test protocol are preserved on `park/pgxp-geometry-correction` (see its G1.9)
 ### G1.10 — PGXP value-propagation engine LANDED, phases 0+1 (2026-08-15)
 
 The G1.2/G1.3 mechanism — precision travelling WITH the data — now exists
-(`feat/pgxp-dataflow`, tracked as `beads-eio.3.48`). **Clean-room**: the
-vendored `duckstation/` tree is CC BY-NC-ND (NoDerivatives) and `beetle-psx/`
-is GPL, both incompatible with this project's PolyForm Noncommercial license,
-so NO code was ported from either; they remain black-box behavioral oracles
-only. The engine implements the publicly documented technique from psx-spx +
-our own G1 analysis.
+(`feat/pgxp-dataflow`, tracked as `beads-eio.3.48`). **Clean-room**:
+the reference emulators' licences (GPL for `beetle-psx/`) are incompatible with
+this project's PolyForm Noncommercial license, so NO code was ported from any
+of them; they remain black-box behavioral oracles only. The engine implements
+the publicly documented technique from psx-spx + our own G1 analysis.
 
 **What exists now:**
 
@@ -1118,7 +1117,7 @@ and tolerance the GPU applies to them. When that sign is nonzero and differs
 from the integer MAC0's, NCLIP returns the exact sign, with magnitude equal
 to the rounded exact doubled area, at least 1. FLAG keeps the integer
 result's overflow bits; matching signs leave MAC0 untouched. This is
-DuckStation's "PGXP culling" with a minimal footprint.
+the "PGXP culling" known from emulators, with a minimal footprint.
 
 This changes guest-visible MAC0, and so the game's control flow, which is
 why it is opt-in at three levels:
@@ -1243,27 +1242,23 @@ triangle dataflow-precise, `tri_mixed` from ~10% of triangles to 474 of 2.05M,
 seams gone (`test_pgxp` pins the sequence).
 ### G1.14 — PGXP renderer: depth buffer, perspective-correct colour, seam expansion (2026-10-06)
 
-**Audit against the references.** Read from DuckStation's published source
-(`github.com/stenzek/duckstation`, CC BY-NC-ND 4.0, so behaviour only, no
-code: `src/core/cpu_pgxp.cpp`, `src/core/gpu.cpp` precise polygon path,
-`src/core/gpu_hw.cpp` `DrawPrecisePolygon` / `SetBatchDepthBuffer` /
-`CheckForDepthClear` / `IsPossibleSpritePolygon`, `src/core/gpu_hw_shadergen.cpp`
-vertex depth, `src/core/settings.cpp` defaults). GooseStation
-(`tehrzky/goosestation_nx`, GPL-2.0) is a patch set over a pinned DuckStation
-(skip engine, runahead PGXP state); its PGXP rendering is DuckStation's.
+**Audit against a reference.** Read from a reference emulator's published
+source, under a licence that does not allow derivatives, so behaviour only, no
+code: its PGXP dataflow, precise polygon path, depth buffer and clear rule,
+sprite-polygon test, vertex depth and default settings.
 
-| Feature | DuckStation | psxrecomp before | now |
+| Feature | Reference emulator | psxrecomp before | now |
 |---|---|---|---|
-| Geometry correction (sub-pixel vertices) | dataflow shadows, `GetPreciseVertex` | yes (G1.10/G1.11, hook flavor 99.9% on R4) | same |
-| Culling correction | `PGXPCulling`, default on | yes, mod option (G1.12) | same |
+| Geometry correction (sub-pixel vertices) | dataflow shadows | yes (G1.10/G1.11, hook flavor 99.9% on R4) | same |
+| Culling correction | setting, default on | yes, mod option (G1.12) | same |
 | Texture correction | perspective UV via w | yes | same |
-| Colour correction | `PGXPColorCorrection`, default off | no (Gouraud affine) | **yes**, `pgxp_color_correction`, key F10 |
-| Vertex cache | `PGXPVertexCache`, default off | position cache (`pgxp_position_fallback`) | same |
-| CPU mode | `PGXPCPU`, default off | `pgxp_cpu_mode` (tier-2) | same, live key F12 |
-| Preserve projection precision | `PGXPPreserveProjFP` | exact projection (G1.11) | same |
-| Tolerance | `PGXPTolerance` -1 | `pgxp_tolerance` | same |
-| Depth buffer | `PGXPDepthBuffer`: per-vertex w as depth, LEQUAL, only for polygons whose w differ (3D) and opaque unless `PGXPTransparentDepthTest`; cleared on drawing-area change and when average z rises by `PGXPDepthThreshold` (4096) | no | **yes**, `pgxp_depth_buffer`, key 9 |
-| 2D polygons | sprite mode for non-3D precise polygons; `PGXPDisableOn2DPolygons` draws invalid-w polygons native | unproven vertices native per vertex; precise axis-aligned quads bypass the rect path (G1.11) | same; 2D never tests/writes depth |
+| Colour correction | setting, default off | no (Gouraud affine) | **yes**, `pgxp_color_correction`, key F10 |
+| Vertex cache | setting, default off | position cache (`pgxp_position_fallback`) | same |
+| CPU mode | setting, default off | `pgxp_cpu_mode` (tier-2) | same, live key F12 |
+| Preserve projection precision | setting | exact projection (G1.11) | same |
+| Tolerance | setting, default -1 | `pgxp_tolerance` | same |
+| Depth buffer | setting: per-vertex w as depth, LEQUAL, only for polygons whose w differ (3D) and opaque unless a second setting tests transparent ones; cleared on drawing-area change and when average z rises by a threshold (4096) | no | **yes**, `pgxp_depth_buffer`, key 9 |
+| 2D polygons | sprite mode for non-3D precise polygons; a setting draws invalid-w polygons native | unproven vertices native per vertex; precise axis-aligned quads bypass the rect path (G1.11) | same; 2D never tests/writes depth |
 | T-junction / seam handling | none for polygons (line expansion only) | none | **seam expansion**, `pgxp_seam`, key F11 |
 
 **Depth buffer.** gpu.c passes each triangle's SZ when all three vertices
@@ -1276,13 +1271,13 @@ high-resolution-window / native-wide replay command. Clears are a colourless
 depth-only draw through the flat batch (so every surface clears in painter
 order): before the first depth triangle after a drawing-area change or a
 fill, and when the average SZ rises by `pgxp_depth_threshold` (4096, as
-DuckStation). Two bugs found on R4 while landing it: a clear at window depth
+the reference). Two bugs found on R4 while landing it: a clear at window depth
 1.0 can be clipped by the far plane (now inside it), and R4's one-native-pixel
 line quads joined a depth batch and wrote near depth along every road and
 wall edge (lines now always break the batch). On R4 the threshold clears ~25
 times a frame; without it far beams vanish behind the previous view's depth.
 
-**Decals keep painter order.** A plain LEQUAL depth (DuckStation's choice,
+**Decals keep painter order.** A plain LEQUAL depth (the reference's choice,
 no bias) cut R4's lane markings into the road: they are separate polygons
 drawn after it, a hair off its plane once SZ is quantised per vertex. A 3D
 batch is now two passes: the colour pass tests with its depth pulled toward

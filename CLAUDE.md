@@ -48,7 +48,7 @@ SESSION** (north star, phased plan P1–P6, current status/log). Update its
 Status/Log section every session. The full-coverage accuracy burndown across ALL
 axes (semantics, cycle, IRQ, MMIO, peripherals, static-vs-dynamic, determinism)
 lives in `docs/internal/ACCURACY_BURNDOWN.md` — every item must be cross-referenced against an
-external comparative (psx-spx / in-tree Beetle source / DuckStation / HW test
+external comparative (psx-spx / in-tree Beetle source / HW test
 ROMs), not asserted. Axis 5 (peripherals — esp. SIO/controller, the hybrid-pad
 bug) is the suspected-weakest second front after the cycle axis.
 
@@ -248,7 +248,7 @@ what worked.
 ## 9. Memory and prior session context
 
 Auto-memory continues to work across sessions. Existing v3-era memories
-about printf rules, no-stubs, BIOS-first, DuckStation oracle, etc. all
+about printf rules, no-stubs, BIOS-first, etc. all
 still apply. New v4-specific memories should be tagged so future
 sessions can tell them apart from v3 memories. The most important new
 memory is: **"v3 failed because it was an interpreter+HLE emulator
@@ -403,7 +403,7 @@ start "" "./runtime/build/psx-beetle.exe"  "./bios/SCPH1001.BIN"
   + `runtime/src/beetle_libretro.cpp` — psx-beetle
 
 **Where Beetle has gaps, build new tooling.** Do not fall back to
-DuckStation. Do not guess. Build the diagnostic tool that gives you
+another emulator. Do not guess. Build the diagnostic tool that gives you
 the visibility you need.
 
 ---

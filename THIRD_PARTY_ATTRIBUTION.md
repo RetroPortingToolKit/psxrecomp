@@ -135,10 +135,10 @@ The unmodified xxHash header comes directly from upstream tag `v0.8.3`,
 `xxhash.h` (SHA-256
 `17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b`).
 Its BSD notice remains in the header and the separate notice files. The
-DuckStation-compatible filename parser, matching, PNG dumping and cache are
-independent psxrecomp implementations; no DuckStation implementation is
-included. Format observations and the upstream reference pin are recorded in
-[DUCKSTATION_TEXTURE_FORMAT.md](docs/DUCKSTATION_TEXTURE_FORMAT.md).
+hashed-name texture filename parser, matching, PNG dumping and cache are
+independent psxrecomp implementations; no emulator implementation is
+included. Format observations are recorded in
+[HASHED_TEXTURE_FORMAT.md](docs/HASHED_TEXTURE_FORMAT.md).
 
 ## TinyCC (TCC) — toolchain-free overlay compiler shipped to players
 

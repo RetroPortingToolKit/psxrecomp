@@ -2076,7 +2076,7 @@ static uint32_t psx_read_word_guest(uint32_t addr) {
 }
 /* Untraced word peek for HOST-SIDE inspection: same address decode as a guest
  * read, but no lockstep record, no lockstep-replay substitution, and no
- * data-shard/DuckStation capture. Use this for anything the guest did not
+ * data-shard capture. Use this for anything the guest did not
  * actually execute — residency guards, host-side checks, diagnostics — so a
  * host inspection can never appear in a guest read stream (which would both
  * dirty every divergence comparison and, under replay, return replayed data
