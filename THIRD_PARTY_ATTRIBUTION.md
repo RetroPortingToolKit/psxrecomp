@@ -41,6 +41,13 @@ The archive also carries libchdr's own bundled decompressors — Zstandard
 built from the same pinned tree; `WITH_SYSTEM_ZLIB`/`WITH_SYSTEM_ZSTD` are
 forced OFF so the disc decoder cannot change with the host's packages.
 
+## bzip2 - disc-image decompressor
+
+[bzip2 1.0.8](https://sourceware.org/bzip2/) by Julian Seward has a BSD-style
+licence. recomp-image-core carries its source archive and links it for the
+compressed formats of other consoles that the shared image reader also opens.
+The notice ships as `runtime/licenses/bzip2-NOTICES.txt`.
+
 ## libjuice — ICE transport for netplay
 
 [libjuice](https://github.com/paullouisageneau/libjuice) by Paul-Louis Ageneau
