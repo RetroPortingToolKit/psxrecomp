@@ -644,13 +644,13 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     check(_wputenv_s(L"LOCALAPPDATA", isolated_cache.c_str()) == 0,
           "isolate audited digest receipts from owner cache");
-    check(_wputenv_s(L"RECOMPLAUNCHER_DATA", L"") == 0,
-          "isolate audited digest receipts from a launcher data folder");
+    check(_wputenv_s(L"RECOMP_DATA_DIR", L"") == 0 && _wputenv_s(L"RECOMPLAUNCHER_DATA", L"") == 0,
+          "isolate audited digest receipts from an opt-in data folder");
 #else
     check(setenv("XDG_CACHE_HOME", isolated_cache.c_str(), 1) == 0,
           "isolate audited digest receipts from owner cache");
-    check(unsetenv("RECOMPLAUNCHER_DATA") == 0,
-          "isolate audited digest receipts from a launcher data folder");
+    check(unsetenv("RECOMP_DATA_DIR") == 0 && unsetenv("RECOMPLAUNCHER_DATA") == 0,
+          "isolate audited digest receipts from an opt-in data folder");
 #endif
 #if defined(_WIN32)
     const char* configured_cache = std::getenv("LOCALAPPDATA");

@@ -1,7 +1,7 @@
 #pragma once
 /* The runtime root is preferred. These paths are a host-only fallback and
  * never alter settings, saves, cards or other persistent runtime locations. */
-#include "psx_launcher_data.h"
+#include "host_data_dir.h"
 #include <array>
 #include <filesystem>
 #include <stdexcept>
@@ -46,14 +46,12 @@ inline std::string psx_playtest_diagnostic_utf8(const std::filesystem::path& pat
     return std::string(reinterpret_cast<const char*>(bytes.data()),bytes.size());
 }
 
-/* RecompLauncher backs up and syncs the game's saves (<data>/saves on Linux,
- * <install>/saves on Windows). Under it, the runtime's own root (the data
- * folder on Linux, the exe folder on Windows) records to <data>/diagnostics,
- * beside saves rather than inside. A root a test or tool names keeps
- * <root>/saves/diagnostics. */
+/* With an opt-in data folder (host_data_dir.h) the runtime's own root records
+ * to <data>/diagnostics, beside saves rather than inside: such folders are
+ * often backed up. A root a test or tool names keeps <root>/saves/diagnostics. */
 inline std::filesystem::path psx_playtest_diagnostic_directory(
     const std::filesystem::path& application, bool runtime_root) {
-    const auto data=psx_launcher_data_dir();
+    const auto data=psx_host_data_dir();
     if(runtime_root && !data.empty()) return data/"diagnostics";
     return application/"saves"/"diagnostics";
 }

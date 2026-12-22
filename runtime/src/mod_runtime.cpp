@@ -1,5 +1,5 @@
 #include "psx_path_utf8.h"
-#include "psx_launcher_data.h"
+#include "host_data_dir.h"
 #include "mod_runtime.h"
 #include "mod_command_registry.h"
 #include "host_launch_timing.h"
@@ -230,7 +230,7 @@ std::map<std::string, bool>& vsync_forced_features() {
 }
 
 std::filesystem::path media_cache_root() {
-    std::filesystem::path root = psx_launcher_cache_dir();
+    std::filesystem::path root = psx_host_cache_dir();
     if (!root.empty()) return root / "psxrecomp/imports";
 #if defined(_WIN32)
     if (const char* local = std::getenv("LOCALAPPDATA")) root = local;

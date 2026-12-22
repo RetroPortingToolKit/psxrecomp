@@ -10,7 +10,7 @@
  * Every blob is hashed again on load. Identical bytes share one blob. */
 #include "mod_resident.h"
 #include "psx_diagnostics_policy.h"
-#include "psx_launcher_data.h"
+#include "host_data_dir.h"
 #include "mod_plugins.h"
 #include "mod_runtime.h"
 #include "mod_disc_read_session.h"
@@ -198,7 +198,7 @@ Digest cache_key(const PSXResidentSpec* s, const std::string& fingerprint) {
 std::filesystem::path cache_dir(const char* title) {
     if (const char* p = std::getenv("PSX_RESIDENT_CACHE"))
         if (*p) return std::filesystem::path(p) / title;
-    std::filesystem::path root = psx_launcher_cache_dir();
+    std::filesystem::path root = psx_host_cache_dir();
     if (!root.empty()) return root / title / "seamless";
 #ifdef _WIN32
     if (const char* p = std::getenv("LOCALAPPDATA")) root = p;
