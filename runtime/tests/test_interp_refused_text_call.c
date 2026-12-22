@@ -25,7 +25,6 @@ uint32_t g_psx_mod_function_entry_hooks = 0;
 int g_psx_mod_immediate_live = 0;
 int (*g_psx_func_override_hook)(CPUState *cpu, uint32_t phys) = 0;
 int g_psx_call_bail = 0;
-int g_ls_replay_active;
 
 int dirty_ram_dispatch(CPUState *cpu, uint32_t addr, uint32_t stop_addr);
 extern uint64_t g_dirty_ram_refused_text_calls;
