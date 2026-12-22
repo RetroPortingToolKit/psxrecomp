@@ -3221,6 +3221,19 @@ static std::filesystem::path anchor_card_path(const char* argv0,
     return anchor_on_exe_dir(argv0, p).lexically_normal();
 }
 
+/* --memcard-dir moves the cards for one run only. What Play saves keeps the
+ * stored card places, or the next ordinary start would open the override. */
+static void keep_stored_card_paths(const char* argv0,
+                                   PSXRecompV4::UserSettings& save,
+                                   const PSXRecompV4::UserSettings& stored) {
+    save.memcard_dir = anchor_card_path(argv0, stored.memcard_dir);
+    save.has_memcard_dir = stored.has_memcard_dir;
+    save.memcard1_path = anchor_card_path(argv0, stored.memcard1_path);
+    save.has_memcard1_path = stored.has_memcard1_path;
+    save.memcard2_path = anchor_card_path(argv0, stored.memcard2_path);
+    save.has_memcard2_path = stored.has_memcard2_path;
+}
+
 static std::filesystem::path read_cached_path(const char* argv0, const char* filename) {
     std::ifstream f(sidecar_cfg_path(argv0, filename));
     if (!f.is_open()) return {};
@@ -22891,6 +22904,9 @@ int main(int argc, char** argv) {
                 {
                     player_settings_merge(seed);
                     PSXRecompV4::UserSettings save = seed;
+                    if (cli_memcard_dir)
+                        keep_stored_card_paths(argv[0], save, PSXRecompV4::load_user_settings(
+                            exe_dir_from_argv(argv[0]) / "settings.toml"));
                     (void)PSXRecompV4::save_user_settings(
                         exe_dir_from_argv(argv[0]) / "settings.toml", save);
                 }
@@ -23052,6 +23068,9 @@ int main(int argc, char** argv) {
                 {
                     player_settings_merge(seed);
                     PSXRecompV4::UserSettings save = seed;
+                    if (cli_memcard_dir)
+                        keep_stored_card_paths(argv[0], save, PSXRecompV4::load_user_settings(
+                            exe_dir_from_argv(argv[0]) / "settings.toml"));
                     (void)PSXRecompV4::save_user_settings(
                         exe_dir_from_argv(argv[0]) / "settings.toml", save);
                 }
