@@ -20,6 +20,10 @@
 #include <string.h>
 #include "cpu_state.h"
 
+/* Hooks of the interpreter that this fixture does not look at. */
+void psx_interpreted_instruction_check(uint32_t pc) { (void)pc; }
+void psx_pgxp_load_delay_discard(void) {}
+
 /* No mod hooks are active in this interpreter fixture. */
 uint32_t g_psx_mod_instruction_hooks = 0;
 int g_psx_mod_immediate_live = 0;

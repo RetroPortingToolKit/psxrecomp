@@ -19,6 +19,27 @@
 #include <string.h>
 #include "cpu_state.h"
 
+/* Hooks of the interpreter that this fixture does not look at. */
+void psx_interpreted_instruction_check(uint32_t pc) { (void)pc; }
+void psx_pgxp_load_delay_discard(void) {}
+/* No widescreen site is declared. */
+int psx_ws_is_signed_x_bound_site(uint32_t pc, uint32_t instr) { (void)pc; (void)instr; return 0; }
+int psx_ws_is_cull_plane_nx_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_is_cull_xclip_load_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_is_cull_bias_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_is_cull_depth_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_angle_site(uint32_t pc, uint32_t instr, uint32_t *out) { (void)pc; (void)instr; (void)out; return 0; }
+int psx_ws_backdrop_preload(void) { return 0; }
+int psx_ws_auto_cull_on(void) { return 0; }
+int psx_ws_is_cull_bias_lower_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_is_cull_clip_edge_x_load_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_is_local_viewport_width_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_is_cull_branch_keep_site(uint32_t pc) { (void)pc; return 0; }
+int psx_ws_nclip_branch(uint32_t pc, uint32_t instr, int32_t mac0, int vanilla) {
+    (void)pc; (void)instr; (void)mac0; return vanilla;
+}
+int psx_ws_is_cull_screen_x_site(uint32_t pc) { (void)pc; return 0; }
+
 /* No mod hooks are active in this interpreter fixture. */
 uint32_t g_psx_mod_instruction_hooks = 0;
 uint32_t g_psx_mod_function_entry_hooks = 0;
@@ -81,6 +102,7 @@ void dirty_ram_mark_executable_range(uint32_t phys, uint32_t len) { (void)phys; 
 void fntrace_maybe_mark_game_started(CPUState *cpu, uint32_t addr) { (void)cpu; (void)addr; }
 int overlay_fp_enabled(void) { return 0; }
 int overlay_loader_dispatch(CPUState *cpu, uint32_t addr) { (void)cpu; (void)addr; return 0; }
+int overlay_loader_call_native(CPUState *cpu, uint32_t addr) { (void)cpu; (void)addr; return 0; }
 int overlay_loader_is_candidate(uint32_t phys) { (void)phys; return 0; }
 int psx_overlay_dispatch(CPUState *cpu, uint32_t addr) { (void)cpu; (void)addr; return 0; }
 int psx_overlay_static_can_dispatch(uint32_t addr) { (void)addr; return 0; }
