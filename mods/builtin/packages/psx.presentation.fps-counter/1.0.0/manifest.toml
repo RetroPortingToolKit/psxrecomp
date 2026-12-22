@@ -1,0 +1,23 @@
+format_version = 11
+id = "psx.presentation.fps-counter"
+version = "1.0.0"
+name = "FPS Counter"
+author = "psxrecomp"
+description = "Shows the frame rate and the game speed on screen while you play."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "fps-counter"
+name = "FPS Counter"
+description = "Off by default. Shows the frame rate and the game speed (1.00x is normal) over the picture and in the window title. The FPS readout key (F unless you changed it) hides and shows it in game. It changes nothing in the game."
+group = "Visual"
+default_enabled = false
+
+[[plugin]]
+feature = "fps-counter"
+id = "psx.fps-counter"
+netplay = "host_only"

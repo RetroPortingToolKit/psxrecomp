@@ -1224,7 +1224,7 @@ once into absent Settings keys, then keeps these retired packages inactive.
 Existing Settings choices win; see docs/PLAYER_SETTINGS.md for the exact Off
 and Game default behavior. The original mod state remains untouched.
 The built-in mods that remain are CD speed, fast loading, 8 MB RAM, HD
-textures, the bezel and the debug server.
+textures, the bezel, the FPS counter, playable replays and the debug server.
 
 A bounded decimal `[[option]]` uses `type = "decimal"`, integer `min`/`max`
 bounds and a string `default`. A `default = "default"` also permits that

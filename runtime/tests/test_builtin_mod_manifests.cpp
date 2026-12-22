@@ -42,6 +42,7 @@ int main(int argc, char** argv) {
     };
     bool saw_debug_server = false;
     bool saw_replays = false;
+    bool saw_fps = false;
     for (const auto& entry : fs::recursive_directory_iterator(root)) {
         if (!entry.is_regular_file() || entry.path().filename() != "manifest.toml")
             continue;
@@ -61,6 +62,14 @@ int main(int argc, char** argv) {
             check(package.features.size() == 1 && package.features[0].default_enabled &&
                   !package.features[0].hidden && package.features[0].host_only,
                   "playable replays are visible, default On, and local to the player");
+        }
+        if (package.id == "psx.presentation.fps-counter") {
+            saw_fps = true;
+            check(package.features.size() == 1 && !package.features[0].default_enabled &&
+                  !package.features[0].hidden && package.features[0].host_only,
+                  "the FPS counter is visible, default Off, and local to the player");
+            check(package.plugins.size() == 1 && package.plugins[0].id == "psx.fps-counter",
+                  "the FPS counter feature activates the registered plugin");
         }
         if (package.id == "psx.integration.debug-server") {
             saw_debug_server = true;
@@ -95,6 +104,7 @@ int main(int argc, char** argv) {
     check(saw_8mb, "psx.enhancement.8mb-ram builtin package missing");
     check(saw_debug_server, "psx.integration.debug-server builtin package missing");
     check(saw_replays, "psx.integration.playable-replays builtin package missing");
+    check(saw_fps, "psx.presentation.fps-counter builtin package missing");
     if (failures == 0)
         std::cout << "PASS builtin mod manifests (" << parsed << " packages)\n";
     return failures ? 1 : 0;

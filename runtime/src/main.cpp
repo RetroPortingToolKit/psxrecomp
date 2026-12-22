@@ -689,6 +689,7 @@ static Uint64   s_fps_last_time = 0;
 static uint64_t s_fps_last_frame = 0;
 static std::string s_fps_base_title;
 static int      s_fps_telemetry_enabled = -1; /* -1 = unread env */
+static int      s_fps_mod = 0;                /* the FPS counter mod is on */
 static FramePacer s_frame_pacer = { 0 };
 static int      s_turbo_present_skip = 0;
 static int      s_fmv_skip_present_skip = 0;
@@ -741,8 +742,7 @@ static int fps_telemetry_enabled(void) {
     return s_fps_telemetry_enabled;
 }
 
-static void fps_telemetry_toggle(void) {
-    const int enabled = fps_telemetry_enabled() ? 0 : 1;
+static void fps_readout_set(int enabled) {
     s_fps_telemetry_enabled = enabled;
     s_fps_last_time = 0;
     s_fps_last_frame = 0;
@@ -751,6 +751,20 @@ static void fps_telemetry_toggle(void) {
     if (!enabled)
         host_osd_set_status(NULL);
     s_fps_base_title.clear();
+}
+
+/* The FPS counter mod: shown from the start of a session, and the hotkey still
+ * hides it. 0 is every session's reset and touches only what the mod switched on. */
+extern "C" void psx_mod_set_fps_counter(int enabled) {
+    if (s_fps_mod == enabled) return;
+    s_fps_mod = enabled;
+    fps_readout_set(enabled);
+    if (!enabled) s_fps_telemetry_enabled = -1;   /* back to the environment's say */
+}
+
+static void fps_telemetry_toggle(void) {
+    const int enabled = fps_telemetry_enabled() ? 0 : 1;
+    fps_readout_set(enabled);
     host_osd_push(enabled ? "FPS readout on" : "FPS readout off", 1500);
 }
 

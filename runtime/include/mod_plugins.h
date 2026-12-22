@@ -1192,6 +1192,9 @@ uint32_t psx_mod_render_pass_frame(struct CPUState* cpu,
 int psx_mod_run_guest_span(struct CPUState* cpu, uint32_t start_pc,
                            uint32_t stop_pc);
 int psx_mod_set_auto_skip_fmv(int enabled);
+/* Show the frame rate and game speed readout from the start of the session
+ * (1), or leave it to the hotkey (0). Host presentation only. */
+void psx_mod_set_fps_counter(int enabled);
 /*
  * Draw still artwork behind the game image in OpenGL letterbox/pillarbox
  * margins. The image path is an owner-selected mod resource; with no enabled
