@@ -79,9 +79,13 @@ void gr_fill_rect(int x, int y, int w, int h, uint16_t color);
 void gr_copy_rect(int src_x, int src_y, int dst_x, int dst_y, int w, int h);
 void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
                            uint16_t color);
-void gr_draw_gouraud_triangle(int x0, int y0, uint16_t c0,
-                              int x1, int y1, uint16_t c1,
-                              int x2, int y2, uint16_t c2);
+/* Gouraud colours (triangles and shaded lines) are the command's 24-bit
+ * 0x00BBGGRR words, as for gr_draw_shaded_textured_triangle: the GPU
+ * interpolates the 8-bit channels and only then dithers and truncates each
+ * pixel to 5 bits. */
+void gr_draw_gouraud_triangle(int x0, int y0, uint32_t c0,
+                              int x1, int y1, uint32_t c1,
+                              int x2, int y2, uint32_t c2);
 void gr_draw_textured_triangle(int x0, int y0, int u0, int v0,
                                int x1, int y1, int u1, int v1,
                                int x2, int y2, int u2, int v2,
@@ -105,8 +109,8 @@ void gr_draw_textured_rect_scaled(int x, int y, int w, int h,
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage);
 void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t color);
-void gr_draw_shaded_line(int x0, int y0, uint16_t c0,
-                         int x1, int y1, uint16_t c1);
+void gr_draw_shaded_line(int x0, int y0, uint32_t c0,
+                         int x1, int y1, uint32_t c1);
 
 /* Display readout (present path) */
 int gr_render_display(uint32_t *out_pixels, int out_pitch,
@@ -184,9 +188,9 @@ typedef struct GpuRenderBackend {
     void (*copy_rect)(int src_x, int src_y, int dst_x, int dst_y, int w, int h);
     void (*draw_flat_triangle)(int x0, int y0, int x1, int y1, int x2, int y2,
                                uint16_t color);
-    void (*draw_gouraud_triangle)(int x0, int y0, uint16_t c0,
-                                  int x1, int y1, uint16_t c1,
-                                  int x2, int y2, uint16_t c2);
+    void (*draw_gouraud_triangle)(int x0, int y0, uint32_t c0,
+                                  int x1, int y1, uint32_t c1,
+                                  int x2, int y2, uint32_t c2);
     void (*draw_textured_triangle)(int x0, int y0, int u0, int v0,
                                    int x1, int y1, int u1, int v1,
                                    int x2, int y2, int u2, int v2,
@@ -209,8 +213,8 @@ typedef struct GpuRenderBackend {
                                       uint16_t clut_x, uint16_t clut_y,
                                       uint16_t texpage);
     void (*draw_line)(int x0, int y0, int x1, int y1, uint16_t color);
-    void (*draw_shaded_line)(int x0, int y0, uint16_t c0,
-                             int x1, int y1, uint16_t c1);
+    void (*draw_shaded_line)(int x0, int y0, uint32_t c0,
+                             int x1, int y1, uint32_t c1);
     int  (*render_display)(uint32_t *out, int pitch,
                            int dx, int dy, int dw, int dh);
     int  (*render_display_hires)(uint32_t *out, int pitch,

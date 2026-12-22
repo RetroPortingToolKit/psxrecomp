@@ -71,9 +71,10 @@ void sw_fill_rect(int x, int y, int w, int h, uint16_t color);
 void sw_copy_rect(int src_x, int src_y, int dst_x, int dst_y, int w, int h);
 void sw_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
                            uint16_t color);
-void sw_draw_gouraud_triangle(int x0, int y0, uint16_t c0,
-                              int x1, int y1, uint16_t c1,
-                              int x2, int y2, uint16_t c2);
+/* c0..c2: 24-bit 0x00BBGGRR vertex colours (gpu_render.h). */
+void sw_draw_gouraud_triangle(int x0, int y0, uint32_t c0,
+                              int x1, int y1, uint32_t c1,
+                              int x2, int y2, uint32_t c2);
 void sw_draw_textured_triangle(int x0, int y0, int u0, int v0,
                                int x1, int y1, int u1, int v1,
                                int x2, int y2, int u2, int v2,
@@ -97,8 +98,8 @@ void sw_draw_textured_rect_scaled(int x, int y, int w, int h,
                                   uint16_t clut_x, uint16_t clut_y,
                                   uint16_t texpage);
 void sw_draw_line(int x0, int y0, int x1, int y1, uint16_t color);
-void sw_draw_shaded_line(int x0, int y0, uint16_t c0,
-                         int x1, int y1, uint16_t c1);
+void sw_draw_shaded_line(int x0, int y0, uint32_t c0,
+                         int x1, int y1, uint32_t c1);
 
 /* Copy display region to a 32-bit RGBA buffer for SDL presentation.
    Returns number of pixels written. */

@@ -191,8 +191,8 @@ static int run(const char *name, const uint8_t *data, size_t size, int second,
             sw_draw_flat_triangle(a[0], a[1], a[2], a[3], a[4], a[5], (uint16_t)a[6]); break;
         case GRR_GOURAUD_TRI:
             for (int i = 0; i < 9; ++i) a[i] = i32(&r);
-            sw_draw_gouraud_triangle(a[0], a[1], (uint16_t)a[2], a[3], a[4], (uint16_t)a[5],
-                                     a[6], a[7], (uint16_t)a[8]); break;
+            sw_draw_gouraud_triangle(a[0], a[1], (uint32_t)a[2], a[3], a[4], (uint32_t)a[5],
+                                     a[6], a[7], (uint32_t)a[8]); break;
         case GRR_TEX_TRI:
             for (int i = 0; i < 15; ++i) a[i] = i32(&r);
             sw_draw_textured_triangle(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],

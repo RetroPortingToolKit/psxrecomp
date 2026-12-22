@@ -95,9 +95,9 @@ static void r_flat_tri(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t 
     op(GRR_FLAT_TRI); ints(7, x0, y0, x1, y1, x2, y2, c);
     g_real->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
 }
-static void r_gouraud_tri(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1,
-                          int x2, int y2, uint16_t c2) {
-    op(GRR_GOURAUD_TRI); ints(9, x0, y0, c0, x1, y1, c1, x2, y2, c2);
+static void r_gouraud_tri(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1,
+                          int x2, int y2, uint32_t c2) {
+    op(GRR_GOURAUD_TRI); ints(9, x0, y0, (int)c0, x1, y1, (int)c1, x2, y2, (int)c2);
     g_real->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
 }
 static void r_tex_tri(int x0, int y0, int u0, int v0, int x1, int y1, int u1, int v1,
@@ -133,8 +133,8 @@ static void r_tex_rect_scaled(int x, int y, int w, int h, int u0, int v0, int u1
 static void r_line(int x0, int y0, int x1, int y1, uint16_t c) {
     op(GRR_LINE); ints(5, x0, y0, x1, y1, c); g_real->draw_line(x0, y0, x1, y1, c);
 }
-static void r_shaded_line(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1) {
-    op(GRR_SHADED_LINE); ints(6, x0, y0, c0, x1, y1, c1);
+static void r_shaded_line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1) {
+    op(GRR_SHADED_LINE); ints(6, x0, y0, (int)c0, x1, y1, (int)c1);
     g_real->draw_shaded_line(x0, y0, c0, x1, y1, c1);
 }
 static int r_render_display(uint32_t *out, int pitch, int dx, int dy, int dw, int dh) {
