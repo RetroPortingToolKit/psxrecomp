@@ -69,7 +69,9 @@ gameplay samplers remain separate, validated adapters.
 Recording starts at the first guest VBlank and creates
 `saves/diagnostics/session-<timestamp>` beneath the runtime data root. On normal
 desktop installs this is beside the executable; AppImage launchers use their
-writable data root. A blocked destination falls back to the OS temporary
+writable data root. When `RECOMP_DATA_DIR` names an existing, writable folder
+by absolute path, sessions go to `diagnostics/` in it and rebuildable mod caches to
+`cache/`; otherwise nothing changes. A blocked destination falls back to the OS temporary
 directory under `psxrecomp-diagnostics/<game-id>/session-<timestamp>`.
 `diagnostics-location.txt`, when writable beside the game, points to the actual
 folder. The runtime log also reports its full path.
