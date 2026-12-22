@@ -32,7 +32,7 @@
  *
  * LICENSING: this is a clean-room implementation of the publicly documented
  * PGXP technique (psx-spx, public design write-ups). Do NOT port code from
- * DuckStation (CC BY-NC-ND, not part of this repository) or Beetle PSX (GPL);
+ * any other emulator, including Beetle PSX (GPL);
  * they are black-box behavioral oracles only. See docs/ENHANCEMENTS.md G1.
  */
 

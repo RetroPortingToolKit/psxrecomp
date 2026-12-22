@@ -5351,10 +5351,11 @@ void gpu_get_display_info(GpuDisplayInfo* out) {
 
     uint32_t w = gpu_h_display_width();
 
-    /* DuckStation GetFullDisplayResolution: clamp Y1/Y2 to the broadcast
-     * active region before taking the difference. Unclamped Y2 past the
-     * active end (common overscan programming) includes a flickering junk
-     * line at the bottom of present that DuckStation crops away. */
+    /* Clamp Y1/Y2 to the broadcast active region before taking the
+     * difference. Unclamped Y2 past the active end (common overscan
+     * programming) includes a flickering junk line at the bottom of present.
+     * Follows a reference emulator's handling; scheduled for replacement,
+     * see docs/PROVENANCE.md. */
     PsxDisplayVerticalLayout vertical = psx_display_vertical_layout(
         video_mode != 0, v_display_y1, v_display_y2);
     uint32_t h = psx_display_source_height(vertical, 240u);
@@ -5879,7 +5880,8 @@ static void raster_triangle(int32_t x0, int32_t y0,
     if ((y2 - y0) > 511) return;
 
     /* 64-bit fixed-point DDA (32.32) matching PS1 hardware behavior.
-     * Reference: DuckStation gpu_sw_rasterizer.inl makefp_xy / makestep_xy */
+     * Follows a reference emulator's edge stepping; scheduled for replacement,
+     * see docs/PROVENANCE.md. */
     #define FP_ONE  (1LL << 32)
     #define MAKE_FP(v) (((int64_t)(v) << 32) + (FP_ONE - (1 << 11)))
     #define MAKE_STEP(dx, dy) \

@@ -1605,15 +1605,16 @@ static int      pending_dataready_slot;   /* ring slot THIS INT1 announces */
  * next INT1's response FIFO and read slot are installed in between, the
  * transfer drains the WRONG sector. Measured: the guest acks sector 110's
  * INT1, 111 is presented instantly, and 111 lands in the buffer meant for 110
- * -- which is why psx-runtime fills 109,111,111,113,113 where DuckStation
- * fills 109,110,111,112,113.
+ * -- which is why psx-runtime fills 109,111,111,113,113 where a reference
+ * emulator fills 109,110,111,112,113.
  *
  * So the notification is always scheduled a little after the ack and never
  * delivered inside it. PSX-SPX cdromdrive, "CDROM Incoming Data / Buffer
  * Overrun Timings", says tentatively, and only about INT1 when further sectors
  * are already buffered, that "there seems to be a small delay between the
  * acknowledge and the next interrupt"; it gives no length for it. Scheduling
- * after every ack follows DuckStation's handling. */
+ * after every ack follows a reference emulator's handling; scheduled for
+ * replacement, see docs/PROVENANCE.md. */
 #define CDROM_PEND_PRESENT_DELAY 500
 static uint64_t pending_present_due;
 static uint64_t s_int1_pended;            /* INT1s that had to wait for ack */
@@ -1635,7 +1636,8 @@ static void cdrom_clear_pending_dataready(void) {
  * Read, Pause", says that with an unprocessed Setloc "the drive is
  * automatically seeking the Setloc location", and makes no exception for a
  * Setloc naming the sector already due next. This code does make that
- * exception, following DuckStation's handling of the Read command.
+ * exception, following a reference emulator's handling; scheduled for
+ * replacement, see docs/PROVENANCE.md.
  *
  * Restarting instead costs two things, both measured on the palette load:
  *
@@ -1647,7 +1649,7 @@ static void cdrom_clear_pending_dataready(void) {
  *   2. Every request pays the read-start delay again (a flat 451,584 cycles
  *      when this was measured): 451,584 of the 456,000-cycle gap before each
  *      individually requested sector. That is why this load took 13 guest
- *      frames here and 2 on DuckStation.
+ *      frames here and 2 on a reference emulator.
  *
  * The drive is left running and the command is ACKed, exactly as when it is
  * accepted -- the guest sees the same INT3, just without the restart. */
@@ -2297,12 +2299,13 @@ static void exec_command(uint8_t cmd) {
     /* ENQUEUE: a CD command was issued (aux = command byte). */
     event_ring_record_aux(EV_ENQ, (uint8_t)SRC_CD_CMD, (uint32_t)cmd);
     /* A new command CANCELS the previous command's outstanding second
-     * response. This follows DuckStation's command handling: once a new
-     * command is accepted, the superseded command's INT2 is never
-     * delivered. PSX-SPX cdromdrive does not settle this. "BUSYSTS flag"
-     * says Stop's second response is dropped and a Pause sequence is not;
-     * the runs in "Double Commands (Pause then Getloc)" include one where
-     * the second Pause response is lost and one where it arrives; "Second
+     * response: once a new command is accepted, the superseded command's
+     * INT2 is never delivered. Follows a reference emulator's handling;
+     * scheduled for replacement, see docs/PROVENANCE.md.
+     * PSX-SPX cdromdrive does not settle this. "BUSYSTS flag" says Stop's
+     * second response is dropped and a Pause sequence is not; the runs in
+     * "Double Commands (Pause then Getloc)" include one where the second
+     * Pause response is lost and one where it arrives; "Second
      * Responses (INT2) (or INT5 if failed)" calls the result of a command
      * sent between the two responses "probably totally unpredictable".
      * Two-phase handlers below already overwrite `pending`;

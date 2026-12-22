@@ -15,8 +15,8 @@ Last evaluated: 2026-07-14
 | Local branch | `fix/pr16-gpu-primitive-size-reject-mpenkava` |
 
 The 1023-pixel horizontal and 511-pixel vertical limits are PS1 hardware rules
-documented by No$PSX and implemented by independent emulators including Beetle
-and DuckStation. The framework checks parsed coordinates before widescreen and
+documented by No$PSX and implemented by independent emulators including
+Beetle. The framework checks parsed coordinates before widescreen and
 draw-offset transforms. Every flat, shaded, textured, and shaded-textured
 polygon path is covered; quads reject each rendered triangle independently.
 Mono/shaded lines and both polyline continuations use the same limits. Textured

@@ -3218,9 +3218,9 @@ cost), and one user-visible bug — a Start press opened TWO overlapping pause
 menus (online only).
 
 **1. Start doubling (historical note):** initially blamed on §47 replay
-produce bypassing §34 dig sticky. Later soaks + DuckStation/keyboard
-isolation showed post-match **taunt** double-pause is in-game MotK; sticky
-filters were removed (2026-08-03). Snap-load continuity (§79) still covers
+produce bypassing §34 dig sticky. Later soaks + isolation on another
+emulator and a keyboard showed post-match **taunt** double-pause is in-game MotK;
+sticky filters were removed (2026-08-03). Snap-load continuity (§79) still covers
 Replay `tip_without_stage` false edges.
 
 **2. Dense tip snapshots (`PSX_NET_SNAP_DENSE`, default 8, 0=off, max 24).**
@@ -3260,7 +3260,7 @@ debounce / latch), `live-only` (SDL edges while sim latched),
 `tip_without_stage`. One deliberate Start → read the VERDICT.
 
 **Pad sticky removed (2026-08-03):** Start sticky (8 ticks) and dig sticky
-(2 ticks) both removed. Taunt double-pause is in-game (DuckStation too);
+(2 ticks) both removed. Taunt double-pause is in-game (another emulator too);
 dig sticky was merging intentional double-taps across 1–2 tick idle holes.
 
 ### Start cadence bisect (2026-08-02)

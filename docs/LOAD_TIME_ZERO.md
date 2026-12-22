@@ -47,8 +47,9 @@ Three levers, in ascending order of danger:
   acceleration (§4 E4), device-batch advancement, renderer cost.
   Any Lever-A win multiplies with turbo and is invisible without it.
 - **Lever B — cut guest time of the window.** Title-sensitive, the
-  proven wedge zone. ChatGPT, from DuckStation/PPSSPP/Dolphin evidence:
-  **there is no universally safe guest-visible CD speedup** — DuckStation
+  proven wedge zone. ChatGPT, from evidence in other emulators (PPSSPP, Dolphin
+  and a PS1 one):
+  **there is no universally safe guest-visible CD speedup** — the PS1 one
   ships per-game disable traits for read AND seek speedup plus
   MDEC/CDDA exclusions; no public breakage denominator exists.
 - **Lever C — skip guest work / synthesize state.** Twice-proven
@@ -265,7 +266,7 @@ this load faster.
 ### E6 — `cd_seek_speedup` (Lever B, bounded, per-game opt-in)
 Probe first: seek/pause/spin share of window guest time. Upper bound =
 number_of_seeks x ~250ms — a seek-only hack cannot touch a sequential
-2MiB transfer. NOT proven-safe (DuckStation carries per-game disable
+2MiB transfer. NOT proven-safe (another PS1 emulator carries per-game disable
 traits for seek speedup too; PPSSPP precedent: UMD-delay changes fixed
 some titles, broke others). `pause_complete_delay_cycles` is a known
 CPU-visible ordering contract (Ape memcard wedge) — stays authentic.
@@ -283,7 +284,7 @@ No seek-speedup implementation is justified for this path.
 
 ### E7 — `cd_read_speedup_exp` (Lever B, Phase-2 only)
 Per-title, with explicit XA/CDDA/MDEC and timing-sensitive exclusions
-(the DuckStation trait architecture). First unexplained wedge ⇒
+(a per-game trait architecture). First unexplained wedge ⇒
 permanently non-default. Never foundation.
 
 **Implemented scope (2026-07-14):** strict, config-declared warm routes only.
@@ -346,7 +347,7 @@ rejected on paper.
   ceiling cause directly.
 - **Turbo audio: fix at the host sink** (§4 E1b); never in guest state.
 - **Prior art:** o2r/OTR → take the cache-identity/validation model;
-  DuckStation preload = host-side robustness, not guest timing; Dolphin
+  image preload in another PS1 emulator = host-side robustness, not guest timing; Dolphin
   warns disabling disc-speed emulation crashes titles; PPSSPP UMD-delay
   history = storage latency is observable behavior. Closest true-zero
   analog = validated deterministic state-transition cache (§4 E10).

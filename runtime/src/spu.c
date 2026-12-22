@@ -1063,8 +1063,9 @@ static void key_on(uint32_t mask) {
          * (PSX-SPX soundprocessingunitspu, "0x1f801c06 + 0x10*N: SSA (sample
          * start address)" and "Sample Data (BRR/SPU-ADPCM)"). PSX-SPX does not
          * say what an odd address does. Dropping bit 0, so that block fetches
-         * are 16-byte aligned, follows DuckStation's key-on handling; Beetle
-         * aligns identically. */
+         * are 16-byte aligned, follows a reference emulator's handling;
+         * scheduled for replacement, see docs/PROVENANCE.md. Beetle aligns
+         * identically. */
         v->cur_addr = ((uint32_t)(voice_reg(i, 3) & ~1u) << 3) & (SPU_RAM_SIZE - 1u);
         v->repeat_addr = ((uint32_t)(voice_reg(i, 7) & ~1u) << 3) & (SPU_RAM_SIZE - 1u);
         v->sample_idx = SPU_BLOCK_SAMPLES;

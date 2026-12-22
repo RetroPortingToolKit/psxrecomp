@@ -268,11 +268,11 @@ on a fixed region -> next.
   Prior fork/headset acceptance remains historical. Other VR features are
   separate single-commit branches. Central Beads F: is unavailable.
 
-- **2026-10-07 â€” DuckStation texture authoring fidelity (beads-qi66).**
+- **2026-10-07 â€” HD texture authoring fidelity (beads-qi66).**
   The early Tomba capture report exposed per-draw crops and automatic page
   fallback in the opt-in HD texture enhancement. An independent synthetic
-  PS-X GPU sequence run in the official DuckStation binary at reference
-  `697599c47a646a6cfcc4d246018adf4904d55001` produced one lifetime-unioned
+  PS-X GPU sequence run in a reference emulator's official binary
+  produced one lifetime-unioned
   36x32 STP4 image from nested 32x32/36x32 draws and a separate 40x24 image
   for another palette. The new module matches both literal filenames,
   dimensions, and every decoded RGBA byte from that binary. Focused module,
@@ -1977,7 +1977,7 @@ on a fixed region -> next.
   1. MEASURE FIRST (don't guess HW costs): native exposes psx_cycle_count already;
      build the Beetle half â€” add additive guest-cycle exposure to the Beetle oracle
      (main checkout beetle_debug_server.c) + a native-vs-Beetle cycle/first-
-     divergence harness (find_divergence.py is STALE/DuckStation-era port 4371 â€”
+     divergence harness (the old port 4371 tooling is STALE â€”
      replace with a Beetle 4382 comparator). This is the holistic correctness
      instrument; it makes drift visible for ALL code/titles, FMV being one measure.
   2. P3 shared psx_instr_base_cycles() seam (identity first â†’ byte-identical regen

@@ -223,7 +223,8 @@ static int s_gte_replay_sandbox = 0;
  * a later GP0 polygon and place its vertices between native pixels. */
 /* Direct-indexed by the projected screen position, matching what both reference
  * PGXP implementations use for this fallback (beetle-psx pgxp_gpu.c
- * vertexCache[0x800*2][0x800*2]; DuckStation cpu_pgxp.cpp 2048x2048). SXY is an
+ * vertexCache[0x800*2][0x800*2]; the other 2048x2048). Scheduled for
+ * replacement, see docs/PROVENANCE.md. SXY is an
  * 11-bit signed pair, so every reachable position gets its OWN slot and
  * distinct positions can never collide.
  *

@@ -361,7 +361,7 @@ void gl_renderer_set_wide_fast(int on);
 /* PGXP renderer features (docs/ENHANCEMENTS.md G1.14), all off by default:
  * depth buffer for opaque 3D polygons, perspective-correct Gouraud colour,
  * seam expansion (0 off, 1 = 1 output px above 1x, 2 = 0.5 native px),
- * and the depth clear threshold in SZ units (DuckStation's default 4096). */
+ * and the depth clear threshold in SZ units (default 4096). */
 /* Nonzero when a PGXP renderer feature is on: only then does gpu.c send
  * gr_set_depth_triangle (no extra command per triangle otherwise). Any thread. */
 int  gl_renderer_pgxp_render_wanted(void);
