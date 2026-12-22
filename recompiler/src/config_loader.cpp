@@ -3703,14 +3703,17 @@ UserSettings load_user_settings(const fs::path& path) {
     if (doc.contains("controller")) {
         const toml::value& ct = toml::find(doc, "controller");
         static const char* kDevKeys[] = {
-            "p1_device", "p2_device", "p3_device", "p4_device", "p5_device"};
+            "p1_device", "p2_device", "p3_device", "p4_device",
+            "p5_device", "p6_device", "p7_device", "p8_device"};
         static const char* kModeKeys[] = {
-            "p1_mode", "p2_mode", "p3_mode", "p4_mode", "p5_mode"};
+            "p1_mode", "p2_mode", "p3_mode", "p4_mode",
+            "p5_mode", "p6_mode", "p7_mode", "p8_mode"};
         static const char* kDzKeys[] = {
             "p1_deadzone", "p2_deadzone", "p3_deadzone", "p4_deadzone",
-            "p5_deadzone"};
+            "p5_deadzone", "p6_deadzone", "p7_deadzone", "p8_deadzone"};
         static const char* kAnalogKeys[] = {
-            "p1_analog", "p2_analog", "p3_analog", "p4_analog", "p5_analog"};
+            "p1_analog", "p2_analog", "p3_analog", "p4_analog",
+            "p5_analog", "p6_analog", "p7_analog", "p8_analog"};
         for (int i = 0; i < UserSettings::kMaxControllerPlayers; ++i) {
             if (ct.contains(kDevKeys[i])) try_get([&]{
                 const auto v = toml::find<std::string>(ct, kDevKeys[i]);
@@ -4012,12 +4015,14 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
         }
         if (any_ctrl) {
             static const char* kDevKeys[] = {
-                "p1_device", "p2_device", "p3_device", "p4_device", "p5_device"};
+                "p1_device", "p2_device", "p3_device", "p4_device",
+                "p5_device", "p6_device", "p7_device", "p8_device"};
             static const char* kModeKeys[] = {
-                "p1_mode", "p2_mode", "p3_mode", "p4_mode", "p5_mode"};
+                "p1_mode", "p2_mode", "p3_mode", "p4_mode",
+                "p5_mode", "p6_mode", "p7_mode", "p8_mode"};
             static const char* kDzKeys[] = {
                 "p1_deadzone", "p2_deadzone", "p3_deadzone", "p4_deadzone",
-                "p5_deadzone"};
+                "p5_deadzone", "p6_deadzone", "p7_deadzone", "p8_deadzone"};
             f << "\n[controller]\n";
             write_extra("controller",false);
             for (int i = 0; i < UserSettings::kMaxControllerPlayers; ++i) {
