@@ -5015,7 +5015,7 @@
     {
       "address": "0xBFC41D18",
       "label": "shell_3d_callback_BFC41D18",
-      "rationale": "DuckStation oracle TCB saved PC - shell 3D rendering callback"
+      "rationale": "Oracle TCB saved PC - shell 3D rendering callback"
     },
     {
       "address": "0xBFC41DC8",
@@ -5025,7 +5025,7 @@
     {
       "address": "0xBFC41DFC",
       "label": "shell_3d_callback_BFC41DFC",
-      "rationale": "DuckStation oracle TCB saved EPC - shell 3D rendering"
+      "rationale": "Oracle TCB saved EPC - shell 3D rendering"
     },
     {
       "address": "0xBFC41E14",
