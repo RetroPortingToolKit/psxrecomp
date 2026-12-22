@@ -201,18 +201,6 @@ uint64_t pgxp_load_source(uint32_t address, uint32_t expected);
  * becomes a known word without precision; an intact shadow keeps its data. */
 int pgxp_tag_word_source(uint32_t address, uint32_t expected, uint64_t token);
 
-/* A trusted producer (a title mod that knows which vertex a finished packet
- * word came from) states that word's exact screen position, in the 16.16 space
- * the GPU parses it in. For titles that rebuild the projected word on the CPU
- * (e.g. 512-SX) and ship without the PGXP hooks, so no shadow reaches the
- * packet. expected MUST be the current word, read by the caller. The position
- * may sit up to a pixel below and two above the word's integers (the derived
- * window); outside it, and past the tolerance clamp, the GPU draws native.
- * Call after the last write of the word and before its DMA. Returns 0 when
- * PGXP is off or the address has no shadow. */
-int pgxp_set_word_position(uint32_t address, uint32_t expected,
-                           int32_t x16, int32_t y16);
-
 /* Current SXY FIFO shadow (index 0..3 selects GTE data regs 12..15).
  * Returns nonzero when the shadow is live and carries X/Y precision. */
 int pgxp_get_gte_sxy(uint32_t index, int32_t *x16, int32_t *y16);

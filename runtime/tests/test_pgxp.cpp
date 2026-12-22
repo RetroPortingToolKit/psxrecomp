@@ -1164,37 +1164,6 @@ int main(void) {
         pgxp_set_source_tracking(0);
     }
 
-    /* --- a producer states a finished packet word's exact position --- */
-    {
-        const uint32_t word = (100u << 16) | 200u;
-        const float tolerance = pgxp_tolerance();
-        const int fallback = pgxp_position_fallback();
-        int32_t x, y; uint16_t z;
-        pgxp_set_enabled(1);
-        pgxp_invalidate_all();
-        pgxp_set_position_fallback(0);
-        pgxp_set_tolerance(-1.0f);
-        /* below the integer, and more than a pixel above it */
-        CHECK(pgxp_set_word_position(ADDR_A, word, 200 * 65536 - 30000, 100 * 65536 + 70000));
-        CHECK(pgxp_get_precise_vertex(ADDR_A, word, 200, 100, &x, &y, &z) == PGXP_SRC_DATAFLOW);
-        CHECK(x == 200 * 65536 - 30000 && y == 100 * 65536 + 70000 && z == 0);
-        /* another word at the address, and a position outside the window */
-        CHECK(pgxp_get_precise_vertex(ADDR_A, word + 1, 201, 100, &x, &y, &z) == PGXP_SRC_NATIVE);
-        CHECK(pgxp_set_word_position(ADDR_A, word, 203 * 65536, 100 * 65536));
-        CHECK(pgxp_get_precise_vertex(ADDR_A, word, 200, 100, &x, &y, &z) == PGXP_SRC_NATIVE);
-        CHECK(x == 200 * 65536 && y == 100 * 65536);
-        CHECK(!pgxp_set_word_position(ADDR_A + 1, word, 0, 0));
-        /* gone after an invalidate, refused while off */
-        CHECK(pgxp_set_word_position(ADDR_A, word, 200 * 65536 + 9, 100 * 65536));
-        pgxp_invalidate_all();
-        CHECK(pgxp_get_precise_vertex(ADDR_A, word, 200, 100, &x, &y, &z) == PGXP_SRC_NATIVE);
-        pgxp_set_enabled(0);
-        CHECK(!pgxp_set_word_position(ADDR_A, word, 0, 0));
-        pgxp_set_enabled(1);
-        pgxp_set_tolerance(tolerance);
-        pgxp_set_position_fallback(fallback);
-    }
-
     /* --- stats sanity: dataflow hits were counted --- */
     {
         PGXPStats st;
