@@ -8980,6 +8980,29 @@ static void apply_input_override_port2(int override_word) {
     }
 }
 
+/* The same for the multitap seats ("port":3..8), on builds that have them.
+ * The game sees them only while its multitap is enabled. */
+static void apply_input_override_tap(const int words[PSX_MAX_PLAYERS]) {
+    static bool s_was_driven[PSX_MAX_PLAYERS];
+    if (replay_session_owns_p1()) return;
+    for (int slot = 2; slot < PSX_MAX_PLAYERS; slot++) {
+        if (words[slot] < 0) {
+            if (s_was_driven[slot]) sio_set_pad_state_slot(slot, 0xFFFFu);
+            s_was_driven[slot] = false;
+            continue;
+        }
+        s_was_driven[slot] = true;
+        const int debug_connected = inject_pad_connected_override(slot);
+        if (debug_connected >= 0) {
+            sio_set_pad_connected(slot, debug_connected);
+        } else if (!sio_get_pad_connected(slot)) {
+            sio_set_pad_connected(slot, 1);
+            sio_set_pad_analog(slot, 0, 0x80, 0x80, 0x80, 0x80);
+        }
+        sio_set_pad_state_slot(slot, (uint16_t)words[slot]);
+    }
+}
+
 static void sample_mouse_ports(void);
 static bool mouse_seat_configured(void);
 static void sample_guncon_ports(void);
@@ -11320,6 +11343,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     const bool capture_input_only = psx_capture_requested();
     int override = 0xFFFF;
     int override_p2 = 0xFFFF;
+    int override_tap[PSX_MAX_PLAYERS];
+    for (int slot = 0; slot < PSX_MAX_PLAYERS; slot++)
+        override_tap[slot] = capture_input_only ? -1 : debug_server_get_input_override_tap(slot);
     if (capture_input_only) {
         psx_capture_input(&override, &override_p2);
         if (override_p2 < 0) override_p2 = 0xFFFF;
@@ -11583,6 +11609,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             else
                 sample_pad_into_sio(override);
             apply_input_override_port2(override_p2);
+            apply_input_override_tap(override_tap);
             env_pad_hold_apply();
         }
         if (!psx_selfcheck_input_locked()) {
@@ -11972,6 +11999,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             }
             sample_pad_into_sio(override);
             apply_input_override_port2(override_p2);
+            apply_input_override_tap(override_tap);
             env_pad_hold_apply();
             latency_ring_restamp_input();
 #if PSX_HAS_DIAGNOSTIC_RINGS
