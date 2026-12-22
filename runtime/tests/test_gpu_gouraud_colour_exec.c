@@ -6,13 +6,14 @@
  *
  * The GPU interpolates the 8-bit vertex colours of a Gouraud triangle or
  * shaded line, then dithers (when GP0(E1h) bit 9 is set) and truncates each
- * pixel to 5 bits per channel (psx-spx "GPU Rendering"; Mednafen
- * gpu_polygon.cpp and gpu_line.cpp interpolate 8-bit colours). gpu.c used
+ * pixel to 5 bits per channel (psx-spx "GPU Rendering": colours are 24-bit
+ * and the 24-to-15-bit step comes after shading). gpu.c used
  * to truncate each vertex colour to 5 bits before the renderer interface, so
  * a gradient between colours that are not multiples of 8 started from the
  * wrong values: a vertex green of 85 became 80.
  *
- * Drives the real path: GP0 G3 (0x30), G4 (0x38) and shaded line (0x50)
+ * Drives the real path: GP0 G3 (0x30), G4 (0x38), shaded line (0x50) and
+ * shaded polyline (0x58, also across a save state between its vertices)
  * packets through gpu.c into the software rasterizer, without dithering.
  * Every gradient below steps exactly one 8-bit unit per pixel, so the
  * hardware value of pixel n is (start + n) >> 3 per channel. */
@@ -97,6 +98,30 @@ int main(void) {
     };
     gp0(line, 4);
     for (int x = 0; x <= STEPS; x++) expect("shaded line", x, 200, x);
+
+    /* Shaded polyline: the same gradient, then back, in two segments. */
+    static uint8_t state[4096];
+    const uint32_t size = gpu_snapshot_bytes();
+    assert(size <= sizeof(state));
+    const uint32_t first[] = {
+        0x58000000u | colour(0), vertex(0, 220), colour(STEPS), vertex(STEPS, 220),
+        colour(0),
+    };
+    const uint32_t rest[] = { vertex(STEPS, 220 + STEPS), 0x55555555u };
+    gp0(first, 5);
+    gpu_snapshot_write(state);
+    gp0(rest, 2);
+    for (int x = 0; x < STEPS; x++) expect("polyline segment 1", x, 220, x);
+    for (int y = 0; y <= STEPS; y++)
+        expect("polyline segment 2", STEPS, 220 + y, STEPS - y);
+    /* Restore between the third colour and its vertex, over other colours. */
+    for (int y = 0; y <= STEPS; y++) sw_vram[(220 + y) * 1024 + STEPS] = 0;
+    const uint32_t other[] = { 0x58000000u | 0x808080u, vertex(300, 300), 0x101010u };
+    gp0(other, 3);
+    assert(gpu_snapshot_read(state, size));
+    gp0(rest, 2);
+    for (int y = 1; y <= STEPS; y++)
+        expect("restored polyline", STEPS, 220 + y, STEPS - y);
 
     if (failures) {
         fprintf(stderr, "%d pixels differ from the GPU\n", failures);
