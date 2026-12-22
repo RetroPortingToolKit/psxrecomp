@@ -1,9 +1,10 @@
-/* ReadN/ReadS seek time: Beetle PS_CDC::CalcSeekTime before the first sector.
+/* ReadN/ReadS seek time (docs/CD_SEEK_TIME.md) before the first sector.
  * Synthetic sectors only; no BIOS/game data. Includes the production unit and
  * drives it through its real MMIO API.
  */
 #include "../src/cdrom.c"
 #include "cdrom_test_latency.h"
+#include <math.h>
 
 uint64_t psx_cycle_count, s_frame_count;
 uint32_t i_stat, g_debug_current_func_addr, g_debug_last_store_pc;
@@ -55,21 +56,30 @@ void savestate_set_disc_scope(int disc) {(void)disc;}
 #define CHECK(c) do { if (!(c)) { \
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
 
-/* Beetle PS_CDC::CalcSeekTime written out from cdc.cpp without its random term,
- * plus the one sector period ReadBase waits after the seek and the spread the
- * drive just drew. The runtime must match it exactly. */
+/* The delay docs/CD_SEEK_TIME.md describes, worked out in floating point from
+ * the published figures, plus one sector and the spread the drive just drew.
+ * The runtime's integers must land within a few microseconds of it. */
 static int last_spread(void);
-static int64_t beetle_read_start(int64_t from, int64_t to, int motor_on,
-                                 int paused, int double_speed) {
-    int64_t ret = 0;
-    if (!motor_on) { from = 0; ret += 33868800; }
-    int64_t dist = from > to ? from - to : to - from;
-    int64_t travel = dist * 33868800 * 1000 / (72 * 60 * 75) / 1000;
-    ret += travel > 20000 ? travel : 20000;
-    if (dist >= 2250) ret += (int64_t)33868800 * 300 / 1000;
-    else if (paused) ret += double_speed ? 1237952 : 1237952 * 2;
-    ret += last_spread();
-    return ret + 33868800 / (75 * (double_speed ? 2 : 1));
+static double radius_mm(double lba) {
+    return sqrt(25.0 * 25.0 + (lba > 0 ? lba : 0) * (1200.0 / 75) * 0.0016 / 3.14159265358979);
+}
+static double seek_ms(int64_t from, int64_t to, int motor_on, int paused, int x2) {
+    const double ms = 33868.8;
+    double t = 0;
+    if (!motor_on) { t = (x2 ? 0x18A6076 : 0x0D38ACA) / ms; from = 0; paused = 1; }
+    if (from == to && !paused) return t;
+    const double mm = fabs(radius_mm((double)to) - radius_mm((double)from));
+    if (mm <= 0.5) return t + (x2 ? 865244.8 - 222288.6 : 784104.0 - 446131.2) / ms;
+    const double stroke = (116 - 50.0) / 2;
+    return t + 340 + (mm - stroke / 3) * (530 - 340) / (stroke * 2 / 3);
+}
+static int starts_after(int64_t from, int64_t to, int motor_on, int paused, int x2) {
+    const double want = seek_ms(from, to, motor_on, paused, x2) * 33868.8 +
+                        last_spread() + 33868800 / (x2 ? 150 : 75);
+    if (fabs(read_delay - want) < 100) return 1;
+    fprintf(stderr, "seek %lld to %lld: %d, expected %.0f\n",
+            (long long)from, (long long)to, read_delay, want);
+    return 0;
 }
 
 /* The value the drive drew for the last read start. xorshift32 is a bijection,
@@ -119,12 +129,44 @@ static void setup(void) {
     cdrom_init("synthetic");
 }
 
-/* Power-on: the pickup at sector 0, the drive paused. A near read pays the
- * resume delay; the first sector arrives after the seek and one period. */
+/* The published figures themselves, and the shape between them. */
+static void the_model(void) {
+    const double ms = 33868.8;
+    /* A full disc is nearly the full stroke: 0.53 s. */
+    const double full = cdrom_seek_time(0, 74 * 60 * 75, 1, 1, 1) / ms;
+    CHECK(full > 525 && full <= 530);
+    /* The lens alone, until its reach ends. */
+    CHECK(cdrom_seek_time(0, 3000, 1, 1, 1) == cdrom_seek_time(0, 1, 1, 1, 1));
+    CHECK(cdrom_seek_time(0, 3000, 1, 1, 1) == cdrom_seek_time(3000, 0, 1, 1, 1));
+    CHECK(cdrom_seek_time(0, 3300, 1, 1, 1) > (int64_t)(240 * ms));
+    CHECK(cdrom_seek_time(320000, 327000, 1, 1, 1) == cdrom_seek_time(0, 1, 1, 1, 1));
+    /* The same play time is a shorter way further out. */
+    CHECK(cdrom_seek_time(0, 30000, 1, 1, 1) > cdrom_seek_time(300000, 330000, 1, 1, 1));
+    /* Longer is never faster, in either direction, and nothing overflows. */
+    int64_t last = 0;
+    for (int64_t to = 0; to <= 360000; to += 137) {
+        const int64_t t = cdrom_seek_time(0, to, 1, 1, 1);
+        CHECK(t >= last && t < (int64_t)(600 * ms) && t == cdrom_seek_time(to, 0, 1, 1, 1));
+        last = t;
+    }
+    CHECK(cdrom_seek_time(500, 500, 1, 0, 1) == 0);
+    CHECK(cdrom_seek_time(-150, 0, 1, 1, 1) == cdrom_seek_time(0, 0, 1, 1, 1));
+}
+
+/* Issue #1135: reads that jump far used to start within one frame. */
+static void far_reads_take_many_frames(void) {
+    setup(); set_mode(0x80);
+    setloc(100); command(0x06); ack(); read_sectors(1);
+    setloc(5 * 60 * 75); command(0x06); ack();
+    CHECK(read_delay > 15 * (33868800 / 60) && read_delay < 20 * (33868800 / 60));
+}
+
+/* Power-on: the pickup at sector 0, the drive paused. The first sector
+ * arrives after the seek and one period. */
 static void near_read_from_pause(void) {
     setup(); set_mode(0x80);
     setloc(100); command(0x06);
-    CHECK(read_delay == beetle_read_start(0, 100, 1, 1, 1));
+    CHECK(starts_after(0, 100, 1, 1, 1));
     CHECK(drive_head_lba == 100 && !drive_paused);
     ack();
     int before = read_delay;
@@ -135,45 +177,48 @@ static void near_read_from_pause(void) {
     CHECK(drive_head_lba == 101);
 }
 
-/* A far jump from a running read pays travel plus sled settling and no
- * resume delay; Pause then makes the next near read pay it again. */
+/* A far jump from a running read moves the sled. Reading on from a pause at the
+ * same place still has to find the sector again. */
 static void far_and_resumed_reads(void) {
     setup(); set_mode(0x80);
     setloc(100); command(0x06); ack();
     read_sectors(3);                                /* 100..102; next is 103 */
     CHECK(drive_head_lba == 103);
     setloc(30000); command(0x06);
-    CHECK(read_delay == beetle_read_start(103, 30000, 1, 0, 1));
+    CHECK(starts_after(103, 30000, 1, 0, 1));
     ack();
     read_sectors(1);
     command(0x09); ack(); wait_complete(); ack();   /* Pause */
     CHECK(drive_paused && drive_head_lba == 30001);
     /* ReadN without Setloc resumes at the next sector, from the pause. */
     command(0x06);
-    CHECK(read_delay == beetle_read_start(30001, 30001, 1, 1, 1));
+    CHECK(starts_after(30001, 30001, 1, 1, 1));
     ack();
-    /* Single speed doubles the resume delay and the sector period. */
+    /* Single speed has its own short seek and sector period. */
     command(0x09); ack(); wait_complete(); ack();
     set_mode(0x00);
     setloc(30100); command(0x06);
-    CHECK(read_delay == beetle_read_start(30001, 30100, 1, 1, 0));
+    CHECK(starts_after(30001, 30100, 1, 1, 0));
     ack();
 }
 
-/* A stopped motor seeks from sector 0 after a second of spin-up. A seek
- * leaves the drive in standby, so the read after it pays no resume delay. */
+/* A stopped motor spins up first, with the pickup at sector 0. A seek leaves
+ * the drive holding its target, so a read of it starts at once. */
 static void motor_off_and_standby(void) {
     setup(); set_mode(0x80);
     command(0x08); ack(); wait_complete(); ack();   /* Stop */
     CHECK(!(stat_reg & CDSTAT_MOTOR) && !drive_paused);
     setloc(5000); command(0x06);
-    CHECK(read_delay == beetle_read_start(0, 5000, 0, 0, 1));
+    CHECK(starts_after(0, 5000, 0, 0, 1));
     ack();
     command(0x09); ack(); wait_complete(); ack();
     setloc(6000); command(0x15); ack(); wait_complete(); ack();  /* SeekL */
     CHECK(drive_head_lba == 6000 && !drive_paused);
+    setloc(6000); command(0x06);
+    CHECK(starts_after(6000, 6000, 1, 0, 1));
+    ack();
     setloc(6010); command(0x06);
-    CHECK(read_delay == beetle_read_start(6000, 6010, 1, 0, 1));
+    CHECK(starts_after(6000, 6010, 1, 0, 1));
     ack();
 }
 
@@ -185,7 +230,7 @@ static void init_resets_the_pickup(void) {
     CHECK(drive_head_lba == 0 && drive_paused);
     set_mode(0x80);
     setloc(10); command(0x06);
-    CHECK(read_delay == beetle_read_start(0, 10, 1, 1, 1));
+    CHECK(starts_after(0, 10, 1, 1, 1));
     ack();
 }
 
@@ -279,6 +324,8 @@ static void retries_spread_and_replay(void) {
 }
 
 int main(void) {
+    the_model();
+    far_reads_take_many_frames();
     near_read_from_pause();
     retries_spread_and_replay();
     far_and_resumed_reads();

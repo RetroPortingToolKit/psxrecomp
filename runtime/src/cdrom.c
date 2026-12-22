@@ -11,6 +11,7 @@
  */
 
 #include "cdrom.h"
+#include "cdrom_seek_time.h"
 #include "cdrom_irq.h"
 #include "cdrom_lid.h"
 #include "dma.h"
@@ -228,8 +229,7 @@ static int     setloc_seek_far;
 static int     setloc_pending;   /* a Setloc has been issued and not consumed */
 
 /* Drive mechanism, for the seek time of a read: the sector under the pickup
- * and whether the drive is in its pause state (Beetle PS_CDC CurSector and
- * DriveStatus == DS_PAUSED). */
+ * and whether the drive is in its pause state. */
 static int     drive_head_lba;
 static uint8_t drive_paused;
 
@@ -1693,38 +1693,16 @@ static int seek_spread_next(void) {
     return (int)(((uint64_t)x * (CDROM_SEEK_SPREAD_CYCLES + 1u)) >> 32);
 }
 
-/* Seek time before a ReadN/ReadS reaches its first sector, from the sector
- * under the pickup to `target`. Beetle PS_CDC::CalcSeekTime (cdc.cpp), except
- * for the spread above:
- *   - motor stopped: the pickup starts at sector 0, plus one second of
- *     spin-up;
- *   - travel: |distance| * 33868800 / (72*60*75) cycles (the whole disc in
- *     about one second), at least 20000;
- *   - a jump of 2250 sectors or more adds 0.3 s of sled settling; a shorter
- *     one from the pause state adds Beetle's resume delay instead (1237952
- *     cycles at double speed, twice that at single speed). */
+/* Time from a ReadN/ReadS until the pickup reads at `target`, by the model in
+ * cdrom_seek_time.h (docs/CD_SEEK_TIME.md), plus the spread above. */
 static int read_seek_cycles(int target) {
-    const int64_t clk = 33868800;
-    int64_t from = drive_head_lba;
-    int64_t ret = 0;
-    if (!(stat_reg & CDSTAT_MOTOR)) {
-        from = 0;
-        ret += clk;
-    }
-    int64_t dist = from > target ? from - target : (int64_t)target - from;
-    int64_t travel = dist * clk / (72 * 60 * 75);
-    ret += travel < 20000 ? 20000 : travel;
-    if (dist >= 2250)
-        ret += clk * 300 / 1000;
-    else if (drive_paused)
-        ret += (mode_reg & 0x80) ? 1237952 : 1237952 * 2;
-    ret += seek_spread_next();
-    return (int)ret;
+    return (int)cdrom_seek_time(drive_head_lba, target,
+                                (stat_reg & CDSTAT_MOTOR) != 0, drive_paused,
+                                (mode_reg & 0x80) != 0) + seek_spread_next();
 }
 
-/* Delay from a ReadN/ReadS that (re)starts the drive to its first sector.
- * Beetle ReadBase arms the seek (above); when the seek lands, the drive
- * reads its first sector one sector period later, at the current speed. */
+/* Delay from a ReadN/ReadS that (re)starts the drive to its first sector: the
+ * seek (above), then one sector period to read it, at the current speed. */
 static int read_start_delay_cycles(int target) {
     int period = (mode_reg & 0x80)
         ? (CDROM_SINGLE_SPEED_SECTOR_CYCLES / 2)
