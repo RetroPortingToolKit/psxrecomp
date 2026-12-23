@@ -676,9 +676,12 @@ if(BUILD_TESTING)
     # The same explicit cull kinds in the dirty-RAM interpreter: gpu.c's
     # sorted, capped site store and real interpreted bgez/bltz/branch-keep/
     # clip-edge instructions at margin 0 and at a forced margin. The test
-    # #includes gpu.c and dirty_ram_interp.c; link-time dead-code removal
-    # keeps the stub set small (dead_strip is Apple ld's --gc-sections).
+    # #includes gpu.c and dirty_ram_interp.c; interp_unreached_stubs defines
+    # what only their unreached code needs, for this test and the next two
+    # (dead_strip is Apple ld's --gc-sections).
     if(NOT MSVC)
+        add_library(interp_unreached_stubs STATIC
+            ../runtime/tests/interp_unreached_stubs.c)
         add_executable(ws_cull_edge_interp_test
             ../runtime/tests/test_ws_cull_edge_interp.c
             ../runtime/src/ws_aspect_cone_math.c)
@@ -694,6 +697,7 @@ if(BUILD_TESTING)
             target_link_options(ws_cull_edge_interp_test PRIVATE
                 -flto -Wl,--gc-sections)
         endif()
+        target_link_libraries(ws_cull_edge_interp_test PRIVATE interp_unreached_stubs)
         if(NOT WIN32)
             target_link_libraries(ws_cull_edge_interp_test PRIVATE m)
         endif()
@@ -721,6 +725,7 @@ if(BUILD_TESTING)
             target_link_options(draw_distance_interp_test PRIVATE
                 -flto -Wl,--gc-sections)
         endif()
+        target_link_libraries(draw_distance_interp_test PRIVATE interp_unreached_stubs)
         if(NOT WIN32)
             target_link_libraries(draw_distance_interp_test PRIVATE m)
         endif()
@@ -749,6 +754,7 @@ if(BUILD_TESTING)
             target_link_options(interp_load_delay_test PRIVATE
                 -flto -Wl,--gc-sections)
         endif()
+        target_link_libraries(interp_load_delay_test PRIVATE interp_unreached_stubs)
         if(NOT WIN32)
             target_link_libraries(interp_load_delay_test PRIVATE m)
         endif()

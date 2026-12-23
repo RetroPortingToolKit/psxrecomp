@@ -17,9 +17,8 @@
  *     unlisted twin that must keep the vanilla result.
  *
  * Both sources are #included so the test can call the interpreter's static
- * entry point and read the store's static arrays; unreferenced code is
- * dropped at link time (LTO plus section GC / dead_strip), so only the stubs
- * below are needed. */
+ * entry point and read the store's static arrays. Symbols that only
+ * unreached code needs are in interp_unreached_stubs.c. */
 #include "../src/gpu.c"
 #include "../src/mod_immediate.c"
 #include "../src/dirty_ram_interp.c"
@@ -123,6 +122,12 @@ int psx_break_enter_guest_vector(CPUState *cpu, uint32_t pc) { (void)cpu; (void)
 void psx_check_interrupts(struct CPUState *cpu) { (void)cpu; }
 void psx_dispatch_call(CPUState *cpu, uint32_t t, uint32_t r) { (void)cpu; (void)t; (void)r; }
 void psx_fatal_halt(const char *reason) { fprintf(stderr, "fatal: %s\n", reason); exit(2); }
+/* Referenced by the interpreter, not reached here. */
+uint32_t g_psx_mod_function_entry_hooks;
+int psx_mod_function_entry(struct CPUState *cpu, uint32_t a) {
+    (void)cpu; (void)a; psx_fatal_halt("psx_mod_function_entry"); return 0;
+}
+void psx_pgxp_load_delay_discard(void) { psx_fatal_halt("psx_pgxp_load_delay_discard"); }
 void psx_get_freeze_diag(uint64_t *a, uint32_t *b, int *c, int *d, uint64_t *e,
                          uint64_t *f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
