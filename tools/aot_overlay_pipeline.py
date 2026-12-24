@@ -613,6 +613,28 @@ def match_sources(record, sources):
     return matches
 
 
+def owning_matches(matches):
+    """The matches that own a record's bytes, in their given order.
+
+    Several declared images can hold the same code at the same address: maps
+    that each carry one copy, or an extent that is a piece of a larger one. The
+    bytes are equal by construction (match_sources), so the widest image owns
+    them once. Images that only partly overlap have no such owner."""
+    owners = []
+    for match in sorted(matches, key=lambda match: (match[1], -match[2])):
+        source, lo, hi = match
+        if owners and lo < owners[-1][2]:
+            owner, start, end = owners[-1]
+            pair = f"{owner['name']} [{start:#010x}, {end:#010x}) and {source['name']} [{lo:#010x}, {hi:#010x})"
+            require(hi <= end, f'Images partly overlap: {pair}')
+            excluded = source['spec'].get('excluded_ranges')
+            require(not excluded or excluded == owner['spec'].get('excluded_ranges'),
+                    f'Overlapping images disagree on excluded intervals: {pair}')
+        else:
+            owners.append(match)
+    return [match for match in matches if any(match is owner for owner in owners)]
+
+
 def declared_entries(source, disc):
     body, base, spec = source['body'], source['base'], source['spec']
     view = source.get('view', disc)
@@ -752,15 +774,29 @@ def prepare(profile, disc, records, output, views=None):
     singles = {}
     for record in records:
         matches = match_sources(record, sources)
-        if len(matches) == 1:
-            source, lo, hi = matches[0]
-            if (lo, hi) == (source['base'], source['base'] + len(source['body'])):
-                singles[source['name']] = record
+        owners = owning_matches(matches)
+        if len(owners) == 1:
+            _, lo, hi = owners[0]
+            for source, *_ in matches:
+                if (lo, hi) == (source['base'], source['base'] + len(source['body'])):
+                    singles[source['name']] = record
+    # Images with the same bytes at the same address are one recipe.
+    fixed = {}
     for source in sources:
         if source['spec']['method'] in ('fixed_address_files', 'fixed_address_extents', 'packed_sector_members', 'sector_extent_members', 'aligned_lzss_banks', 'indexed_lzss_members', 'flagged_lz_archive', 'tagged_relocated_files', 'counted_relocated_members') and source['name'] not in singles:
-            record = make_fixed_record(source, disc, sources, bool(profile.get('cross_image_call_roots')))
-            singles[source['name']] = record
-            records.append(record)
+            key = (source['base'], source['body'])
+            if key not in fixed:
+                fixed[key] = make_fixed_record(source, disc, sources, bool(profile.get('cross_image_call_roots')))
+                records.append(fixed[key])
+            singles[source['name']] = fixed[key]
+    # An image inside a larger one also needs its entries in that recipe.
+    holders = {}
+    for record in records:
+        matches = match_sources(record, sources)
+        owners = {source['name'] for source, _, _ in owning_matches(matches)}
+        for source, _, _ in matches:
+            if source['name'] not in owners:
+                holders.setdefault(source['name'], []).append(record)
     # Loader-established exports remain required even when heuristic discovery
     # found the image without finding that particular callable entry.
     for source in sources:
@@ -768,12 +804,12 @@ def prepare(profile, disc, records, output, views=None):
         dispatch = required_entries(source, disc)
         if dispatch:
             require(source['name'] in singles, 'Declared entries need a complete source recipe')
-            record = singles[source['name']]
-            for key in ('function_entry_pcs', 'dispatch_entry_pcs', 'static_dispatch_entry_pcs', 'seeds'):
-                extra = dispatch if key in ('dispatch_entry_pcs', 'static_dispatch_entry_pcs') else entries
-                record[key] = [hex(pc) for pc in sorted(extra | {number(pc) for pc in record[key]})]
-            record['static_discovery_entry_pcs'] = [hex(pc) for pc in sorted(entries |
-                {number(pc) for pc in record.get('static_discovery_entry_pcs', [])})]
+            for record in [singles[source['name']], *holders.get(source['name'], [])]:
+                for key in ('function_entry_pcs', 'dispatch_entry_pcs', 'static_dispatch_entry_pcs', 'seeds'):
+                    extra = dispatch if key in ('dispatch_entry_pcs', 'static_dispatch_entry_pcs') else entries
+                    record[key] = [hex(pc) for pc in sorted(extra | {number(pc) for pc in record[key]})]
+                record['static_discovery_entry_pcs'] = [hex(pc) for pc in sorted(entries |
+                    {number(pc) for pc in record.get('static_discovery_entry_pcs', [])})]
     by_name = {source['name']: source for source in sources}
     keys = {(number(r['load_addr']), r['bytes_b64']) for r in records}
     for composition in profile.get('compositions', []):
@@ -792,7 +828,7 @@ def prepare(profile, disc, records, output, views=None):
     for index, record in enumerate(records):
         matches = match_sources(record, sources)
         names = [source['name'] for source, _, _ in matches]
-        bounds = [span for source, lo, hi in matches for span in eligible_ranges(source, lo, hi)]
+        bounds = [span for source, lo, hi in owning_matches(matches) for span in eligible_ranges(source, lo, hi)]
         if any(source['spec'].get('excluded_ranges') for source, _, _ in matches):
             require(profile.get('strict_bounds'), 'Excluded intervals require strict producer bounds')
             eligible = lambda pc: any(lo <= number(pc) < hi for lo, hi in bounds)
