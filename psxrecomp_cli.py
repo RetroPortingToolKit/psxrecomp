@@ -1686,6 +1686,20 @@ def _cmake_for_build_dir(build_dir: Path) -> Path:
     return found
 
 
+def _debug_tools_arg(user_extra: list[str]) -> str:
+    """Player builds are lean; debug and qa builds need their debug server.
+
+    Always explicit, so a build tree reused for another mode does not keep the
+    choice of the previous one.
+    """
+    mode = ""
+    for arg in user_extra:
+        name, _, value = arg.partition("=")
+        if name.split(":", 1)[0] == "-DPSX_BUILD_MODE":
+            mode = value
+    return "-DPSX_DEBUG_TOOLS=" + ("ON" if mode in ("debug", "qa") else "OFF")
+
+
 def _cmake_configure(
     project_root: Path,
     build_dir: Path,
@@ -2156,7 +2170,7 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         if not pgo_enabled:
             progress.phase("build", pct=0.2, message="cmake Release build...")
             _cmake_configure(
-                project_root, build_dir, pgo="", extra=cmake_extra + ["-DPSX_DEBUG_TOOLS=OFF"] + user_extra, progress=progress
+                project_root, build_dir, pgo="", extra=cmake_extra + [_debug_tools_arg(user_extra)] + user_extra, progress=progress
             )
             _cmake_build(build_dir, target, progress)
         else:
@@ -2203,7 +2217,7 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
                 project_root,
                 build_dir,
                 pgo="use",
-                extra=cmake_extra + ["-DPSX_DEBUG_TOOLS=OFF"] + user_extra,
+                extra=cmake_extra + [_debug_tools_arg(user_extra)] + user_extra,
                 progress=progress,
             )
             _cmake_build(build_dir, target, progress)

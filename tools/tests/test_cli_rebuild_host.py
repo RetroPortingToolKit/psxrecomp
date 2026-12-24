@@ -104,7 +104,15 @@ class RebuildConfigureFlagsTest(unittest.TestCase):
 
     def test_cmake_extra_overrides_debug_tools(self):
         self.rebuild(['-DPSX_DEBUG_TOOLS=ON'])
-        self.assertEqual([self.debug_tools(e) for _, e in self.configures], ['ON'])
+        self.rebuild(['-DPSX_BUILD_MODE=debug', '-DPSX_DEBUG_TOOLS=OFF'])
+        self.assertEqual([self.debug_tools(e) for _, e in self.configures], ['ON', 'OFF'])
+
+    def test_debug_and_qa_modes_keep_debug_tools(self):
+        for mode in ('debug', 'qa', 'quick', 'release', 'REFERENCE'):
+            self.rebuild(['-DPSX_BUILD_MODE=' + mode])
+        self.rebuild(['-DPSX_BUILD_MODE:STRING=release', '-DPSX_BUILD_MODE:STRING=debug'])
+        self.assertEqual([self.debug_tools(e) for _, e in self.configures],
+                         ['ON', 'ON', 'OFF', 'OFF', 'OFF', 'ON'])
 
     def test_pgo_instrument_stage_keeps_debug_tools_on(self):
         # PGO training drives the debug server; a user OFF must not break it,
