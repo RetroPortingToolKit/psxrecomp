@@ -76,6 +76,8 @@ enum { PSX_MENU_SESSION_RESTART_GAME = 5,
  *   video.fullscreen    0 window, 1 borderless, 2 exclusive
  *   video.window_width  320..7680; 0 from get: fits the display
  *   audio.volume        0..100
+ *   hotkeys.fast_forward_speed  1..5 times real time, in tenths
+ *   hotkeys.fast_forward_mode   hold, toggle
  * A setting of a controller device is known only when the title offers the
  * device. Environment and command-line overrides still win. */
 #define PSX_MENU_HOST_HAS_PLAYER_SETTINGS 1

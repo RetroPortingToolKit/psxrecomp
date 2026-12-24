@@ -2,6 +2,8 @@
  * build: the launcher's Settings pages and the in-game menu both show them. */
 #ifndef PSX_PLAYER_SETTINGS_STORE_INC
 #define PSX_PLAYER_SETTINGS_STORE_INC
+#include <cstdio>
+#include "fast_forward.h"
 namespace {
 using PlayerPreferences = PSXRecompV4::UserSettings;
 using PlayerSpec = PSXRecompV4::PlayerSettingSpec;
@@ -23,6 +25,8 @@ const PlayerSpec kMenuPlayerSettings[] = {
     {"video","fullscreen","Fullscreen (0 window, 1 borderless, 2 exclusive)","Display",PlayerKind::Integer,0,2,""},
     {"video","window_width","Window width","Display",PlayerKind::Integer,320,7680,""},
     {"audio","volume","Volume (0-100)","General",PlayerKind::Integer,0,100,""},
+    {"hotkeys","fast_forward_speed","Fast-forward speed (1-5)","General",PlayerKind::Number,1,5,""},
+    {"hotkeys","fast_forward_mode","Fast-forward key","General",PlayerKind::Choice,0,0,"hold,toggle"},
 };
 std::filesystem::path s_player_settings_path;
 std::map<std::string,std::string> s_player_setting_values;
@@ -72,6 +76,13 @@ bool player_menu_setting_accepts(const PlayerSpec& spec,const std::string& value
     if (!PSXRecompV4::player_setting_valid(spec,value)) return false;
     return value!="vulkan" || s_player_settings_vulkan;
 }
+/* Tenths, as text without binary rounding (1.1, not 1.1000000000000001). */
+std::string player_fast_forward_text(double speed) {
+    char text[32];
+    std::snprintf(text,sizeof text,"%.10g",psx_fast_forward_preference(speed));
+    return text;
+}
+const char* player_fast_forward_mode_text(bool toggle) { return toggle?"toggle":"hold"; }
 const char* player_vsync_text(int vsync) {
     return vsync==0?"immediate":vsync<0?"adaptive":vsync==2?"vrr":"on";
 }
@@ -95,6 +106,8 @@ bool player_setting_typed_get(const PlayerPreferences& prefs,const std::string& 
     if (id=="video.fullscreen" && prefs.has_fullscreen) { value=player_setting_text(prefs.fullscreen); return true; }
     if (id=="video.window_width" && prefs.has_window_width) { value=player_setting_text(prefs.window_width); return true; }
     if (id=="audio.volume" && prefs.has_volume) { value=player_setting_text(prefs.volume); return true; }
+    if (id=="hotkeys.fast_forward_speed" && prefs.has_fast_forward_speed) { value=player_fast_forward_text(prefs.fast_forward_speed); return true; }
+    if (id=="hotkeys.fast_forward_mode" && prefs.has_fast_forward_mode) { value=player_fast_forward_mode_text(prefs.fast_forward_toggle_mode); return true; }
     if (id=="memcard.dir" && prefs.has_memcard_dir) { value=psx_path::utf8(prefs.memcard_dir); return true; }
     auto found=prefs.extra_player_settings.find(id);
     if (found==prefs.extra_player_settings.end()) return false;
@@ -118,6 +131,8 @@ void player_setting_typed_set(PlayerPreferences& prefs,const std::string& id,con
     if (id=="video.fullscreen") { prefs.fullscreen=number; prefs.has_fullscreen=true; return; }
     if (id=="video.window_width") { prefs.window_width=number; prefs.has_window_width=true; return; }
     if (id=="audio.volume") { prefs.volume=number; prefs.has_volume=true; return; }
+    if (id=="hotkeys.fast_forward_speed") { prefs.fast_forward_speed=psx_fast_forward_preference(std::strtod(value.c_str(),nullptr)); prefs.has_fast_forward_speed=true; return; }
+    if (id=="hotkeys.fast_forward_mode") { prefs.fast_forward_toggle_mode=value=="toggle"; prefs.has_fast_forward_mode=true; return; }
     if (id=="memcard.dir") { prefs.memcard_dir=std::filesystem::u8path(value); prefs.has_memcard_dir=true; return; }
     prefs.extra_player_settings[id]=value;
 }
@@ -135,6 +150,8 @@ void player_setting_typed_erase(PlayerPreferences& prefs,const std::string& id) 
     PLAYER_FIELD("video.fullscreen",fullscreen)
     PLAYER_FIELD("video.window_width",window_width)
     PLAYER_FIELD("audio.volume",volume)
+    PLAYER_FIELD("hotkeys.fast_forward_speed",fast_forward_speed)
+    PLAYER_FIELD("hotkeys.fast_forward_mode",fast_forward_mode)
     PLAYER_FIELD("memcard.dir",memcard_dir)
 #undef PLAYER_FIELD
     prefs.extra_player_settings.erase(id);

@@ -99,8 +99,8 @@ through `setting_set`, netplay included.
 
 `setting_get`, `setting_set` and `setting_reset` (`psx_menu_host.h`) give a menu
 provider every setting on these pages by its `section.key` name, plus the
-renderer, VSync, fullscreen, window width and volume, in builds with or without
-a launcher. `setting_set` says whether the change is live or waits for the next
+renderer, VSync, fullscreen, window width, volume, and the fast-forward speed and
+mode (`hotkeys.*`), in builds with or without a launcher. `setting_set` says whether the change is live or waits for the next
 start; `setting_reset` removes the key, so the title's own value counts again.
 
 Focused checks are `player_settings_store_test`, `player_settings_provider_test`, `menu_look_choices_test`,
