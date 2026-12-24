@@ -11,8 +11,9 @@ extern "C" {
  * Host-only OSD (toasts + volume bar). Not part of guest VRAM / savestates.
  *
  * Visual overlays (toasts, volume bar, draw helpers) are compiled active only
- * when RECOMP_LAUNCHER is defined (recomp-ui linked via PSX_RECOMP_UI=ON).
- * host_volume_get/set/adjust still work without the launcher; adjust is silent
+ * when RECOMP_LAUNCHER is defined (recomp-ui linked via PSX_RECOMP_UI=ON) or
+ * the build asks for them with -DPSX_HOST_OSD=ON.
+ * host_volume_get/set/adjust still work without them; adjust is silent
  * when OSD is gated off.
  */
 

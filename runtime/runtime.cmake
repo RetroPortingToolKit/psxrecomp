@@ -383,6 +383,10 @@ endif()
 # psxrecomp — games that need the launcher own the pin.
 option(PSX_MEMORY_CARD_MANAGER "Offer the optional PS1 memory-card editor" OFF)
 option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" ON)
+
+# On-screen messages (save states, volume bar, disc...) in a build without the
+# launcher. They use the runtime's own font. Launcher builds always have them.
+option(PSX_HOST_OSD "Draw on-screen messages in builds without the launcher" OFF)
 option(PSX_SHELLWIN_INTERP "Default the shell-window dirty-RAM interpreter to ON ( BIOS without shell seeds )" OFF)
 set(RECOMP_UI_ROOT "" CACHE PATH
     "Path to recomp-ui; empty = <game>/recomp-ui")
@@ -2583,6 +2587,10 @@ function(psxrecomp_add_runtime_target target)
     # run) are driven in cycle-lockstep by tools/cosim.py.
     if(PSXRT_COSIM)
         target_compile_definitions(${target} PRIVATE PSX_COSIM=1 PSX_NO_DEBUG_TOOLS=1)
+    endif()
+
+    if(PSX_HOST_OSD AND NOT PSXRT_ORACLE)
+        target_compile_definitions(${target} PRIVATE PSX_HOST_OSD=1)
     endif()
 
     # Shared recomp-ui Dear ImGui launcher (not in the oracle build — that's headless).

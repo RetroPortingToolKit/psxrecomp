@@ -127,6 +127,10 @@ cmake -S runtime -B runtime/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build runtime/build --target psx-runtime
 ```
 
+A build without the launcher (`-DPSX_RECOMP_UI=OFF`) draws no on-screen messages
+such as "Quick saved" or the volume bar. Add `-DPSX_HOST_OSD=ON` to draw them
+with the runtime's own font.
+
 The recompiler writes `runtime/include/overlay_codegen_hash.h` inside its build
 directory. A runtime build writes its copy inside that runtime build directory.
 Neither build changes the source checkout. Setup packaging copies the exact
