@@ -3,6 +3,7 @@
 #include "gpu_gl_renderer.h"
 #include "hd_texture_pack.h"
 #include "hashed_texture_pack.h"
+#include "texture_pack_preload.hpp"
 
 #include <algorithm>
 #include <array>
@@ -70,10 +71,7 @@ const uint16_t* native_vram = nullptr;
 uint64_t generation = 1;
 uint64_t composition_serial = 0;
 
-struct DecodedParts {
-    std::array<HashedTexturePixels, kMaxParts> pixels{};
-    ~DecodedParts() { for (auto& pixel : pixels) hashed_texture_pixels_release(&pixel); }
-};
+using DecodedParts = std::array<std::shared_ptr<const psx_texpreload::Image>, kMaxParts>;
 
 void fail(char* error, size_t capacity, const char* message) {
     if (error && capacity) std::snprintf(error, capacity, "%s", message);
@@ -206,8 +204,8 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
     double scale_x = 1, scale_y = 1;
     uint64_t ready_mask = 0;
     for (size_t i = 0; i < count; ++i) {
-        const auto& pixel = decoded.pixels[i];
-        if (!pixel.rgba) continue;
+        if (!decoded[i]) continue;
+        const auto& pixel = *decoded[i];
         ready_mask |= UINT64_C(1) << i;
         scale_x = std::max(scale_x, static_cast<double>(pixel.width) / matches[i].source_width);
         scale_y = std::max(scale_y, static_cast<double>(pixel.height) / matches[i].source_height);
@@ -226,8 +224,6 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
         session->composition_bytes -= (*oldest)->rgba.size(); session->compositions.erase(oldest);
     }
     auto result = std::make_shared<Composition>();
-    ++session->diag.composition_builds;
-    session->diag.composition_pixels += static_cast<uint64_t>(width) * height;
     result->signature = std::move(signature); result->width = width; result->height = height;
     result->ready_mask = ready_mask;
     result->rgba.resize(bytes);
@@ -236,8 +232,13 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
             query.v_first + (static_cast<uint64_t>(y) * 2 + 1) * native_height / (height * 2u),
             result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);
     for (size_t i = 0; i < count; ++i) {
-        const auto& image = decoded.pixels[i]; const auto& match = matches[i];
-        if (!image.rgba) continue;
+        if (!decoded[i]) continue;
+        // A draw may reference 64 full images. Expand one only when it is
+        // needed, after checking both the cache and the output size.
+        Lease part;
+        if (!psx_texpreload::Lease::acquire(decoded[i], part.hashed)) return {};
+        const auto& image = part.hashed;
+        const auto& match = matches[i];
         const int x0 = std::clamp(static_cast<int>(std::floor((match.clip_u - query.u_first) * static_cast<double>(width) / native_width)), 0, static_cast<int>(width));
         const int y0 = std::clamp(static_cast<int>(std::floor((match.clip_v - query.v_first) * static_cast<double>(height) / native_height)), 0, static_cast<int>(height));
         const int x1 = std::clamp(static_cast<int>(std::ceil((match.clip_u + match.clip_width - query.u_first) * static_cast<double>(width) / native_width)), 0, static_cast<int>(width));
@@ -253,6 +254,8 @@ std::shared_ptr<Composition> compose(const HdTextureDrawQuery& query,
                 result->rgba.data() + (static_cast<size_t>(y) * width + x) * 4);
         }
     }
+    ++session->diag.composition_builds;
+    session->diag.composition_pixels += static_cast<uint64_t>(width) * height;
     result->cache_key = (UINT64_C(1) << 63) | ++composition_serial;
     result->last_use = ++session->composition_clock;
     session->compositions.push_back(result); session->composition_bytes += bytes;
@@ -649,7 +652,8 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                     DecodedParts decoded; size_t ready = 0;
                     for (size_t i = 0; i < count; ++i) {
                         hashed_texture_pack_request_decode(session->hashed, matches[i].entry_id);
-                        if (hashed_texture_pack_acquire_decoded(session->hashed, matches[i].entry_id, &decoded.pixels[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
+                        if (psx_texpreload::acquire_source(session->hashed, matches[i].entry_id,
+                                                           decoded[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
                     }
                     if (!ready) return 0;
                     lease->composition = compose(query, matches, decoded, count, std::move(signature), palette);

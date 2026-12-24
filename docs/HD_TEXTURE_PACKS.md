@@ -96,16 +96,22 @@ guide for the supported keys and their bounds.
 
 ## Preload memory
 
-On pack load or reload the runtime pins up to 512 MiB of pixel storage
-across both naming schemes. Each worker tries a standard LZ4 block over the
-entire decoded RGBA image and keeps it only if it saves space. Otherwise the
-image stays in RGBA. Images that do not fit still decode on demand.
+Enabling replacements starts a preload on pack load or reload so more
+textures are ready for their first draw. Up to four workers share a 512 MiB
+limit on pinned pixel buffers across both naming schemes. Repeated calls
+count existing pins. The separate on-demand cache still handles images
+that do not fit.
 
-The cap covers retained pixel buffers. Worker scratch, metadata and active
-pixel views use additional CPU memory. A compressed image expands into a
-temporary RGBA view for CPU use, including the first upload and uploads after
-eviction. Reusing a resident GL texture needs no expansion. This trades some
-load and first-use time for CPU memory. GPU storage and pack files are unchanged.
+With LZ4 enabled, each worker tries one standard block per full RGBA8
+image. The pack keeps the smaller allocation and falls back to RGBA if
+compression fails. While a compressed block could still fit, workers
+may decode many more images than they can keep. This can increase load
+time for packs that compress poorly.
+
+Worker scratch, metadata and active pixel views use additional CPU memory.
+A CPU lease expands a compressed image for its lifetime. A composition
+expands one source at a time on a cache miss. Reusing a resident GL texture
+avoids another expansion for upload. GPU storage and pack files are unchanged.
 
 ## Compatibility and diagnostics
 

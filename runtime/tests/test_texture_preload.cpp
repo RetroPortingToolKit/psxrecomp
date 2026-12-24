@@ -80,6 +80,7 @@ void shared_cap(const Bytes& pattern, const Bytes& noise) {
     const auto dir = root / "replacements";
     check(fs::create_directories(dir), "create pack");
     write_png(dir / "texpage-P4-3631D2A04EC85311-9CBCDEA9305D7528-64x256-4-2-8x2-P0-15.png", pattern);
+    write_png(dir / "texpage-P4-3631D2A04EC85312-9CBCDEA9305D7528-64x256-4-2-8x2-P0-15.png", pattern);
     for (unsigned i = 1; i <= 8; ++i)
         write_png(dir / (std::to_string(i) + "-1.png"), i == 8 ? noise : pattern);
 
@@ -88,8 +89,13 @@ void shared_cap(const Bytes& pattern, const Bytes& noise) {
     char error[512]{};
     check(hashed_texture_pack_create(path.c_str(), &hashed, error, sizeof(error)) == 1, error);
     HdTexturePreloadResult first{};
-    check(hashed_texture_pack_preload(hashed, pattern.size(), 4, &first) == 1 &&
-          first.loaded == 1 && first.bytes > 0, "hashed preload");
+    // A publication error must not make the first pack's retained prefix
+    // available to the second pack again.
+    tp::fault_mode().store(3);
+    const int result = hashed_texture_pack_preload(hashed, 2 * pattern.size(), 4, &first);
+    tp::fault_mode().store(0);
+    check(result == -1 && first.loaded == 1 && first.failed == 1 && first.bytes > 0,
+          "report the published prefix on error");
     const size_t cap = 8 * first.bytes + noise.size();
 #ifdef PSX_HD_TEXTURE_LZ4
     check(cap < pattern.size() * 9, "pack fits only when compressed");
@@ -121,7 +127,17 @@ void shared_cap(const Bytes& pattern, const Bytes& noise) {
         check(!std::memcmp(c.rgba, pattern.data(), pattern.size()), "numeric lease survives replacement");
         hd_texture_pixels_release(&c);
     }
+    HdTexturePreloadResult retry{};
+    check(hashed_texture_pack_preload(hashed, 2 * first.bytes, 4, &retry) == 1 &&
+          retry.loaded == 2 && retry.bytes == 2 * first.bytes, "retry after publication error");
+    std::shared_ptr<const tp::Image> source;
+    check(tp::acquire_source(hashed, 2, source) == HD_TEXTURE_LOOKUP_FOUND &&
+          source && source->pixels.capacity() == first.bytes, "retain a composition source");
     hashed_texture_pack_destroy(hashed);
+    HashedTexturePixels part{};
+    check(tp::Lease::acquire(std::move(source), part) &&
+          !std::memcmp(part.rgba, pattern.data(), pattern.size()), "expand a retained source after reload");
+    hashed_texture_pixels_release(&part);
     check(!std::memcmp(a.rgba, pattern.data(), pattern.size()), "first view survives pack destruction");
     hashed_texture_pixels_release(&a);
     check(!std::memcmp(b.rgba, pattern.data(), pattern.size()), "second view survives first release");

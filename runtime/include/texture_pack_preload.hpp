@@ -10,7 +10,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <new>
 #include <system_error>
@@ -21,6 +20,8 @@
 #ifdef PSX_HD_TEXTURE_LZ4
 #include <lz4.h>
 #endif
+
+struct HashedTexturePack;
 
 namespace psx_texpreload {
 
@@ -101,6 +102,10 @@ struct Image {
     }
 };
 
+// Hold the same source across a composition cache lookup and a possible
+// draw. Taking this reference does not expand compressed pixels.
+int acquire_source(HashedTexturePack* pack, uint64_t id, std::shared_ptr<const Image>& source);
+
 /* An immutable raw image can be shared directly. Expanded pixels belong to
  * one lease, so other acquisitions and pack replacement cannot invalidate it. */
 struct Lease {
@@ -109,6 +114,7 @@ struct Lease {
 
     template<class View>
     static bool acquire(std::shared_ptr<const Image> image, View& out) {
+        if (!image) return false;
         const size_t bytes = image->rgba_bytes();
         if (!bytes) return false;
         std::unique_ptr<Lease> lease(new (std::nothrow) Lease);

@@ -373,6 +373,19 @@ struct HashedTexturePack {
     Worker worker;
 };
 
+int psx_texpreload::acquire_source(HashedTexturePack* pack, uint64_t id,
+                                   std::shared_ptr<const Image>& source) {
+    Worker& w = pack->worker;
+    std::lock_guard<std::mutex> lock(w.mutex);
+    const auto it = w.decoded.find(id);
+    if (it == w.decoded.end()) return HD_TEXTURE_LOOKUP_NONE;
+    if (it->second.status != DecodeStatus::Ready)
+        return it->second.status == DecodeStatus::Failed ? HD_TEXTURE_LOOKUP_ERROR : HD_TEXTURE_LOOKUP_NONE;
+    source = it->second.image;
+    it->second.use = ++w.tick;
+    return HD_TEXTURE_LOOKUP_FOUND;
+}
+
 namespace {
 void note(HashedTexturePack& p, const std::string& s) {
     ++p.ignored;
@@ -1261,15 +1274,9 @@ int hashed_texture_pack_acquire_decoded(HashedTexturePack* p, uint64_t id, Hashe
     if (out) *out = {};
     if (!p || !out) return HD_TEXTURE_LOOKUP_ERROR;
     try {
-        Worker& w = p->worker;
-        std::unique_lock<std::mutex> lock(w.mutex);
-        const auto it = w.decoded.find(id);
-        if (it == w.decoded.end()) return HD_TEXTURE_LOOKUP_NONE;
-        if (it->second.status != DecodeStatus::Ready)
-            return it->second.status == DecodeStatus::Failed ? HD_TEXTURE_LOOKUP_ERROR : HD_TEXTURE_LOOKUP_NONE;
-        auto image = it->second.image;
-        it->second.use = ++w.tick;
-        lock.unlock();
+        std::shared_ptr<const Image> image;
+        const int status = psx_texpreload::acquire_source(p, id, image);
+        if (status != HD_TEXTURE_LOOKUP_FOUND) return status;
         return Lease::acquire(std::move(image), *out) ? HD_TEXTURE_LOOKUP_FOUND : HD_TEXTURE_LOOKUP_ERROR;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
