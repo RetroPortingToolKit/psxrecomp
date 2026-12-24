@@ -1456,7 +1456,7 @@ class StaticGenerationTest(unittest.TestCase):
                 '--game-toml', str(self.root / 'game.toml'), '--recompiler', str(self.track),
                 '--work-dir', str(self.root / 'work'), *extra]
         out, err = io.StringIO(), io.StringIO()
-        disc = lambda cue: mock.Mock(binary=self.track)
+        disc = lambda cue, work_dir=None: mock.Mock(binary=self.track)
         with mock.patch.object(sys, 'argv', argv), mock.patch.object(pipeline, 'Disc', disc), \
              mock.patch.object(pipeline, 'write_codegen_hash_header') as header, \
              mock.patch.object(pipeline, 'generation_inputs', return_value=({}, 'inputs-a')), \
