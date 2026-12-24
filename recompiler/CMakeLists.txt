@@ -1488,7 +1488,8 @@ if(BUILD_TESTING)
                 psx_chd
                 release_stage_archive
                 sbi_registry
-                static_fragment_variant_keys)
+                static_fragment_variant_keys
+                title_launcher)
             add_test(
                 NAME ${_t}
                 COMMAND ${Python3_EXECUTABLE}
