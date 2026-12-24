@@ -544,6 +544,40 @@ static void indexed_palette_scene(const char* root) {
     check(native[0]==0x03e0,"indexed presentation preserves native source-index RGB");
 }
 
+/* A tile at u=0 v=0 of its page, drawn smaller than its replacement: the
+ * footprint of the first row and column reaches just outside the page. Those
+ * taps must stay on the near edge, not wrap to the far one (red here). */
+static void indexed_page_edge_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],palette[16]={0};
+    for(int n=0;n<16;++n) words[n]=0x2222;
+    palette[2]=0x7c00; palette[3]=0x001f;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,16));
+    static uint8_t rgba[128*32*4];
+    for(int y=0;y<32;++y) for(int x=0;x<128;++x) {
+        uint8_t* p=rgba+(y*128+x)*4;
+        p[0]=(y>=24||x>=120)?3:2; p[1]=p[2]=0; p[3]=255;
+    }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"page edge fixture opens");
+    if(f){check(png_write_rgba(f,rgba,128,32),"page edge fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"page edge session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(512,0,4,4,words);
+    const int bounds[4]={0,0,15,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image) && image.alpha_mode==5;
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"page edge replacement is selected");
+    gr_fill_rect(0,0,16,16,0);gr_draw_textured_rect(0,2,16,4,0,0,0,300,8u);capture();
+    int bad=0;
+    for(int x=0;x<56;++x) if(sample(x,8)[0]>20||sample(x,8)[2]<200) ++bad;
+    for(int y=8;y<20;++y) if(sample(0,y)[0]>20||sample(0,y)[2]<200) ++bad;
+    check(bad==0,"page edge taps do not wrap to the far edge of the tile");
+    check(sample(8,22)[0]>200&&sample(62,10)[0]>200,"page edge far row and column still draw");
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -941,6 +975,7 @@ int main(int argc,char** argv) {
         check(fg_real_hud_hd>0,"Smooth motion + HD: real HUD is the HD replacement");
     }
     indexed_palette_scene(argv[1]);
+    indexed_page_edge_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();
