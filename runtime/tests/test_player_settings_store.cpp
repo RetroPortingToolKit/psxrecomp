@@ -38,5 +38,58 @@ int main() {
     assert(s_player_setting_values.at("video.fov_scale") == "1.5");
     assert(s_player_setting_values.at("video.texture_filtering") == "bilinear");
     assert(s_player_setting_values.at("video.internal_resolution") == "4x");
+
+    /* The in-game menu's settings: every one can be read, saved, reloaded and
+     * removed again without touching the others. */
+    player_settings_offer_devices(PSXRecompV4::kSpecialDevicesAll);
+    int count = 0;
+    const auto round_trip = [&](const PlayerSpec& spec) {
+        const std::string id = PSXRecompV4::player_setting_id(spec);
+        assert(player_menu_setting(id.c_str()));
+        std::string value = "1";
+        if (spec.kind == PlayerKind::Boolean) value = "true";
+        else if (spec.kind == PlayerKind::Text) value = "cards";
+        else if (spec.kind == PlayerKind::ResolutionFloor) value = "2x";
+        else if (spec.kind == PlayerKind::Choice) value = std::string(spec.choices).substr(0, std::string(spec.choices).find(','));
+        else if (spec.minimum > 1) value = player_setting_text((long long)spec.minimum);
+        for (const char* other : {"50", "480"})  /* settings that take only some numbers */
+            if (!player_menu_setting_accepts(spec, value)) value = other;
+        assert(player_menu_setting_accepts(spec, value));
+        PlayerPreferences prefs;
+        prefs.auto_skip_fmv = prefs.has_auto_skip_fmv = true;
+        player_setting_typed_set(prefs, id, value);
+        assert(PSXRecompV4::save_user_settings(path, prefs));
+        prefs = PSXRecompV4::load_user_settings(path);
+        std::string back;
+        if (!player_setting_typed_get(prefs, id, back) || back != value) {
+            std::fprintf(stderr, "%s: saved '%s', read '%s'\n", id.c_str(), value.c_str(), back.c_str());
+            assert(false);
+        }
+        player_setting_typed_erase(prefs, id);
+        assert(PSXRecompV4::save_user_settings(path, prefs));
+        prefs = PSXRecompV4::load_user_settings(path);
+        assert(!player_setting_typed_get(prefs, id, back) && prefs.has_auto_skip_fmv);
+        ++count;
+    };
+    for (const auto& spec : kMenuPlayerSettings) round_trip(spec);
+    each_player_setting(round_trip);
+    assert(count > 50);
+
+    /* A whole number written another way keeps its value. */
+    PlayerPreferences volume;
+    assert(player_menu_setting_accepts(*player_menu_setting("audio.volume"), "1e2"));
+    player_setting_typed_set(volume, "audio.volume", "1e2");
+    assert(volume.volume == 100);
+
+    /* Refused: unknown ids, values out of range, a renderer or a device the
+     * title does not offer. */
+    assert(!player_menu_setting(nullptr) && !player_menu_setting("video.nope"));
+    assert(!player_menu_setting_accepts(*player_menu_setting("audio.volume"), "101"));
+    assert(!player_menu_setting_accepts(*player_menu_setting("video.window_width"), "100"));
+    assert(!player_menu_setting_accepts(*player_menu_setting("video.renderer"), "vulkan"));
+    s_player_settings_vulkan = true;
+    assert(player_menu_setting_accepts(*player_menu_setting("video.renderer"), "vulkan"));
+    player_settings_offer_devices(PSXRecompV4::kSpecialDevicesNone);
+    assert(!player_menu_setting("controller.mouse_capture") && player_menu_setting("controller.anti_deadzone"));
     std::puts("player settings store: title values and saved choices without the launcher PASS");
 }

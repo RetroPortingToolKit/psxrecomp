@@ -12824,6 +12824,7 @@ static void session_internal_resolution(void) {
 
 /* ---- Live video apply (host_overlay.h P4) ------------------------------- */
 static std::filesystem::path g_overlay_settings_path;  /* settings.toml */
+static void menu_settings_refresh(const PSXRecompV4::UserSettings& saved);
 static PsxHostVideoSettings g_video_boot;              /* as the session booted */
 static bool g_video_boot_valid = false;
 /* Live Internal resolution / Supersample. g_video_internal_res and
@@ -13009,7 +13010,7 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
                     }
                 }
             }
-            (void)PSXRecompV4::save_user_settings(g_overlay_settings_path, us);
+            if (PSXRecompV4::save_user_settings(g_overlay_settings_path, us)) menu_settings_refresh(us);
         } catch (...) {
         }
     }
@@ -19736,6 +19737,17 @@ std::mutex g_look_mu;
 OvlLookState g_look[PSX_MENU_SESSION_DITHERING + 1];
 bool g_look_ready = false;
 psx_menu_look::Edits g_look_pending;
+/* Every player setting (PsxMenuHost setting_*), under g_look_mu: the values
+ * in settings.toml with what the menu changed since, and the changes the main
+ * thread still has to apply live. */
+std::map<std::string, std::string> g_menu_saved, g_menu_live;
+/* A setting changed: the maps above and a look row that shows it agree. */
+void menu_setting_note_locked(const psx_menu_look::Edits& edits) {
+    for (const auto& e : edits) {
+        if (e.erase) g_menu_saved.erase(e.key);
+        else g_menu_saved[e.key] = e.value;
+    }
+}
 std::atomic<int> g_ovl_sess_aa{-1}, g_ovl_sess_dither{-1};
 const char* const kOvlAaIds[] = {"off", "fxaa", "fxaa_hq"};          /* g_video_post_aa */
 const char* const kOvlDitherIds[] = {"off", "on", "fine"};           /* g_video_dithering */
@@ -19762,7 +19774,9 @@ void ovl_look_posted_reset(void) {
         } catch (...) {
         }
     }
+    if (have) menu_settings_refresh(us);
     std::lock_guard<std::mutex> lk(g_look_mu);
+    g_menu_live.clear();
     for (int setting = 0; setting <= PSX_MENU_SESSION_DITHERING; ++setting) {
         OvlLookState& st = g_look[setting];
         st = OvlLookState{};
@@ -19858,7 +19872,10 @@ int ovl_look_set(int setting, bool launcher, int value) {
     OvlLookState& st = g_look[setting];
     st.saved = st.shown = v;
     if (!launcher) st.legacy_posted = value;
-    if (ovl_look_saves()) g_look_pending.insert(g_look_pending.end(), edits.begin(), edits.end());
+    if (ovl_look_saves()) {
+        g_look_pending.insert(g_look_pending.end(), edits.begin(), edits.end());
+        menu_setting_note_locked(edits);
+    }
     return rc;
 }
 /* Main thread: the live rows for this session. */
@@ -19882,8 +19899,8 @@ void ovl_look_save(void) {
         PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(g_overlay_settings_path);
         if (us.parse_error) return;  /* never write over a file the player must fix */
         for (const auto& e : edits) {
-            if (e.erase) us.extra_player_settings.erase(e.key);
-            else us.extra_player_settings[e.key] = e.value;
+            if (e.erase) player_setting_typed_erase(us, e.key);
+            else player_setting_typed_set(us, e.key, e.value);
         }
         if (!PSXRecompV4::save_user_settings(g_overlay_settings_path, us)) return;
     } catch (...) {
@@ -19894,6 +19911,8 @@ void ovl_look_save(void) {
         else if (e.key == "video.dynamic_resolution")
             s_player_setting_values[e.key] =
                 s_player_setting_values["video.internal_resolution"] == "auto" ? "true" : "false";
+        else if (const auto t = s_player_setting_titles.find(e.key); t != s_player_setting_titles.end())
+            s_player_setting_values[e.key] = t->second;
     }
 }
 /* Main thread: the menu's volume is kept like the launcher's. */
@@ -19908,6 +19927,11 @@ void ovl_save_volume(int volume) {
     } catch (...) {
     }
 }
+/* menu_player_settings.inc */
+void menu_settings_service(void);
+int mh_setting_get(const char* id, char* out, int cap);
+int mh_setting_set(const char* id, const char* value);
+int mh_setting_reset(const char* id);
 /* A session setting with PSX_MENU_SESSION_LAUNCHER_CHOICES: the row, and
  * whether its value indexes the launcher's choices; 0 when the bit is set
  * on anything but a look row. */
@@ -20024,6 +20048,7 @@ void ovl_session_service(void) {
                               : "Disc changes are unavailable in this game mode.", 1800);
     }
     ovl_look_service();
+    menu_settings_service();
 }
 /* The disc this session booted (the launcher's choice included), for the
  * menu's restart straight back into the game. */
@@ -20070,6 +20095,7 @@ PsxMenuHost g_menu_host = {
     mh_state_slot_count, mh_state_available, mh_state_info, mh_state_thumb, mh_state_save, mh_state_load,
     mh_session_get, mh_session_set, mh_session_enabled,
     mh_session_choice,
+    mh_setting_get, mh_setting_set, mh_setting_reset,
 };
 
 int ovl_sink(const void* ev, void*) { return g_ovl && g_ovl->event ? g_ovl->event(g_ovl->ctx, ev) : 0; }
@@ -20391,6 +20417,7 @@ static void host_pause_service(void) {
 static int g_player_title_select_allowed=1;
 #include "legacy_player_settings.h"
 #include "player_startup_settings.inc"
+#include "menu_player_settings.inc"
 
 /* Live display and audio rows of the in-game menu (psx_runtime_menu.h). The
  * launcher reads the same globals back when the session returns to it, so a
@@ -21690,12 +21717,19 @@ int main(int argc, char** argv) {
             PSXRecompV4::load_user_settings(settings_path);
         if (us.has_volume) host_volume_set(us.volume);
         g_player_title_select_allowed=g_title_select_shortcuts;
-#if !defined(RECOMP_LAUNCHER)
-        /* The title's own values for the in-game menu's unsaved rows; a
-         * launcher build records them where it seeds the launcher. */
-        player_settings_configure(settings_path,
-            player_settings_baseline(fast_boot,bios_hle,bios_hle_keep_intro,resolved_audio_buffer_ms,memcard_dir));
+        /* The title's own values, for the in-game menu's unsaved settings. */
+        s_player_setting_titles =
+            player_settings_baseline(fast_boot,bios_hle,bios_hle_keep_intro,resolved_audio_buffer_ms,memcard_dir);
+        s_player_setting_titles["video.renderer"] = player_renderer_text(g_video_renderer);
+        s_player_setting_titles["video.vsync"] = player_vsync_text(g_video_vsync);
+        s_player_setting_titles["video.fullscreen"] = player_setting_text(g_fullscreen);
+        s_player_setting_titles["video.window_width"] = player_setting_text(g_video_win_w);
+        s_player_setting_titles["audio.volume"] = "100";
+        s_player_settings_vulkan = vulkan_offered;
         player_settings_offer_devices(g_title_special_devices);
+#if !defined(RECOMP_LAUNCHER)
+        /* A launcher build does this where it seeds the launcher. */
+        player_settings_configure(settings_path, s_player_setting_titles);
 #endif
         apply_extra_player_settings(us,bios_hle_keep_intro,resolved_audio_buffer_ms);
         if (us.parse_error) {
