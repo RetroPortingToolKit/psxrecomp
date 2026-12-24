@@ -20,6 +20,11 @@
  * one store more, a pass with one pure read more, a register that changes,
  * and a runtime that installed no pure-read counter.
  *
+ * Also: a plain RAM poll (no stores, no MMIO, one edge) under
+ * [timing] guest_cycle_scale. One pass then costs a fractional number of guest
+ * cycles; it must still be recognised, and the skip must end on the same cycle
+ * and carried fraction as running every pass.
+ *
  * Build/run: ctest -R idle_skip_poll_test
  */
 #include "cpu_state.h"
@@ -143,6 +148,49 @@ static uint64_t run(int quirks, int passes) {
     return g_idle_skip_count;
 }
 
+/* lw v1, counter ; nop ; beq v1, v0 ; nop: `cost` CPU cycles a pass at 1/scale.
+ * Runs until the event; returns the skips and the end time in 1/65536 cycles
+ * from the start. */
+static uint64_t run_scaled(uint32_t scale, uint32_t cost, uint32_t wait, int enabled,
+                           uint64_t *end) {
+    static CPUState cpu;
+    memset(&cpu, 0, sizeof cpu);
+    cpu.gpr[2] = cpu.gpr[3] = 0x1234u;
+    psx_idle_skip_set_poll_sites(NULL, 0);
+    psx_guest_cycle_scale_set(1);          /* drops the carried fraction */
+    psx_guest_cycle_scale_set(scale);
+    psx_cycles_resync_after_restore(NULL);
+    const uint64_t start = psx_get_cycle_count();
+    s_event_at = (uint32_t)start + wait;
+    g_idle_skip_enabled = enabled;
+    g_idle_skip_count = 0;
+    while (psx_get_cycle_count() < s_event_at) {
+        psx_idle_note_check(&cpu, 0x8004ED28u);
+        if (psx_get_cycle_count() >= s_event_at) break;
+        psx_cpu_charge(cost);
+    }
+    *end = ((psx_get_cycle_count() - start) << 16) + g_psx_gcs_frac;
+    return g_idle_skip_count;
+}
+
+static void check_scaled(void) {
+    static const uint32_t scales[] = {1, 2, 3, 4, 7};
+    static const uint32_t costs[] = {5, 6, 11};
+    static const uint32_t waits[] = {40000, 40001, 40007};
+    int skipped = 1, same = 1;
+    for (unsigned s = 0; s < 5; s++)
+        for (unsigned c = 0; c < 3; c++)
+            for (unsigned w = 0; w < 3; w++) {
+                uint64_t real, fast;
+                run_scaled(scales[s], costs[c], waits[w], 0, &real);
+                if (run_scaled(scales[s], costs[c], waits[w], 1, &fast) == 0) skipped = 0;
+                if (fast != real) same = 0;
+            }
+    check(skipped, "a RAM poll skips at guest_cycle_scale 1, 2, 3, 4 and 7");
+    check(same, "  ... and ends on the cycle and fraction of the real passes");
+    psx_guest_cycle_scale_set(1);
+}
+
 int main(void) {
     psx_idle_skip_set_store_tracker(&g_psx_track_last_store, &g_guest_last_store_addr,
                                     &g_guest_last_store_val);
@@ -176,6 +224,8 @@ int main(void) {
     check(run(EXTRA_READ, 64) == 0, "the pure read count changes between passes: no skip");
     check(run(REG_CHANGES, 64) == 0, "a register changes each pass: no skip");
     check(run(NO_PURE_COUNTER, 64) == 0, "no pure-read counter installed: no skip");
+
+    check_scaled();
 
     g_idle_skip_enabled = 0;
     check(!psx_idle_skip_watches(ANCHOR), "idle_skip off: nothing is watched");
