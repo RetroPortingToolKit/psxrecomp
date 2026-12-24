@@ -25,8 +25,7 @@
  * not shown a stale value), SYSCALL in the slot, a register changed behind the
  * interpreter's back, and flush/discard.
  *
- * Sources are #included as in test_ws_cull_edge_interp.c; link-time dead-code
- * removal keeps the stub set small. */
+ * Sources are #included as in test_ws_cull_edge_interp.c. */
 #include "../src/gpu.c"
 #include "../src/mod_immediate.c"
 #include "../src/dirty_ram_interp.c"
@@ -136,6 +135,14 @@ void psx_dispatch_call(CPUState *cpu, uint32_t t, uint32_t r) {
     (void)r; call_target = t; call_a0 = cpu->gpr[4]; call_n++;
 }
 void psx_fatal_halt(const char *reason) { fprintf(stderr, "fatal: %s\n", reason); exit(2); }
+/* Referenced by the interpreter, not reached here. */
+uint32_t g_psx_mod_function_entry_hooks;
+int psx_mod_function_entry(struct CPUState *cpu, uint32_t a) {
+    (void)cpu; (void)a; psx_fatal_halt("psx_mod_function_entry"); return 0;
+}
+void dirty_ram_mark_executable_range(uint32_t phys, uint32_t len) {
+    (void)phys; (void)len; psx_fatal_halt("dirty_ram_mark_executable_range");
+}
 void psx_get_freeze_diag(uint64_t *a, uint32_t *b, int *c, int *d, uint64_t *e,
                          uint64_t *f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;

@@ -17,8 +17,8 @@
  *
  * The sources are #included (gpu.c for the widescreen site stores the
  * interpreter also consults) so the test can call the interpreter's static
- * entry point; unreferenced code is dropped at link time (LTO plus section
- * GC / dead_strip), so only the stubs below are needed. */
+ * entry point. Symbols that only unreached code needs are in
+ * interp_unreached_stubs.c. */
 #define PSX_HAS_GAME_DISPATCH 1
 #include "../src/draw_distance.c"
 #include "../src/gpu.c"
@@ -110,6 +110,22 @@ int psx_break_enter_guest_vector(CPUState *cpu, uint32_t pc) { (void)cpu; (void)
 void psx_check_interrupts(struct CPUState *cpu) { (void)cpu; }
 void psx_dispatch_call(CPUState *cpu, uint32_t t, uint32_t r) { (void)cpu; (void)t; (void)r; }
 void psx_fatal_halt(const char *reason) { fprintf(stderr, "fatal: %s\n", reason); exit(2); }
+/* Referenced by the interpreter, not reached here. */
+void psx_pgxp_load_delay_discard(void) { psx_fatal_halt("psx_pgxp_load_delay_discard"); }
+int gte_nclip_zero_positive(int32_t mac0, uint32_t pc) {
+    (void)mac0; (void)pc; psx_fatal_halt("gte_nclip_zero_positive"); return 0;
+}
+int gte_nclip_native_wide_sign(int32_t mac0, int *sign) {
+    (void)mac0; (void)sign; psx_fatal_halt("gte_nclip_native_wide_sign"); return 0;
+}
+int gte_nclip_native_wide_previous_sign(int32_t mac0, int *sign) {
+    (void)mac0; (void)sign; psx_fatal_halt("gte_nclip_native_wide_previous_sign"); return 0;
+}
+uint32_t psx_segment_miss_note(uint32_t addr, int (*is_entry)(uint32_t),
+                               uint32_t ra, uint32_t sp, uint32_t frame) {
+    (void)addr; (void)is_entry; (void)ra; (void)sp; (void)frame;
+    psx_fatal_halt("psx_segment_miss_note"); return 0;
+}
 void psx_get_freeze_diag(uint64_t *a, uint32_t *b, int *c, int *d, uint64_t *e,
                          uint64_t *f) {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
