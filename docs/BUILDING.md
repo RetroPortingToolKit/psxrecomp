@@ -107,6 +107,18 @@ cmake -S . -B build-macos-x64 -G Ninja \
 ```
 The toolchain hides the host's pkg-config files from the macOS build.
 
+**Any other cross build** needs a CMake toolchain file that names the target
+system, its compiler and its sysroot. Two parts are handled for you:
+
+- The BIOS emitter runs while CMake configures, so it is built for your own
+  computer, in `bios-emitter-host/` of the build tree. Plain `clang` is used
+  for both systems. With another cross compiler CMake looks for your computer's
+  own; `-DPSXRECOMP_HOST_C_COMPILER` and `-DPSXRECOMP_HOST_CXX_COMPILER`
+  choose one.
+- The SDL3 and zlib inside a `cmake-clang-v1` toolchain pack are used only when
+  the pack is made for the target system. Otherwise the target's own are used,
+  or fetched.
+
 ## Build the framework
 
 Two CMake trees: the recompiler (a tool) and the runtime (the engine).
