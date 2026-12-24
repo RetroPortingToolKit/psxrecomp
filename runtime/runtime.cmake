@@ -1912,7 +1912,7 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRECOMP_ROOT}/recompiler/src/ps1_exe_parser.cpp"
             APPEND PROPERTY COMPILE_DEFINITIONS FMT_CONSTEVAL=)
     endif()
-    target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
+    target_link_libraries(${target} PRIVATE chdr-static psx_texture_preload psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(PSX_MEMORY_CARD_MANAGER)
         target_compile_definitions(${target} PRIVATE PSX_MEMORY_CARD_MANAGER=1)
         if(WIN32)

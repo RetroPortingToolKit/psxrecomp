@@ -171,7 +171,7 @@ int hashed_texture_pack_match_parts(HashedTexturePack* pack,
 void hashed_texture_pack_set_decode_budget(HashedTexturePack* pack, size_t bytes);
 int hashed_texture_pack_request_decode(HashedTexturePack* pack, uint64_t entry_id);
 /* Elective full preload with the hd_texture_pack_preload contract: bounded
- * aggregate decoded bytes and concurrency, pinned images outside the decode
+ * aggregate retained pixel bytes and concurrency, pinned images outside the decode
  * budget, everything not preloaded left to the asynchronous decode path.
  * Returns 1 complete, 0 partial (see out), -1 on error. */
 int hashed_texture_pack_preload(HashedTexturePack* pack, size_t max_bytes,

@@ -478,11 +478,7 @@ struct EntryRecord {
     bool ambiguous = false;
 };
 
-struct DecodedImage {
-    std::vector<uint8_t> rgba;
-    uint32_t width = 0;
-    uint32_t height = 0;
-};
+using DecodedImage = psx_texpreload::Image;
 
 enum class DecodeState { Queued, Loading, Ready, Failed };
 
@@ -496,6 +492,7 @@ struct DecodeItem {
 };
 
 struct DecodeCache {
+    std::mutex preload_mutex;
     std::mutex mutex;
     std::condition_variable wake;
     std::unordered_map<uint64_t, DecodeItem> items;
@@ -517,9 +514,7 @@ struct DecodeCache {
     }
 };
 
-struct PixelLease {
-    std::shared_ptr<DecodedImage> image;
-};
+using PixelLease = psx_texpreload::Lease;
 
 void evict_decode_cache(DecodeCache& cache, size_t incoming = 0) {
     while (cache.used + incoming > cache.budget) {
@@ -590,7 +585,7 @@ void decode_worker(DecodeCache* cache) {
                 decoded = std::make_shared<DecodedImage>();
                 decoded->width = static_cast<uint32_t>(width);
                 decoded->height = static_cast<uint32_t>(height);
-                decoded->rgba.assign(loaded.get(), loaded.get() + bytes);
+                decoded->pixels.assign(loaded.get(), loaded.get() + bytes);
             }
         } catch (...) {
             decoded.reset();
@@ -1454,6 +1449,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
     if (!pack) return -1;
     try {
         namespace tp = psx_texpreload;
+        std::lock_guard<std::mutex> preload(pack->decode.preload_mutex);
         std::vector<std::pair<uint64_t, std::string>> work_items;
         size_t per_image = 0;
         {
@@ -1500,11 +1496,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
                     static_cast<uint64_t>(per_image) / 4)
                 return;
             const size_t need = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-            if (!budget.reserve(need)) { status[k] = tp::kOverBudget; return; }
-            struct Reservation {
-                tp::Budget& b; size_t n; bool keep = false;
-                ~Reservation() { if (!keep) b.release(n); }
-            } reservation{budget, need};
+            if (!budget.may_fit(need)) { status[k] = tp::kOverBudget; return; }
             int lw = 0, lh = 0, lc = 0;
             std::unique_ptr<stbi_uc, void (*)(void*)> loaded(
                 stbi_load_from_memory(encoded.data(), static_cast<int>(encoded.size()),
@@ -1514,9 +1506,10 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
             auto image = std::make_shared<DecodedImage>();
             image->width = static_cast<uint32_t>(width);
             image->height = static_cast<uint32_t>(height);
-            image->rgba.assign(loaded.get(), loaded.get() + need);
+            image->pixels.assign(loaded.get(), loaded.get() + need);
+            loaded.reset();
+            if (!image->pin(budget)) { status[k] = tp::kOverBudget; return; }
             images[k] = std::move(image);
-            reservation.keep = true;
             status[k] = tp::kLoaded;
         }));
         std::lock_guard<std::mutex> lock(pack->decode.mutex);
@@ -1534,7 +1527,7 @@ int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes, unsigned max_
             DecodeItem item;
             /* Prepare throwing metadata before touching an existing entry. */
             item.path = work_items[k].second;
-            item.bytes = images[k]->rgba.size();
+            item.bytes = images[k]->pixels.capacity();
             item.image = std::move(images[k]);
             item.state = DecodeState::Ready; item.pinned = true;
             item.last_used = ++pack->decode.tick;
@@ -1602,21 +1595,19 @@ int hd_texture_pack_acquire_decoded(HdTexturePack* pack,
                                     HdTexturePixels* out_pixels) {
     if (out_pixels) std::memset(out_pixels, 0, sizeof(*out_pixels));
     if (!pack || !out_pixels) return HD_TEXTURE_LOOKUP_ERROR;
-    std::lock_guard<std::mutex> lock(pack->decode.mutex);
-    const auto found = pack->decode.items.find(make_key(texture_hash, palette_hash));
-    if (found == pack->decode.items.end()) return HD_TEXTURE_LOOKUP_NONE;
-    if (found->second.state == DecodeState::Failed) return HD_TEXTURE_LOOKUP_ERROR;
-    if (found->second.state != DecodeState::Ready || !found->second.image)
-        return HD_TEXTURE_LOOKUP_NONE;
-    PixelLease* lease = new (std::nothrow) PixelLease{found->second.image};
-    if (!lease) return HD_TEXTURE_LOOKUP_ERROR;
-    found->second.last_used = ++pack->decode.tick;
-    out_pixels->rgba = lease->image->rgba.data();
-    out_pixels->width = lease->image->width;
-    out_pixels->height = lease->image->height;
-    out_pixels->stride = lease->image->width * 4;
-    out_pixels->lease = lease;
-    return HD_TEXTURE_LOOKUP_FOUND;
+    try {
+        std::unique_lock<std::mutex> lock(pack->decode.mutex);
+        const auto found = pack->decode.items.find(make_key(texture_hash, palette_hash));
+        if (found == pack->decode.items.end()) return HD_TEXTURE_LOOKUP_NONE;
+        if (found->second.state == DecodeState::Failed) return HD_TEXTURE_LOOKUP_ERROR;
+        if (found->second.state != DecodeState::Ready || !found->second.image)
+            return HD_TEXTURE_LOOKUP_NONE;
+        auto image = found->second.image;
+        found->second.last_used = ++pack->decode.tick;
+        lock.unlock();
+        return PixelLease::acquire(std::move(image), *out_pixels)
+            ? HD_TEXTURE_LOOKUP_FOUND : HD_TEXTURE_LOOKUP_ERROR;
+    } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
 
 void hd_texture_pixels_release(HdTexturePixels* pixels) {
