@@ -765,7 +765,7 @@ uint32_t g_idle_skip_last_quantum = 0;
 int g_idle_note_suppress = 0;
 
 static uint32_t s_idle_pc = 0;
-static uint32_t s_idle_quantum = 0;
+static uint64_t s_idle_quantum = 0;      /* 1/65536 cycles, as s_idle_last_cycle */
 static uint32_t s_idle_streak = 0;
 static int      s_idle_have_snap = 0; /* GPR snapshot valid for s_idle_pc */
 static uint32_t s_idle_gpr[32];
@@ -958,7 +958,7 @@ void psx_idle_skip_detector_state(uint32_t *pc, uint32_t *streak, uint32_t *quan
                                   uint32_t *edges, int *shape) {
     *pc = s_idle_pc;
     *streak = s_idle_streak;
-    *quantum = s_idle_quantum;
+    *quantum = (uint32_t)(s_idle_quantum >> 16);
     *edges = s_idle_iter_edges;
     *shape = s_idle_poll ? 2 : (s_idle_mem_progress ? 1 : 0);
 }
@@ -1084,7 +1084,11 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         return;
     }
 
-    uint64_t cyc = psx_cycle_count;
+    /* Time in 1/65536 cycles. With guest_cycle_scale = N an iteration costs a
+     * fraction of a cycle more than its whole part, so whole-cycle deltas
+     * alternate (5 CPU cycles at N = 2: 2, 3, 2, ...) and never look stable.
+     * The carried fraction is 0 at scale 1. */
+    const uint64_t cyc = (psx_cycle_count << 16) + g_psx_gcs_frac;
     uint32_t st_addr, st_val;
     uint64_t st_count = 0;
     const int stores_ok = poll
@@ -1130,8 +1134,9 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         } else if (s_idle_store_addr != 0xFFFFFFFFu) {
             progress_reg = -2;              /* the store pattern changed */
         }
-        uint32_t quantum = (uint32_t)(cyc - s_idle_last_cycle);
-        if (progress_reg != -2 && quantum > 0 && quantum <= IDLE_QUANTUM_MAX) {
+        const uint64_t quantum = cyc - s_idle_last_cycle;
+        if (progress_reg != -2 && quantum > 0 &&
+            quantum <= (uint64_t)IDLE_QUANTUM_MAX << 16) {
             if (quantum == s_idle_quantum &&
                 progress_reg == s_idle_progress_reg &&
                 progress_delta == s_idle_progress_delta &&
@@ -1189,7 +1194,7 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
      * sites are the other exception; like v_wait they land strictly before
      * the event. */
     if (s_idle_iter_edges && !s_idle_mem_progress && !s_idle_poll) return;
-    uint32_t q = s_idle_quantum;
+    const uint64_t q = s_idle_quantum;
     uint32_t dist = devices_cycles_to_next_idle_event();
     /* The devices report distances from where they were last serviced
      * (s_devices_synced_cycle), which can trail psx_cycle_count by a few
@@ -1204,12 +1209,15 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         dist -= (uint32_t)lag;
     }
 #endif
-    if (dist <= q) return;               /* one real iteration reaches it */
-    uint32_t k;
+    /* The event, from the last whole cycle, in the same 1/65536 units. */
+    const uint64_t due = (uint64_t)dist << 16;
+    const uint64_t frac = g_psx_gcs_frac;
+    if (due <= frac + q) return;         /* one real iteration reaches it */
+    uint64_t k;
     if (s_idle_iter_edges == 0 && !s_idle_poll)
-        k = (dist + q - 1u) / q;         /* first check boundary >= event */
+        k = (due - frac + q - 1u) / q;   /* first check boundary >= event */
     else
-        k = (dist - 1u) / q;             /* land on the anchor before it */
+        k = (due - frac - 1u) / q;       /* land on the anchor before it */
     if (s_idle_progress_reg > 0) {
         uint32_t value = cpu->gpr[s_idle_progress_reg];
         uint32_t max_k = value > 1u ? value - 1u : 0u;
@@ -1220,18 +1228,20 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
         if (k > max_k) k = max_k;
     }
     if (k == 0) return;
-    uint64_t skip = (uint64_t)k * q;
+    const uint64_t total = frac + k * q;
+    const uint64_t skip = total >> 16;
     if (skip > IDLE_SKIP_MAX_CYCLES) return;
 
     if (s_idle_progress_reg > 0)
-        cpu->gpr[s_idle_progress_reg] -= k;
+        cpu->gpr[s_idle_progress_reg] -= (uint32_t)k;
     if (s_idle_mem_progress)
-        s_idle_host_write(s_idle_store_addr, s_idle_store_val - k);
+        s_idle_host_write(s_idle_store_addr, s_idle_store_val - (uint32_t)k);
 
     g_idle_skip_count++;
     g_idle_skip_cycles += skip;
     g_idle_skip_last_pc = check_pc;
-    g_idle_skip_last_quantum = q;
+    g_idle_skip_last_quantum = (uint32_t)(q >> 16);
+    g_psx_gcs_frac = (uint32_t)(total & 0xFFFFu);
     psx_advance_cycles((uint32_t)skip);  /* replays device events exactly */
 
     /* Device servicing may have written RAM / raised I_STAT — the caller
@@ -1243,8 +1253,8 @@ void psx_idle_note_check(CPUState *cpu, uint32_t check_pc) {
     /* A poll pass keeps rewriting the same word: keep it for the next
      * comparison, as the counter word is kept. */
     s_idle_store_addr = (s_idle_mem_progress || s_idle_poll) ? s_idle_store_addr : 0xFFFFFFFFu;
-    s_idle_store_val = s_idle_store_val - (s_idle_mem_progress ? k : 0u);
-    s_idle_last_cycle  = psx_cycle_count;
+    s_idle_store_val = s_idle_store_val - (s_idle_mem_progress ? (uint32_t)k : 0u);
+    s_idle_last_cycle  = (psx_cycle_count << 16) + g_psx_gcs_frac;
     s_idle_last_stores = g_guest_store_count;
     s_idle_last_mmio   = g_mmio_access_count;
     s_idle_last_pure   = *s_pure_reads;
@@ -1278,7 +1288,7 @@ void psx_cycles_resync_after_restore(CPUState *cpu) {
     s_idle_edges = 0;
     idle_reset_progress();
     if (s_idle_audited_only) *s_track = 0;
-    s_idle_last_cycle = psx_cycle_count;
+    s_idle_last_cycle = (psx_cycle_count << 16) + g_psx_gcs_frac;
     s_idle_last_pure = *s_pure_reads;
     /* GTE/muldiv completion deadlines and load-absorb give-back are host-only
      * absolute cycle stamps (not in BS_SEC_CPU). After a warm load they still
