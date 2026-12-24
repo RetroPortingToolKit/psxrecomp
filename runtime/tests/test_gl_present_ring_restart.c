@@ -27,6 +27,10 @@ int present_image_ring_thumb_w(int w,int h){(void)h;return w > 0 ? 64 : 0;}
 void present_image_ring_push(uint32_t f,const uint8_t* p,int w,int pitch,int flip){(void)f;(void)p;(void)w;(void)pitch;(void)flip;}
 void present_image_ring_push_argb(uint32_t f,const uint32_t* p,int w,int h,int pitch){(void)f;(void)p;(void)w;(void)h;(void)pitch;}
 #endif
+/* The debug-tools snapshot self-test writes VRAM through the facade; this
+ * fixture has no gpu_render.c, so go straight to the GL backend. */
+void gr_vram_write(int x,int y,uint16_t pixel){glb_vram_write(x,y,pixel);}
+uint16_t gr_vram_read(int x,int y){return glb_vram_read(x,y);}
 void present_shot_done(int ok) { (void)ok; }
 int host_osd_needs_present(void) { return 0; }
 int psx_present_vsync_owns_cadence(void) { return 0; }
