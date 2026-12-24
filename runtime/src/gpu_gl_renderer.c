@@ -83,6 +83,7 @@
 #include "gpu_fmv_hd.h"
 #include "gpu_gl_renderer.h"
 #include "ws_shutter.h"
+#include "integer_fit.h"
 #include "presentation_gpu.h"
 #include "video_telemetry.h"
 #include "gpu_hd_textures.h"
@@ -1320,6 +1321,7 @@ static GLuint s_run_previous;
 static int s_run_w, s_run_h, s_run_pending;
 #endif
 static int    s_hold_tw = 0, s_hold_th = 0; /* texture size in texels */
+static int    s_hold_src_w = 0, s_hold_src_h = 0; /* HOLD_NATIVE: guest display size */
 static int    s_hold_force_4_3 = 0;
 static int    s_hold_linear = 0;
 /* Read-only completed image. Private s_hold_tex/FBO remain capture storage:
@@ -1410,8 +1412,10 @@ static void hold_capture_drawable(void) {
 /* Defined after present_target_quad (letterbox helpers). */
 static void letterbox_rect_aspect(int ww, int wh, int num, int den,
                                   int *x, int *y, int *w, int *h);
-static void letterbox_rect(int ww, int wh, int *x, int *y, int *w, int *h);
-static void letterbox_pin_43(int ww, int wh, int *x, int *y, int *w, int *h);
+static void letterbox_rect(int ww, int wh, int src_w, int src_h,
+                           int *x, int *y, int *w, int *h);
+static void letterbox_pin_43(int ww, int wh, int src_w, int src_h,
+                             int *x, int *y, int *w, int *h);
 
 /* Size of a display-band capture (temporal-blend history, hold-last) whose
  * source band is sw x sh pixels at the output scale. Normally that size. In
@@ -1422,14 +1426,15 @@ static void letterbox_pin_43(int ww, int wh, int *x, int *y, int *w, int *h);
  * size instead (one filtered blit; the presenter then draws it 1:1), unless
  * the band is already smaller. force_4_3 picks the letterbox the present
  * uses. */
-static void hiw_capture_size(int sw, int sh, int force_4_3, int *cw, int *ch) {
+static void hiw_capture_size(int sw, int sh, int src_w, int src_h, int force_4_3,
+                             int *cw, int *ch) {
     int ww = 0, wh = 0, lx, ly, lw, lh;
     *cw = sw; *ch = sh;
     if (!s_hiw || !s_win) return;
     SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     if (ww < 1 || wh < 1) return;
-    if (force_4_3) letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
-    else letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
+    if (force_4_3) letterbox_pin_43(ww, wh, src_w, src_h, &lx, &ly, &lw, &lh);
+    else letterbox_rect(ww, wh, src_w, src_h, &lx, &ly, &lw, &lh);
     if (lw > 0 && lh > 0 && (int64_t)lw * lh < (int64_t)sw * sh) {
         *cw = lw; *ch = lh;
     }
@@ -1443,7 +1448,7 @@ static void hold_capture_native_fbo(GLuint src_fbo, int dx, int dy, int dw, int 
     int S = s_out_scale > 0 ? s_out_scale : 1, cw, ch;
     if (!s_ctx || !src_fbo || dw < 1 || dh < 1)
         return;
-    hiw_capture_size(dw * S, dh * S, force_4_3, &cw, &ch);
+    hiw_capture_size(dw * S, dh * S, dw, dh, force_4_3, &cw, &ch);
     hold_ensure_tex(cw, ch);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, src_fbo);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_hold_fbo);
@@ -1457,6 +1462,8 @@ static void hold_capture_native_fbo(GLuint src_fbo, int dx, int dy, int dw, int 
     s_hold_image.tex = s_hold_tex;
     s_hold_image.w = s_hold_tw;
     s_hold_image.h = s_hold_th;
+    s_hold_src_w = dw;
+    s_hold_src_h = dh;
     s_hold_force_4_3 = force_4_3 ? 1 : 0;
     s_hold_linear = linear ? 1 : 0;
 }
@@ -6261,8 +6268,28 @@ static void letterbox_rect_aspect(int ww, int wh, int num, int den,
     *y = (wh - dh) / 2;
     *w = dw; *h = dh;
 }
-static void letterbox_rect(int ww, int wh, int *x, int *y, int *w, int *h) {
-    letterbox_rect_aspect(ww, wh, s_aspect_num, s_aspect_den, x, y, w, h);
+/* [video] integer_scaling (integer_fit.h). */
+static int s_integer_scaling;
+void gl_renderer_set_integer_scaling(int on) {
+    on = on ? 1 : 0;
+    if (s_integer_scaling == on) return;
+    GL_RT_SYNC("set_integer_scaling");
+    s_integer_scaling = on;
+    /* An unchanged frame must still be redrawn into the new rect. */
+    s_last_present_path = -1;
+    s_force_present_remaining = 2;
+    hold_invalidate();
+}
+/* The rect of a guest display of src_w x src_h (0: a 240-line frame). */
+static void letterbox_rect_guest(int ww, int wh, int num, int den, int src_w, int src_h,
+                                 int *x, int *y, int *w, int *h) {
+    if (s_integer_scaling && psx_integer_fit(ww, wh, num, den, src_w, src_h, x, y, w, h))
+        return;
+    letterbox_rect_aspect(ww, wh, num, den, x, y, w, h);
+}
+static void letterbox_rect(int ww, int wh, int src_w, int src_h,
+                           int *x, int *y, int *w, int *h) {
+    letterbox_rect_guest(ww, wh, s_aspect_num, s_aspect_den, src_w, src_h, x, y, w, h);
 }
 
 /* Fixed frame (psx_mod_set_widescreen_fixed_frame): pinned 4:3 presents use the
@@ -6279,15 +6306,17 @@ void gl_renderer_set_fixed_frame(int reveal_src, int total_src) {
     s_force_present_remaining = 2;
     hold_invalidate();
 }
-static void letterbox_pin_43(int ww, int wh, int *x, int *y, int *w, int *h) {
+static void letterbox_pin_43(int ww, int wh, int src_w, int src_h,
+                             int *x, int *y, int *w, int *h) {
     if (s_fixed_frame_reveal > 0 && s_fixed_frame_total > 0 &&
         (int64_t)s_aspect_num * s_base_den > (int64_t)s_aspect_den * s_base_num) {
-        const WsRect r = ws_fixed_frame_rect(ww, wh, s_aspect_num, s_aspect_den,
-                                             s_fixed_frame_reveal, s_fixed_frame_total);
+        WsRect wide;
+        letterbox_rect(ww, wh, s_fixed_frame_total, src_h, &wide.x, &wide.y, &wide.w, &wide.h);
+        const WsRect r = ws_shutter_closed_rect(wide, s_fixed_frame_reveal, s_fixed_frame_total);
         *x = r.x; *y = r.y; *w = r.w; *h = r.h;
         return;
     }
-    letterbox_rect_aspect(ww, wh, s_base_num, s_base_den, x, y, w, h);
+    letterbox_rect_guest(ww, wh, s_base_num, s_base_den, src_w, src_h, x, y, w, h);
 }
 
 static GLuint make_tex(GLenum internal, int w, int h, GLenum fmt, GLenum type) {
@@ -7087,7 +7116,7 @@ static void present_fmv_hd(const FmvHdImage *hd) {
     glClearColor(0.f, 0.f, 0.f, 1.f); glClear(GL_COLOR_BUFFER_BIT);
     int lx, ly, lw, lh;
     if (hd->w * 3 == hd->h * 4)   /* a 4:3 movie is a pinned 4:3 present */
-        letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
+        letterbox_pin_43(ww, wh, 0, 0, &lx, &ly, &lw, &lh);
     else
         letterbox_rect_aspect(ww, wh, hd->w, hd->h, &lx, &ly, &lw, &lh);
     glViewport(lx, ly, lw, lh);
@@ -7176,9 +7205,9 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
     int lx, ly, lw, lh;
     if (force_4_3)
-        letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
+        letterbox_pin_43(ww, wh, src_w, src_h, &lx, &ly, &lw, &lh);
     else
-        letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
+        letterbox_rect(ww, wh, src_w, src_h, &lx, &ly, &lw, &lh);
     /* Short GP1(07h) bands (MotK FMV is 128 lines) only fill a fraction of
      * NTSC active height on hardware. Stretching them to the full letterbox
      * doubles vertical scale vs horizontal and makes the frame look too wide
@@ -7243,6 +7272,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
          * with GL_LINEAR that also blends an edge stripe into the image.
          * Matches present_target_quad / MotK present UV edge-bleed fix. */
         float u0 = 0.5f / (float)src_w, v0 = 0.5f / (float)src_h;
+        if (s_integer_scaling && filt_mode < 0) u0 = v0 = 0.f;   /* see present_target_quad */
         p_glUniform4f(s_present_uUvRect, u0, v0, 1.f - u0, 1.f - v0);
     } else {
         p_glUniform4f(s_present_uUvRect, 0.f, 0.f, 1.f, 1.f);
@@ -10448,6 +10478,9 @@ static void present_target_quad(GLuint tex, float tex_w, float tex_h,
      * (about 4 px at 9x) and zoomed the image. src_scale <= 1: unchanged. */
     {
         float in = src_scale > 1 ? 0.5f / (float)src_scale : 0.5f;
+        /* Whole steps, unfiltered: samples never reach the border, and the
+         * inset would stretch the image by a pixel. */
+        if (s_integer_scaling && !linear && !area && !fsr) in = 0.0f;
         u0 = ((float)x + in) / tex_w;
         v0 = ((float)y + in) / tex_h;
         u1 = ((float)(x + w) - in) / tex_w;
@@ -10631,9 +10664,9 @@ static int present_held(const PSXModWideTransition *fx, int lines) {
         }
     } else {
         if (s_hold_force_4_3)
-            letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
+            letterbox_pin_43(ww, wh, s_hold_src_w, s_hold_src_h, &lx, &ly, &lw, &lh);
         else
-            letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
+            letterbox_rect(ww, wh, s_hold_src_w, s_hold_src_h, &lx, &ly, &lw, &lh);
         present_target_quad(s_hold_image.tex, s_hold_image.w, s_hold_image.h,
                             0, 0, s_hold_image.w, s_hold_image.h, s_hold_linear,
                             lx, ly, lw, lh, 1, 1, 1);
@@ -10745,9 +10778,9 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     int lx, ly, lw, lh;
     if (force_4_3)
-        letterbox_pin_43(ww, wh, &lx, &ly, &lw, &lh);
+        letterbox_pin_43(ww, wh, w, h, &lx, &ly, &lw, &lh);
     else
-        letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
+        letterbox_rect(ww, wh, w, h, &lx, &ly, &lw, &lh);
     /* No short-band adjustment on the 15-bit FBO path: a game's native short
      * display mode (e.g. 216/224-line menus) must fill the rect as before.
      * The FMV band fix lives in the depth24/CPU present paths only. */
@@ -10974,7 +11007,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
     gl_perf_present_enter();
     int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
     int lx, ly, lw, lh;
-    letterbox_rect(ww, wh, &lx, &ly, &lw, &lh);
+    letterbox_rect(ww, wh, g_wide_w, disp_h, &lx, &ly, &lw, &lh);
     wide_blit_center(fbo, disp_x, disp_y, disp_h);   /* fast-path: authoritative centre */
 
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);

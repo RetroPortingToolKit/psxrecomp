@@ -22,6 +22,7 @@ void vk_renderer_present_blank() { ++vk_blanks; }
 void SDL_SetRenderDrawColor(void*,int,int,int,int) {}
 void SDL_RenderClear(void*) {}
 void SDL_RenderCopy(void*,void*,void*,void*) {}
+void sw_copy_hold() {}
 void host_osd_draw_sdl(void*) {}
 void SDL_RenderPresent(void*) {}
 void software_present_with_telemetry(void* renderer) { SDL_RenderPresent(renderer); }

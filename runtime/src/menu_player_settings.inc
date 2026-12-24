@@ -7,7 +7,8 @@ namespace {
 /* What only changes this player's own picture and sound stays open online. */
 bool menu_setting_local(const std::string& id) {
     return id == "video.fullscreen" || id == "video.vsync" || id == "video.window_width" ||
-           id == "audio.volume" || id == "video.antialiasing_mode" || id == "video.dithering";
+           id == "audio.volume" || id == "video.antialiasing_mode" || id == "video.dithering" ||
+           id == "video.integer_scaling";
 }
 bool menu_setting_resolution(const std::string& id) {
     return id == "video.internal_resolution" || id == "video.dynamic_resolution" || id == "video.supersample";
@@ -64,6 +65,10 @@ void menu_setting_apply(const std::string& id, const std::string& value) {
     } else if (id == "video.dithering") {
         g_video_dithering = std::max(0, ovl_look_id_index(kOvlDitherIds, value));
         gl_renderer_set_dithering(g_video_dithering);
+    } else if (id == "video.integer_scaling") {
+        g_video_integer_scaling = on;
+        gl_renderer_set_integer_scaling(g_video_integer_scaling);
+        vk_renderer_set_integer_scaling(g_video_integer_scaling);
     } else if (id == "video.low_latency_input") {
         g_low_latency_input = on;
     } else if (id == "controller.anti_deadzone") {

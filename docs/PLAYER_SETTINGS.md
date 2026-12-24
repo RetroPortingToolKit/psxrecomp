@@ -94,6 +94,8 @@ so only Auto is dynamic). Without the bit a row keeps its fixed list, mapped ont
 the same keys (Game default is the unset key). Internal resolution, antialiasing
 and dithering apply live; the rest at the quick restart. No row changes during a
 netplay match except antialiasing and dithering. The menu's volume is saved too.
+`video.integer_scaling` (whole-pixel scaling, `config_schema.md`) also applies live,
+through `setting_set`, netplay included.
 
 `setting_get`, `setting_set` and `setting_reset` (`psx_menu_host.h`) give a menu
 provider every setting on these pages by its `section.key` name, plus the

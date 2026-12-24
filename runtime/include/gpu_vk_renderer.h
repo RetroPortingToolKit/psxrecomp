@@ -57,6 +57,7 @@ void vk_renderer_restage_vram_after_savestate(void);
 void vk_renderer_set_present_mode(int mode);
 void vk_renderer_set_base_aspect(int num, int den);
 void vk_renderer_set_display_aspect(int num, int den);
+void vk_renderer_set_integer_scaling(int on);
 
 /* Display refresh in Hz (for the [vkcadence] diagnostics; 0 = unknown). */
 void vk_renderer_set_refresh_hz(double hz);
