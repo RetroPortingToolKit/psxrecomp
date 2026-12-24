@@ -52,7 +52,6 @@ static void apply_extra_player_settings(const PSXRecompV4::UserSettings& prefs,
         if (id=="controller.select_shortcuts") { g_title_select_shortcuts=g_player_title_select_allowed && (value=="true"); }
     }
 }
-#if defined(RECOMP_LAUNCHER)
 static std::map<std::string,std::string> player_settings_baseline(bool fast_boot,bool bios_hle,
         bool keep_intro,int audio_buffer,const std::filesystem::path& memcard_dir) {
     std::map<std::string,std::string> values;
@@ -117,4 +116,3 @@ static std::map<std::string,std::string> player_settings_baseline(bool fast_boot
 #endif
     return values;
 }
-#endif

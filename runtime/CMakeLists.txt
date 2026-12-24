@@ -80,6 +80,12 @@ if(BUILD_TESTING)
     add_executable(menu_look_choices_test tests/test_menu_look_choices.cpp)
     target_include_directories(menu_look_choices_test PRIVATE include ../recompiler/src)
     add_test(NAME menu_look_choices_test COMMAND menu_look_choices_test)
+    add_executable(player_settings_store_test tests/test_player_settings_store.cpp
+        ../recompiler/src/config_loader.cpp ../recompiler/src/ps1_exe_parser.cpp)
+    target_include_directories(player_settings_store_test PRIVATE include ../recompiler/src
+        ../recompiler/include ../recompiler/lib/fmt/include ../recompiler/lib/toml11)
+    target_compile_definitions(player_settings_store_test PRIVATE FMT_HEADER_ONLY=1)
+    add_test(NAME player_settings_store_test COMMAND player_settings_store_test)
     if(PSX_RECOMP_UI AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
         add_executable(player_settings_provider_test tests/test_player_settings_provider.cpp
             ../recompiler/src/config_loader.cpp ../recompiler/src/ps1_exe_parser.cpp)
