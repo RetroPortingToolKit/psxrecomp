@@ -218,5 +218,37 @@ class CmakeBuildToolTest(unittest.TestCase):
                 cli._cmake_build(self.build, 'psx-runtime', mock.Mock())
 
 
+class PgoTrainAudioTest(unittest.TestCase):
+    """A muted training run must select SDL's silent driver, window or not."""
+
+    def train_env(self, **options):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / 'game.exe'
+            exe.write_bytes(b'')
+            with mock.patch.object(cli, '_resolve_runtime_exe', return_value=(exe, None)), \
+                    mock.patch.object(cli.time, 'sleep'), \
+                    mock.patch.dict(os.environ), \
+                    mock.patch.object(cli.subprocess, 'Popen') as popen:
+                for name in ('SDL_AUDIO_DRIVER', 'SDL_AUDIODRIVER'):
+                    os.environ.pop(name, None)
+                popen.return_value.poll.return_value = 0
+                # Nothing really ran, so there is no profile to merge.
+                with self.assertRaisesRegex(RuntimeError, 'no PGO profiles'):
+                    cli.run_pgo_train(root, root / 'build', exe_basename='game', target='psx-runtime',
+                                      disc=root / 'game.cue', config=root / 'game.toml', train_secs=1,
+                                      train_runs=1, progress=mock.Mock(), **options)
+            return popen.call_args.kwargs['env']
+
+    def test_muted_window_uses_the_dummy_driver(self):
+        env = self.train_env(mute_host_audio=True, hide_video=False)
+        self.assertEqual((env['SDL_AUDIO_DRIVER'], env['SDL_AUDIODRIVER']), ('dummy', 'dummy'))
+
+    def test_unmuted_window_keeps_the_host_driver(self):
+        env = self.train_env(mute_host_audio=False, hide_video=False)
+        self.assertNotIn('SDL_AUDIO_DRIVER', env)
+        self.assertNotIn('SDL_AUDIODRIVER', env)
+
+
 if __name__ == '__main__':
     unittest.main()

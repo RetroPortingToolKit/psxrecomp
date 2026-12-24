@@ -1925,11 +1925,10 @@ def run_pgo_train(
     env = os.environ.copy()
     env.setdefault("PSX_BIOS_HLE", "0")
     env["LLVM_PROFILE_FILE"] = str(pgo_dir / "bpe-%p.profraw")
-    # Discard SDL output; SPU/CD still advance (profiles stay valid).
+    # Discard SDL output; SPU/CD still advance (profiles stay valid). SDL3 and
+    # SDL2 read different names.
     if mute_host_audio:
-        env["PSX_HOST_MUTE"] = "1"
-    else:
-        env.pop("PSX_HOST_MUTE", None)
+        env["SDL_AUDIO_DRIVER"] = env["SDL_AUDIODRIVER"] = "dummy"
     # No on-screen FMV (photosensitive / abrasive content). Guest MDEC/GPU
     # still run; host present is skipped. Matches prior CI train shape.
     if hide_video:
@@ -1943,7 +1942,7 @@ def run_pgo_train(
     # Always surface on the console even when JSONL owns stdout.
     print(f"\n*** {warning} ***\n", file=sys.stderr, flush=True)
     if mute_host_audio:
-        progress.log("Host audio muted for train (PSX_HOST_MUTE=1; SPU still runs).")
+        progress.log("Host audio muted for train (SDL dummy audio driver; SPU still runs).")
     else:
         progress.log("Host audio unmuted for train (speakers will play).")
     if hide_video:
