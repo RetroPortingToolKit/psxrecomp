@@ -159,6 +159,70 @@ class BaselineProjectHook(unittest.TestCase):
         self.assertNotIn('CMAKE_PROJECT_INCLUDE', ptr.cmake_cache(build))
 
 
+class LauncherChoice(unittest.TestCase):
+    """recomp-ui is the default launcher; PSX_RECOMP_UI=OFF ships none of it."""
+
+    def setUp(self):
+        self.fixture = Fixture()
+        self.addCleanup(self.fixture.close)
+
+    def context(self, launcher=None):
+        root = self.fixture.root
+        if launcher:
+            (root / 'game.toml').write_text(
+                '[game]\nname = "Fixture"\nid = "SLUS-00000"\nexe = "SLUS_000.00"\n')
+            (root / 'title.toml').write_text('[title]\nlauncher = "%s"\n' % launcher)
+        return SimpleNamespace(root=root, config=self.fixture.config(), cache={},
+                               prov={'recomp_ui_commit': 'fixture'})
+
+    def stage(self, ctx):
+        """Run the real staging with the parts that need a guest build stubbed."""
+        root, exe_dir = self.fixture.root, self.fixture.root / 'build'
+        (exe_dir / 'bios').mkdir(parents=True)
+        (exe_dir / 'Fixture.exe').write_bytes(b'MZ fixture')
+        (exe_dir / 'psx_game_version.txt').write_text('v1.2.3\n')
+        (exe_dir / 'bios/openbios.bin').write_bytes(b'\0' * ptr.OPENBIOS_SIZE)
+        (exe_dir / 'bios/OpenBIOS.LICENSE').write_text('MIT\n')
+        (exe_dir / 'replay-diagnostics.py').write_text('# helper\n')
+        ctx.__dict__.update(stage=root / 'stage', exe_dir=exe_dir, built_exe=exe_dir / 'Fixture.exe',
+                            tc=SimpleNamespace(exe_suffix='.exe'), platform='windows',
+                            channel='playtest', version='v1.2.3')
+        with mock.patch.object(ptr, 'run'), mock.patch.object(ptr, 'staged_mod_ids', return_value=['m']), \
+                mock.patch.object(ptr, 'check_public_mod_packages'), \
+                mock.patch.object(ptr, 'check_diagnostics'):
+            ptr.stage_payload(ctx)
+        return {p.relative_to(ctx.stage).as_posix() for p in ctx.stage.rglob('*') if p.is_file()}
+
+    def test_default_title_still_needs_recomp_ui(self):
+        ctx = self.context()
+        ptr.check_launcher(ctx, {'PSX_RECOMP_UI': 'ON'})
+        self.assertEqual(ctx.prov['recomp_ui_commit'], 'fixture')
+        self.assertEqual(ptr.recomp_ui_root(ctx), self.fixture.root / 'recomp-ui')
+        with self.assertRaisesRegex(ptr.PackagingError, 'recomp-ui launcher assets'):
+            self.stage(ctx)
+
+    def test_off_build_stages_nothing_of_recomp_ui(self):
+        # An unused checkout must not reach the package either.
+        (self.fixture.root / 'recomp-ui').mkdir()
+        (self.fixture.root / 'recomp-ui/LICENSE').write_text('unused\n')
+        ctx = self.context()
+        ctx.config.launcher_boxart = self.fixture.root / 'README.md'
+        ptr.check_launcher(ctx, {'PSX_RECOMP_UI': 'OFF'})
+        self.assertIsNone(ctx.prov['recomp_ui_commit'])
+        self.assertIsNone(ptr.recomp_ui_root(ctx))
+        files = self.stage(ctx)
+        self.assertIn('Fixture.exe', files)
+        self.assertIn('licenses/psxrecomp-LICENSE', files)
+        self.assertEqual([f for f in files if 'recomp-ui' in f or f.startswith('assets/')], [])
+
+    def test_declared_external_launcher_must_be_built_that_way(self):
+        ctx = self.context('external')
+        self.assertTrue(ctx.config.external_launcher)
+        ptr.check_launcher(ctx, {'PSX_RECOMP_UI': 'OFF'})
+        with self.assertRaisesRegex(ptr.PackagingError, 'declares an external launcher'):
+            ptr.check_launcher(ctx, {'PSX_RECOMP_UI': 'ON'})
+
+
 class ChannelIsRequired(unittest.TestCase):
     def run_main(self, argv):
         err = io.StringIO()
