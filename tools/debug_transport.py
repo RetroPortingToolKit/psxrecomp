@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import socket
+import sys
 import time
 
 
@@ -20,6 +21,27 @@ def available_local_port():
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         return listener.getsockname()[1]
+
+
+# Windows refuses a loopback connection nobody accepts after about 2 seconds.
+_WINDOWS_LOOPBACK_LIMIT = 3.0
+
+
+def open_connection(host, port, timeout):
+    """Connect to a debug server; `timeout` also covers later socket calls.
+
+    A connect with a timeout is a non-blocking connect plus select(), which on
+    Windows often sleeps until the next timer tick (about 15 ms) although the
+    server accepted at once. Every command opens a connection, so that dominates
+    a series of them. A blocking connect has no such wait. It is used only where
+    Windows itself ends the attempt sooner than the caller's timeout would.
+    """
+    if (sys.platform == "win32" and host == "127.0.0.1"
+            and timeout is not None and timeout >= _WINDOWS_LOOPBACK_LIMIT):
+        connection = socket.create_connection((host, port))
+        connection.settimeout(timeout)
+        return connection
+    return socket.create_connection((host, port), timeout=timeout)
 
 
 class DebugClient:
@@ -45,8 +67,7 @@ class DebugClient:
                               allow_nan=False) + "\n").encode("utf-8")
         deadline = time.monotonic() + self.timeout
         try:
-            with socket.create_connection(("127.0.0.1", self.port),
-                                          timeout=self.timeout) as connection:
+            with open_connection("127.0.0.1", self.port, self.timeout) as connection:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("Connection consumed the request deadline")

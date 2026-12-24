@@ -7,11 +7,13 @@ the oracle) and native (the cost model) and compare.
 
 Usage: python measure.py [--port 4382] [--json cycle_testrom.exe.anchors.json]
 """
-import argparse, collections, json, socket, sys, time
+import argparse, collections, json, os, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from debug_transport import open_connection  # noqa: E402
 
 def query(port, cmd, host="127.0.0.1", timeout=10.0):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(timeout); s.connect((host, port))
+    s = open_connection(host, port, timeout)
     try:
         s.sendall((json.dumps(cmd) + "\n").encode())
         buf = bytearray(); depth = 0; instr = False; esc = False; started = False

@@ -41,10 +41,12 @@ import hashlib
 import json
 import math
 import os
-import socket
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from debug_transport import open_connection  # noqa: E402
 
 X1_MCYC_PER_S = 33.8688      # NTSC PSX CPU clock: guest Mcyc per real second at 1x
 KERNEL_WINDOW_END = 0x10000  # DIRTY_RAM_KERNEL_WINDOW_END
@@ -91,8 +93,7 @@ class Client:
             return reply
 
         try:
-            with socket.create_connection((self.host, self.port),
-                                          timeout=self.timeout) as s:
+            with open_connection(self.host, self.port, self.timeout) as s:
                 s.sendall(blob)
                 chunks = []
                 while True:

@@ -5,8 +5,10 @@ import socket
 import sys
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import debug_transport
 from debug_transport import DebugClient, DebugError
 
 
@@ -58,6 +60,28 @@ class TransportTest(unittest.TestCase):
         client = DebugClient(1234)
         with self.assertRaises(ValueError):client.request('fixture', id=1)
         with self.assertRaises(ValueError):client.request('fixture', value=float('nan'))
+
+    def connect_with(self, platform, host, timeout):
+        """Return (timeout passed to connect, timeout left on the socket)."""
+        with mock.patch.object(debug_transport.sys, 'platform', platform), \
+                mock.patch.object(debug_transport.socket, 'create_connection') as create:
+            connection = debug_transport.open_connection(host, 1234, timeout)
+        create.assert_called_once()
+        self.assertEqual(create.call_args.args, ((host, 1234),))
+        at_connect = create.call_args.kwargs.get('timeout')
+        if connection.settimeout.called:
+            return at_connect, connection.settimeout.call_args.args[0]
+        return at_connect, at_connect
+
+    def test_windows_loopback_connects_without_polling(self):
+        self.assertEqual(self.connect_with('win32', '127.0.0.1', 3.0), (None, 3.0))
+
+    def test_other_connections_keep_their_connect_timeout(self):
+        for case in (('win32', '127.0.0.1', 0.5), ('win32', '192.0.2.1', 10.0),
+                     ('win32', '127.0.0.1', None), ('linux', '127.0.0.1', 10.0),
+                     ('darwin', '127.0.0.1', 10.0)):
+            with self.subTest(case=case):
+                self.assertEqual(self.connect_with(*case), (case[2], case[2]))
 
 
 if __name__ == '__main__':
