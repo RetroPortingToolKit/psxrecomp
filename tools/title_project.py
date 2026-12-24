@@ -7,6 +7,11 @@ from pathlib import Path
 import re
 import tomllib
 
+# "external": the title ships its own launcher, so recomp-ui is neither
+# fetched, built nor packaged.
+LAUNCHERS = ("recomp-ui", "external")
+DEFAULT_LAUNCHER = "recomp-ui"
+
 
 def load_title(root: Path, manifest: str = "title.toml") -> dict:
     root = root.resolve()
@@ -36,6 +41,9 @@ def load_title(root: Path, manifest: str = "title.toml") -> dict:
     title.setdefault("preloaded_mods", "mods/preloaded")
     title.setdefault("version_file", "VERSION")
     title.setdefault("target", "psx-runtime")
+    title.setdefault("launcher", DEFAULT_LAUNCHER)
+    if title["launcher"] not in LAUNCHERS:
+        raise ValueError("title.launcher must be one of: " + ", ".join(LAUNCHERS))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", title["target"]):
         raise ValueError("Invalid title target name")
     generated = Path(game.get("recompiler", {}).get("out_dir", "build/generated/game"))

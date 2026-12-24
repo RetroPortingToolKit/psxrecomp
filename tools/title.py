@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from title_project import load_title
+from title_project import DEFAULT_LAUNCHER, LAUNCHERS, load_title
 from package_title_release import render_template
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -24,6 +24,8 @@ def main():
     parser.add_argument("--manifest", default="title.toml", help="Title data, including a regional declaration")
     parser.add_argument("--bios", type=Path,
                         help="Developer input: original SCPH-1001 v2.2 image used to compile its backend")
+    parser.add_argument("--launcher", choices=LAUNCHERS, default=DEFAULT_LAUNCHER,
+                        help="add only: 'external' leaves recomp-ui out of the title")
     parser.add_argument("--mode", choices=("quick", "release", "debug", "REFERENCE", "qa"), default="quick")
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     parser.add_argument("--jobs", type=int, default=min(8, max(1, (os.cpu_count() or 2) // 2)))
@@ -38,7 +40,7 @@ def main():
             parser.error("add will not overwrite an existing title")
         if not (root / '.git').exists():
             run(['git', 'init', root], root)
-        for dependency in ('psxrecomp', 'recomp-ui'):
+        for dependency in ('psxrecomp',) + (('recomp-ui',) if args.launcher == 'recomp-ui' else ()):
             if not (root / dependency).exists():
                 run(['git', 'submodule', 'add', 'https://github.com/RetroPortingToolKit/' + dependency + '.git', dependency], root)
         run(['git', 'submodule', 'update', '--init', '--recursive'], root)
@@ -47,7 +49,8 @@ def main():
         config = (root / "game.toml").read_text(encoding="utf-8")
         config = config.replace('out_dir = "generated"', 'out_dir = "build/generated/game"')
         (root / "game.toml").write_text(config, encoding="utf-8", newline="\n")
-        (root / "title.toml").write_text('[title]\n[build]\n', encoding="utf-8")
+        (root / "title.toml").write_text(
+            '[title]\nlauncher = ' + json.dumps(args.launcher) + '\n[build]\n', encoding="utf-8")
         (root / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.20)\nproject(PSXTitle C CXX)\n'
             'set(PSXRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp" CACHE PATH "Shared engine")\n'
             'include("${PSXRECOMP_ROOT}/cmake/PsxTitle.cmake")\npsxrecomp_add_title()\n', encoding="utf-8")
