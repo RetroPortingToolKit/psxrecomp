@@ -95,7 +95,13 @@ the same keys (Game default is the unset key). Internal resolution, antialiasing
 and dithering apply live; the rest at the quick restart. No row changes during a
 netplay match except antialiasing and dithering. The menu's volume is saved too.
 
-Focused checks are `player_settings_provider_test`, `menu_look_choices_test`,
+`setting_get`, `setting_set` and `setting_reset` (`psx_menu_host.h`) give a menu
+provider every setting on these pages by its `section.key` name, plus the
+renderer, VSync, fullscreen, window width and volume, in builds with or without
+a launcher. `setting_set` says whether the change is live or waits for the next
+start; `setting_reset` removes the key, so the title's own value counts again.
+
+Focused checks are `player_settings_store_test`, `player_settings_provider_test`, `menu_look_choices_test`,
 `legacy_player_settings_test`, `player_settings_composition`, `pgxp_player_preferences_test` and, with the
 paired UI, `player_settings_presets_test`. The last check uses real built-in
 manifests, persistence/reload and software-rendered ImGui draw data; it does not

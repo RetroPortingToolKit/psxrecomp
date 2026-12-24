@@ -16,12 +16,6 @@ constexpr int kPlayerSettingsPageCount=int(sizeof kPlayerSettingsPages/sizeof kP
 const RecompLauncherCModProvider* s_player_settings_original=nullptr;
 RecompLauncherCModProvider s_player_settings_provider{};
 
-/* Every setting but a special device's, and that one only for a title that
- * offers the device. Saving and merging still walk every setting, so a
- * hidden device setting keeps its saved value. */
-bool player_setting_listed(const PlayerSpec& spec) {
-    return !spec.device || PSXRecompV4::special_device_offered(s_player_settings_devices,spec.device);
-}
 const PlayerSpec* player_setting_at(const char* page,int index) {
     const PlayerSpec* result=nullptr;
     each_player_setting([&](const PlayerSpec& spec) {
@@ -29,28 +23,7 @@ const PlayerSpec* player_setting_at(const char* page,int index) {
     });
     return result;
 }
-const PlayerSpec* player_setting_named(const char* id) {
-    const PlayerSpec* result=nullptr;
-    each_player_setting([&](const PlayerSpec& spec) {
-        if (PSXRecompV4::player_setting_id(spec)==id) result=&spec;
-    });
-    return result;
-}
 
-void player_setting_typed_set(PlayerPreferences& prefs,const std::string& id,const std::string& value) {
-#define PLAYER_BOOL(key,field) if (id==key) { prefs.field=value=="true"; prefs.has_##field=true; return; }
-#define PLAYER_NUMBER(key,field) if (id==key) { prefs.field=std::strtod(value.c_str(),nullptr); prefs.has_##field=true; return; }
-    PLAYER_BOOL("video.fast_boot",fast_boot)
-    PLAYER_BOOL("video.bios_hle",bios_hle)
-    PLAYER_BOOL("video.low_latency_input",low_latency_input)
-    PLAYER_BOOL("controller.mouse_capture",mouse_capture)
-    PLAYER_NUMBER("video.fov_scale",fov_scale)
-    PLAYER_NUMBER("controller.mouse_sensitivity",mouse_sensitivity)
-#undef PLAYER_BOOL
-#undef PLAYER_NUMBER
-    if (id=="memcard.dir") { prefs.memcard_dir=std::filesystem::u8path(value); prefs.has_memcard_dir=true; return; }
-    prefs.extra_player_settings[id]=value;
-}
 void player_settings_merge(PlayerPreferences& seed) {
     /* A Settings edit is saved immediately. The launcher's older snapshot must
      * not erase it when Play or Quit persists the remaining controls. */
