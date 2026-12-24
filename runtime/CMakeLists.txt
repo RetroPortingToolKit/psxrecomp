@@ -1432,6 +1432,22 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(controller_binding_snapshot_test PRIVATE ${PSX_SDL_LIBRARIES} recomp-input::core)
     add_test(NAME controller_binding_snapshot_test COMMAND controller_binding_snapshot_test)
 
+    if(WIN32 AND PSX_SDL3)
+        foreach(mode default raw)
+            set(t controller_input_hints_${mode}_test)
+            add_executable(${t} tests/test_controller_input_hints.cpp)
+            target_include_directories(${t} PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+            target_compile_definitions(${t} PRIVATE SDL_MAIN_HANDLED PSX_SDL3=1)
+            if(mode STREQUAL "raw")
+                target_compile_definitions(${t} PRIVATE PSX_WINDOWS_RAW_MULTITAP=1)
+            endif()
+            target_link_libraries(${t} PRIVATE ${PSX_SDL_LIBRARIES})
+            add_test(NAME ${t} COMMAND ${CMAKE_COMMAND} -E env
+                --unset=SDL_JOYSTICK_RAWINPUT --unset=SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT
+                $<TARGET_FILE:${t}>)
+        endforeach()
+    endif()
+
     add_executable(mouse_binding_suppression_test tests/test_mouse_binding_suppression.c)
     target_include_directories(mouse_binding_suppression_test PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
     target_compile_definitions(mouse_binding_suppression_test PRIVATE
