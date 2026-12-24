@@ -342,6 +342,19 @@ if(BUILD_TESTING)
             set_tests_properties(debug_server_opt_in_test PROPERTIES TIMEOUT 0)
         endif()
     endif()
+    # TCP turbo exists only with the debug tools. Copied like the check above.
+    if(PSX_DEBUG_TOOLS AND WIN32 AND PSX_STATIC_RUNTIME
+       AND "OpenBIOS" IN_LIST _psxrt_bios_linked)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_FOUND)
+            add_test(NAME present_shot_turbo_test
+                COMMAND "${Python3_EXECUTABLE}" -I -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_present_shot_turbo.py"
+                    --runtime "$<TARGET_FILE:psx-runtime>"
+                    --bios "${PSXRECOMP_ROOT}/bios/OpenBIOS.BIN"
+                    --scratch "${CMAKE_CURRENT_BINARY_DIR}")
+        endif()
+    endif()
     find_package(Threads REQUIRED)
     add_executable(host_launch_timing_test
         tests/test_host_launch_timing.cpp tests/host_launch_timing_helper.cpp)
