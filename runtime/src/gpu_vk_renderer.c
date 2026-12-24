@@ -33,6 +33,7 @@
 #include "crash_trace.h"
 #include "gpu_vk_upload.h"
 #include "native_wide_split.h"
+#include "integer_fit.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -53,6 +54,7 @@ void vk_renderer_restage_vram_after_savestate(void){}
 void vk_renderer_set_present_mode(int m){(void)m;}
 void vk_renderer_set_base_aspect(int n,int d){(void)n;(void)d;}
 void vk_renderer_set_display_aspect(int n,int d){(void)n;(void)d;}
+void vk_renderer_set_integer_scaling(int on){(void)on;}
 void vk_renderer_set_refresh_hz(double hz){(void)hz;}
 int  vk_renderer_last_present_generated(void){return 0;}
 int  vk_renderer_present_geometry_extra(uint64_t v){(void)v;return 0;}
@@ -106,6 +108,9 @@ void vk_renderer_set_display_aspect(int num, int den) {
     if (num != s_aspect_num || den != s_aspect_den) vk_geometry_invalidate();
     s_aspect_num = num; s_aspect_den = den;
 }
+/* [video] integer_scaling. Atomic: the PSX_X_VK_UNLOCKED_THREAD sampler reads it. */
+static _Atomic int s_integer_scaling;
+void vk_renderer_set_integer_scaling(int on) { s_integer_scaling = on ? 1 : 0; }
 
 /* ---- dynamic loader ---------------------------------------------------- */
 /* vkGetInstanceProcAddr comes from SDL; everything else is loaded through it
@@ -2709,14 +2714,23 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
     s_frame_idx++;
 }
 
-/* Compute a letterbox rect for the swapchain given a source aspect. */
-static void letterbox(int sw, int sh, int aw, int ah, VkOffset3D off[2]) {
+/* Compute a letterbox rect for the swapchain given a source aspect and the
+ * guest display's size. Returns 1 for a whole-step rect (integer_fit.h). */
+static int letterbox(int sw, int sh, int aw, int ah, int src_w, int src_h,
+                     VkOffset3D off[2]) {
+    int ix, iy, iw, ih;
+    if (s_integer_scaling && psx_integer_fit(sw, sh, aw, ah, src_w, src_h, &ix, &iy, &iw, &ih)) {
+        off[0].x = ix;       off[0].y = iy;       off[0].z = 0;
+        off[1].x = ix + iw;  off[1].y = iy + ih;  off[1].z = 1;
+        return 1;
+    }
     /* center-fit aw:ah inside sw x sh */
     int tw = sw, th = sw * ah / aw;
     if (th > sh) { th = sh; tw = sh * aw / ah; }
     int x = (sw - tw) / 2, y = (sh - th) / 2;
     off[0].x = x;       off[0].y = y;       off[0].z = 0;
     off[1].x = x + tw;  off[1].y = y + th;  off[1].z = 1;
+    return 0;
 }
 
 /* ---- opaque swapchain present pass --------------------------------------- */
@@ -3141,7 +3155,7 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     s_perf_cur.aspect_num = force_4_3 ? s_base_num : s_aspect_num;
     s_perf_cur.aspect_den = force_4_3 ? s_base_den : s_aspect_den;
     letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
-              s_perf_cur.aspect_num, s_perf_cur.aspect_den, dst);
+              s_perf_cur.aspect_num, s_perf_cur.aspect_den, w, h, dst);
 
     /* Opaque shader present first (see pp_draw); blit only as the fallback. */
     img_to(cb, image, layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -3273,9 +3287,12 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
     sc_clear_black(cb, sc);
 
     VkOffset3D dst[2];
-    letterbox((int)s_sc_extent.width, (int)s_sc_extent.height, force_4_3 ? s_base_num : s_aspect_num, force_4_3 ? s_base_den : s_aspect_den, dst);
-    /* Short GP1(07h) bands: letterbox inside the 4:3 rect (see GL present). */
-    if (src_h > 0 && src_h < 240) {
+    const int whole = letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
+                                force_4_3 ? s_base_num : s_aspect_num,
+                                force_4_3 ? s_base_den : s_aspect_den, src_w, src_h, dst);
+    /* Short GP1(07h) bands: letterbox inside the 4:3 rect (see GL present).
+     * A whole-step rect already has the height of a 192..239 line display. */
+    if (src_h > 0 && src_h < (whole ? 192 : 240)) {
         int box_h = dst[1].y - dst[0].y;
         int content_h = (box_h * src_h) / 240;
         if (content_h < 1) content_h = 1;
@@ -3320,7 +3337,7 @@ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
     int S = s_scale;
     VkOffset3D dst[2];
     letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
-              s_aspect_num, s_aspect_den, dst);
+              s_aspect_num, s_aspect_den, s_wide_w, disp_h, dst);
 
     /* Opaque shader present first (see pp_draw); blit only as the fallback. */
     img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -5436,7 +5453,7 @@ int vk_renderer_present_geometry_extra(uint64_t version) {
     s_perf_cur.aspect_num = s_ex_force43 ? s_base_num : s_aspect_num;
     s_perf_cur.aspect_den = s_ex_force43 ? s_base_den : s_aspect_den;
     letterbox((int)s_sc_extent.width, (int)s_sc_extent.height,
-              s_perf_cur.aspect_num, s_perf_cur.aspect_den, dst);
+              s_perf_cur.aspect_num, s_perf_cur.aspect_den, s_ex_crop[2], s_ex_crop[3], dst);
     VkGeometryImage *color = &s_geometry.color;
     img_to(cb, color->image, &color->layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     const int *c = s_ex_crop;

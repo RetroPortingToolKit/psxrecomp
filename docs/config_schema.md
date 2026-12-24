@@ -1127,6 +1127,27 @@ are never affected. It pairs with the existing `fmv_filter` upscale choice
 `PSX_FMV_CHROMA=0|1` overrides it for one run and the `fmv_chroma` TCP
 command switches it live.
 
+### Whole-pixel scaling (`integer_scaling`)
+
+```toml
+[video]
+integer_scaling = false   # default
+```
+
+At a window that is not a whole multiple of the guest frame, some guest pixels
+are one screen pixel wider or taller than others, so 2D art looks uneven. With
+`integer_scaling = true` the picture is the largest whole number of steps that
+fits, centred on black (or the bezel). At 4:3 a step is 320 columns by the lines
+the game shows (240, 224...), with guest pixels square: 1280x960 in a 1920x1080
+window, each guest pixel 4x4. A wide aspect uses its own columns. A window
+smaller than one step keeps the normal fit.
+
+High-resolution modes (640 wide, 448 or 480 lines) keep the same size and are
+even when the step count is. Modes 256, 368 and 512 wide fill the same width as
+on a TV, so their columns are only even at some sizes. Hard pixel edges also
+need `antialiasing = false`, or an internal resolution of at least the step
+count. All renderers; `PSX_INTEGER_SCALING=0|1` overrides it for one run.
+
 ### Texture LOD and anisotropic filtering (`texture_lod`, `anisotropic_filtering`)
 
 ```toml

@@ -21,6 +21,7 @@ static float g_video_bloom, g_video_pgxp_tolerance=0.5f, g_video_pgxp_depth_thre
 static std::string g_video_post_shader;
 static int g_video_pgxp_tolerance_set, g_video_pgxp_position_fallback_set;
 static int g_video_pgxp_position_fallback=1,g_video_pgxp_preserve_projection;
+static int g_video_integer_scaling;
 static int g_video_pgxp_depth_buffer,g_video_fmv_chroma,g_video_texture_lod,g_video_aniso=1;
 static int g_video_accurate_blending,g_video_dithering=1,g_video_pgxp_color_correction,g_video_pgxp_seam;
 static int g_frame_generation_method,g_video_dynres_min=720,g_video_match_max_lines,g_video_ss_disable_at_lines;
@@ -78,6 +79,7 @@ int main() {
         {"video.post_shader","filters/test.pfx"},{"video.supersample","1.5"},
         {"video.pgxp_tolerance","-1"},{"video.pgxp_position_fallback","false"},
         {"video.pgxp_preserve_projection","true"},{"video.pgxp_depth_buffer","true"},
+        {"video.integer_scaling","true"},
         {"video.fmv_chroma_smoothing","true"},{"video.texture_lod","mipmap"},
         {"video.anisotropic_filtering","8"},{"video.accurate_blending","true"},
         {"video.dithering","fine"},{"video.pgxp_color_correction","true"},
@@ -110,7 +112,7 @@ int main() {
             ++controls;
         }
     }
-    assert(controls==50);
+    assert(controls==51);
     assert(!placed.count("video.frame_generation_method"));
     assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.frame_generation_method","reprojection"));
     /* The launcher layout: Internal resolution on Display, the CRT filter,
@@ -121,7 +123,7 @@ int main() {
     assert(placed.at("video.internal_resolution")=="Display/Display");
     for(const char* id:{"video.crt_filter","video.scanlines","video.scanline_strength"})
         assert(placed.at(id)=="Display/CRT filter");
-    for(const char* id:{"video.antialiasing","video.texture_filtering","video.fmv_filter",
+    for(const char* id:{"video.integer_scaling","video.antialiasing","video.texture_filtering","video.fmv_filter",
                         "video.upscaler","video.fsr_sharpness"})
         assert(placed.at(id)=="Display/Image filtering");
     assert(placed.at("audio.spu_hq")=="General/General");
@@ -139,7 +141,7 @@ int main() {
     assert(!provider->feature_set_option(nullptr,kPlayerSettingsPackage,"display","video.match_display_max_lines","1"));
     // Leading-zero editor input must save as legal TOML and reload as integer64.
     auto prefs=PSXRecompV4::load_user_settings(path);
-    assert(!prefs.parse_error && prefs.extra_player_settings.size()==43);
+    assert(!prefs.parse_error && prefs.extra_player_settings.size()==44);
     assert(!prefs.extra_player_settings.count("video.frame_generation_method"));
     assert(prefs.has_fast_boot && prefs.fast_boot && prefs.has_bios_hle && prefs.bios_hle);
     assert(prefs.fov_scale==1.5 && !prefs.low_latency_input && prefs.mouse_sensitivity==2.5 && prefs.mouse_capture);
@@ -152,6 +154,7 @@ int main() {
     assert(g_video_dynres && g_title_resolution.dynamic_resolution && g_title_resolution.dynamic_resolution_min==PSX_IR_SCALE(2));
     assert(g_video_pgxp_tolerance==-1 && g_video_pgxp_tolerance_set && !g_video_pgxp_position_fallback && g_video_pgxp_position_fallback_set);
     assert(g_video_pgxp_preserve_projection && g_video_pgxp_depth_buffer && g_video_fmv_chroma);
+    assert(g_video_integer_scaling);
     assert(g_video_texture_lod==1 && g_video_aniso==8 && g_video_accurate_blending && g_video_dithering==2);
     assert(g_video_pgxp_color_correction && g_video_pgxp_seam==2 && g_video_pgxp_depth_threshold==2048.5f);
     assert(!texture_batching && g_frame_generation_method==0 && g_video_dynres_min==PSX_IR_SCALE(2));

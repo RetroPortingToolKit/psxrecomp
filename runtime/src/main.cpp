@@ -173,6 +173,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "host_path.h"
 #include "launcher_device.h"
 #include "guncon_map.h"
+#include "integer_fit.h"
 
 #ifdef PSX_SPEEDRUN
 #include "speedrun.h"
@@ -630,6 +631,13 @@ static void     dynres_note_savestate_loaded(void);   /* dynamic resolution hold
 static int s_sw_hold_valid = 0;
 static SDL_Rect s_sw_hold_src;
 static SDL_Rect s_sw_hold_dst;
+static bool s_sw_hold_px;   /* s_sw_hold_dst is in output pixels (integer_scaling) */
+static void sw_logical_size(bool on);
+static void sw_copy_hold(void) {
+    if (s_sw_hold_px) sw_logical_size(false);
+    SDL_RenderCopy(sdl_renderer, sdl_texture, &s_sw_hold_src, &s_sw_hold_dst);
+    if (s_sw_hold_px) sw_logical_size(true);
+}
 
 /* After LOADED: optional freeze probe (PSX_POST_LOAD_PROBE=1). Off by default. */
 static int      s_post_load_probe_enabled = -1; /* -1 = unread env */
@@ -1396,6 +1404,7 @@ static int           g_video_pgxp_preserve_projection = 0;
 /* PGXP renderer features (G1.14); PSX_PGXP_DEPTH / _COLOR / _SEAM override. */
 static int           g_video_pgxp_depth_buffer = 0;
 static int           g_video_fmv_chroma = 0;   /* [video] fmv_chroma_smoothing / PSX_FMV_CHROMA */
+static int           g_video_integer_scaling = 0;   /* [video] integer_scaling / PSX_INTEGER_SCALING */
 /* [video] texture_lod / anisotropic_filtering; PSX_TEXTURE_LOD / PSX_ANISO. */
 static int           g_video_texture_lod = 0, g_video_aniso = 1;
 static int           g_video_accurate_blending = 1;   /* [video] accurate_blending / PSX_ACCURATE_BLENDING */
@@ -2691,6 +2700,9 @@ static void software_present_capture(SDL_Renderer *renderer) {
     if (shot_requested || capture_requested) {
         int ow = 0, oh = 0;
         uint8_t *packed = NULL;
+        /* A whole-step picture is placed in the window, not in the logical
+         * size's region of it: read the window. */
+        if (g_video_integer_scaling) sw_logical_size(false);
 #if defined(PSX_SDL3)
         SDL_Surface *surf = SDL_RenderReadPixels(renderer, NULL);
         if (surf) {
@@ -2731,6 +2743,7 @@ static void software_present_capture(SDL_Renderer *renderer) {
             }
         }
 #endif
+        if (g_video_integer_scaling) sw_logical_size(true);
         int wrote = 0;
         if (capture_requested) psx_capture_store_frame(packed, ow, oh);
         if (shot_requested && packed && ow > 0 && oh > 0) {
@@ -2765,6 +2778,20 @@ static int s_netplay_sim_native_scale;
 static int netplay_cpu_auth_gpu(void) {
     return s_netplay_sw_gpu_locked || s_netplay_gl_present ||
            s_netplay_sim_native_scale;
+}
+
+/* integer_scaling copies the software picture in output pixels: off sets the
+ * logical size aside, on brings it back for the on-screen messages. */
+static void sw_logical_size(bool on) {
+    if (on)
+        SDL_RenderSetLogicalSize(sdl_renderer, g_logical_w,
+                                 480 * (netplay_cpu_auth_gpu() ? 1 : g_video_scale));
+    else
+#if defined(PSX_SDL3)
+        (void)SDL_SetRenderLogicalPresentation(sdl_renderer, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+#else
+        SDL_RenderSetLogicalSize(sdl_renderer, 0, 0);
+#endif
 }
 
 /* Dual-raster present quality: GL FBO at settings SSAA, SW@1× for snaps. */
@@ -9247,7 +9274,7 @@ static void netplay_hold_last_present_tick(void) {
     } else if (!g_vk_active && sdl_renderer && sdl_texture && s_sw_hold_valid) {
         SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl_renderer);
-        SDL_RenderCopy(sdl_renderer, sdl_texture, &s_sw_hold_src, &s_sw_hold_dst);
+        sw_copy_hold();
         host_osd_draw_sdl(sdl_renderer);
         software_present_with_telemetry(sdl_renderer);
         did = 1;
@@ -9951,8 +9978,7 @@ static void rewind_pause_present(void) {
         SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
         SDL_RenderClear(sdl_renderer);
         if (sdl_texture && s_sw_hold_valid)
-            SDL_RenderCopy(sdl_renderer, sdl_texture, &s_sw_hold_src,
-                           &s_sw_hold_dst);
+            sw_copy_hold();
         host_osd_draw_sdl(sdl_renderer);
         software_present_with_telemetry(sdl_renderer);
     }
@@ -10119,11 +10145,24 @@ static void sample_guncon_ports(void) {
         int rx = 0, ry = 0, rw = 0, rh = 0;
         guncon_letterbox(ww, wh, g_output.num, g_output.den,
                          &rx, &ry, &rw, &rh);
+        /* Whole steps are counted in pixels; the pointer is in window points. */
+        double ox = rx, oy = ry, sx = rw, sy = rh;
+        int pw = 0, ph = 0, ix, iy, iw, ih;
+        if (g_video_integer_scaling && ww > 0 && wh > 0) {
+            GpuDisplayInfo di;
+            gpu_get_display_info(&di);
+            SDL_GL_GetDrawableSize(sdl_window, &pw, &ph);
+            if (psx_integer_fit(pw, ph, g_output.num, g_output.den,
+                                (int)di.width, (int)di.height, &ix, &iy, &iw, &ih)) {
+                const double px = (double)ww / pw, py = (double)wh / ph;
+                ox = ix * px; oy = iy * py; sx = iw * px; sy = ih * py;
+            }
+        }
         if (rw > 0 && rh > 0 && !no_light) {
             uint32_t x1 = 0, x2 = 0, y1 = 0, y2 = 0, hr1 = 0, hr2 = 0;
             gpu_get_crtc_debug(&x1, &x2, &y1, &y2, &hr1, &hr2);
-            guncon_map_pointer(((double)mx - rx) / (double)rw,
-                               ((double)my - ry) / (double)rh,
+            guncon_map_pointer(((double)mx - ox) / sx,
+                               ((double)my - oy) / sy,
                                x1, x2, y1, y2, psx_video_timing_is_pal(),
                                &gx, &gy);
         }
@@ -12603,6 +12642,27 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         dst.y = (dst_h - content_h) / 2;
         dst.h = content_h;
     }
+    bool dst_px = false;
+    if (g_video_integer_scaling) {
+        /* Whole steps of the guest frame in output pixels, same rects as GL. */
+        int ow = 0, oh = 0;
+        WsRect r = { 0, 0, 0, 0 };
+        SDL_GL_GetDrawableSize(sdl_window, &ow, &oh);
+        const bool fixed = pin_43 && fixed_frame_reveal > 0 && wider(g_output, g_picture);
+        const auto& shape = pin_43 && !fixed ? g_picture : g_output;
+        dst_px = psx_integer_fit(ow, oh, shape.num, shape.den,
+                                 fixed ? fixed_frame_total : src_w / active_scale,
+                                 src_h / active_scale, &r.x, &r.y, &r.w, &r.h) != 0;
+        if (dst_px) {
+            if (fixed) r = ws_shutter_closed_rect(r, fixed_frame_reveal, fixed_frame_total);
+            if (!trimmed_picture && pin_43 && present_h > 0 && present_h < 192) {
+                const int content_h = std::max(1, r.h * (int)present_h / 240);
+                r.y += (r.h - content_h) / 2;
+                r.h = content_h;
+            }
+            dst = { r.x, r.y, r.w, r.h };
+        }
+    }
     /* Match GL depth24 nearest present — linear AA fringes short FMV bands
      * into the pad/unwritten row. Restore AA scale mode for 15-bit frames. */
     {
@@ -12620,6 +12680,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * bands flashed as a bright strip on some X11 SDL drivers. */
     SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 255);
     SDL_RenderClear(sdl_renderer);
+    if (dst_px) sw_logical_size(false);
     SDL_RenderCopy(sdl_renderer, sdl_texture, &src, &dst);
     if (shutter_open < WS_SHUTTER_OPEN_FULL && !pin_43 && !game_view_applied) {
         /* Side shutters: black over the outer part of each reveal band of the
@@ -12634,10 +12695,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             SDL_RenderFillRect(sdl_renderer, &right);
         }
     }
+    if (dst_px) sw_logical_size(true);
     host_osd_draw_sdl(sdl_renderer);
     /* §33: remember active rect for resim hold-last (not full 640x512). */
     s_sw_hold_src = src;
     s_sw_hold_dst = dst;
+    s_sw_hold_px = dst_px;
     s_sw_hold_valid = 1;
 
     /* Vsync self-heal. PRESENTVSYNC is only armed when driver vsync owns
@@ -21175,6 +21238,7 @@ int main(int argc, char** argv) {
             g_video_pgxp_mod_only = gc.runtime.video_pgxp_mod_only ? 1 : 0;
             g_video_pgxp_depth_buffer = gc.runtime.video_pgxp_depth_buffer ? 1 : 0;
             g_video_fmv_chroma = gc.runtime.video_fmv_chroma_smoothing ? 1 : 0;
+            g_video_integer_scaling = gc.runtime.video_integer_scaling ? 1 : 0;
             g_video_texture_lod = gc.runtime.video_texture_lod;
             g_video_aniso = gc.runtime.video_anisotropic_filtering;
             g_video_accurate_blending = gc.runtime.video_accurate_blending ? 1 : 0;
@@ -23742,6 +23806,9 @@ session_reboot:
     gl_renderer_set_pgxp_depth(g_video_pgxp_depth_buffer);
     if (const char* e = std::getenv("PSX_FMV_CHROMA")) g_video_fmv_chroma = (*e && *e != '0');
     gl_renderer_set_fmv_chroma_smoothing(g_video_fmv_chroma);
+    if (const char* e = std::getenv("PSX_INTEGER_SCALING")) g_video_integer_scaling = (*e && *e != '0');
+    gl_renderer_set_integer_scaling(g_video_integer_scaling);
+    vk_renderer_set_integer_scaling(g_video_integer_scaling);
     if (const char* e = std::getenv("PSX_TEXTURE_LOD")) g_video_texture_lod = std::atoi(e);
     if (const char* e = std::getenv("PSX_ANISO")) g_video_aniso = std::atoi(e);
     gl_renderer_set_texture_lod(g_video_texture_lod, g_video_aniso);

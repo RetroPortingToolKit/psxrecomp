@@ -1523,6 +1523,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_guncon_host.py
             --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER})
     endif()
+    # [video] integer_scaling: the picture in whole steps.
+    add_executable(integer_fit_test tests/test_integer_fit.c)
+    target_include_directories(integer_fit_test PRIVATE include)
+    add_test(NAME integer_fit_test COMMAND integer_fit_test)
     add_executable(guncon_map_test tests/test_guncon_map.c)
     target_include_directories(guncon_map_test PRIVATE include)
     if(NOT MSVC)
