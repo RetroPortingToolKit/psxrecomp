@@ -390,7 +390,12 @@ if(PSX_RECOMP_UI AND (NOT RECOMP_UI_ROOT OR RECOMP_UI_ROOT STREQUAL ""))
     if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/recomp_ui.cmake")
         set(RECOMP_UI_ROOT "${CMAKE_SOURCE_DIR}/recomp-ui" CACHE PATH
             "Path to recomp-ui; empty = <game>/recomp-ui" FORCE)
+        set(PSX_RECOMP_UI_ROOT_FOUND "${RECOMP_UI_ROOT}" CACHE INTERNAL "Not chosen by the caller")
     endif()
+elseif(NOT PSX_RECOMP_UI AND RECOMP_UI_ROOT AND RECOMP_UI_ROOT STREQUAL "${PSX_RECOMP_UI_ROOT_FOUND}")
+    # This tree was configured with the launcher ON before. Only a root the
+    # caller names may supply recomp-ui sources to an OFF build.
+    set(RECOMP_UI_ROOT "" CACHE PATH "Path to recomp-ui; empty = <game>/recomp-ui" FORCE)
 endif()
 
 set(PSXRECOMP_RUNTIME_SOURCES
@@ -3125,10 +3130,11 @@ function(psxrecomp_add_game_runtime target)
     endif()
 
     # Use a game-root recomp-ui only when the caller did not select one.
-    if((NOT RECOMP_UI_ROOT OR RECOMP_UI_ROOT STREQUAL "")
+    if(PSX_RECOMP_UI AND (NOT RECOMP_UI_ROOT OR RECOMP_UI_ROOT STREQUAL "")
        AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/recomp_ui.cmake")
         set(RECOMP_UI_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui" CACHE PATH
             "Path to recomp-ui launcher" FORCE)
+        set(PSX_RECOMP_UI_ROOT_FOUND "${RECOMP_UI_ROOT}" CACHE INTERNAL "Not chosen by the caller")
     endif()
 
     # Optional: enable netplay when recomp-net is present.
