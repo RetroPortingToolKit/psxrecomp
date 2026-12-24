@@ -177,8 +177,8 @@ struct MatchCache {
     int st, status;
     std::vector<HashedTextureMatch> results;
 };
-struct Image { std::vector<uint8_t> rgba; uint32_t w = 0, h = 0; };
-struct Lease { std::shared_ptr<Image> image; };
+using psx_texpreload::Image;
+using psx_texpreload::Lease;
 enum class DecodeStatus { Queued, Loading, Ready, Failed };
 struct Decode {
     DecodeStatus status = DecodeStatus::Queued;
@@ -224,6 +224,7 @@ bool publish_exclusive(const fs::path& temp, const fs::path& target) {
 }
 
 struct Worker {
+    std::mutex preload_mutex;
     mutable std::mutex mutex;
     std::condition_variable wake;
     std::unordered_map<uint64_t, Decode> decoded;
@@ -250,7 +251,7 @@ struct Worker {
                 if (it->second.status == DecodeStatus::Ready && !it->second.pinned &&
                     (candidate == decoded.end() || it->second.use < candidate->second.use)) candidate = it;
             if (candidate == decoded.end()) break;
-            used -= candidate->second.image->rgba.size();
+            used -= candidate->second.image->pixels.size();
             ++decode_evictions;
             decoded.erase(candidate);
         }
@@ -290,17 +291,17 @@ void worker_main(Worker* w) {
                     DecodedTextureImage decoded; std::string error;
                     if (input.read(reinterpret_cast<char*>(encoded.data()), length) &&
                         texture_image_decode(encoded.data(),encoded.size(),budget,decoded,error)) {
-                        image = std::make_shared<Image>(); image->w = decoded.width; image->h = decoded.height;
-                        image->rgba = std::move(decoded.rgba);
+                        image = std::make_shared<Image>(); image->width = decoded.width; image->height = decoded.height;
+                        image->pixels = std::move(decoded.rgba);
                     }
                 }
             } catch (...) { image.reset(); }
             std::lock_guard<std::mutex> lock(w->mutex);
             auto it = w->decoded.find(id);
             if (it == w->decoded.end()) continue;
-            if (image) w->evict(image->rgba.size());
-            if (!image || w->used + image->rgba.size() > w->budget) { it->second.status = DecodeStatus::Failed; continue; }
-            w->used += image->rgba.size(); it->second.image = std::move(image);
+            if (image) w->evict(image->pixels.size());
+            if (!image || w->used + image->pixels.size() > w->budget) { it->second.status = DecodeStatus::Failed; continue; }
+            w->used += image->pixels.size(); it->second.image = std::move(image);
             ++w->decoded_images;
             it->second.status = DecodeStatus::Ready; it->second.use = ++w->tick;
         } else {
@@ -318,7 +319,7 @@ void worker_main(Worker* w) {
                 bool success = false;
                 try {
                     std::lock_guard<std::mutex> write_lock(png_writer_mutex);
-                    success = png_write_rgba(file,dump.image->rgba.data(),dump.image->w,dump.image->h) != 0;
+                    success = png_write_rgba(file,dump.image->pixels.data(),dump.image->width,dump.image->height) != 0;
                 } catch (...) { std::fclose(file); throw; }
                 if (std::fclose(file) != 0 || !success) throw std::runtime_error("cannot write texture dump PNG");
                 publish_exclusive(temporary,dump.path);
@@ -333,7 +334,7 @@ void worker_main(Worker* w) {
             }
             {
                 std::lock_guard<std::mutex> lock(w->mutex);
-                w->dump_bytes -= dump.image->rgba.size(); w->dump_busy = false;
+                w->dump_bytes -= dump.image->pixels.size(); w->dump_busy = false;
             }
             w->wake.notify_all();
         }
@@ -514,7 +515,7 @@ bool enqueue_dump(HashedTexturePack& p, const std::string& name, std::shared_ptr
     Worker& w = p.worker;
     std::unique_lock<std::mutex> lock(w.mutex);
     if (!w.thread.joinable()) w.thread = std::thread(worker_main,&w);
-    const size_t bytes = image->rgba.size();
+    const size_t bytes = image->pixels.size();
     w.wake.wait(lock,[&] { return !w.dump_error.empty() ||
         (w.dump_queue.size() < kMaxDumpQueue && w.dump_bytes+bytes <= kMaxDumpBytes); });
     if (!w.dump_error.empty()) { p.lifecycle_error = w.dump_error; return false; }
@@ -571,16 +572,16 @@ bool finalize_source(HashedTexturePack& p, Source& source, bool keep_observation
         }
         const std::string name = stem(key);
         if (name.empty() || p.dump_history->names.count(name)) continue;
-        auto image = std::make_shared<Image>(); image->w = key.width; image->h = key.height;
-        image->rgba.resize(size_t(image->w)*image->h*4);
-        for (unsigned y = 0; y < image->h; ++y) for (unsigned x = 0; x < image->w; ++x) {
+        auto image = std::make_shared<Image>(); image->width = key.width; image->height = key.height;
+        image->pixels.resize(size_t(image->width)*image->height*4);
+        for (unsigned y = 0; y < image->height; ++y) for (unsigned x = 0; x < image->width; ++x) {
             uint16_t color = source.words[size_t(crop.y+y)*source.rect.w+crop.x+x/ppw];
             if (record.depth < 2) {
                 const unsigned bits = record.depth == 0 ? 4 : 8;
                 const unsigned index = (color>>((x%ppw)*bits))&(record.depth == 0 ? 15 : 255);
                 color = record.palette[index];
             }
-            uint8_t* pixel = image->rgba.data()+(size_t(y)*image->w+x)*4;
+            uint8_t* pixel = image->pixels.data()+(size_t(y)*image->width+x)*4;
             for (unsigned c = 0; c < 3; ++c) pixel[c] = static_cast<uint8_t>((((color>>(5*c))&31)*255+15)/31);
             pixel[3] = p.config.dump_texture_force_alpha_channel ? 255 : color == 0 ? 0 :
                 key.semitransparent && (color&0x8000) ? 143 : 255;
@@ -1151,7 +1152,7 @@ int hashed_texture_pack_request_decode(HashedTexturePack* p, uint64_t id) {
                 if ((item->second.status == DecodeStatus::Ready || item->second.status == DecodeStatus::Failed) &&
                     !item->second.pinned && (victim == w.decoded.end() || item->second.use < victim->second.use)) victim = item;
             if (victim == w.decoded.end()) return HD_TEXTURE_LOOKUP_NONE;
-            if (victim->second.image) w.used -= victim->second.image->rgba.size();
+            if (victim->second.image) w.used -= victim->second.image->pixels.size();
             w.decoded.erase(victim);
         }
         if (!w.thread.joinable()) w.thread = std::thread(worker_main,&w);
@@ -1167,6 +1168,7 @@ int hashed_texture_pack_preload(HashedTexturePack* p, size_t max_bytes, unsigned
     try {
         namespace tp = psx_texpreload;
         Worker& w = p->worker;
+        std::lock_guard<std::mutex> preload(w.preload_mutex);
         std::vector<uint64_t> ids;
         size_t per_image = 0;
         {
@@ -1176,7 +1178,7 @@ int hashed_texture_pack_preload(HashedTexturePack* p, size_t max_bytes, unsigned
              * including earlier successful calls or publication prefixes. */
             for (const auto& item : w.decoded)
                 if (item.second.pinned && item.second.image)
-                    r.bytes += item.second.image->rgba.size();
+                    r.bytes += item.second.image->pixels.capacity();
             for (size_t i = 0; i < p->entries.size(); ++i) {
                 if (p->entries[i].ambiguous) continue;
                 ++r.requested;
@@ -1209,18 +1211,15 @@ int hashed_texture_pack_preload(HashedTexturePack* p, size_t max_bytes, unsigned
             TextureImageProbe probe; std::string error;
             if (!texture_image_probe(encoded.data(), encoded.size(), per_image, probe, error)) return;
             const size_t need = static_cast<size_t>(probe.width) * probe.height * 4u;
-            if (!budget.reserve(need)) { status[k] = tp::kOverBudget; return; }
-            struct Reservation {
-                tp::Budget& b; size_t n; bool keep = false;
-                ~Reservation() { if (!keep) b.release(n); }
-            } reservation{budget, need};
+            if (!budget.may_fit(need)) { status[k] = tp::kOverBudget; return; }
             DecodedTextureImage decoded;
             if (!texture_image_decode(encoded.data(), encoded.size(), need, decoded, error) ||
+                decoded.width != probe.width || decoded.height != probe.height ||
                 decoded.rgba.size() != need) return;
-            auto image = std::make_shared<Image>(); image->w = decoded.width; image->h = decoded.height;
-            image->rgba = std::move(decoded.rgba);
+            auto image = std::make_shared<Image>(); image->width = decoded.width; image->height = decoded.height;
+            image->pixels = std::move(decoded.rgba);
+            if (!image->pin(budget)) { status[k] = tp::kOverBudget; return; }
             images[k] = std::move(image);
-            reservation.keep = true;
             status[k] = tp::kLoaded;
         }));
         std::lock_guard<std::mutex> lock(w.mutex);
@@ -1234,13 +1233,13 @@ int hashed_texture_pack_preload(HashedTexturePack* p, size_t max_bytes, unsigned
                     it->second.status == DecodeStatus::Loading) continue;
             }
             const size_t previous_bytes = it != w.decoded.end() && it->second.image
-                ? it->second.image->rgba.size() : 0;
+                ? it->second.image->pixels.size() : 0;
             Decode entry;
             /* Prepare throwing metadata before touching an existing entry. */
             entry.path = p->entries[ids[k] - 1].path;
             entry.image = std::move(images[k]); entry.status = DecodeStatus::Ready;
             entry.pinned = true; entry.use = ++w.tick;
-            const size_t bytes = entry.image->rgba.size();
+            const size_t bytes = entry.image->pixels.capacity();
             if (it == w.decoded.end()) w.decoded.emplace(ids[k], std::move(entry));
             else it->second = std::move(entry);
             w.used -= previous_bytes;
@@ -1262,12 +1261,16 @@ int hashed_texture_pack_acquire_decoded(HashedTexturePack* p, uint64_t id, Hashe
     if (out) *out = {};
     if (!p || !out) return HD_TEXTURE_LOOKUP_ERROR;
     try {
-        Worker& w = p->worker; std::lock_guard<std::mutex> lock(w.mutex); const auto it = w.decoded.find(id);
+        Worker& w = p->worker;
+        std::unique_lock<std::mutex> lock(w.mutex);
+        const auto it = w.decoded.find(id);
         if (it == w.decoded.end()) return HD_TEXTURE_LOOKUP_NONE;
-        if (it->second.status != DecodeStatus::Ready) return it->second.status == DecodeStatus::Failed ? HD_TEXTURE_LOOKUP_ERROR : HD_TEXTURE_LOOKUP_NONE;
-        auto* lease = new Lease{it->second.image}; it->second.use = ++w.tick;
-        out->lease = lease; out->rgba = lease->image->rgba.data(); out->width = lease->image->w;
-        out->height = lease->image->h; out->stride = out->width * 4; return HD_TEXTURE_LOOKUP_FOUND;
+        if (it->second.status != DecodeStatus::Ready)
+            return it->second.status == DecodeStatus::Failed ? HD_TEXTURE_LOOKUP_ERROR : HD_TEXTURE_LOOKUP_NONE;
+        auto image = it->second.image;
+        it->second.use = ++w.tick;
+        lock.unlock();
+        return Lease::acquire(std::move(image), *out) ? HD_TEXTURE_LOOKUP_FOUND : HD_TEXTURE_LOOKUP_ERROR;
     } catch (...) { return HD_TEXTURE_LOOKUP_ERROR; }
 }
 void hashed_texture_pixels_release(HashedTexturePixels* p) { if (p) { delete static_cast<Lease*>(p->lease); *p = {}; } }

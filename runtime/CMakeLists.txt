@@ -1057,13 +1057,19 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-fsr-results")
         set_tests_properties(gl_fsr_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        set(_hd_lz4_args "")
+        if(TARGET psx_texture_lz4)
+            list(APPEND _hd_lz4_args
+                --lz4-include "$<TARGET_PROPERTY:psx_texture_lz4,INTERFACE_INCLUDE_DIRECTORIES>"
+                --lz4-library "$<TARGET_FILE:psx_texture_lz4>")
+        endif()
         add_test(NAME gl_hd_texture_pack_test
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_texture_filter.py"
                 --hd-pack --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_hd_texture_pack.c"
                 --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}"
                 --webp-include "$<TARGET_PROPERTY:psx_texture_image_decode,PSX_WEBP_INCLUDE_DIR>"
-                --webp-decoder "$<TARGET_FILE:webpdecoder>"
+                --webp-decoder "$<TARGET_FILE:webpdecoder>" ${_hd_lz4_args}
                 --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
                 --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-hd-texture-results")
@@ -1400,13 +1406,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         src/hd_texture_pack.cpp)
     target_include_directories(hd_texture_pack_test PRIVATE include)
     find_package(Threads REQUIRED)
-    target_link_libraries(hd_texture_pack_test PRIVATE Threads::Threads)
+    target_link_libraries(hd_texture_pack_test PRIVATE psx_texture_preload Threads::Threads)
     add_test(NAME hd_texture_pack_test COMMAND hd_texture_pack_test)
     add_executable(hashed_texture_pack_test
         tests/test_hashed_texture_pack.cpp
         src/hashed_texture_pack.cpp)
     target_include_directories(hashed_texture_pack_test PRIVATE include)
-    target_link_libraries(hashed_texture_pack_test PRIVATE Threads::Threads)
+    target_link_libraries(hashed_texture_pack_test PRIVATE psx_texture_preload Threads::Threads)
     target_link_libraries(hashed_texture_pack_test PRIVATE psx_texture_image_decode)
     add_test(NAME hashed_texture_pack_test COMMAND hashed_texture_pack_test)
     # Exercise real discovery/decode (including its Unicode directory) with
@@ -1418,8 +1424,15 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     set_target_properties(hashed_texture_pack_cpp20_test PROPERTIES
         CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(hashed_texture_pack_cpp20_test PRIVATE
-        Threads::Threads psx_texture_image_decode)
+        Threads::Threads psx_texture_image_decode psx_texture_preload)
     add_test(NAME hashed_texture_pack_cpp20_test COMMAND hashed_texture_pack_cpp20_test)
+    add_executable(texture_preload_test
+        tests/test_texture_preload.cpp
+        src/hd_texture_pack.cpp
+        src/hashed_texture_pack.cpp)
+    target_link_libraries(texture_preload_test PRIVATE
+        psx_texture_preload psx_texture_image_decode Threads::Threads)
+    add_test(NAME texture_preload_test COMMAND texture_preload_test)
     add_executable(texture_image_decode_test tests/test_texture_image_decode.cpp)
     target_link_libraries(texture_image_decode_test PRIVATE psx_texture_image_decode)
     add_test(NAME texture_image_decode_test COMMAND texture_image_decode_test
@@ -3784,7 +3797,7 @@ endif()
 if(BUILD_TESTING)
     foreach(fixture pgxp_session_test pgxp_session_hooks_test mod_runtime_test netplay_view_mods_test mod_runtime_cache_test mod_resident_test)
         target_sources(${fixture} PRIVATE src/texture_pack_install.cpp src/hashed_texture_pack.cpp tests/texture_install_stb.cpp)
-        target_link_libraries(${fixture} PRIVATE psx_texture_image_decode Threads::Threads)
+        target_link_libraries(${fixture} PRIVATE psx_texture_image_decode psx_texture_preload Threads::Threads)
     endforeach()
 endif()
 

@@ -821,15 +821,21 @@ int main(int argc,char** argv) {
         wait_ready(0);   /* the teardown session above decodes afresh */
         gl_renderer_restage_vram_after_savestate();
         check(gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&img),"restage re-admits an unchanged learned upload");
-        gpu_hd_textures_release_image(&img);
         check(gpu_hd_textures_reload(error,sizeof(error)),"same-pack reload before rewind");
         wait_ready(0);
+        check(img.rgba && img.width==16 && img.height==16 && img.stride==64 &&
+              !memcmp(img.rgba,beetle_rgba,sizeof(beetle_rgba)),"pixel lease survives reload and another draw");
+        gpu_hd_textures_release_image(&img);
         gl_renderer_restage_vram_after_savestate();
         check(gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&img),"same-pack reload retains learned upload for restage");
         gpu_hd_textures_release_image(&img);
         state(); gr_fill_rect(0,0,16,16,0x001f);
         gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
         check(sample(16,16)[0]>200 && sample(16,16)[1]<20,"reload then restage still draws HD replacement pixels");
+        check(gpu_hd_textures_acquire_gl_draw(texture_page,0,0,bounds,0,0,&img) &&
+              !img.rgba && img.width==16 && img.height==16 && img.stride==64,
+              "a resident Beetle texture needs no CPU pixels for GL");
+        gpu_hd_textures_release_image(&img);
         vram[512]^=1u; gl_renderer_restage_vram_after_savestate();
         check(!gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&img),"restage refuses a learned rectangle whose words changed");
         gpu_hd_textures_release_image(&img);

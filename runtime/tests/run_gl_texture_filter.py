@@ -22,6 +22,8 @@ def main():
     parser.add_argument('--cxx')
     parser.add_argument('--webp-include')
     parser.add_argument('--webp-decoder')
+    parser.add_argument('--lz4-include')
+    parser.add_argument('--lz4-library')
     parser.add_argument('--argument', action='append', default=[])
     args=parser.parse_args()
     fw=Path(__file__).resolve().parents[2]
@@ -67,11 +69,16 @@ def main():
             parser.error('--hd-pack requires --webp-include and --webp-decoder')
         cppflags=[arg if arg!='-std=gnu11' else '-std=c++17' for arg in flags]
         cppflags+=['-I',args.webp_include]
+        if bool(args.lz4_library) != bool(args.lz4_include):
+            parser.error('--lz4-library and --lz4-include must be supplied together')
+        if args.lz4_library:
+            cppflags+=['-DPSX_HD_TEXTURE_LZ4=1','-I',args.lz4_include]
         for name in ('gpu_hd_textures','hd_texture_pack','hashed_texture_pack','texture_image_decode'):
             obj=out/(name+'.o')
             run([args.cxx,*cppflags,'-c',fw/'runtime/src'/(name+'.cpp'),'-o',obj])
             objects.append(obj)
         objects.append(args.webp_decoder)
+        if args.lz4_library: objects.append(args.lz4_library)
     exe=out/('filter.exe' if platform.system()=='Windows' else 'filter')
     libraries=['-lm']
     if platform.system()=='Windows':

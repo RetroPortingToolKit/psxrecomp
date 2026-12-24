@@ -117,13 +117,15 @@ void preload(const fs::path& root) {
     namespace tp = psx_texpreload;
     const char* name = "texpage-P4-3631D2A04EC85311-9CBCDEA9305D7528-64x256-4-2-8x2-P0-15.png";
     png(root/"replacements"/name,16,4);
+    size_t retained = 0;
     std::vector<uint16_t> vram(1024*512);
     place(vram,65,258,2,words(4)); place(vram,512,400,16,words(16));
     {
         auto pack = create(root); auto q = query(vram,64,256,0,5,10,2,3);
         HdTexturePreloadResult r{};
         check(hashed_texture_pack_preload(pack.get(),size_t(64)<<20,4,&r) == 1 && r.loaded == 1 &&
-              r.requested == 1 && r.bytes == 16*4*4 && r.failed == 0,"preload decodes the pack");
+              r.requested == 1 && r.bytes > 0 && r.bytes <= 16*4*4 && r.failed == 0,"preload decodes the pack");
+        retained = r.bytes;
         HashedTextureMatch match{};
         check(hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"preloaded fixture matches");
         HashedTexturePixels pixels{};
@@ -131,10 +133,10 @@ void preload(const fs::path& root) {
               pixels.width == 16,"preloaded image is resident without a decode request");
         hashed_texture_pixels_release(&pixels);
         hashed_texture_pack_set_decode_budget(pack.get(),1);
-        check(hashed_texture_pack_preload(pack.get(),256,1,&r) == 1 && r.loaded == 1 &&
-              r.failed == 0 && r.bytes == 256 && r.worker_errors == 0,
+        check(hashed_texture_pack_preload(pack.get(),retained,1,&r) == 1 && r.loaded == 1 &&
+              r.failed == 0 && r.bytes == retained && r.worker_errors == 0,
               "repeat counts existing residency without decoding under the reduced budget");
-        check(hashed_texture_pack_preload(pack.get(),255,1,&r) == -1 && r.bytes == 256,
+        check(hashed_texture_pack_preload(pack.get(),retained-1,1,&r) == -1 && r.bytes == retained,
               "a smaller lifetime cap rejects without hiding pinned residency");
         check(hashed_texture_pack_acquire_decoded(pack.get(),match.entry_id,&pixels) == HD_TEXTURE_LOOKUP_FOUND,
               "a preloaded image survives budget eviction");
@@ -143,7 +145,7 @@ void preload(const fs::path& root) {
     {   /* Over the aggregate cap: partial, nothing pinned, async path still decodes. */
         auto pack = create(root); auto q = query(vram,64,256,0,5,10,2,3);
         HdTexturePreloadResult r{};
-        check(hashed_texture_pack_preload(pack.get(),16,4,&r) == 0 && r.loaded == 0 && r.over_budget == 1 &&
+        check(hashed_texture_pack_preload(pack.get(),retained-1,4,&r) == 0 && r.loaded == 0 && r.over_budget == 1 &&
               r.bytes == 0,"oversized image is skipped by the preload cap");
         HashedTextureMatch match{};
         check(hashed_texture_pack_match(pack.get(),&q,&match) == HD_TEXTURE_LOOKUP_FOUND,"capped fixture matches");
@@ -166,10 +168,10 @@ void preload(const fs::path& root) {
         HdTexturePreloadResult r{};
         const int status = hashed_texture_pack_preload(pack.get(),size_t(64)<<20,4,&r);
         tp::fault_mode() = 0;
-        check(status == -1 && r.loaded == 1 && r.bytes == 16*4*4,
+        check(status == -1 && r.loaded == 1 && r.bytes == retained,
               "publication failure still reports every retained byte");
-        check(hashed_texture_pack_preload(pack.get(),256,1,&r) == 1 &&
-              r.loaded == 1 && r.failed == 0 && r.bytes == 256,
+        check(hashed_texture_pack_preload(pack.get(),retained,1,&r) == 1 &&
+              r.loaded == 1 && r.failed == 0 && r.bytes == retained,
               "publication retry accounts the retained prefix without decoding again");
     }
     {   /* Malformed image: failed, not pinned, async decode reports failure. */

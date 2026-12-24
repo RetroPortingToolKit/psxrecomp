@@ -27,7 +27,7 @@ constexpr size_t kCompositionBudget = 64u * 1024u * 1024u;
 constexpr size_t kCompositionCount = 256;
 constexpr uint32_t kCompositionDimension = 8192;
 constexpr size_t kMaxParts = 64;
-/* Elective full preload of an installed pack: at most this much decoded RGBA
+/* Elective full preload of an installed pack: at most this much pixel storage
  * pinned across both formats, decoded by at most this many threads. Anything
  * beyond decodes on demand under the normal budget. */
 constexpr size_t kPreloadMaxBytes = size_t{512} * 1024u * 1024u;
@@ -595,17 +595,22 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
         lease.reset(new (std::nothrow) Lease);
         if (!lease) return 0;
         ++session->diag.matched_draws;
-        hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
-        if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
-                                          match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+        image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
+        if (allow_gl_cache && gl_renderer_hd_texture_cached(image->cache_key, generation,
+                &image->width, &image->height)) {
+            image->stride = image->width * 4u;
+        } else {
+            hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
+            if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
+                    match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+            image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
+            image->height = lease->beetle.height; image->stride = lease->beetle.stride;
+        }
         const unsigned pixels_per_word = 4u >> query.depth;
-        image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
-        image->height = lease->beetle.height; image->stride = lease->beetle.stride;
         image->source_width = match.upload_width_words * pixels_per_word;
         image->source_height = match.upload_height;
         image->origin_u = query.u_first - (match.source_word_x * pixels_per_word + (query.u_first % pixels_per_word));
         image->origin_v = query.v_first - match.source_y;
-        image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
         image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 : 1;
     } else {
         try {

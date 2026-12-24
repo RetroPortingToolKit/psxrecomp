@@ -190,7 +190,7 @@ typedef struct HdTexturePixels {
 void hd_texture_pack_set_decode_budget(HdTexturePack* pack,
                                        size_t budget_bytes);
 /* Elective full preload: decode unambiguous replacements up front and pin
- * them, bounded by max_bytes of decoded RGBA in aggregate and by max_threads
+ * them, bounded by max_bytes of retained pixel storage in aggregate and by max_threads
  * concurrent decodes (the caller's thread included). Pinned images are kept
  * outside the on-demand decode budget, which stays as configured. Images not
  * preloaded (over the cap, unreadable, malformed, a worker failure) are left
@@ -206,7 +206,7 @@ typedef struct HdTexturePreloadResult {
     int over_budget;    /* skipped: the aggregate max_bytes was reached */
     int failed;         /* unreadable, malformed, too large, or worker error */
     int worker_errors;  /* of failed: a decode that threw (caught) */
-    size_t bytes;       /* total decoded RGBA pinned by this pack */
+    size_t bytes;       /* total pixel storage pinned by this pack */
 } HdTexturePreloadResult;
 int hd_texture_pack_preload(HdTexturePack* pack, size_t max_bytes,
                             unsigned max_threads, HdTexturePreloadResult* out);
