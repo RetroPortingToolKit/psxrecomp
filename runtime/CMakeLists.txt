@@ -318,6 +318,18 @@ if(BUILD_TESTING)
     # Run the real production executable, including persisted mod activation.
     # A static Windows player can be copied to a disposable profile without
     # inheriting the developer's settings, DLL lookup paths or native saves.
+    if(WIN32 AND PSX_STATIC_RUNTIME AND "OpenBIOS" IN_LIST _psxrt_bios_linked)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        get_target_property(_debug_step_defs psx-runtime COMPILE_DEFINITIONS)
+        if(Python3_FOUND AND "PSX_HAS_TCP_DEBUG=1" IN_LIST _debug_step_defs)
+            add_test(NAME debug_step_test
+                COMMAND "${Python3_EXECUTABLE}" -I -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debug_step.py"
+                    --runtime "$<TARGET_FILE:psx-runtime>"
+                    --bios "${PSXRECOMP_ROOT}/bios/OpenBIOS.BIN"
+                    --scratch "${CMAKE_CURRENT_BINARY_DIR}")
+        endif()
+    endif()
     if(NOT PSX_DEBUG_TOOLS AND WIN32 AND PSX_STATIC_RUNTIME
        AND "OpenBIOS" IN_LIST _psxrt_bios_linked)
         find_package(Python3 QUIET COMPONENTS Interpreter)

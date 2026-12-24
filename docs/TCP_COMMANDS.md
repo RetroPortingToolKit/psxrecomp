@@ -144,9 +144,9 @@ subset; check the generated index before sending one of these to it.
 | `snapshot_status` | — | Shared save/rewind capture guards: `callback_active`, `host_call_depth`, resume `site`/`pc`, and `safe`. A busy boundary can legitimately report unsafe; use `savestate_status` to check whether a requested operation completed |
 | `turbo` | `enabled` | Enable/disable TCP-controlled frontend turbo for fast-forward validation |
 | `turbo_state` | — | Query TCP-controlled turbo state |
-| `pause` | — | **REMOVED** — still registered, but always returns an error. Query a ring buffer (`fn_entry_tail`, `wtrace_dump`, `gpu_frame_dump`) instead of synthesizing a snapshot |
+| `pause` | — | **REMOVED** — still registered, but returns an error unless the runtime was started with `PSX_X_DEBUG_PAUSE=1`, which enables `pause`, `continue` and `step` for scripted tests. Query a ring buffer (`fn_entry_tail`, `wtrace_dump`, `gpu_frame_dump`) instead of synthesizing a snapshot |
 | `continue` (`c`) | — | **REMOVED** — nothing to resume, since `pause` is gone |
-| `step` | — | **REMOVED** — query a ring buffer over the window of interest instead of advancing N frames synchronously |
+| `step` | `frames` (default 1), optional `buttons` and the other `set_input` fields, optional `wait` | Only with `PSX_X_DEBUG_PAUSE=1`: run `frames` VBlanks, then pause. `buttons` is applied first and holds like `set_input`. With `wait:true` the reply comes when the frames are done and `frame` is the new frame number (error after 30 s; other requests wait meanwhile). Otherwise **REMOVED** — query a ring buffer over the window of interest instead of advancing N frames synchronously |
 | `run_to_frame` | — | **REMOVED** — use `frame_range` / `read_frame_ram` against the live frame ring instead |
 | `history` | — | Ring buffer stats (frames available) |
 | `get_frame` | `frame` | Full frame record from ring buffer |

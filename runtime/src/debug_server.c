@@ -182,7 +182,15 @@ static int io_is_running(void *ctx) { (void)ctx; return SDL_AtomicGet(&s_io_runn
 static void io_set_running(int on) { SDL_AtomicSet(&s_io_running, on); }
 #endif
 static int    s_in_command = 0;            /* 1 while emu runs process_command  */
+/* PSX_X_DEBUG_PAUSE only (NULL otherwise): wakes the paused emu thread for a
+ * request, and the I/O thread when a step with "wait" ends. */
+static SDL_mutex *s_pause_lock = NULL;
+static enum { STEP_WAIT_NONE, STEP_WAIT_RUNNING, STEP_WAIT_DONE } s_step_wait = STEP_WAIT_NONE;
 #if PSX_HAS_TCP_DEBUG
+static SDL_cond *s_pause_cond = NULL;
+static int       s_request_posted = 0;
+static uint64_t  s_step_wait_frame = 0;
+static int       s_polled_request = 0;     /* last debug_server_poll ran one    */
 static int    io_thread_main(void *arg);   /* defined near debug_server_poll    */
 #endif
 static volatile int s_fmv_quiet = 0;
@@ -5051,6 +5059,17 @@ static int json_get_int(const char *json, const char *key, int def)
     return def;
 }
 
+static int json_get_true(const char *json, const char *key)
+{
+    char pattern[128];
+    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+    const char *p = strstr(json, pattern);
+    if (!p) return 0;
+    p += strlen(pattern);
+    while (*p == ' ' || *p == ':') p++;
+    return *p == '1' || strncmp(p, "true", 4) == 0;
+}
+
 static uint32_t hex_to_u32(const char *s)
 {
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
@@ -8673,14 +8692,15 @@ static int input_port_valid(int id, int port)
     return 0;
 }
 
-static void handle_set_input(int id, const char *json)
+/* Applies a set_input request. Returns 0 after sending an error. */
+static int apply_set_input(int id, const char *json)
 {
     char val_str[32];
     char layer[16];
     const int pad_type = json_get_int(json, "pad_type", -1);
     const int connected = json_get_int(json, "connected", -1);
     if (connected < -1 || connected > 1) {
-        send_err(id, "connected must be -1 (automatic), 0, or 1"); return;
+        send_err(id, "connected must be -1 (automatic), 0, or 1"); return 0;
     }
     if (json_get_str(json, "layer", layer, sizeof(layer)) &&
         strcmp(layer, "host") == 0) {
@@ -8693,27 +8713,24 @@ static void handle_set_input(int id, const char *json)
         s_host_lt = clamp_u8_arg(json_get_int(json, "lt", -1), 0);
         s_host_rt = clamp_u8_arg(json_get_int(json, "rt", -1), 0);
         s_host_layer = 1;
-        send_ok(id);
-        return;
+        return 1;
     }
     if (!json_get_str(json, "buttons", val_str, sizeof(val_str))) {
-        send_err(id, "missing buttons"); return;
+        send_err(id, "missing buttons"); return 0;
     }
     if (pad_type < -1 || pad_type > 2) {
-        send_err(id, "pad_type must be -1 (automatic), 0, 1, or 2"); return;
+        send_err(id, "pad_type must be -1 (automatic), 0, 1, or 2"); return 0;
     }
-    if (!input_port_valid(id, json_get_int(json, "port", 1))) return;
+    if (!input_port_valid(id, json_get_int(json, "port", 1))) return 0;
     if (json_get_int(json, "port", 1) == 2) {
         s_pad_connected_override[1] = connected;
         s_input_override_p2 = (int)(hex_to_u32(val_str) & 0xFFFFu);
         s_input_frames_p2 = 0;
-        send_ok(id);
-        return;
+        return 1;
     }
     if (arm_tap_pad(json_get_int(json, "port", 1),
                     (int)(hex_to_u32(val_str) & 0xFFFFu), 0, connected)) {
-        send_ok(id);
-        return;
+        return 1;
     }
     s_pad_type_override = pad_type;
     s_pad_connected_override[0] = connected;
@@ -8736,7 +8753,12 @@ static void handle_set_input(int id, const char *json)
         s_trigger_lt = (uint32_t)(lt < 0 ? 0 : (lt > 255 ? 255 : lt));
         s_trigger_rt = (uint32_t)(rt < 0 ? 0 : (rt > 255 ? 255 : rt));
     }
-    send_ok(id);
+    return 1;
+}
+
+static void handle_set_input(int id, const char *json)
+{
+    if (apply_set_input(id, json)) send_ok(id);
 }
 
 int debug_server_get_trigger_override(uint32_t *lt, uint32_t *rt)
@@ -10568,7 +10590,8 @@ static void handle_turbo_state(int id, const char *json)
  * freeze_check still reports them and any stale callsite that reads
  * them gets a benign value. */
 /* PSX_X_DEBUG_PAUSE=1 brings back a minimal guest pause for scripted tests:
- * pause / step {"frames":N} / continue, gated at the VBlank boundary in
+ * pause / step {"frames":N,"buttons":"0x..","wait":true} / continue, gated at
+ * the VBlank boundary in
  * debug_server_wait_if_paused(). OFF by default (the commands then return
  * the errors below). While paused only the debug server is polled: no host
  * events, no audio (expect an underrun on resume), window not repainted. */
@@ -10608,9 +10631,18 @@ static void handle_continue(int id, const char *json) {
 static void handle_step(int id, const char *json) {
     if (pause_enabled()) {
         const int n = json_get_int(json, "frames", 1);
+        char buttons[32];
         if (n < 1 || n > 100000) { send_err(id, "frames must be 1..100000"); return; }
+        if (json_get_str(json, "buttons", buttons, sizeof(buttons)) &&
+            !apply_set_input(id, json)) return;
         s_step_count = n;
         s_paused = 1;
+        if (json_get_true(json, "wait") && s_pause_lock) {
+            SDL_LockMutex(s_pause_lock);
+            s_step_wait = STEP_WAIT_RUNNING;   /* the I/O thread replies */
+            SDL_UnlockMutex(s_pause_lock);
+            return;
+        }
         send_fmt("{\"id\":%d,\"ok\":true,\"frames\":%d,\"frame\":%llu}", id, n,
                  (unsigned long long)s_frame_count);
         return;
@@ -18985,6 +19017,10 @@ void debug_server_init(int port)
 
     /* The existing socket worker uses the shared owner-thread mailbox. */
     s_owner_mailbox = rd_owner_mailbox_create_psx();
+    if (pause_enabled() && !s_pause_lock) {
+        s_pause_cond = SDL_CreateCond();
+        if (s_pause_cond) s_pause_lock = SDL_CreateMutex();
+    }
     if (s_owner_mailbox) {
         io_set_running(1);
         s_io_thread = SDL_CreateThread(io_thread_main, "psx-dbg-io", NULL);
@@ -19049,6 +19085,70 @@ static int recv_line(sock_t c, char *buf, int cap)
     return psx_debug_socket_recv_line(c, buf, cap, io_is_running, NULL);
 }
 
+static void wake_paused_owner(void)
+{
+    if (!s_pause_lock) return;
+    SDL_LockMutex(s_pause_lock);
+    s_request_posted = 1;
+    SDL_CondBroadcast(s_pause_cond);
+    SDL_UnlockMutex(s_pause_lock);
+}
+
+/* I/O thread: if the request was a step with "wait", block until its frames
+ * have run and build the reply. Gives up after 30 s, like any other command. */
+static int finish_step_wait(const char *req, char *out, size_t cap)
+{
+    if (!s_pause_lock) return 0;
+    SDL_LockMutex(s_pause_lock);
+    if (s_step_wait == STEP_WAIT_NONE) {
+        SDL_UnlockMutex(s_pause_lock);
+        return 0;
+    }
+    const uint64_t start = monotonic_ms();
+    while (s_step_wait == STEP_WAIT_RUNNING && io_is_running(NULL) &&
+           monotonic_ms() - start < 30000u)
+        SDL_CondWaitTimeout(s_pause_cond, s_pause_lock, 100);
+    const int done = s_step_wait == STEP_WAIT_DONE;
+    const uint64_t frame = s_step_wait_frame;
+    s_step_wait = STEP_WAIT_NONE;
+    SDL_UnlockMutex(s_pause_lock);
+    const int id = json_get_int(req, "id", 0);
+    if (done)
+        snprintf(out, cap, "{\"id\":%d,\"ok\":true,\"frames\":%d,\"frame\":%llu}\n",
+                 id, json_get_int(req, "frames", 1), (unsigned long long)frame);
+    else
+        snprintf(out, cap, "{\"id\":%d,\"ok\":false,\"error\":\"step did not finish\"}\n", id);
+    return 1;
+}
+
+/* Emu thread, paused: tell a waiting step it is done, then sleep until a
+ * request arrives and answer it. */
+static void paused_poll(void)
+{
+    if (!s_pause_lock) {
+        debug_server_poll();
+        SDL_Delay(1);
+        return;
+    }
+    SDL_LockMutex(s_pause_lock);
+    if (s_step_wait == STEP_WAIT_RUNNING) {
+        s_step_wait = STEP_WAIT_DONE;
+        s_step_wait_frame = s_frame_count;
+        SDL_CondBroadcast(s_pause_cond);
+    }
+    if (!s_request_posted)
+        SDL_CondWaitTimeout(s_pause_cond, s_pause_lock, 10);
+    const int posted = s_request_posted;
+    s_request_posted = 0;
+    SDL_UnlockMutex(s_pause_lock);
+    /* The wake comes just before the request reaches the mailbox. */
+    debug_server_poll();
+    for (int i = 0; posted && i < 1000 && !s_polled_request; i++) {
+        SDL_Delay(0);
+        debug_server_poll();
+    }
+}
+
 /* The TCP I/O thread: owns accept/recv/send. Hands each request to the emu
  * thread (processed in debug_server_poll at a safe point) and sends the
  * buffered response. `ping` is answered directly here so liveness is queryable
@@ -19075,8 +19175,12 @@ static int io_thread_main(void *arg)
 
         /* A transport error expires only this wait. Late completion belongs
          * to its original request and cannot answer another connection. */
+        wake_paused_owner();
         rd_mailbox_result *reply = rd_owner_mailbox_call(s_owner_mailbox, req, 30000u);
-        if (rd_mailbox_result_status(reply) == RD_MAILBOX_COMPLETED) {
+        char stepped[160];
+        if (finish_step_wait(req, stepped, sizeof(stepped))) {
+            send_all_blocking(c, stepped, strlen(stepped));
+        } else if (rd_mailbox_result_status(reply) == RD_MAILBOX_COMPLETED) {
             size_t length = rd_mailbox_result_size(reply);
             if (length) send_all_blocking(c, rd_mailbox_result_data(reply), length);
         } else {
@@ -19114,8 +19218,9 @@ void debug_server_poll(void)
     extern void starvation_watchdog_heartbeat(void);
     starvation_watchdog_heartbeat();
 
+    s_polled_request = 0;
     if (!s_owner_mailbox || s_in_command) return;
-    (void)rd_owner_mailbox_poll(s_owner_mailbox, execute_owner_request, NULL);
+    s_polled_request = rd_owner_mailbox_poll(s_owner_mailbox, execute_owner_request, NULL);
 }
 
 #else
@@ -19131,6 +19236,7 @@ void debug_server_poll(void)
     extern void starvation_watchdog_heartbeat(void);
     starvation_watchdog_heartbeat();
 }
+static void paused_poll(void) { debug_server_poll(); SDL_Delay(1); }
 #endif
 
 void debug_server_record_frame(void)
@@ -19232,8 +19338,7 @@ void debug_server_pause_gate_vblank(void)
     if (!s_paused) return;
     if (s_step_count > 0) { s_step_count--; return; }
     while (s_paused && s_step_count == 0) {
-        debug_server_poll();
-        SDL_Delay(1);
+        paused_poll();
     }
     if (s_step_count > 0) s_step_count--;
 }
@@ -19282,6 +19387,10 @@ void debug_server_shutdown(void)
     rd_owner_mailbox_destroy(s_owner_mailbox);
     s_owner_mailbox = NULL;
     s_command_reply = NULL;
+    if (s_pause_lock) SDL_DestroyMutex(s_pause_lock);
+    if (s_pause_cond) SDL_DestroyCond(s_pause_cond);
+    s_pause_lock = NULL;
+    s_pause_cond = NULL;
 #ifdef _WIN32
     if (s_wsa_started) { WSACleanup(); s_wsa_started = 0; }
 #endif
