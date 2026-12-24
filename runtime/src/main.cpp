@@ -19707,6 +19707,8 @@ void mh_launcher_game_info(RecompLauncherCGameInfo* out) {
 }
 #endif  /* RECOMP_LAUNCHER */
 
+#include "player_settings_store.inc"
+
 /* Session rows of the in-game menu (PsxMenuHost session_*): window size,
  * volume, the controller 1 port and a same-disc reinsert. The provider may
  * call from its draw thread, so a change is posted here and applied on the
@@ -19742,8 +19744,8 @@ int ovl_look_id_index(const char* const* ids, const std::string& v) {
         if (v == ids[i]) return i;
     return -1;
 }
-/* A look row needs settings.toml (a launcher build). Antialiasing and
- * dithering also apply without it, for the session. */
+/* A look row needs settings.toml. Antialiasing and dithering also apply
+ * without it, for the session. */
 bool ovl_look_saves(void) { return !g_overlay_settings_path.empty(); }
 bool ovl_look_available(int setting) {
     return ovl_look_saves() || setting == PSX_MENU_SESSION_ANTIALIASING ||
@@ -19773,13 +19775,11 @@ void ovl_look_posted_reset(void) {
                 st.saved = it->second;
         }
         st.shown = st.saved;
-#if defined(RECOMP_LAUNCHER)
         /* Unsaved: what the launcher shows (the title's value). */
         if (st.shown.empty()) {
             const auto it = s_player_setting_values.find(id);
             if (it != s_player_setting_values.end()) st.shown = it->second;
         }
-#endif
     }
     g_look_ready = true;
 }
@@ -19889,14 +19889,12 @@ void ovl_look_save(void) {
     } catch (...) {
         return;
     }
-#if defined(RECOMP_LAUNCHER)
     for (const auto& e : edits) {
         if (!e.erase) s_player_setting_values[e.key] = e.value;
         else if (e.key == "video.dynamic_resolution")
             s_player_setting_values[e.key] =
                 s_player_setting_values["video.internal_resolution"] == "auto" ? "true" : "false";
     }
-#endif
 }
 /* Main thread: the menu's volume is kept like the launcher's. */
 void ovl_save_volume(int volume) {
@@ -21681,8 +21679,8 @@ int main(int argc, char** argv) {
             (exe_dir_from_argv(argv[0]) / "assets" / "theme_game.ini").string().c_str());
 #endif
         g_lnch_settings_path = settings_path;
-        g_overlay_settings_path = settings_path;
 #endif
+        g_overlay_settings_path = settings_path;
         std::string preservation_error;
         if (!PSXRecompV4::preserve_legacy_player_settings(settings_path,&preservation_error,
                 game_config_path ? std::filesystem::path(game_config_path) : std::filesystem::path{}))
@@ -21692,6 +21690,13 @@ int main(int argc, char** argv) {
             PSXRecompV4::load_user_settings(settings_path);
         if (us.has_volume) host_volume_set(us.volume);
         g_player_title_select_allowed=g_title_select_shortcuts;
+#if !defined(RECOMP_LAUNCHER)
+        /* The title's own values for the in-game menu's unsaved rows; a
+         * launcher build records them where it seeds the launcher. */
+        player_settings_configure(settings_path,
+            player_settings_baseline(fast_boot,bios_hle,bios_hle_keep_intro,resolved_audio_buffer_ms,memcard_dir));
+        player_settings_offer_devices(g_title_special_devices);
+#endif
         apply_extra_player_settings(us,bios_hle_keep_intro,resolved_audio_buffer_ms);
         if (us.parse_error) {
             /* The file exists but is not valid TOML: every setting in it (the
