@@ -2648,6 +2648,14 @@ extern "C" int psx_video_telemetry_capture(const char *path) {
     return present_shot_request(path);
 }
 
+#ifndef PSX_NO_DEBUG_TOOLS
+static bool present_shot_waiting(void)
+{
+    std::lock_guard<std::mutex> lk(s_present_shot_mtx);
+    return s_present_shot_pending;
+}
+#endif
+
 extern "C" int present_shot_take(char *out, int n)
 {
     if (!out || n <= 0) return 0;
@@ -11863,16 +11871,18 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
 
     /* TCP turbo is for automated validation and trace capture. It keeps the
      * simulation advancing and the debug server polling, but removes frontend
-     * presentation and wall-clock pacing. */
+     * presentation and wall-clock pacing. A staged present_shot needs a
+     * composed frame, so present unpaced until one takes it. */
+    bool manual_turbo_active = false;
 #ifndef PSX_NO_DEBUG_TOOLS
     if (debug_server_turbo_enabled()) {
         s_presentation_fast_forward = 1;
         ep.skip_pace = 1;
-        return ep;
+        if (!present_shot_waiting()) return ep;
+        manual_turbo_active = true;
     }
 #endif
 
-    bool manual_turbo_active = false;
     bool turbo_load_paced = false;
 
     /* Manual fast-forward: bounded by default so the game visibly advances and
