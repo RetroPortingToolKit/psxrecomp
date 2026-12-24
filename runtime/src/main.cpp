@@ -9739,6 +9739,8 @@ static void savestate_menu_closed(int reason) {
         host_osd_push("Save states closed", 800);
 }
 
+static bool menu_provider_open(void);
+
 static void savestate_menu_toggle(SDL_Keycode opened_by_key) {
     psx_local_mouse_reset();
     if (psx_rewind_is_open())
@@ -9750,7 +9752,9 @@ static void savestate_menu_toggle(SDL_Keycode opened_by_key) {
     psx_savestate_menu_set_handlers(savestate_submit_slot, savestate_menu_closed);
     savestate_menu_sync_overlay();
     if (!psx_savestate_menu_open()) {
-        host_osd_push("The save-state browser needs recomp-ui in this build", 1800);
+        /* A build without the browser: the title's own in-game menu. */
+        if (!menu_provider_open())
+            host_osd_push("No save-state browser in this build", 1800);
         return;
     }
     savestate_menu_open_key = opened_by_key;
@@ -20159,6 +20163,13 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title,
     g_ovl_on = true;
     psx_runtime_menu_set_fallback_enabled(0);
     std::fprintf(stdout, "psxrecomp: in-game menu ready (%s)\n", p->name ? p->name : "provider");
+}
+
+/* Main thread: opens the attached in-game menu. False when there is none. */
+static bool menu_provider_open(void) {
+    if (!g_ovl || !g_ovl->set_open) return false;
+    if (!ovl_open()) g_ovl->set_open(g_ovl->ctx, 1);
+    return true;
 }
 
 /* Debug server: menu host state (provider, open, pause, capture, snapshot). */
