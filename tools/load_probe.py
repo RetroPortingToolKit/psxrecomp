@@ -21,7 +21,9 @@ fact. Usage:
   python tools/load_probe.py --port 4470 snap
       One-shot dump of the counters this probe uses (sanity check).
 """
-import argparse, json, socket, sys, time
+import argparse, json, sys, time
+
+from debug_transport import open_connection
 
 X1_MCYC_PER_S = 33.8688  # NTSC PSX CPU clock, guest Mcyc per real second at 1x
 
@@ -38,8 +40,7 @@ class Client:
         req = {"cmd": name, "id": self.next_id}
         req.update(params)
         self.next_id += 1
-        self.sock = socket.create_connection((self.host, self.port),
-                                             timeout=self.timeout)
+        self.sock = open_connection(self.host, self.port, self.timeout)
         self.buf = b""
         self.sock.sendall((json.dumps(req) + "\n").encode())
         # Responses may span multiple lines (e.g. cdrom_bursts emits one

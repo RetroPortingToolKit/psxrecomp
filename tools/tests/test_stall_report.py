@@ -85,8 +85,7 @@ class FakeSocket:
 class StallReportTests(unittest.TestCase):
     def test_client_rejects_response_id_mismatch(self):
         socket = FakeSocket([b'{"id":99,"ok":true}\n'])
-        with mock.patch.object(STALL.socket, "create_connection",
-                               return_value=socket):
+        with mock.patch.object(STALL, "open_connection", return_value=socket):
             reply = STALL.Client("127.0.0.1", 1).cmd("ping")
         self.assertFalse(reply["ok"])
         self.assertIn("response id mismatch", reply["error"])
@@ -94,16 +93,14 @@ class StallReportTests(unittest.TestCase):
     def test_client_accepts_lock_free_ping_fast_path_id(self):
         socket = FakeSocket([
             b'{"id":0,"ok":true,"pong":true,"io_thread":true}\n'])
-        with mock.patch.object(STALL.socket, "create_connection",
-                               return_value=socket):
+        with mock.patch.object(STALL, "open_connection", return_value=socket):
             reply = STALL.Client("127.0.0.1", 1).cmd("ping")
         self.assertTrue(reply["ok"])
         self.assertEqual(reply["id"], 0)
 
     def test_client_reassembles_fragmented_response(self):
         socket = FakeSocket([b'{"id":1,', b'"ok":true}\n'])
-        with mock.patch.object(STALL.socket, "create_connection",
-                               return_value=socket):
+        with mock.patch.object(STALL, "open_connection", return_value=socket):
             reply = STALL.Client("127.0.0.1", 1).cmd("ping")
         self.assertTrue(reply["ok"])
 

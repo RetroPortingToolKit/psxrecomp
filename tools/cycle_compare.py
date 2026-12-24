@@ -72,9 +72,10 @@ Exit status:
 
 import argparse
 import json
-import socket
 import sys
 import time
+
+from debug_transport import open_connection
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_NATIVE_PORT = 4500
@@ -134,9 +135,7 @@ def _recv_one_json(sock):
 
 def query(host, port, cmd_dict, timeout=10.0):
     """One-shot: connect, send one command, receive one JSON object, close."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(timeout)
-    s.connect((host, port))
+    s = open_connection(host, port, timeout)
     try:
         s.sendall((json.dumps(cmd_dict) + "\n").encode())
         return _recv_one_json(s)
