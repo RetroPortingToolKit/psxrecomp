@@ -94,6 +94,19 @@ canonical identity to a friendly PNG/JPEG/WebP filename relative to
 `replacements`; aliases do not alter the matching identity. See the format
 guide for the supported keys and their bounds.
 
+## Preload memory
+
+On pack load or reload the runtime pins up to 512 MiB of pixel storage
+across both naming schemes. Each worker tries a standard LZ4 block over the
+entire decoded RGBA image and keeps it only if it saves space. Otherwise the
+image stays in RGBA. Images that do not fit still decode on demand.
+
+The cap covers retained pixel buffers. Worker scratch, metadata and active
+pixel views use additional CPU memory. A compressed image expands into a
+temporary RGBA view for CPU use, including the first upload and uploads after
+eviction. Reusing a resident GL texture needs no expansion. This trades some
+load and first-use time for CPU memory. GPU storage and pack files are unchanged.
+
 ## Compatibility and diagnostics
 
 Pack artwork is supplied separately. Matching depends on native game pixels
