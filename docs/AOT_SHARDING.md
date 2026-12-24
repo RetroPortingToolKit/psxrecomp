@@ -435,6 +435,11 @@ Padding used to serialize that image is not evidence of actual RAM contents.
 Do not seed, discover or guard code across unknown intervals. If a candidate
 really depends on those bytes, establish their producer or leave it unsupported.
 
+Images may repeat code: identical bytes at one address become one recipe with
+the entries of every declaration, and an image that lies inside a larger one
+does not claim its bytes a second time there. Images that only partly overlap
+in one recipe are refused by name.
+
 ## Validation and release gates
 
 Keep three different claims separate:
