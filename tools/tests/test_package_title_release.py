@@ -207,13 +207,23 @@ class LauncherChoice(unittest.TestCase):
         (self.fixture.root / 'recomp-ui/LICENSE').write_text('unused\n')
         ctx = self.context()
         ctx.config.launcher_boxart = self.fixture.root / 'README.md'
+        # Nor may what an earlier ON build left in the same folder.
+        for name in ('fonts/ui.ttf', 'img/pad.tga', 'theme_game.ini', 'psxrecomp.png', 'game/img/own.png'):
+            path = self.fixture.root / 'build/assets' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('x')
         ptr.check_launcher(ctx, {'PSX_RECOMP_UI': 'OFF'})
         self.assertIsNone(ctx.prov['recomp_ui_commit'])
         self.assertIsNone(ptr.recomp_ui_root(ctx))
         files = self.stage(ctx)
         self.assertIn('Fixture.exe', files)
         self.assertIn('licenses/psxrecomp-LICENSE', files)
-        self.assertEqual([f for f in files if 'recomp-ui' in f or f.startswith('assets/')], [])
+        self.assertEqual({f for f in files if 'recomp-ui' in f or f.startswith('assets/')},
+                         {'assets/psxrecomp.png', 'assets/game/img/own.png'})
+
+    def test_off_build_with_recomp_ui_sources_is_refused(self):
+        with self.assertRaisesRegex(ptr.PackagingError, 'compiles recomp-ui sources in'):
+            ptr.check_launcher(self.context(), {'PSX_RECOMP_UI': 'OFF', 'RECOMP_UI_ROOT': '/ui'})
 
     def test_declared_external_launcher_must_be_built_that_way(self):
         ctx = self.context('external')

@@ -1033,6 +1033,9 @@ def check_launcher(ctx, cache):
         if ctx.config.external_launcher:
             fail('PSX_RECOMP_UI=ON: this title declares an external launcher')
         return
+    if cache.get('RECOMP_UI_ROOT'):
+        fail('PSX_RECOMP_UI=OFF, but RECOMP_UI_ROOT=%s compiles recomp-ui sources in; '
+             'configure without it' % cache['RECOMP_UI_ROOT'])
     ctx.config.external_launcher = True
     ctx.config.launcher_boxart = ctx.config.generated_boxart = None
     ctx.prov['recomp_ui_commit'] = None
@@ -1291,7 +1294,10 @@ def stage_payload(ctx):
                 fail('%s missing: the recomp-ui launcher assets were not staged by the build'
                      % (exe_dir / tree))
     if (exe_dir / 'assets').is_dir():
-        shutil.copytree(exe_dir / 'assets', stage / 'assets')
+        # A reused build folder can hold what an earlier recomp-ui build staged.
+        stale = {'fonts', 'img', 'theme_game.ini'} if config.external_launcher else set()
+        shutil.copytree(exe_dir / 'assets', stage / 'assets', ignore=lambda folder, names:
+                        stale if Path(folder) == exe_dir / 'assets' else set())
     if config.generated_boxart is not None:
         config.launcher_boxart = ctx.runtime_build / config.generated_boxart
         if not config.launcher_boxart.is_file():
