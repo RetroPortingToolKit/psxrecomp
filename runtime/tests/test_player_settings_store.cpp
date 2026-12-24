@@ -81,10 +81,18 @@ int main() {
     player_setting_typed_set(volume, "audio.volume", "1e2");
     assert(volume.volume == 100);
 
+    /* Fast-forward speed is kept in tenths, without binary rounding. */
+    PlayerPreferences speed;
+    std::string tenths;
+    player_setting_typed_set(speed, "hotkeys.fast_forward_speed", "1.12");
+    assert(player_setting_typed_get(speed, "hotkeys.fast_forward_speed", tenths) && tenths == "1.1");
+
     /* Refused: unknown ids, values out of range, a renderer or a device the
      * title does not offer. */
     assert(!player_menu_setting(nullptr) && !player_menu_setting("video.nope"));
     assert(!player_menu_setting_accepts(*player_menu_setting("audio.volume"), "101"));
+    assert(!player_menu_setting_accepts(*player_menu_setting("hotkeys.fast_forward_speed"), "5.5"));
+    assert(!player_menu_setting_accepts(*player_menu_setting("hotkeys.fast_forward_mode"), "off"));
     assert(!player_menu_setting_accepts(*player_menu_setting("video.window_width"), "100"));
     assert(!player_menu_setting_accepts(*player_menu_setting("video.renderer"), "vulkan"));
     s_player_settings_vulkan = true;

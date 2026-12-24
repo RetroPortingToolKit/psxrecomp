@@ -19,7 +19,8 @@ bool menu_setting_is_live(const std::string& id) {
     return menu_setting_local(id) || id == "video.low_latency_input" ||
            id == "controller.anti_deadzone" || id == "controller.select_shortcuts" ||
            id == "controller.experimental_jogcon_force_feedback_invert" ||
-           id == "controller.mouse_sensitivity" || id == "controller.mouse_capture";
+           id == "controller.mouse_sensitivity" || id == "controller.mouse_capture" ||
+           id == "hotkeys.fast_forward_speed" || id == "hotkeys.fast_forward_mode";
 }
 /* Main thread: value is valid for id, or the title's own. */
 void menu_setting_apply(const std::string& id, const std::string& value) {
@@ -79,6 +80,13 @@ void menu_setting_apply(const std::string& id, const std::string& value) {
         g_mouse_capture_wanted = on;
         g_mouse_capture_set = true;
         mouse_capture_sync();
+    } else if (id == "hotkeys.fast_forward_speed") {
+        g_fast_forward_preference = psx_fast_forward_preference(std::strtod(value.c_str(), nullptr));
+    } else if (id == "hotkeys.fast_forward_mode") {
+        const bool toggle = value == "toggle";
+        /* The key that locked fast forward no longer unlocks it. */
+        if (g_fast_forward_toggle_mode && !toggle) g_manual_turbo_latched = 0;
+        g_fast_forward_toggle_mode = toggle;
     }
 }
 /* Main thread, each frame. A posted value stays in g_menu_live until the
