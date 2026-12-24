@@ -62,6 +62,12 @@ How the two configs relate:
 [audit]
 ```
 
+`prepare_disc.in_place = true` (default `false`) leaves a raw `.cue`/`.bin` dump
+where it is: `generate` extracts only the boot files into `out_dir` instead of
+copying every track, and reads the disc from the path it was given. Do not set it
+in a title whose `game.disc` relies on the copy in `out_dir`. ISO, CHD and
+2448-byte dumps are still converted into `out_dir`.
+
 `[prepare_disc]` digests identify the main track only. See
 [disc companions](DISC_COMPANIONS.md) for the separate SBI input gate,
 exact revision coverage, and preparation receipts. No SBI configuration key

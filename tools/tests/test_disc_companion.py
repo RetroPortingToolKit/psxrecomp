@@ -124,6 +124,30 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(receipt["source_data_track"]["sha1"], self.sha1)
         self.assertEqual(before, self.image.read_bytes())
 
+    def test_in_place_reads_a_multitrack_disc_without_copying_it(self):
+        disc = self.root / "library"
+        disc.mkdir()
+        track = disc / self.image.name
+        track.write_bytes(self.image.read_bytes())
+        (disc / "audio.bin").write_bytes(bytes(2352 * 2))
+        cue = disc / "Album.cue"
+        cue.write_text(f'FILE "{track.name}" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00\n'
+                       'FILE "audio.bin" BINARY\n TRACK 02 AUDIO\n INDEX 01 00:00:00\n')
+        cue.with_suffix(".sbi").write_bytes(SBI)
+        before = {p.name: p.read_bytes() for p in disc.iterdir()}
+        self.config.write_text(self.config.read_text(encoding="utf-8") + "in_place = true\n", encoding="utf-8")
+        out = self.root / "output"
+        code, message = self.prepare(cue, out)
+        self.assertEqual(code, 0, message)
+        self.assertIn(f"RESULT_CUE={cue}", message)
+        self.assertEqual({p.name for p in out.iterdir()}, {"SYSTEM.CNF", BOOT, "Album.disc-receipt.json"})
+        self.assertEqual({p.name: p.read_bytes() for p in disc.iterdir()}, before)
+        # A bare track has no cue to open in place, so it is still prepared.
+        track.with_suffix(".sbi").write_bytes(SBI)
+        code, message = self.prepare(track, self.root / "converted")
+        self.assertEqual(code, 0, message)
+        self.assertIn(f"RESULT_CUE={self.root / 'converted' / 'renamed.cue'}", message)
+
     def test_cue_basename_multitrack_and_cdda_preserved(self):
         cue = self.root / "Album.cue"
         audio = self.root / "audio.bin"
