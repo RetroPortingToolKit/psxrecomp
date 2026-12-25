@@ -76,35 +76,41 @@ with an artifact but no matching checksum is incomplete.
 
 ## Save states from an older release
 
-A player's own load takes a save state from an older build of the title when it
-fits the new one. All of these must match:
+Do not promise players that save states carry over to a new release: a state is
+only sure to load in the build that made it. Release notes tell players to save
+to the memory card before they update. Memory cards are not affected.
 
-- the BIOS, the game, and the size of main memory;
+A state from another build is still tried when a player loads it, and loads when
+all of these match:
+
+- the BIOS, the game (its entry address and the executable the build was
+  generated from), and the size of main memory;
 - the save format: `BOOT_STATE_VERSION` and `BOOT_STATE_FORMAT_REVISION`;
 - the faithful or enhanced profile, the PGXP or widescreen code flavor, and
   `PSX_SAVESTATE_IMPL_TAG`;
 - the extra memory of mods and enhancements, and the mods that keep data in the
   state;
-- the address the game resumes at, which must be in game memory. A save made
-  while the BIOS runs waits up to half a second for game code.
+- the address the game resumes at, and that of every other runnable thread, which
+  must be in game memory. A save made while the BIOS runs waits up to half a
+  second for game code, then saves anyway.
 
-Otherwise the state is refused and the running game does not change. The log says
-what differs, and `savestate_slot_compatible()` (`savestate.h`) gives the same
-text for one slot, so a menu can mark such states. Netplay, rewind, input
-recordings and checkpoints always need the exact build.
+Otherwise the state is refused, the running game does not change, and the player
+is told that the state does not fit. The log says what differs, and
+`savestate_slot_compatible()` (`savestate.h`) gives the same text for one slot.
+Netplay, rewind, input recordings, replays and checkpoints always need the exact
+build, and so do the states of external arcade boards. States without a build
+record (`no_build_record` in the log) stay with their own build.
 
-Before a release:
+The check compares numbers, not behaviour. Whoever changes these keeps it honest:
 
-- Try one state from the release before it. If states are refused, say so in the
-  release notes and tell players to save to the memory card before they update.
-  Memory cards are not affected.
-- States from toolkit versions before this record existed (`no_build_record` in
-  the log) stay with their own build.
-- The check cannot see a change in your own mods or hooks that gives their saved
-  memory a new meaning. Change their data version when that happens.
-- When you change a save state section, raise one of the two format numbers.
-  `runtime/tests/test_save_state_format.py` fails until you do. Old states are
-  then refused, not misread.
+- A changed state section needs one of the two format numbers raised, so that old
+  states are refused and not misread. `runtime/tests/test_save_state_format.py`
+  fails until that is done. It cannot see a saved value that gets a new meaning in
+  other code; raise a number for that too.
+- Mods or hooks that give their saved memory a new meaning need a new data
+  version (`PSXModSnapshotProvider.version`), and a native replacement whose
+  private execution state changes needs a new `SNAPSHOT_TAG`
+  ([GUEST_IMPLEMENTATIONS.md](GUEST_IMPLEMENTATIONS.md)).
 
 ## What the command does
 

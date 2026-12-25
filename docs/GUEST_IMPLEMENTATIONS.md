@@ -37,7 +37,8 @@ implementation in that CMake build. Use separate build directories for HLE
 and LLE. Call the helper once per routine family, listing every runtime variant.
 
 Each HLE family needs a stable, distinct, nonzero 32-bit `SNAPSHOT_TAG`.
-Change its tag when saved private execution state becomes incompatible.
+Change its tag when saved private execution state becomes incompatible: a
+player's state from another build loads when the tags match.
 Selected family tags are XOR-composed into `PSX_SAVESTATE_IMPL_TAG`, which the
 snapshot loader checks before applying state. All-LLE uses zero. Memory-card
 formats are unaffected. Tags identify compatible execution boundaries rather
