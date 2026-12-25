@@ -19,6 +19,12 @@ void psx_stick_to_dualshock(int16_t x, int16_t y,
                             int deadzone, int anti_deadzone,
                             uint8_t *out_x, uint8_t *out_y);
 
+/* A player's own dead zone; a negative one is not set and takes the shared one.
+ * 0 is a choice: no dead zone. */
+static inline int psx_stick_deadzone(int own, int shared) {
+    return own >= 0 ? own : shared;
+}
+
 #ifdef __cplusplus
 }
 #endif
