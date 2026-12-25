@@ -38,6 +38,30 @@ Missing or changed files fail with the filename and expected/observed hash.
 Game IDs and any additional executable or raw-disc targets still apply.
 Older runtimes reject format 15 instead of silently ignoring these guards.
 
+Prefer this target over `disc_sha256`: name the boot program and the data files
+the package hooks, patches or reads, and leave out movies, music and other files
+it never touches. Players then may use any image that holds the same game data.
+
+Format 16 also accepts the file's first sector. Declare it for every file that a
+`disc_user` or `disc_raw` operation addresses, because those operations use disc
+sectors and not file offsets:
+
+```toml
+format_version = 16
+[target.disc_files]
+"SLUS_000.00" = "<SHA-256>"
+"GAME.DAT" = { sha256 = "<SHA-256>", lba = 211998 }
+```
+
+With format 16 a `disc_files` target may replace `disc_sha256` for `[[overlay]]`
+operations too, when every overlay has `expected_sha256`. For a package without
+`disc_sha256` the expected bytes of all active disc patches are checked on the
+untouched disc before the plan is installed. A mismatch refuses the start and
+names the file and sector; the check at read time stays as well.
+
+File hashes are measured once per image and kept in the media cache. A receipt is
+valid only for the same image digest, mount path and CUE text.
+
 The full raw-disc digest remains part of content-plan and netplay identity;
 matching file targets do not declare different disc images network-compatible.
 Runtime write guards, conflicts and transactional rollback remain unchanged.
@@ -828,8 +852,9 @@ retained in memory. Enabled payloads are loaded and reverified during
 resolution, then indexed by target and LBA before boot. A CD read performs a
 direct indexed lookup rather than scanning every installed mod.
 
-Feature disc overlays require an exact `disc_sha256` on every target entry.
-`expected_sha256` can additionally guard the replaced stock range.
+Feature disc overlays require an exact `disc_sha256` on every target entry, or
+format 16 with `disc_files` on every target entry and `expected_sha256` on every
+overlay. `expected_sha256` guards the replaced stock range in both cases.
 
 Format 10 also supports an overlay sourced from a verified same-feature
 `[[resource]]` with `format = "file"`. Declare exactly one of `file` or

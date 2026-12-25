@@ -1,5 +1,6 @@
 #pragma once
 
+#include "disc_file_identity.h"
 #include "disc_path.h"
 #include "disc_toc_fingerprint.h"
 #include "iso_reader.h"
@@ -42,6 +43,33 @@ inline bool disc_file_sha256(PS1::ISOReader& disc, const std::string& path,
         text << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
     out = text.str();
     return true;
+}
+
+// The same measurement with the sector where the file starts. An unreadable
+// file is an empty digest, which matches no requirement.
+inline DiscFileIdentity measure_disc_file(PS1::ISOReader& disc, const std::string& path) {
+    DiscFileIdentity file;
+    PS1::ISOFileEntry entry{};
+    if (disc_file_sha256(disc, path, file.sha256) && disc.FindFile(path, entry))
+        file.lba = entry.lba;
+    return file;
+}
+
+// The ISO file that holds a sector, for messages; empty outside every file.
+inline std::string disc_file_at(PS1::ISOReader& disc, uint32_t lba,
+                                const std::string& directory = {}, int depth = 0) {
+    if (depth > 8) return {};
+    for (const auto& entry : disc.ListFiles(directory)) {
+        const std::string path = directory.empty() ? entry.name : directory + "/" + entry.name;
+        if (entry.is_directory) {
+            const std::string inside = entry.name.empty() || entry.name == "." || entry.name == ".."
+                ? std::string() : disc_file_at(disc, lba, path, depth + 1);
+            if (!inside.empty()) return inside;
+        } else if (lba >= entry.lba && lba - entry.lba < (uint64_t(entry.size) + 2047u) / 2048u) {
+            return path;
+        }
+    }
+    return {};
 }
 
 // One byte identity for package targets and mandatory original-disc policy:
@@ -150,9 +178,39 @@ inline bool required_disc_content_matches(const std::filesystem::path& path,
     return false;
 }
 
+// [game.required_disc_files]: the original files a title needs, for a title
+// that accepts every image holding them instead of one exact image.
+inline DiscFileIdentities& required_disc_files() {
+    static DiscFileIdentities files;
+    return files;
+}
+
+inline bool required_disc_files_match(const std::filesystem::path& path,
+        const DiscFileIdentities& expected, std::string* error = nullptr) {
+    if (expected.empty()) return true;
+    PS1::ISOReader reader;
+    if (path.empty() || !reader.Open(resolve_disc_path(path).mount.string())) {
+        if (error) *error = "Cannot verify the required original disc. Select the original supported disc image.";
+        return false;
+    }
+    DiscFileIdentities measured;
+    std::string reason;
+    // Stop at the first file that does not match: another game's disc must
+    // not cost a full pass over the list.
+    for (const auto& file : expected) {
+        measured[file.first] = measure_disc_file(reader, file.first);
+        if (disc_files_match({file}, measured, reason)) continue;
+        if (error) *error = "Unsupported disc image: " + reason +
+            ". Use the original disc; apply changes through Mods.";
+        return false;
+    }
+    return true;
+}
+
 inline bool required_original_disc_matches(const std::filesystem::path& path,
                                            std::string* error = nullptr) {
-    return required_disc_content_matches(path, required_disc_sha256(), error, required_disc_fps());
+    return required_disc_content_matches(path, required_disc_sha256(), error, required_disc_fps()) &&
+        required_disc_files_match(path, required_disc_files(), error);
 }
 
 } // namespace PSXRecompV4

@@ -180,7 +180,7 @@ the target placeholders and the illustrative address with surveyed values.
 Do not paste the address into an unrelated title.
 
 ```toml
-format_version = 10
+format_version = 15
 id = "yourname.starting-lives"
 version = "1.0.0"
 name = "Starting Lives"
@@ -191,7 +191,9 @@ save_compatibility = "shared"
 
 [[target]]
 game_id = "REPLACE_WITH_EXACT_GAME_ID"
-disc_sha256 = "REPLACE_WITH_STOCK_DISC_SHA256"
+
+[target.disc_files]
+"SLUS_000.00" = "REPLACE_WITH_STOCK_PROGRAM_SHA256"
 
 [[feature]]
 id = "starting-lives"
@@ -233,6 +235,14 @@ Copy known target identities from the game's manifests and source where
 possible. `exe_sha256`, when used, hashes the loose **PS-X EXE file**, not the
 native PC executable; some releases do not carry that loose file, so requiring
 it can make an otherwise correct package incompatible with those releases.
+
+Prefer `[target.disc_files]`: list the program and the data files the mod hooks,
+patches or reads, each with the SHA-256 of the file's exact bytes as stored on
+the disc. The mod then works with every disc image that holds the same data,
+whatever its movies, music or error-correction bytes. Use the
+`{ sha256 = "...", lba = N }` form (format version 16) for a file the mod
+addresses by sector. Require a whole-image `disc_sha256` only when the mod really
+depends on the whole image, and write down why.
 
 For a typical BIN/CUE, `disc_sha256` hashes the resolved BIN data track,
 **not the CUE text**. For CHD, the current runtime decodes the disc and hashes
@@ -340,8 +350,9 @@ range; it does not insert space into the disc. Hash the replacement file for
 range in the selected target stream**, not the whole disc or raw sectors
 when the target is `disc_user`.
 
-Every target row must declare an exact `disc_sha256` when using feature disc
-overlays. Include the payload in the archive, update its hash whenever it
+Every target row must identify the original data when using feature disc
+overlays: `disc_files` plus an `expected_sha256` on every overlay (format version
+16), or an exact `disc_sha256`. Include the payload in the archive, update its hash whenever it
 changes, and pack using the same command as the first example. The loader
 checks payloads during installation/scanning and checks enabled payloads again
 during resolution.
