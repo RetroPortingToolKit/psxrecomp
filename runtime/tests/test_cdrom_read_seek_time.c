@@ -426,11 +426,47 @@ static void retries_spread_and_replay(void) {
     free(wire);
 }
 
+/* Issue #1149 at every CD Speed, and in a warm route: a flat fast pace must not
+ * give every retry the same time either. The spread is sped up with the disc, so
+ * a load gains at most that share of one sector's pace. */
+static void fast_retries_spread_too(void) {
+    static int delays[RETRIES];
+    const int real = CDROM_SINGLE_SPEED_SECTOR_CYCLES / 2;
+    for (int divisor = 0; divisor <= 33; divisor = divisor ? divisor * 2 : 1) {
+        const int warm = divisor == 32;          /* last round: the route's own pace */
+        setup(); set_mode(0x80);
+        if (warm) {
+            const int lba = 7050;
+            cdrom_register_warm_route(16, &lba, 1, 32);
+            setloc(16);
+        } else {
+            cdrom_set_speed(divisor);
+        }
+        retry_read(delays, 1);
+        retry_read(delays, RETRIES);
+        CHECK(!warm || s_warm_route_active);
+        const int pace = sector_delay_cycles();
+        const int most = (int)((int64_t)CDROM_SEEK_SPREAD_CYCLES * pace / real);
+        int lo = delays[0], hi = delays[0], same = 0;
+        for (int i = 1; i < RETRIES; i++) {
+            if (delays[i] < lo) lo = delays[i];
+            if (delays[i] > hi) hi = delays[i];
+            same += delays[i] == delays[i - 1];
+        }
+        CHECK(same < 3);
+        CHECK(hi - lo > most / 2 && hi - lo <= most + 1);
+        if (divisor != 1) CHECK(lo >= pace && hi <= pace + most + 1);
+        cdrom_set_speed(1);
+        cdrom_warm_route_set_enabled(0);
+    }
+}
+
 int main(void) {
     the_model();
     far_reads_take_many_frames();
     near_read_from_pause();
     retries_spread_and_replay();
+    fast_retries_spread_too();
     far_and_resumed_reads();
     motor_off_and_standby();
     explicit_seeks_use_the_same_time();
