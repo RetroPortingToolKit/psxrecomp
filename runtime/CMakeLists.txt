@@ -1376,14 +1376,29 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
 
     # One set of controller settings, applied before either launch path starts
     # SDL's gamepads.
-    add_executable(host_controller_hints_test tests/test_host_controller_hints.c)
-    target_include_directories(host_controller_hints_test PRIVATE
-        include ${PSX_SDL_INCLUDE_DIRS})
-    target_compile_definitions(host_controller_hints_test PRIVATE
-        SDL_MAIN_HANDLED
-        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
-    target_link_libraries(host_controller_hints_test PRIVATE ${PSX_SDL_LIBRARIES})
-    add_test(NAME host_controller_hints_test COMMAND host_controller_hints_test)
+    function(add_host_controller_hints_test target raw correlate env_raw)
+        add_executable(${target} tests/test_host_controller_hints.c)
+        target_include_directories(${target} PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+        target_compile_definitions(${target} PRIVATE SDL_MAIN_HANDLED
+            $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+        target_link_libraries(${target} PRIVATE ${PSX_SDL_LIBRARIES})
+
+        # Pass the expected values independently of the feature definition.
+        set(env ${CMAKE_COMMAND} -E env
+            --unset=SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS --unset=SDL_JOYSTICK_HIDAPI
+            --unset=SDL_JOYSTICK_HIDAPI_XBOX --unset=SDL_JOYSTICK_HIDAPI_STEAM)
+        add_test(NAME ${target} COMMAND ${env}
+            --unset=SDL_JOYSTICK_RAWINPUT --unset=SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT
+            $<TARGET_FILE:${target}> ${raw} ${correlate})
+        add_test(NAME ${target}_env COMMAND ${env}
+            SDL_JOYSTICK_RAWINPUT=${env_raw} SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT=1
+            $<TARGET_FILE:${target}> ${env_raw} 1)
+    endfunction()
+    add_host_controller_hints_test(host_controller_hints_test 0 "" 1)
+    if(WIN32 AND PSX_SDL3)
+        add_host_controller_hints_test(host_controller_hints_raw_test 1 0 0)
+        target_compile_definitions(host_controller_hints_raw_test PRIVATE PSX_WINDOWS_RAW_MULTITAP=1)
+    endif()
     if(Python3_Interpreter_FOUND)
         add_test(NAME host_controller_hints_order
             COMMAND ${Python3_EXECUTABLE}
