@@ -719,7 +719,14 @@ bool target_matches(const ModPackage& package, const std::string& game,
          * still matches nothing, so a malformed manifest fails loudly. */
         if (target.game_id != "*" && target.game_id != game) continue;
         if (!target.exe_sha256.empty() && target.exe_sha256 != exe) continue;
-        if (!target.disc_sha256.empty() && target.disc_sha256 != disc) continue;
+        if (!target.disc_sha256.empty() && target.disc_sha256 != disc) {
+            /* Same game, other disc image: say so, or a player only learns
+             * that no mod works. */
+            if (reason.empty()) reason = "this mod needs a different disc image of the game; "
+                "expected SHA-256 " + target.disc_sha256 + "; your disc image has " +
+                (disc.empty() ? "no readable data" : disc);
+            continue;
+        }
         bool files_match = true;
         for (const auto& [path, expected] : target.disc_files) {
             const auto found = disc_files.find(path);

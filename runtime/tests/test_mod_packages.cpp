@@ -2439,6 +2439,13 @@ int main() {
         ModPackageManager manager(folder);
         check(manager.scan(&error) && manager.scan_errors().empty(),"resource overlay scans before generated file exists");
         check(manager.resolve("SLUS-TEST",{},disc_hash,true).ok,"preview defers prepared resource overlay");
+        const std::string other_disc(64,'b');
+        const auto wrong_disc=manager.resolve("SLUS-TEST",{},other_disc,true);
+        check(!wrong_disc.ok && !wrong_disc.errors.empty() &&
+              wrong_disc.errors[0].find("needs a different disc image")!=std::string::npos &&
+              wrong_disc.errors[0].find(disc_hash)!=std::string::npos &&
+              wrong_disc.errors[0].find(other_disc)!=std::string::npos,
+              "another image of the same game names both disc hashes");
         check(!manager.resolve("SLUS-TEST",{},disc_hash).ok,"runtime refuses missing overlay source");
         write_bytes(asset,bytes);
         check(manager.set_feature_resource_path("prepared.overlay","active","asset",asset,&error),error.c_str());
