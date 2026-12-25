@@ -169,6 +169,25 @@ static uint32_t savestate_resolve_resume_pc(const CPUState* cpu, uint32_t hint)
     return 0;
 }
 
+#if PSX_PORTABLE_SAVE_STATES
+/* A player's own load may take a state from another build. Netplay peers and
+ * input recordings need the exact build, so both keep the strict check. */
+static int s_load_any_build;
+static int load_any_build(void)
+{
+    return s_load_any_build && !psx_netplay_active() && !g_input_replay_on;
+}
+#endif
+
+static int load_state_file(const char* path, CPUState* cpu, BootStateResumeAccept accept)
+{
+#if PSX_PORTABLE_SAVE_STATES
+    if (load_any_build())
+        return boot_state_load_any_build(path, s_bios_checksum, s_entry_pc, cpu, accept);
+#endif
+    return boot_state_load_checked(path, s_bios_checksum, s_entry_pc, cpu, accept);
+}
+
 static int savestate_resume_pc_ok(uint32_t pc)
 {
     return pc != 0u && (pc & 3u) == 0u && psx_is_dispatchable(pc) &&
@@ -817,6 +836,14 @@ int savestate_slot_compatible(int slot, char* reason, size_t reason_cap) {
             snprintf(reason, reason_cap, "missing");
         return 0;
     }
+#if PSX_PORTABLE_SAVE_STATES
+    /* The answer for the load that could follow: exact during netplay and
+     * input recording, as load_any_build(). */
+    if (!psx_netplay_active() && !g_input_replay_on)
+        ok = boot_state_check_buffer_any_build(data, size, s_bios_checksum, s_entry_pc,
+                                               reason, reason_cap);
+    else
+#endif
     ok = boot_state_check_buffer(data, size, s_bios_checksum, s_entry_pc,
                                  reason, reason_cap);
     free(data);
@@ -835,6 +862,26 @@ static int state_file_header_ok(const char* path) {
     fclose(f);
     return boot_state_check_buffer(head, got, s_bios_checksum, s_entry_pc,
                                    reason, sizeof(reason));
+}
+
+static int read_state_file(const char* path, uint8_t** data_out, size_t* size_out);
+
+/* 1 when a pending slot load would accept this file. */
+static int state_file_loadable(const char* path) {
+#if PSX_PORTABLE_SAVE_STATES
+    if (load_any_build()) {
+        uint8_t* data = NULL;
+        size_t size = 0;
+        char reason[256];
+        int ok;
+        if (!read_state_file(path, &data, &size)) return 0;
+        ok = boot_state_check_buffer_any_build(data, size, s_bios_checksum, s_entry_pc,
+                                               reason, sizeof(reason));
+        free(data);
+        return ok;
+    }
+#endif
+    return state_file_header_ok(path);
 }
 
 static int read_state_file(const char* path, uint8_t** data_out, size_t* size_out) {
@@ -952,6 +999,9 @@ static int request_load_inner(int slot) {
     }
     s_load_failed = 0;
     s_load_completed = 0;
+#if PSX_PORTABLE_SAVE_STATES
+    s_load_any_build = 0;
+#endif
     s_load_pending = slot;
     s_status_polls = 0;
     s_status_wait = "boundary";
@@ -968,7 +1018,13 @@ int savestate_request_save(int slot) {
 
 int savestate_request_load(int slot) {
     if (netplay_user_blocked()) return 0;
+#if PSX_PORTABLE_SAVE_STATES
+    if (!request_load_inner(slot)) return 0;
+    s_load_any_build = 1;
+    return 1;
+#else
     return request_load_inner(slot);
+#endif
 }
 
 int savestate_request_save_protocol(int slot) {
@@ -1175,6 +1231,14 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
         int pc_matches_cpu = cpu && cpu->pc != 0u &&
                              (((cpu->pc ^ pc) & 0x1FFFFFFFu) == 0u);
         int pc_ok = savestate_resume_pc_ok(pc);
+#if PSX_PORTABLE_SAVE_STATES
+        /* Another build may not be able to resume inside the BIOS. Calls into
+         * it are short, so wait up to half a second for game code first. */
+        if (pc_ok && !s_anchor_pending && !psx_netplay_active() && !g_input_replay_on &&
+            !boot_state_resume_pc_portable(pc) &&
+            (s_save_defer_slot != slot || savestate_mono_ms() - s_save_defer_t0 < 500.0))
+            pc_ok = 0;
+#endif
         if ((resume_pc == 0u && !pc_matches_cpu) || !snapshot_safe || !pc_ok) {
             /* FMV/present edges often poll with hint=0; wait briefly for a
              * sticky BB / IRQ latch rather than writing pc=0 poison. */
@@ -1357,9 +1421,8 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
             char refusal[160];
             refusal[0] = '\0';
             if (state_disc == s_disc_number) {
-                loaded = boot_state_load_checked(path, s_bios_checksum, s_entry_pc,
-                                                 cpu, savestate_resume_pc_ok);
-            } else if (!state_file_header_ok(path)) {
+                loaded = load_state_file(path, cpu, savestate_resume_pc_ok);
+            } else if (!state_file_loadable(path)) {
                 fprintf(stderr, "savestate: slot %d (disc %d) is not a state of this build\n",
                         slot, state_disc);
             } else if (!cdrom_disc_restore_begin(local_disc_for_token(state_disc))) {
@@ -1367,8 +1430,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                          "This state needs disc %d, which could not be mounted",
                          state_disc);
             } else {
-                loaded = boot_state_load_checked(path, s_bios_checksum, s_entry_pc,
-                                                 cpu, savestate_resume_pc_ok);
+                loaded = load_state_file(path, cpu, savestate_resume_pc_ok);
                 /* A refused load puts the previous disc back before the
                  * rollback below restores the machine that ran on it. */
                 cdrom_disc_restore_end(loaded);

@@ -64,6 +64,14 @@ extern "C" {
  * and 24-bit shaded polyline colours (GPU); v20 requires host state too.
  * Reject all earlier snapshots at the header before changing the live machine. */
 #define BOOT_STATE_VERSION_MIN_READ 19u
+/* PSX_PORTABLE_SAVE_STATES (runtime.cmake, OFF by default): a state saved to a
+ * file also records what a later build must share with this one, and a player's
+ * own load accepts it from another build when all of that matches. Netplay,
+ * rewind, replays and checkpoints keep the exact-build check.
+ *
+ * Raise this when a section changes in a way that BOOT_STATE_VERSION does not
+ * cover. tests/test_save_state_format.py fails until one of the two rises. */
+#define BOOT_STATE_FORMAT_REVISION 1u
 /* Section pad bit0: payload is u32 LE uncompressed_len + zlib deflate bytes. */
 #define BOOT_STATE_SEC_ZLIB 1u
 
@@ -108,6 +116,10 @@ enum {
     BS_SEC_MEMCTRL    = 0x1A, /* 18 u32: memory control, RAM_SIZE, CACHE_CTRL */
     BS_SEC_IRQ_TIMING = 0x1F, /* 64 B: IRQ cooldown, SIO progress and the
                                  deferred thread switch; layout in boot_state.c */
+    BS_SEC_BUILD = 0x444C4942, /* "BILD", 8 u32: record version, format revision,
+                                  enhanced profile, implementation tag, codegen
+                                  version, ABI tag, execution cookie, zero.
+                                  PSX_PORTABLE_SAVE_STATES files only. */
     BS_SEC_MOD_HOST = 0x16, /* enabled trusted-title host snapshot providers */
     BS_SEC_GAME_START = 0x12, /* u32 LE boolean: BIOS-to-game handoff completed */
     BS_SEC_MODMEM = 0x11,  /* allocated opt-in CPU/GPU enhancement arenas */
@@ -224,6 +236,22 @@ int boot_state_load_buffer_quiet(const uint8_t* file, size_t file_len,
 int  boot_state_check_buffer(const uint8_t* file, size_t file_len,
                              uint32_t bios_checksum, uint32_t entry_pc,
                              char* reason, size_t reason_cap);
+
+#if PSX_PORTABLE_SAVE_STATES
+/* The two calls above for a player's own load: they also accept a state from
+ * another build whose BS_SEC_BUILD record, BIOS, game, memory size, mods and
+ * resume address fit this one. */
+int  boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
+                                       uint32_t bios_checksum, uint32_t entry_pc,
+                                       char* reason, size_t reason_cap);
+int  boot_state_load_any_build(const char* path, uint32_t bios_checksum,
+                               uint32_t entry_pc, CPUState* cpu,
+                               BootStateResumeAccept accept);
+/* 1 when any build can resume at pc: an instruction in main RAM above the
+ * kernel, which the interpreter runs when it has no compiled entry. A BIOS
+ * address needs an entry that another build may not have. */
+int  boot_state_resume_pc_portable(uint32_t pc);
+#endif
 
 /* Register a deferred capture: when boot_state_trigger_capture() fires (from
  * fntrace at game-start), serialize to path. One-shot. */

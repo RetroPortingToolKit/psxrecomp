@@ -127,6 +127,9 @@ cmake -S runtime -B runtime/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build runtime/build --target psx-runtime
 ```
 
+Add `-DPSX_PORTABLE_SAVE_STATES=ON` to let players load save states made by
+another build; see [Releasing a title](RELEASING_A_TITLE.md#keeping-save-states-across-updates).
+
 The recompiler writes `runtime/include/overlay_codegen_hash.h` inside its build
 directory. A runtime build writes its copy inside that runtime build directory.
 Neither build changes the source checkout. Setup packaging copies the exact

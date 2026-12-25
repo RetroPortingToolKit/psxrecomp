@@ -12,6 +12,8 @@
  *     mounted, when the state is refused after the mount, or when its header
  *     is not this build's;
  *   - netplay, and a recorded input replay, see only the mounted disc;
+ *   - built with PSX_PORTABLE_SAVE_STATES, only a player's own load takes a
+ *     state from another build, and the slot check gives the same answer;
  *   - the BIOS folder is named after the booted image, and its old states
  *     move out of scph1001/ once (PS1B-291).
  *
@@ -48,9 +50,10 @@ static int  s_load_result = 1;
 static int  s_header_ok = 1;
 static int  s_rollbacks;
 static const char kExternalState[] = "external state";
+static int  s_saves;
 
 int boot_state_save(const CPUState* cpu, uint32_t bios, uint32_t entry, const char* path) {
-    (void)cpu; (void)bios; (void)entry; (void)path; return 0;
+    (void)cpu; (void)bios; (void)entry; (void)path; s_saves++; return 1;
 }
 int boot_state_load_checked(const char* path, uint32_t bios, uint32_t entry,
                             CPUState* cpu, BootStateResumeAccept accept) {
@@ -90,6 +93,20 @@ int boot_state_check_buffer(const uint8_t* data, size_t size, uint32_t bios,
     if (reason && cap) reason[0] = '\0';
     return s_header_ok;
 }
+
+#if PSX_PORTABLE_SAVE_STATES
+static int s_other_build_ok, s_any_build_loads;
+int boot_state_check_buffer_any_build(const uint8_t* data, size_t size, uint32_t bios,
+                                      uint32_t entry, char* reason, size_t cap) {
+    return boot_state_check_buffer(data, size, bios, entry, reason, cap) || s_other_build_ok;
+}
+int boot_state_load_any_build(const char* path, uint32_t bios, uint32_t entry,
+                              CPUState* cpu, BootStateResumeAccept accept) {
+    s_any_build_loads++;
+    return boot_state_load_checked(path, bios, entry, cpu, accept);
+}
+int boot_state_resume_pc_portable(uint32_t pc) { return (pc & 0x1FFFFFFFu) - 0x10000u < 0x1F0000u; }
+#endif
 
 /* ---- stub drive: the mounted disc and the restore mount ------------------- */
 
@@ -399,6 +416,63 @@ static void file_load_preserves_slot(CPUState* cpu) {
     unplant(0, 0);
 }
 
+#if PSX_PORTABLE_SAVE_STATES
+static void state_from_another_build(CPUState* cpu) {
+    char reason[160];
+    double start;
+    plant(2, 6, T_NEW);
+
+    /* A player's load takes it, disc change included, and the menu says so. */
+    launch(1, 2);
+    s_header_ok = 0;
+    s_other_build_ok = 1;
+    s_any_build_loads = 0;
+    CHECK(savestate_slot_compatible(6, reason, sizeof(reason)));
+    CHECK(load(cpu, 6) && s_any_build_loads == 1 && s_mounted == 2);
+
+    /* One that does not fit is refused by both, before the disc changes. */
+    launch(1, 2);
+    s_header_ok = s_other_build_ok = 0;
+    CHECK(!savestate_slot_compatible(6, reason, sizeof(reason)));
+    CHECK(!load(cpu, 6) && s_mounted == 1 && s_begin_calls == 0);
+
+    /* Netplay and a recording ask for this exact build. */
+    s_other_build_ok = 1;
+    s_any_build_loads = 0;
+    g_input_replay_on = 1;
+    CHECK(!savestate_slot_compatible(6, reason, sizeof(reason)));
+    CHECK(!load(cpu, 6) && s_any_build_loads == 0);
+    g_input_replay_on = 0;
+    CHECK(savestate_request_load(6));       /* an earlier request leaves no trace */
+    s_load_pending = -1;
+    s_netplay = 1;
+    CHECK(!savestate_slot_compatible(6, reason, sizeof(reason)));
+    CHECK(savestate_request_load_protocol(6) && !load_any_build());
+    s_netplay = 0;
+    CHECK(!load_any_build());
+    s_load_pending = -1;
+    g_psx_savestate_pending = 0;
+    unplant(2, 6);
+
+    /* A save inside the BIOS waits for game code, but not for long. */
+    launch(1, 1);
+    s_saves = 0;
+    CHECK(savestate_request_save(1));
+    cpu->pc = 0xBFC01000u;
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 0 && savestate_pending());
+    cpu->pc = 0x80012000u;
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 1 && !savestate_pending());
+
+    CHECK(savestate_request_save(1));
+    cpu->pc = 0xBFC01000u;
+    start = savestate_mono_ms();
+    while (s_saves == 1 && savestate_mono_ms() - start < 1500.0) savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 2 && savestate_mono_ms() - start >= 499.0);
+}
+#endif
+
 /* PS1B-291: the BIOS folder is named after the booted image, and that image's
  * older build snapshots stay untouched in the old folder. */
 static void plant_header(const char* path, uint32_t cksum) {
@@ -490,6 +564,9 @@ int main(int argc, char** argv) {
     mounted_disc_only();
     single_disc_unchanged();
     file_load_preserves_slot(&cpu);
+#if PSX_PORTABLE_SAVE_STATES
+    state_from_another_build(&cpu);
+#endif
     bios_folder_named_after_image();
 
     if (s_fails) {
