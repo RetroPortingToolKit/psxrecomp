@@ -372,7 +372,10 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
             if (!hd_texture_pack_create(root, &next->beetle, error, capacity)) return 0;
         } else {
             char ignored[256]{};
-            hd_texture_pack_create(root, &next->beetle, ignored, sizeof(ignored));
+            /* Numeric names put where hashed names go are still a pack. */
+            if (!hd_texture_pack_create(root, &next->beetle, ignored, sizeof(ignored)))
+                hd_texture_pack_create(psx_path::utf8(std::filesystem::u8path(root) / "replacements").c_str(),
+                                       &next->beetle, ignored, sizeof(ignored));
         }
         if (!next->beetle) {
             auto directory = std::filesystem::u8path(root);
@@ -454,6 +457,10 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         }
         std::fprintf(stdout, "psxrecomp: texture pack '%s': %zu replacements, %zu ambiguous, %zu ignored\n",
                      session->root.c_str(), replacements_found, ambiguous, info.ignored_count);
+        if (session->replacements && !replacements_found)
+            std::fprintf(stderr, "psxrecomp: texture pack '%s' has no usable picture: the original textures stay. "
+                         "Check that this is the folder that holds Hashes.ini or replacements.\n",
+                         session->root.c_str());
         if (info.diagnostic && info.diagnostic[0])
             std::fprintf(stderr, "psxrecomp: texture pack: %s\n", info.diagnostic);
         return 1;
