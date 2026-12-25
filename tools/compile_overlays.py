@@ -4988,20 +4988,27 @@ def static_fragment_job(entry: int, image_key, args):
 
     Module-level and self-contained so it runs in a ProcessPoolExecutor.
     Returns (part or None, reason)."""
-    data, load_addr, size, phys_addr, guard_bytes, boundaries = \
-        _STATIC_IMAGE_SOURCES[image_key]
+    (data, load_addr, size, phys_addr, guard_bytes, producer_ranges,
+     cross_call_allow, boundaries) = _STATIC_IMAGE_SOURCES[image_key]
     with image_segment(segment_of(load_addr)):
         return generate_interior_fragment_static(
             entry, data, load_addr, size, phys_addr, args,
-            guard_bytes=guard_bytes, partition_boundaries=boundaries)
+            guard_bytes=guard_bytes, partition_boundaries=boundaries,
+            producer_ranges=producer_ranges, cross_call_allow=cross_call_allow)
 
 
 def generate_interior_fragment_static(interior: int, data: bytes,
                                       load_addr: int, size: int,
                                       phys_addr: int, args, *,
                                       guard_bytes: int,
-                                      partition_boundaries=()):
+                                      partition_boundaries=(),
+                                      producer_ranges=(),
+                                      cross_call_allow=()):
     """Generate one isolated, exact-range-gated static interior shard.
+
+    ``producer_ranges`` are the known spans of the image. The walk stays in the
+    requested entry's span, as in the region shard and the DLL fragment: the
+    padding between spans is not code, and a guard over it never matches RAM.
 
     Returns (part, reason): part is None on failure and reason then says
     why. Reasons starting with 'generated-c-audit:', 'requested-entry-audit:'
@@ -5025,10 +5032,15 @@ def generate_interior_fragment_static(interior: int, data: bytes,
         sub_env = dict(os.environ)
         if args.cps:
             sub_env['PSX_CPS'] = '1'
+        known = any(lo <= interior < hi for lo, hi in producer_ranges)
 
         def generate(capped: bool):
             seeds_path = os.path.join(tmp, 'seeds.txt')
             with open(seeds_path, 'w') as f:
+                for range_lo, range_hi in (producer_ranges if known else ()):
+                    f.write(f'producer_range 0x{range_lo:08X} 0x{range_hi:08X}\n')
+                for target in (sorted(set(cross_call_allow)) if known else ()):
+                    f.write(f'cross_call_allow 0x{target:08X}\n')
                 for boundary in (boundaries if capped else ()):
                     f.write(f'partition_boundary 0x{boundary:08X}\n')
                 f.write(f'dispatch_root 0x{interior:08X}\n')
@@ -7639,7 +7651,7 @@ def static_capture_job(cap: dict, args, toml: dict, forced_interiors: set,
             part (the static_parts entry, or None),
             requested_entries (set of (entry, image_crc)),
             entry_sources ({(entry, image_crc): (data, load_addr, size,
-            phys_addr, guard_bytes)}), log.
+            phys_addr, guard_bytes, producer_ranges, cross_call_allow)}), log.
 
     Requested entries are keyed by (entry, image crc), never by the bare
     address: the dispatcher validates every variant against the exact bytes
@@ -7703,7 +7715,7 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
         key = (entry, crc32)
         result['requested_entries'].add(key)
         result['entry_sources'][key] = (
-            data, load_addr, size, phys_addr, guard_bytes)
+            data, load_addr, size, phys_addr, guard_bytes, (), ())
     # --force-interior is an explicit operator assertion that a live dispatch
     # entry was observed even if the retained capture lost its classifier
     # provenance. Bind the requested PC to this capture's exact bytes; the
@@ -7717,12 +7729,16 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
             key = (entry, crc32)
             result['requested_entries'].add(key)
             result['entry_sources'][key] = (
-                data, load_addr, size, phys_addr, guard_bytes)
+                data, load_addr, size, phys_addr, guard_bytes, (), ())
 
     seeds, seed_audit = classify_overlay_seeds(
         cap, data, load_addr, size, crc32, toml,
         root_enrichment=getattr(args, 'root_enrichment', None),
         external_call_targets=external_call_targets)
+    spans = (tuple(seed_audit['producer_ranges']),
+             tuple(sorted(seed_audit['accepted_cross_producer_calls'])))
+    for key, source in result['entry_sources'].items():
+        result['entry_sources'][key] = (*source[:5], *spans)
     print(f'Overlay  load=0x{load_addr:08X}  size={size}  crc32=0x{crc32:08X}'
           + (f'  guard={guard_bytes}B (delay-slot only, not analysed)'
              if guard_bytes else ''))
@@ -9603,17 +9619,19 @@ def main():
         forced_phys = {entry & 0x1FFFFFFF for entry in forced_interiors}
         boundaries_by_image = static_partition_boundaries(static_parts)
         fragment_jobs = []      # (demand key, memo key, image key)
-        image_sources = {}      # image key -> (data, load, size, phys, guard, bounds)
+        image_sources = {}      # image key -> source tuple + partition boundaries
         fragment_memo_skipped = 0
         for key in unresolved:
             source = static_entry_sources.get(key)
             if source is None:
                 continue
             entry, image_crc = key
-            data, load_addr, size, phys_addr, guard_bytes = source
+            (data, load_addr, size, phys_addr, guard_bytes, producer_ranges,
+             cross_call_allow) = source
             boundaries = boundaries_by_image.get(image_crc, ())
             memo_key = _interior_fail_key(
-                phys_addr, entry, data, load_addr, size, [], [],
+                phys_addr, entry, data, load_addr, size, producer_ranges,
+                cross_call_allow,
                 expected_abi, bool(args.cps), toml, guard_bytes=guard_bytes,
                 partition_boundaries=boundaries)
             if (memo_key in fail_memo and
@@ -9624,7 +9642,8 @@ def main():
             # the same bytes, phys and size, but a demand compiles against its
             # own view's load address, which fixes the segment it is spelled,
             # named and baked in.
-            image_key = (image_crc, phys_addr, size, segment_of(load_addr))
+            image_key = (image_crc, phys_addr, size, segment_of(load_addr),
+                         producer_ranges, cross_call_allow)
             image_sources.setdefault(image_key, (*source, boundaries))
             fragment_jobs.append((key, memo_key, image_key))
 

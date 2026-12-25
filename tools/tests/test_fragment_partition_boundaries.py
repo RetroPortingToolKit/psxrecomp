@@ -281,6 +281,40 @@ class StaticFragmentTests(unittest.TestCase):
             finally:
                 CO.FRAGMENT_LINE_BUDGET = real_budget
 
+    def test_static_fragment_stays_in_its_known_span(self):
+        """A jump into the padding between known spans is not followed.
+
+        WipEout 3's NTSC patch: a code cave ending in `j` to an earlier cave of
+        the same page. The image holds zeros there, so the walk compiled NOPs
+        with a guard that RAM never matches, and the AOT audit refused it."""
+        if not RECOMPILER:
+            self.skipTest('pass --recompiler (ctest always does)')
+        span, root = LOAD + 0x40, LOAD + 0x44
+        words = [0] * 0x10 + [0, 0x24420001,                       # addiu v0,v0,1
+                              0x08000000 | ((LOAD + 8) & 0x0FFFFFFF) >> 2, 0]
+        data = b''.join(w.to_bytes(4, 'little') for w in words)
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'fixture.psx'
+            image.write_bytes(CO.make_psxexe(LOAD, root, data, guard_bytes=0))
+            config = Path(tmp) / 'game.toml'
+            (Path(tmp) / 'seeds.txt').write_text(f'dispatch_root 0x{root:08X}\n')
+            config.write_text('[game]\nid="TEST"\nname="known spans"\n'
+                              f'exe="{image.as_posix()}"\n'
+                              f'[recompiler]\nseeds="{(Path(tmp) / "seeds.txt").as_posix()}"\n')
+            args = argparse.Namespace(recompiler=RECOMPILER, game_toml=str(config),
+                                      project_root=str(ROOT), cps=True)
+
+            def lowest(**known):
+                part, reason = CO.generate_interior_fragment_static(
+                    root, data, LOAD, len(data), LOAD & CO.PHYS_MASK, args,
+                    guard_bytes=0, **known)
+                self.assertEqual(reason, 'ok')
+                return min(CO._canonical_guest_addr(start) for v in part['variants']
+                           for start, _size in v['ranges'])
+            self.assertLess(lowest(), span)
+            self.assertGreaterEqual(
+                lowest(producer_ranges=((span, LOAD + len(data)),)), span)
+
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
