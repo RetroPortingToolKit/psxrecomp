@@ -17,7 +17,8 @@ bool menu_setting_is_live(const std::string& id) {
     if (menu_setting_resolution(id)) return g_video_res_live_capable.load();
     if (id == "video.window_width") return sdl_window && s_window_fullscreen.mode == 0;
     return menu_setting_local(id) || id == "video.low_latency_input" ||
-           id == "controller.anti_deadzone" || id == "controller.select_shortcuts" ||
+           id == "controller.p1_deadzone" || id == "controller.anti_deadzone" ||
+           id == "controller.select_shortcuts" ||
            id == "controller.experimental_jogcon_force_feedback_invert" ||
            id == "controller.mouse_sensitivity" || id == "controller.mouse_capture";
 }
@@ -66,6 +67,11 @@ void menu_setting_apply(const std::string& id, const std::string& value) {
         gl_renderer_set_dithering(g_video_dithering);
     } else if (id == "video.low_latency_input") {
         g_low_latency_input = on;
+    } else if (id == "controller.p1_deadzone") {
+        /* Players with player 1's dead zone follow it, as in settings.toml. */
+        const int before = g_players[0].deadzone;
+        for (PlayerInput& p : g_players) if (p.deadzone == before) p.deadzone = number;
+        controller_deadzone = number;
     } else if (id == "controller.anti_deadzone") {
         controller_anti_deadzone = number;
     } else if (id == "controller.select_shortcuts") {

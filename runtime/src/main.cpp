@@ -21725,6 +21725,7 @@ int main(int argc, char** argv) {
         s_player_setting_titles["video.fullscreen"] = player_setting_text(g_fullscreen);
         s_player_setting_titles["video.window_width"] = player_setting_text(g_video_win_w);
         s_player_setting_titles["audio.volume"] = "100";
+        s_player_setting_titles["controller.p1_deadzone"] = player_setting_text(player_deadzone[0]);
         s_player_settings_vulkan = vulkan_offered;
         player_settings_offer_devices(g_title_special_devices);
 #if !defined(RECOMP_LAUNCHER)
