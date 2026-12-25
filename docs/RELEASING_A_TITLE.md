@@ -74,6 +74,44 @@ with an artifact but no matching checksum is incomplete.
    selected pairs and run `sha256sum -c ./*.sha256` in their directory. A
    missing sidecar or failed checksum blocks publication.
 
+## Save states from an older release
+
+Do not promise players that save states carry over to a new release: a state is
+only sure to load in the build that made it. Release notes tell players to save
+to the memory card before they update. Memory cards are not affected.
+
+A state from another build is still tried when a player loads it, and loads when
+all of these match:
+
+- the BIOS, the game (its entry address and the executable the build was
+  generated from), and the size of main memory;
+- the save format: `BOOT_STATE_VERSION` and `BOOT_STATE_FORMAT_REVISION`;
+- the faithful or enhanced profile, the PGXP or widescreen code flavor, and
+  `PSX_SAVESTATE_IMPL_TAG`;
+- the extra memory of mods and enhancements, and the mods that keep data in the
+  state;
+- the address the game resumes at, and that of every other runnable thread, which
+  must be in game memory. A save made while the BIOS runs waits up to half a
+  second for game code, then saves anyway.
+
+Otherwise the state is refused, the running game does not change, and the player
+is told that the state does not fit. The log says what differs, and
+`savestate_slot_compatible()` (`savestate.h`) gives the same text for one slot.
+Netplay, rewind, input recordings, replays and checkpoints always need the exact
+build, and so do the states of external arcade boards. States without a build
+record (`no_build_record` in the log) stay with their own build.
+
+The check compares numbers, not behaviour. Whoever changes these keeps it honest:
+
+- A changed state section needs one of the two format numbers raised, so that old
+  states are refused and not misread. `runtime/tests/test_save_state_format.py`
+  fails until that is done. It cannot see a saved value that gets a new meaning in
+  other code; raise a number for that too.
+- Mods or hooks that give their saved memory a new meaning need a new data
+  version (`PSXModSnapshotProvider.version`), and a native replacement whose
+  private execution state changes needs a new `SNAPSHOT_TAG`
+  ([GUEST_IMPLEMENTATIONS.md](GUEST_IMPLEMENTATIONS.md)).
+
 ## What the command does
 
 Any failure ends with `PACKAGING FAILED: <reason>` and a non-zero exit code.

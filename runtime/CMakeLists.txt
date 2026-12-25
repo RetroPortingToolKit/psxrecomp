@@ -621,6 +621,20 @@ if(BUILD_TESTING)
         target_link_options(mod_snapshot_boot_state_test PRIVATE -flto -Wl,--gc-sections)
         target_link_libraries(mod_snapshot_boot_state_test PRIVATE ZLIB::ZLIB)
         add_test(NAME mod_snapshot_boot_state_test COMMAND mod_snapshot_boot_state_test)
+        foreach(_board IN ITEMS 0 1)
+            set(_portable portable_save_states_test)
+            if(_board)
+                set(_portable portable_save_states_board_test)
+            endif()
+            add_executable(${_portable} tests/test_portable_save_states.c src/mod_snapshot.c)
+            target_include_directories(${_portable} PRIVATE include src)
+            target_compile_definitions(${_portable} PRIVATE PSX_COSIM=1 PSX_BOARD_EXTERNAL=${_board})
+            target_compile_options(${_portable} PRIVATE
+                -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+            target_link_options(${_portable} PRIVATE -flto -Wl,--gc-sections)
+            target_link_libraries(${_portable} PRIVATE ZLIB::ZLIB)
+            add_test(NAME ${_portable} COMMAND ${_portable})
+        endforeach()
         add_executable(boot_state_impl_tag_test tests/test_boot_state_handoff.c src/mod_snapshot.c)
         target_include_directories(boot_state_impl_tag_test PRIVATE include src)
         target_compile_definitions(boot_state_impl_tag_test PRIVATE PSX_COSIM=1 PSX_SAVESTATE_IMPL_TAG=0x54474801u)
@@ -688,6 +702,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     set(PSX_GL_READBACK_COMPILER_BIN "${_gl_test_default_bin}" CACHE PATH "GCC/MinGW bin for GL fixture")
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        # A changed save state format has a new number, so that a later build
+        # refuses the old states.
+        add_test(NAME save_state_format_test COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_save_state_format.py")
         # Every writer of guest RAM that bypasses psx_write_* tells the
         # kernel-bless table (psx_kernel_bless_note_range) next to the write.
         add_test(NAME raw_ram_writers_test COMMAND "${Python3_EXECUTABLE}" -B
@@ -3935,7 +3953,7 @@ foreach(_target IN LISTS _shared_targets)
   elseif("${_sources}" MATCHES "psx_sha256[.]c")
     target_link_libraries(${_target} PRIVATE recomp-mod-core::hash)
   endif()
-  if("${_sources}" MATCHES "memcard[.]c|boot_state|capture_writer|tas_checkpoint_roundtrip|netplay_capture_ring|atomic_file_write")
+  if("${_sources}" MATCHES "memcard[.]c|boot_state|portable_save_states|capture_writer|tas_checkpoint_roundtrip|netplay_capture_ring|atomic_file_write")
     target_link_libraries(${_target} PRIVATE recomp-persistence-core::core)
   endif()
   if("${_sources}" MATCHES "(iso_reader|cue_sheet)[.]cpp")

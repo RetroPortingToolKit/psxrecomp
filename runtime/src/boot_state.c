@@ -163,6 +163,8 @@ int g_boot_state_cpu_timing_restored;
 #define BS_IRQ_TIMING_BYTES 64u
 #define BS_MEMCTRL_BYTES    (PSX_MEMORY_CONTROL_WORDS * 4u)
 #define BS_RESUME_SECTIONS  3u
+#define BS_BUILD_VERSION    1u
+#define BS_BUILD_WORDS      8u
 
 int boot_state_resume_sections_enabled(void) {
 #ifdef PSX_NO_DEBUG_TOOLS
@@ -706,6 +708,30 @@ static int write_vram_section_full(BsOut *o)
     return ok;
 }
 
+static uint32_t s_game_id;
+void boot_state_set_game_id(uint32_t id) { s_game_id = id; }
+
+static void boot_state_build_words(uint32_t out[BS_BUILD_WORDS]) {
+    out[0] = BS_BUILD_VERSION;
+    out[1] = BOOT_STATE_FORMAT_REVISION;
+    out[2] = PSX_EXECUTION_ENHANCED;
+    out[3] = (uint32_t)PSX_SAVESTATE_IMPL_TAG;
+    out[4] = (uint32_t)PSX_OVERLAY_CODEGEN_VER;
+    out[5] = (uint32_t)PSX_OVERLAY_ABI_TAG;
+    out[6] = PSX_EXECUTION_COOKIE;
+    out[7] = s_game_id;
+}
+static int write_build_section(BsOut* o) {
+    uint32_t words[BS_BUILD_WORDS];
+    uint8_t b[BS_BUILD_WORDS * 4u];
+    PstW w;
+    boot_state_build_words(words);
+    pst_w_init(&w, b, sizeof b);
+    for (unsigned i = 0; i < BS_BUILD_WORDS; i++)
+        if (!pst_w_u32(&w, words[i])) return 0;
+    return write_section(o, BS_SEC_BUILD, b, sizeof b);
+}
+
 static int boot_state_save_to(BsOut* o, const CPUState* cpu,
                               uint32_t bios_checksum, uint32_t entry_pc) {
     BootStateHeader h;
@@ -745,6 +771,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
     h.section_count = 19 + (cpu ? 1u : 0u) + (psx_mod_memory_snapshot_bytes() ? 1u : 0u) +
                       (psx_guest_cycle_scale_config() != 1u ? 1u : 0u) +
                       (resume ? BS_RESUME_SECTIONS : 0u);
+    if (!o->no_zlib) ++h.section_count; /* files, not ring snapshots */
 
     /* Measure/write/validate the complete host payload before emitting any
      * section. Failed providers cannot leave a usable partial snapshot. */
@@ -908,6 +935,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
              write_section(o, BS_SEC_GCS, gb, sizeof gb);
     }
     if (ok) ok = write_resume_sections(o, resume);
+    if (ok && !o->no_zlib) ok = write_build_section(o);
     if (ok && host_bytes) ok = write_section(o, BS_SEC_MOD_HOST, host_state, host_bytes);
     free(host_state);
     return ok;
@@ -1353,6 +1381,100 @@ static void boot_state_append_reason(char* reason, size_t reason_cap,
     snprintf(reason + n, reason_cap - n, "%s", part);
 }
 
+/* The first `want` bytes of a section, inflated if needed (malloc'd, or NULL). */
+static uint8_t* boot_state_section_head(const uint8_t* payload, size_t len,
+                                        int compressed, uint32_t want) {
+    uint8_t* out;
+    z_stream z;
+    int rc;
+    if (!want || (!compressed && len < want) || !(out = (uint8_t*)malloc(want)))
+        return NULL;
+    if (!compressed) {
+        memcpy(out, payload, want);
+        return out;
+    }
+    memset(&z, 0, sizeof(z));
+    if (inflateInit(&z) != Z_OK) { free(out); return NULL; }
+    z.next_in = (Bytef*)payload;
+    z.avail_in = (uInt)len;
+    z.next_out = out;
+    z.avail_out = want;
+    rc = inflate(&z, Z_SYNC_FLUSH);
+    inflateEnd(&z);
+    if ((rc != Z_OK && rc != Z_STREAM_END) || z.avail_out) { free(out); return NULL; }
+    return out;
+}
+
+/* What the sections say about the build and machine that saved the state. */
+typedef struct {
+    uint32_t ram_bytes, resume_pc, build[BS_BUILD_WORDS];
+    unsigned builds;
+    const uint8_t* ram;   /* the RAM section's payload, still compressed */
+    size_t ram_len;
+    int ram_compressed;
+} BsSavedParts;
+
+/* Returns 0 when the sections cannot be read, as in a damaged file. */
+static int boot_state_saved_parts(const uint8_t* file, size_t file_len,
+                                  const BootStateHeader* h, BsSavedParts* parts) {
+    const uint8_t* cur = file + BOOT_STATE_HEADER_WIRE_BYTES;
+    const uint8_t* const end = file + file_len;
+
+    memset(parts, 0, sizeof(*parts));
+    if (h->section_count > BOOT_STATE_MAX_SECTIONS) return 0;
+    for (uint32_t i = 0; i < h->section_count; i++) {
+        PstR r;
+        uint32_t tag, flags, raw_len, want;
+        uint64_t len;
+        const uint8_t* payload;
+        uint8_t* head;
+        int ok = 1;
+        if ((size_t)(end - cur) < 16u) return 0;
+        pst_r_init(&r, cur, 16);
+        if (!pst_r_u32(&r, &tag) || !pst_r_u32(&r, &flags) || !pst_r_u64(&r, &len))
+            return 0;
+        cur += 16;
+        if (len > 64u * 1024u * 1024u || (uint64_t)(end - cur) < len) return 0;
+        payload = cur;
+        cur += (size_t)len;
+        if (tag != BS_SEC_RAM && tag != BS_SEC_CPU && tag != BS_SEC_BUILD) continue;
+        raw_len = (uint32_t)len;
+        if (flags == BOOT_STATE_SEC_ZLIB) {
+            if (len < 4u) return 0;
+            pst_r_init(&r, payload, 4);
+            if (!pst_r_u32(&r, &raw_len)) return 0;
+            payload += 4;
+            len -= 4u;
+        } else if (flags) {
+            return 0;
+        }
+        if (tag == BS_SEC_RAM) {
+            parts->ram_bytes = raw_len;
+            parts->ram = payload;
+            parts->ram_len = (size_t)len;
+            parts->ram_compressed = flags == BOOT_STATE_SEC_ZLIB;
+            continue;
+        }
+        want = tag == BS_SEC_CPU ? 33u * 4u : BS_BUILD_WORDS * 4u;
+        if (raw_len < want || (tag == BS_SEC_BUILD && raw_len != want)) return 0;
+        head = boot_state_section_head(payload, (size_t)len,
+                                       flags == BOOT_STATE_SEC_ZLIB, want);
+        if (!head) return 0;
+        pst_r_init(&r, head, want);
+        if (tag == BS_SEC_CPU) {
+            for (unsigned w = 0; ok && w < 33u; w++)  /* gpr[0..31], then pc */
+                ok = pst_r_u32(&r, &parts->resume_pc);
+        } else {
+            for (unsigned w = 0; ok && w < BS_BUILD_WORDS; w++)
+                ok = pst_r_u32(&r, &parts->build[w]);
+            parts->builds++;
+        }
+        free(head);
+        if (!ok) return 0;
+    }
+    return parts->ram_bytes != 0;
+}
+
 int boot_state_check_buffer(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
                             char* reason, size_t reason_cap) {
@@ -1436,10 +1558,117 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
     return 1;
 }
 
+int boot_state_resume_pc_portable(uint32_t pc) {
+    const uint32_t phys = pc & 0x1FFFFFFFu;
+    return !(pc & 3u) && phys >= 0x10000u && phys < memory_get_ram_bytes();
+}
+
+static uint32_t saved_word(const uint8_t* ram, uint32_t at) {
+    PstR r;
+    uint32_t v = 0;
+    pst_r_init(&r, ram + at, 4u);
+    (void)pst_r_u32(&r, &v);
+    return v;
+}
+
+/* A thread that is not running resumes at the address in its control block,
+ * which can be inside the BIOS while the running one is in the game. Returns
+ * the first such address that another build may not have, or 0. The kernel's
+ * RAM words: 0x108 points at the current block's address, 0x110 and 0x114 hold
+ * the table's address and size; a block has its state at 0, its PC at 0x88. */
+static uint32_t boot_state_bios_thread_pc(const BsSavedParts* parts) {
+    uint32_t current, table, size, end, found = 0;
+    uint8_t* ram = boot_state_section_head(parts->ram, parts->ram_len,
+                                           parts->ram_compressed, 0x118u);
+    if (!ram) return 0; /* damaged: the loader refuses it */
+    current = saved_word(ram, 0x108u) & 0x1FFFFFFFu;
+    table   = saved_word(ram, 0x110u) & 0x1FFFFFFFu;
+    size    = saved_word(ram, 0x114u);
+    free(ram);
+    if (!table || table >= parts->ram_bytes || size > parts->ram_bytes - table ||
+        current > parts->ram_bytes - 4u)
+        return 0; /* no threads yet */
+    end = table + size;
+    if (end < current + 4u) end = current + 4u;
+    ram = boot_state_section_head(parts->ram, parts->ram_len, parts->ram_compressed, end);
+    if (!ram) return 0;
+    current = saved_word(ram, current) & 0x1FFFFFFFu;
+    for (uint32_t at = table; !found && size >= 0xC0u; at += 0xC0u, size -= 0xC0u) {
+        const uint32_t pc = saved_word(ram, at + 0x88u);
+        if (at != current && saved_word(ram, at) == 0x4000u &&
+            !boot_state_resume_pc_portable(pc))
+            found = pc ? pc : 1u;
+    }
+    free(ram);
+    return found;
+}
+
+int boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
+                                      uint32_t bios_checksum, uint32_t entry_pc,
+                                      char* reason, size_t reason_cap) {
+    BootStateHeader h;
+    BsSavedParts saved;
+    uint32_t now[BS_BUILD_WORDS], providers, thread_pc;
+    char why[256], part[96];
+
+    if (reason && reason_cap) reason[0] = '\0';
+    if (boot_state_check_buffer(file, file_len, bios_checksum, entry_pc, why, sizeof why))
+        return 1;
+    if (!BOOT_STATE_ANY_BUILD) {
+        boot_state_append_reason(reason, reason_cap, why);
+        return 0;
+    }
+    if (!boot_state_parse_header(file, file_len, &h) || h.magic != BOOT_STATE_MAGIC ||
+        h.version < BOOT_STATE_VERSION_MIN_READ || h.version > BOOT_STATE_VERSION ||
+        !boot_state_saved_parts(file, file_len, &h, &saved) || saved.builds != 1u) {
+        boot_state_append_reason(reason, reason_cap, why);
+        boot_state_append_reason(reason, reason_cap, "no_build_record");
+        return 0;
+    }
+
+    why[0] = '\0';
+    boot_state_build_words(now);
+#define BS_MUST_MATCH(name, was, want) do { \
+        if ((was) != (want)) { \
+            snprintf(part, sizeof part, "%s=%08X(want %08X)", name, \
+                     (unsigned)(was), (unsigned)(want)); \
+            boot_state_append_reason(why, sizeof why, part); \
+        } \
+    } while (0)
+    BS_MUST_MATCH("bios", h.bios_checksum, bios_checksum);
+    BS_MUST_MATCH("entry", h.entry_pc, entry_pc);
+    BS_MUST_MATCH("game", saved.build[7], now[7]);
+    BS_MUST_MATCH("build_record", saved.build[0], now[0]);
+    BS_MUST_MATCH("format_revision", saved.build[1], now[1]);
+    BS_MUST_MATCH("enhanced_profile", saved.build[2], now[2]);
+    BS_MUST_MATCH("implementation_tag", saved.build[3], now[3]);
+    BS_MUST_MATCH("codegen_flavor", saved.build[5] >> 16, now[5] >> 16);
+    BS_MUST_MATCH("main_ram", saved.ram_bytes, memory_get_ram_bytes());
+    /* The record and the header must describe the same build. */
+    BS_MUST_MATCH("record_codegen_ver", h.codegen_ver, saved.build[4] ^ saved.build[3]);
+    BS_MUST_MATCH("record_abi_tag", (uint32_t)h.abi_tag, saved.build[5]);
+    /* The rest of the header's layout cookie: enhancement memory and mods. */
+    providers = h.reserved ^ saved.build[6] ^ psx_mod_memory_layout_cookie() ^
+                boot_state_ram_cookie();
+    if (saved.ram_bytes == memory_get_ram_bytes() &&
+        !psx_mod_snapshot_layout_cookie_matches(providers))
+        BS_MUST_MATCH("mods_or_memory", providers, psx_mod_snapshot_layout_cookie());
+#undef BS_MUST_MATCH
+    if (!boot_state_resume_pc_portable(saved.resume_pc)) {
+        snprintf(part, sizeof part, "resume_pc=%08X(inside the BIOS)", (unsigned)saved.resume_pc);
+        boot_state_append_reason(why, sizeof why, part);
+    } else if ((thread_pc = boot_state_bios_thread_pc(&saved)) != 0u) {
+        snprintf(part, sizeof part, "thread_pc=%08X(inside the BIOS)", (unsigned)thread_pc);
+        boot_state_append_reason(why, sizeof why, part);
+    }
+    boot_state_append_reason(reason, reason_cap, why);
+    return !why[0];
+}
+
 static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
                             CPUState* cpu, BootStateResumeAccept accept,
-                            int notify_loaded) {
+                            int notify_loaded, int any_build) {
     const uint8_t* cur;
     const uint8_t* end;
     BootStateHeader h;
@@ -1469,14 +1698,17 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
     uint32_t n_sections = 0;
 
     if (!psx_mod_snapshot_ready()) return 0;
-    if (!boot_state_check_buffer(file, file_len, bios_checksum, entry_pc,
-                                 reject, sizeof(reject))) {
+    if (!(any_build ? boot_state_check_buffer_any_build : boot_state_check_buffer)(
+            file, file_len, bios_checksum, entry_pc, reject, sizeof(reject))) {
         fprintf(stderr, "boot_state: reject — %s\n",
                 reject[0] ? reject : "unknown");
         return 0;
     }
     if (!boot_state_parse_header(file, file_len, &h))
         return 0;
+    if (any_build && !boot_state_check_buffer(file, file_len, bios_checksum, entry_pc,
+                                              reject, sizeof(reject)))
+        fprintf(stderr, "boot_state: this state is from another build (%s)\n", reject);
     if (h.section_count == 0u || h.section_count > BOOT_STATE_MAX_SECTIONS)
         return 0;
     sections = (BsSection*)calloc(h.section_count, sizeof(*sections));
@@ -1627,26 +1859,26 @@ int boot_state_load_buffer(const uint8_t* file, size_t file_len,
                            uint32_t bios_checksum, uint32_t entry_pc,
                            CPUState* cpu) {
     return boot_state_load_buffer_impl(file, file_len, bios_checksum, entry_pc,
-                                       cpu, NULL, 1);
+                                       cpu, NULL, 1, 0);
 }
 
 int boot_state_load_buffer_checked(const uint8_t* file, size_t file_len,
                                    uint32_t bios_checksum, uint32_t entry_pc,
                                    CPUState* cpu, BootStateResumeAccept accept) {
     return boot_state_load_buffer_impl(file, file_len, bios_checksum, entry_pc,
-                                       cpu, accept, 1);
+                                       cpu, accept, 1, 0);
 }
 
 int boot_state_load_buffer_quiet(const uint8_t* file, size_t file_len,
                                  uint32_t bios_checksum, uint32_t entry_pc,
                                  CPUState* cpu) {
     return boot_state_load_buffer_impl(file, file_len, bios_checksum, entry_pc,
-                                       cpu, NULL, 0);
+                                       cpu, NULL, 0, 0);
 }
 
-int boot_state_load_checked(const char* path, uint32_t bios_checksum,
-                            uint32_t entry_pc, CPUState* cpu,
-                            BootStateResumeAccept accept) {
+static int boot_state_load_file(const char* path, uint32_t bios_checksum,
+                                uint32_t entry_pc, CPUState* cpu,
+                                BootStateResumeAccept accept, int any_build) {
     FILE* f = fopen(path, "rb");
     long sz;
     uint8_t* file = NULL;
@@ -1682,10 +1914,22 @@ int boot_state_load_checked(const char* path, uint32_t bios_checksum,
     (void)t0;
     (void)t_after_read;
 
-    ok = boot_state_load_buffer_checked(file, file_len, bios_checksum, entry_pc,
-                                        cpu, accept);
+    ok = boot_state_load_buffer_impl(file, file_len, bios_checksum, entry_pc,
+                                     cpu, accept, 1, any_build);
     free(file);
     return ok;
+}
+
+int boot_state_load_checked(const char* path, uint32_t bios_checksum,
+                            uint32_t entry_pc, CPUState* cpu,
+                            BootStateResumeAccept accept) {
+    return boot_state_load_file(path, bios_checksum, entry_pc, cpu, accept, 0);
+}
+
+int boot_state_load_any_build(const char* path, uint32_t bios_checksum,
+                              uint32_t entry_pc, CPUState* cpu,
+                              BootStateResumeAccept accept) {
+    return boot_state_load_file(path, bios_checksum, entry_pc, cpu, accept, 1);
 }
 
 int boot_state_load(const char* path, uint32_t bios_checksum,
