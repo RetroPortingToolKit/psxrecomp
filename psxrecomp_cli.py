@@ -2718,12 +2718,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _configure_stdio() -> None:
-    """Best-effort: don't crash on Windows cp1252 when logging Unicode."""
+    """Best-effort: log Unicode paths intact, and never crash on them."""
     for stream in (sys.stdout, sys.stderr):
         reconf = getattr(stream, "reconfigure", None)
         if callable(reconf):
             try:
-                reconf(errors="replace")
+                reconf(encoding="utf-8", errors="replace")
             except Exception:  # noqa: BLE001
                 pass
 

@@ -8,6 +8,10 @@ the build stops with "The system cannot find the path specified."
 
 Build children inherit this process's console, so giving that console the
 UTF-8 code page once, before the first build, fixes every generated file.
+
+Python steps have the same problem in the other direction: into a pipe they
+print in the legacy code page, so the paths they report back arrive as "????".
+They are told to print UTF-8, which is what their callers read.
 """
 from __future__ import annotations
 
@@ -48,10 +52,12 @@ def _attach_hidden_console(kernel32) -> bool:
 def use_utf8_console() -> bool:
     """Put this process's console, and so its children's, in UTF-8.
 
-    Returns True when batch files are read as UTF-8 from here on. Safe to call
+    Python children print UTF-8 into pipes from here on, on every platform.
+    Returns True when batch files are read as UTF-8 too. Safe to call
     repeatedly. A console shared with the user's shell gets its code pages back
     when this process exits.
     """
+    os.environ["PYTHONIOENCODING"] = "utf-8:replace"
     if sys.platform != "win32":
         return True
     import ctypes

@@ -693,7 +693,7 @@ def stage_tcc_notice(tcc_dir, pins):
 
 def _run_build(cmd, cwd, what):
     r = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, text=True)
+                       stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
     if r.returncode != 0:
         _die('%s failed (exit %d): %s\n%s'
              % (what, r.returncode, ' '.join(cmd), r.stdout[-4000:]))

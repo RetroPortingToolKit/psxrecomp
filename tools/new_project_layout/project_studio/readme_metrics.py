@@ -81,7 +81,7 @@ def infer_github_slug(root: Path) -> tuple[str, str] | None:
         proc = subprocess.run(
             ["git", "-C", str(root), "remote", "get-url", "origin"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=False,
         )
     except OSError:
@@ -145,7 +145,7 @@ def apply_github_about(
     if dry_run:
         return True, "dry-run: " + " ".join(cmd)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     except OSError as exc:
         return False, f"gh not available ({exc})"
     if proc.returncode != 0:

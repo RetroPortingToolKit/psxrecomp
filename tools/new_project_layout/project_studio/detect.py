@@ -68,7 +68,7 @@ def _git_checkout_ok(path: Path) -> bool:
         proc = subprocess.run(
             ["git", "-C", str(path), "rev-parse", "--is-inside-work-tree"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=False,
         )
     except OSError:

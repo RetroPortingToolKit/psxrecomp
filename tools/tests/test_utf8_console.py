@@ -4,6 +4,7 @@ CMake writes its helper .bat files in UTF-8 and cmd.exe reads them in the
 console's code page (mstan/psxrecomp#1133: a Cyrillic Windows user name). Each
 case runs in a child process, because the console is process-wide state.
 """
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -50,6 +51,18 @@ class Utf8ConsoleTest(unittest.TestCase):
 
     def test_process_without_a_console(self):
         r = self.run_batch('none', 'fix')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class Utf8ChildOutputTest(unittest.TestCase):
+    def test_python_step_reports_its_path_intact(self):
+        code = ('import subprocess, sys; sys.path.insert(0, sys.argv[1]);'
+                'from utf8_console import use_utf8_console; use_utf8_console();'
+                'r = subprocess.run([sys.executable, "-c", "print(chr(0x41f) + chr(0x44c))"],'
+                ' capture_output=True); sys.exit(r.stdout.decode("utf-8").strip() != chr(0x41f) + chr(0x44c))')
+        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONUTF8', 'PYTHONIOENCODING')}
+        r = subprocess.run([sys.executable, '-c', code, str(TOOLS)], env=env, capture_output=True, text=True,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 0, r.stderr)
 
 

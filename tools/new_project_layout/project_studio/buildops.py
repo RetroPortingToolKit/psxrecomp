@@ -142,7 +142,7 @@ def _run_stream(
             cwd=str(cwd),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             env=env,
             bufsize=1,
         )
@@ -478,7 +478,7 @@ def _regen_bios_profile(
                 [bash, str(fp), profile_rel],
                 cwd=str(fw),
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 check=False,
             )
             if proc.returncode == 0 and proc.stdout.strip():
