@@ -2229,10 +2229,12 @@ static const char *TEX_FS =
     "}\n"
     "vec4 hd_texel(vec2 uv){\n"
     "  ivec2 p=ivec2(floor(uv)); vec2 f=fract(uv);\n"
-    "  p &= ivec2(255);\n"
     "  ivec4 tw=ivec4(v_twin&31,(v_twin>>5)&31,(v_twin>>10)&31,(v_twin>>15)&31);\n"
-    "  if((tw.x|tw.y)!=0) p=(p & ~(tw.xy*8)) | ((tw.zw & tw.xy)*8);\n"
+    "  if((tw.x|tw.y)!=0) p=((p & ivec2(255)) & ~(tw.xy*8)) | ((tw.zw & tw.xy)*8);\n"
     "  else {\n"
+    /* No page wrap before this clamp: a footprint tap just outside the page
+     * (v=-0.1 on a tile at v=0) would wrap to 255 and clamp to the opposite
+     * edge of the tile, a 1px line of the wrong row at the border. */
     /* Clamped to the primitive's UV bounds: the sub-texel position goes to
      * the clamped edge too. Keeping the fraction of an outside sample
      * (u=39.99 -> texel 40 at 0.99) reads the replacement deep inside the
