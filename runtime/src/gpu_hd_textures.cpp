@@ -381,6 +381,15 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
             std::filesystem::create_directories(directory / "dumps");
         }
         if (!hashed_texture_pack_create(root, &next->hashed, error, capacity)) return 0;
+        HashedTexturePackInfo hashed_info{};
+        hashed_texture_pack_get_info(next->hashed, &hashed_info);
+        if (!next->beetle && !hashed_info.replacement_count) {
+            /* A CRC-32 pack installed the documented way, its files copied
+             * into the pack folder's own replacements directory. */
+            char ignored[256]{};
+            const auto installed = psx_path::utf8(std::filesystem::u8path(root) / "replacements");
+            hd_texture_pack_create(installed.c_str(), &next->beetle, ignored, sizeof(ignored));
+        }
         if (next->replacements) {
             /* Replacements decoded and resident before the game draws, within
              * kPreloadMaxBytes; the rest stays on the budgeted async path. */

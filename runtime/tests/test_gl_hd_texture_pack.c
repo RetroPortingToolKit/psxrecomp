@@ -642,6 +642,31 @@ static void replacement_brightness_scene(const char* root) {
           "a replacement is as bright as the native texture of the same colour");
 }
 
+/* A see-through box whose artwork fills a native hole (a smoother corner) is
+ * see-through there too when the artwork's alpha says so. */
+static void hole_blend_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    /* Installed as the guide says: files in the pack folder's replacements. */
+    snprintf(dir,sizeof dir,"%s/installed",root);
+    uint16_t words[16];
+    for(int n=0;n<16;++n) words[n]=n%4==0?0:(uint16_t)(0xffff-(n/4));
+    snprintf(path,sizeof path,"%s/replacements/%x-0.png",dir,hd_texture_crc32_words_le(words,16));
+    uint8_t rgba[16*16*4];
+    memset(rgba,255,sizeof rgba);
+    for(int y=0;y<16;++y) for(int x=0;x<16;++x) if(y<8) rgba[(y*16+x)*4+3]=127;
+    FILE* f=fopen(path,"wb");check(f!=NULL,"hole blend fixture opens");
+    if(f){check(png_write_rgba(f,rgba,16,16),"hole blend fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"installed session opens");
+    GpuHdTextureDiag diag;gpu_hd_textures_get_diag(&diag);
+    check(diag.format==1 && diag.replacement_count==1,"a CRC-32 pack in the replacements folder is found");
+    state();gr_vram_transfer_in(512,0,4,4,words);wait_ready(0);
+    gr_fill_rect(0,0,16,16,0);gr_set_semi_transparency(1,0);
+    gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page);gr_set_semi_transparency(0,0);capture();
+    check(sample(24,18)[0]>100 && sample(24,18)[0]<150,"see-through texel of the box blends");
+    check(!memcmp(sample(17,18),sample(24,18),3),"artwork over a native hole blends like the rest of the box");
+    check(sample(17,28)[0]>200,"opaque artwork over a native hole stays opaque");
+}
+
 /* A game may save an area of VRAM, use it for something else, then put it
  * back in larger blocks. The textures inside must be replaced again. */
 static void block_restore_scene(const char* root) {
@@ -1162,6 +1187,7 @@ int main(int argc,char** argv) {
     block_restore_scene(argv[1]);
     copied_restore_scene(argv[1]);
     side_by_side_scene(argv[1]);
+    hole_blend_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();
