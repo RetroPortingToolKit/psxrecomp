@@ -134,6 +134,72 @@ static void page_edge(int depth) {
     }
     glb_set_texture_filter(0);
 }
+/* Closed gaps (PGXP seam width) move a triangle's edges outward. The added
+ * pixels show the triangle's own edge texel: never the next tile's in the same
+ * page, nor, below u/v = 0, the far side of its own. */
+static void seam_edges(int depth) {
+    static const int corner[2]={0,64};      /* a tile at the page edge, and one inside it */
+    uint16_t page[256*256], palette[256];
+    const int word_pixels=depth==0?4:depth==1?2:1, pitch=256/word_pixels, bits=16/word_pixels;
+    for(int i=0;i<256;++i) palette[i]=0x001f;
+    palette[1]=0x7c00;
+    for(int c=0;c<2;++c) for(int far_side=0;far_side<2;++far_side) {
+        const int at=corner[c];
+        /* Red around the tile. Its last column and row too in the second pass:
+         * that is what a wrapped coordinate would show at the first ones. */
+        for(int y=0;y<256;++y) for(int x=0;x<256;++x) {
+            const int last=far_side && (x==at+15 || y==at+15);
+            const int in=x>=at && x<at+16 && y>=at && y<at+16 && !last;
+            uint16_t* word=&page[y*pitch+x/word_pixels];
+            if(depth==2) { *word=palette[in]; continue; }
+            if(x%word_pixels==0) *word=0;
+            *word|=(uint16_t)(in<<((x%word_pixels)*bits));
+        }
+        glb_vram_transfer_in(512,0,pitch,256,page);
+        glb_vram_transfer_in(512,256,256,1,palette);
+        for(int perspective=0;perspective<2;++perspective) for(int width=1;width<=2;++width) {
+            static uint32_t image[2][64*64*16];
+            int grown[2]={0,0}, stray=0;
+            for(int on=0;on<2;++on) {
+                int w=0,h=0;
+                gl_renderer_set_pgxp_seam(on?width:0);
+                glb_set_texture_filter(0);
+                glb_set_draw_area(0,0,319,239); glb_set_draw_offset(0,0);
+                glb_set_mask_bits(0,0); glb_set_semi_transparency(0,0);
+                glb_set_color_modulation(128,128,128,1);
+                glb_fill_rect(0,0,64,64,0x03e0);
+                static const float X[4]={10.3f,42.6f,8.4f,45.7f}, Y[4]={9.6f,12.2f,43.1f,47.4f};
+                for(int half=0;half<2;++half) {
+                    int px[3],py[3],fx[3],fy[3],u[3],v[3];
+                    for(int i=0;i<3;++i) {
+                        const int k=i+half;
+                        fx[i]=(int)(X[k]*65536); fy[i]=(int)(Y[k]*65536);
+                        px[i]=fx[i]>>16; py[i]=fy[i]>>16;
+                        u[i]=at+(k&1)*16; v[i]=at+(k>>1)*16;
+                    }
+                    glb_set_precise_triangle(1,fx[0],fy[0],fx[1],fy[1],fx[2],fy[2]);
+                    glb_set_depth_triangle(1,2000.0f+half,2000.0f+half,2000.0f+half);
+                    if(perspective) glb_set_perspective_triangle(1,0.5f,0.5f,0.5f);
+                    glb_draw_textured_triangle(px[0],py[0],u[0],v[0],px[1],py[1],u[1],v[1],
+                        px[2],py[2],u[2],v[2],512,256,(uint16_t)(8|(depth<<7)));
+                }
+                const int got=gl_renderer_read_display_hires(0,0,64,64,image[on],64*64*16,&w,&h);
+                check(got==256*256,"seam readback");
+                for(int i=0;i<got;++i) grown[on]+=((image[on][i]>>8)&255)<128;
+            }
+            /* The first column and row grow in blue, the last ones in red. */
+            for(int i=0;i<256*256;++i) {
+                const int covered=((image[0][i]>>8)&255)<128, red=((image[1][i]>>16)&255)>128;
+                if(!covered && red && (!far_side || (i%256<140 && i/256<140))) ++stray;
+            }
+            printf("seam depth=%d corner=%d far=%d perspective=%d width=%d pixels=%d->%d stray=%d\n",
+                depth,at,far_side,perspective,width,grown[0],grown[1],stray);
+            check(grown[1]>grown[0],"the gap is closed: the tile covers more pixels");
+            check(stray==0,"the added pixels show the tile's own edge");
+        }
+    }
+    gl_renderer_set_pgxp_seam(0);
+}
 /* Compare mixed sampling modes with the original filter-boundary
  * submission. Include overlap, STP masking, perspective, native-wide margins
  * and scaled pixels: a lower batch count is useful only if all stay identical. */
@@ -187,7 +253,7 @@ static void mixed_filter_scene(int depth,int mask_check,int semi,int separate,
 }
 static void mixed_filter_batches(void) {
     for(int scale=1;scale<=5;scale+=4) {
-        glb_set_scale(scale);
+        check(gl_renderer_set_internal_scale_live(scale)==scale,"scale is active");
         glb_wide_configure(426,53); glb_wide_set_target(0);
         for(int depth=0;depth<3;++depth) for(int kind=0;kind<3;++kind) {
             uint64_t ref[3]={0},batch[3]={0},nr=0,nb=0;
@@ -202,7 +268,7 @@ static void mixed_filter_batches(void) {
         }
     }
     glb_set_mask_bits(0,0); glb_set_semi_transparency(0,0);
-    glb_wide_configure(0,0); glb_set_scale(1);
+    glb_wide_configure(0,0); (void)gl_renderer_set_internal_scale_live(1);
 }
 int main(void) {
     if(SDL_Init(SDL_INIT_VIDEO)!=0) return 2;
@@ -256,6 +322,9 @@ int main(void) {
     check((peek[24*64+24]&0x7fff)==0x001f || (peek[24*64+24]&0xffff)==0xfc00,
           "filter never averages colors across opaque and STP classes");
     mixed_filter_batches();
+    check(gl_renderer_set_internal_scale_live(4)==4,"4x for the seam widths"); gl_renderer_set_pgxp_depth(1);
+    for(int depth=0;depth<3;++depth) seam_edges(depth);
+    gl_renderer_set_pgxp_depth(0); (void)gl_renderer_set_internal_scale_live(1);
     check(glGetError()==GL_NO_ERROR,"GL errors");
     printf("checks=%d failures=%d\n",checks,failures);
     gl_renderer_shutdown(); SDL_DestroyWindow(win); SDL_Quit();

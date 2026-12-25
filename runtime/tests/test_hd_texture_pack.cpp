@@ -272,6 +272,18 @@ void test_scan_mapping(Fixture& fixture) {
         hd_texture_pack_destroy(pack);
     }
 
+    /* Hashes.ini only names the images: a pack copied without it loads. */
+    fs::rename(fixture.root / "Hashes.ini", fixture.root / "Hashes.off");
+    pack = open_pack(fixture.root);
+    if (pack) {
+        check(hd_texture_pack_lookup(pack, fixture.upload_hash,
+                                     fixture.palette4_hash, &entry) ==
+                  HD_TEXTURE_LOOKUP_FOUND && entry.logical_path[0] == '\0',
+              "a pack without Hashes.ini finds its replacement directory");
+        hd_texture_pack_destroy(pack);
+    }
+    fs::rename(fixture.root / "Hashes.off", fixture.root / "Hashes.ini");
+
 #ifdef _WIN32
     _putenv_s("PSXRECOMP_HD_TEXTURE_ROOT", fixture.root.string().c_str());
 #else
@@ -366,6 +378,148 @@ void test_palette_match_and_invalidation(Fixture& fixture) {
           "single-word intersect invalidation punches a real residency hole");
 
     hd_texture_pack_destroy(pack);
+}
+
+/* A game may upload a texture, then copy it elsewhere in VRAM and draw from
+ * the copy (Micro Machines V3 does so with its vehicle skins). */
+void test_copies_carry_residency(Fixture& fixture) {
+    HdTexturePack* pack = open_pack(fixture.root);
+    if (!pack) return;
+    std::vector<uint16_t> vram = fixture.vram;
+    const auto upload = [&] {
+        hd_texture_pack_reset_tracking(pack);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < 8; ++x)
+                vram[(20 + y) * 1024 + 10 + x] = fixture.upload_words[y * 8 + x];
+        hd_texture_pack_track_upload(pack, 10, 20, 8, 4, fixture.upload_words.data(),
+                                     fixture.upload_words.size(), nullptr);
+    };
+    const auto copy = [&](unsigned sx, unsigned sy, unsigned dx, unsigned dy,
+                          unsigned w, unsigned h) {
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x)
+                vram[(dy + y) * 1024 + dx + x] = vram[(sy + y) * 1024 + sx + x];
+    };
+    HdTextureMatch match{};
+    HdTextureDrawQuery moved = query4(vram, 0, 31);
+    moved.page_x = 300; moved.page_y = 200;
+
+    upload();
+    check(hd_texture_pack_begin_copy(pack, 10, 20, 300, 200, 8, 4) == 1,
+          "a copy sees the upload it copies");
+    check(hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "nothing matches at the destination before the copy ends");
+    copy(10, 20, 300, 200, 8, 4);
+    check(hd_texture_pack_end_copy(pack, vram.data(), vram.size()) == 1 &&
+              hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_FOUND &&
+              match.source_word_x == 0 && match.source_y == 0,
+          "a copied upload matches at its new place");
+    HdTextureDrawQuery original = query4(vram, 0, 31);
+    check(hd_texture_pack_match(pack, &original, &match) == HD_TEXTURE_LOOKUP_FOUND,
+          "the original still matches after the copy");
+    hd_texture_pack_invalidate(pack, 10, 20, 8, 4);
+    check(hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_FOUND,
+          "the copy outlives the original");
+    hd_texture_pack_invalidate(pack, 300, 200, 1, 1);
+    check(hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "a draw over the copy ends its residency");
+
+    upload();
+    hd_texture_pack_begin_copy(pack, 14, 22, 300, 200, 4, 2);
+    copy(14, 22, 300, 200, 4, 2);
+    hd_texture_pack_end_copy(pack, vram.data(), vram.size());
+    HdTextureDrawQuery part = query4(vram, 0, 15);
+    part.page_x = 300; part.page_y = 200; part.v_first = 0; part.v_last = 1;
+    check(hd_texture_pack_match(pack, &part, &match) == HD_TEXTURE_LOOKUP_FOUND &&
+              match.source_word_x == 4 && match.source_y == 2,
+          "a partial copy keeps the source offset in the upload");
+    check(hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "a partial copy does not cover the whole upload");
+
+    upload();
+    hd_texture_pack_begin_copy(pack, 10, 20, 300, 200, 8, 4);
+    copy(10, 20, 300, 200, 8, 4);
+    vram[200 * 1024 + 303] ^= 0x8000u;
+    check(hd_texture_pack_end_copy(pack, vram.data(), vram.size()) == 0 &&
+              hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "a copy whose words differ (mask bit) carries nothing");
+
+    upload();
+    check(hd_texture_pack_begin_copy(pack, 10, 20, 12, 20, 8, 4) == 0 &&
+              hd_texture_pack_match(pack, &original, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "an overlapping copy carries nothing and invalidates its destination");
+    hd_texture_pack_destroy(pack);
+}
+
+/* Uploads, copies and draws add and drop residency one by one. The result must
+ * equal a tracker that indexes the same residency afresh. */
+void test_index_stays_exact(Fixture& fixture) {
+    HdTexturePack* pack = open_pack(fixture.root);
+    HdTexturePack* fresh = open_pack(fixture.root);
+    if (!pack || !fresh) return;
+    std::vector<uint16_t> vram = fixture.vram;
+    uint32_t seed = 7;
+    const auto roll = [&](unsigned n) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 16) % n;
+    };
+    bool same = true;
+    unsigned found = 0;
+    size_t whole = 0;
+    for (unsigned step = 0; step < 4000; ++step) {
+        const unsigned x = roll(60) * 4, y = 32 + roll(60) * 2;
+        const unsigned kind = roll(8);
+        if (kind < 4) {
+            for (unsigned r = 0; r < 4; ++r)
+                for (unsigned c = 0; c < 8; ++c)
+                    vram[(y + r) * 1024 + x + c] = fixture.upload_words[r * 8 + c];
+            hd_texture_pack_track_upload(pack, x, y, 8, 4, fixture.upload_words.data(),
+                                         fixture.upload_words.size(), nullptr);
+        } else if (kind < 7) {
+            const unsigned dx = 300 + roll(60) * 4, dy = 32 + roll(60) * 2;
+            const unsigned w = 8 + roll(24), h = 4 + roll(12);
+            hd_texture_pack_begin_copy(pack, x, y, dx, dy, w, h);
+            for (unsigned r = 0; r < h; ++r)
+                for (unsigned c = 0; c < w; ++c)
+                    vram[(dy + r) * 1024 + dx + c] = vram[(y + r) * 1024 + x + c];
+            hd_texture_pack_end_copy(pack, vram.data(), vram.size());
+            const size_t count = hd_texture_pack_copied_whole(pack, 0, nullptr);
+            whole += count;
+            for (size_t i = 0; i < count; ++i) {
+                uint16_t rect[4]{};
+                hd_texture_pack_copied_whole(pack, i, rect);
+                std::vector<uint16_t> words;
+                for (unsigned r = 0; r < rect[3]; ++r)
+                    for (unsigned c = 0; c < rect[2]; ++c)
+                        words.push_back(vram[(rect[1] + r) * 1024 + rect[0] + c]);
+                same &= hd_texture_crc32_words_le(words.data(), words.size()) == fixture.upload_hash;
+            }
+        } else {
+            hd_texture_pack_invalidate(pack, x + 300 * roll(2), y, 1 + roll(20), 1 + roll(8));
+        }
+        if (step % 40) continue;
+        uint8_t* state = nullptr;
+        size_t size = 0;
+        same &= hd_texture_pack_tracking_state_save(pack, &state, &size) == 1 &&
+                hd_texture_pack_tracking_state_load(fresh, state, size) == 1;
+        std::free(state);
+        for (unsigned n = 0; n < 400; ++n) {
+            HdTextureDrawQuery query = query4(vram, 0, 31);
+            query.page_x = static_cast<uint16_t>(roll(60) * 4 + 300 * roll(2));
+            query.page_y = static_cast<uint16_t>(32 + roll(60) * 2);
+            query.u_last = static_cast<uint8_t>(roll(2) ? 31 : 15);
+            HdTextureMatch one{}, two{};
+            const int first = hd_texture_pack_match(pack, &query, &one);
+            same &= first == hd_texture_pack_match(fresh, &query, &two) &&
+                    one.upload_serial == two.upload_serial &&
+                    one.source_word_x == two.source_word_x && one.source_y == two.source_y;
+            found += first == HD_TEXTURE_LOOKUP_FOUND;
+        }
+    }
+    check(same && found > 100 && whole > 100,
+          "residency kept through uploads, copies and draws equals a fresh index");
+    hd_texture_pack_destroy(pack);
+    hd_texture_pack_destroy(fresh);
 }
 
 void test_tracking_savestate_continuity(Fixture& fixture) {
@@ -611,6 +765,8 @@ int main() {
     Fixture fixture;
     test_scan_mapping(fixture);
     test_palette_match_and_invalidation(fixture);
+    test_copies_carry_residency(fixture);
+    test_index_stays_exact(fixture);
     test_tracking_savestate_continuity(fixture);
     test_wrapping(fixture);
     test_ambiguity_fallback();

@@ -544,6 +544,240 @@ static void indexed_palette_scene(const char* root) {
     check(native[0]==0x03e0,"indexed presentation preserves native source-index RGB");
 }
 
+/* A tile at u=0 v=0 of its page, drawn smaller than its replacement: the
+ * footprint of the first row and column reaches just outside the page. Those
+ * taps must stay on the near edge, not wrap to the far one (red here). */
+static void indexed_page_edge_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],palette[16]={0};
+    for(int n=0;n<16;++n) words[n]=0x2222;
+    palette[2]=0x7c00; palette[3]=0x001f;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,16));
+    static uint8_t rgba[128*32*4];
+    for(int y=0;y<32;++y) for(int x=0;x<128;++x) {
+        uint8_t* p=rgba+(y*128+x)*4;
+        p[0]=(y>=24||x>=120)?3:2; p[1]=p[2]=0; p[3]=255;
+    }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"page edge fixture opens");
+    if(f){check(png_write_rgba(f,rgba,128,32),"page edge fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"page edge session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(512,0,4,4,words);
+    const int bounds[4]={0,0,15,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image) && image.alpha_mode==5;
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"page edge replacement is selected");
+    gr_fill_rect(0,0,16,16,0);gr_draw_textured_rect(0,2,16,4,0,0,0,300,8u);capture();
+    int bad=0;
+    for(int x=0;x<56;++x) if(sample(x,8)[0]>20||sample(x,8)[2]<200) ++bad;
+    for(int y=8;y<20;++y) if(sample(0,y)[0]>20||sample(0,y)[2]<200) ++bad;
+    check(bad==0,"page edge taps do not wrap to the far edge of the tile");
+    check(sample(8,22)[0]>200&&sample(62,10)[0]>200,"page edge far row and column still draw");
+}
+
+/* A sprite may run past u=255 and continue at u=0 of the same page (scrolling
+ * backgrounds), forwards or mirrored. Its replacement must do the same. */
+static void page_wrap_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    static uint16_t words[64*256];uint16_t palette[16]={0};
+    for(int n=0;n<64*256;++n) words[n]=(n%64)<4?0x9999:0x8888;   /* u 0..15 blue, else red */
+    palette[8]=0x001f; palette[9]=0x7c00;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,64*256));
+    static uint8_t rgba[512*512*4];
+    for(int n=0;n<512*512;++n) { rgba[n*4]=n%512<32?9:8; rgba[n*4+3]=255; }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"page wrap fixture opens");
+    if(f){check(png_write_rgba(f,rgba,512,512),"page wrap fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"page wrap session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(512,0,64,256,words);
+    const int bounds[4]={0,0,255,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image) && image.alpha_mode==5;
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"page wrap replacement is selected");
+    gr_fill_rect(0,0,16,16,0);
+    gr_draw_textured_rect(0,0,16,4,248,0,0,300,8u);
+    gr_draw_textured_rect_scaled(0,8,16,4,7,0,-9,4,0,300,8u);capture();
+    int bad=0;
+    for(int x=1;x<63;++x) {
+        const int far_side=x>=32;if(x==31||x==32) continue;
+        if((sample(x,8)[2]>200)!=far_side||(sample(x,8)[0]>200)==far_side) ++bad;
+        if((sample(x,40)[2]>200)==far_side||(sample(x,40)[0]>200)!=far_side) ++bad;
+    }
+    check(bad==0,"a replacement drawn past the page edge repeats from the other side");
+}
+
+/* A replacement with the native texture's colour must not look brighter than
+ * the native texture beside it: both are white here. */
+static void replacement_brightness_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],native[16],palette[16]={0};
+    for(int n=0;n<16;++n) { words[n]=0x4444; native[n]=0x5555; }
+    palette[4]=palette[5]=0x7fff;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-%x.png",dir,
+        hd_texture_crc32_words_le(words,16),hd_texture_crc32_words_le(palette,16));
+    static uint8_t rgba[64*16*4];
+    memset(rgba,255,sizeof rgba);
+    FILE* f=fopen(path,"wb");check(f!=NULL,"brightness fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"brightness fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"brightness session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);
+    gr_vram_transfer_in(512,0,4,4,words);gr_vram_transfer_in(516,0,4,4,native);
+    const int bounds[4]={0,0,7,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"brightness replacement is selected");
+    gr_fill_rect(0,0,32,16,0);
+    gr_draw_textured_rect(2,2,8,4,0,0,0,300,8u);
+    gr_draw_textured_rect(10,2,8,4,16,0,0,300,8u);capture();
+    check(sample(56,12)[0]>200 && !memcmp(sample(24,12),sample(56,12),3),
+          "a replacement is as bright as the native texture of the same colour");
+}
+
+/* A see-through box whose artwork fills a native hole (a smoother corner) is
+ * see-through there too when the artwork's alpha says so. */
+static void hole_blend_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    /* Installed as the guide says: files in the pack folder's replacements. */
+    snprintf(dir,sizeof dir,"%s/installed",root);
+    uint16_t words[16];
+    for(int n=0;n<16;++n) words[n]=n%4==0?0:(uint16_t)(0xffff-(n/4));
+    snprintf(path,sizeof path,"%s/replacements/%x-0.png",dir,hd_texture_crc32_words_le(words,16));
+    uint8_t rgba[16*16*4];
+    memset(rgba,255,sizeof rgba);
+    for(int y=0;y<16;++y) for(int x=0;x<16;++x) if(y<8) rgba[(y*16+x)*4+3]=127;
+    FILE* f=fopen(path,"wb");check(f!=NULL,"hole blend fixture opens");
+    if(f){check(png_write_rgba(f,rgba,16,16),"hole blend fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"installed session opens");
+    GpuHdTextureDiag diag;gpu_hd_textures_get_diag(&diag);
+    check(diag.format==1 && diag.replacement_count==1,"a CRC-32 pack in the replacements folder is found");
+    state();gr_vram_transfer_in(512,0,4,4,words);wait_ready(0);
+    gr_fill_rect(0,0,16,16,0);gr_set_semi_transparency(1,0);
+    gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page);gr_set_semi_transparency(0,0);capture();
+    check(sample(24,18)[0]>100 && sample(24,18)[0]<150,"see-through texel of the box blends");
+    check(!memcmp(sample(17,18),sample(24,18),3),"artwork over a native hole blends like the rest of the box");
+    check(sample(17,28)[0]>200,"opaque artwork over a native hole stays opaque");
+}
+
+/* A game may save an area of VRAM, use it for something else, then put it
+ * back in larger blocks. The textures inside must be replaced again. */
+static void block_restore_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],palette[16]={0},block[8*8],other[8*8];
+    for(int n=0;n<16;++n) words[n]=(uint16_t)(0x6666^(n<<8));
+    palette[6]=0x7c00;
+    for(int n=0;n<64;++n) { block[n]=0x7777; other[n]=0x1234; }
+    for(int y=0;y<4;++y) memcpy(block+(y+2)*8+2,words+y*4,8);
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,16));
+    static uint8_t rgba[64*16*4];
+    for(int n=0;n<64*16;++n) { rgba[n*4]=6; rgba[n*4+3]=255; }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"block restore fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"block restore fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"block restore session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(514,2,4,4,words);
+    const int bounds[4]={8,2,15,5};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"block restore replacement is selected");
+    gr_vram_transfer_in(512,0,8,8,other);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"other words at that place are not replaced");
+    gr_vram_transfer_in(512,0,8,4,block);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"half of the texture back is not enough");
+    gr_vram_transfer_in(512,4,8,4,block+4*8);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+    check(ready && image.origin_u==8 && image.origin_v==2,"a texture put back in larger blocks is replaced again");
+    gpu_hd_textures_release_image(&image);
+}
+
+/* The same for a texture that only a VRAM copy put there: found again after
+ * the area comes back in blocks, and after a savestate restores VRAM. */
+static void copied_restore_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],palette[16]={0},block[8*8],other[8*8];
+    for(int n=0;n<16;++n) words[n]=(uint16_t)(0x3333^(n<<8));
+    palette[3]=0x7c00;
+    for(int n=0;n<64;++n) { block[n]=0x7777; other[n]=0x1234; }
+    for(int y=0;y<4;++y) memcpy(block+(y+2)*8+2,words+y*4,8);
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,16));
+    static uint8_t rgba[64*16*4];
+    for(int n=0;n<64*16;++n) { rgba[n*4]=3; rgba[n*4+3]=255; }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"copied restore fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"copied restore fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"copied restore session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);
+    gr_vram_transfer_in(576,64,4,4,words);gr_copy_rect(576,64,522,10,4,4);
+    const int bounds[4]={40,10,55,13};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"a copied texture is replaced");
+    gr_vram_transfer_in(520,8,8,8,other);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"other words over the copy are not replaced");
+    gr_vram_transfer_in(520,8,8,4,block);gr_vram_transfer_in(520,12,8,4,block+4*8);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(ready,"a copied texture put back in larger blocks is replaced again");
+    gl_renderer_restage_vram_after_savestate();
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(ready,"restage re-admits a copied texture");
+}
+
+/* A surface may be one texture uploaded several times side by side. A draw
+ * across the seam must use the replacement of both copies, repeated. */
+static void side_by_side_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],other[16],palette[16]={0};
+    for(int n=0;n<16;++n) { words[n]=0x7777; other[n]=0x1111; }
+    palette[7]=0x03e0; palette[1]=0x03e0;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-%x.png",dir,
+        hd_texture_crc32_words_le(words,16),hd_texture_crc32_words_le(palette,16));
+    static uint8_t rgba[64*16*4]; /* left half red, right half blue */
+    for(int n=0;n<64*16;++n) {
+        const int right=n%64>=32;
+        rgba[n*4]=right?0:255; rgba[n*4+1]=0; rgba[n*4+2]=right?255:0; rgba[n*4+3]=255;
+    }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"side by side fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"side by side fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"side by side session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);
+    gr_vram_transfer_in(512,0,4,4,words);gr_vram_transfer_in(516,0,4,4,words);
+    const int one[4]={0,0,15,3},seam[4]={8,0,23,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,one,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"side by side replacement is selected");
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,seam,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(ready,"a draw across two identical uploads is replaced");
+    gr_fill_rect(0,0,32,16,0);gr_draw_textured_rect(0,2,16,4,8,0,0,300,8u);capture();
+    check(sample(16,12)[2]>200&&sample(16,12)[0]<20&&sample(48,12)[0]>200&&sample(48,12)[2]<20,"the replacement repeats past the seam");
+    gr_vram_transfer_in(516,0,4,4,other);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,seam,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"a draw across two different uploads stays native");
+    gr_vram_transfer_in(512,0,4,4,words);gr_vram_transfer_in(517,0,4,4,words);
+    const int gap[4]={8,0,27,3};
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,gap,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"identical uploads that do not line up stay native");
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -894,6 +1128,36 @@ int main(int argc,char** argv) {
         check(after_draw.applied_draws>before_draw.applied_draws,"the restored upload's draw applied a replacement");
         free(res);
     }
+    /* Numeric names in replacements/, the folder of the hashed format. */
+    {
+        char numeric_root[2304],numeric_png[2400];
+        snprintf(numeric_root,sizeof(numeric_root),"%s/numeric",argv[1]);
+        snprintf(numeric_png,sizeof(numeric_png),"%s/replacements/%x-0.png",numeric_root,
+                 hd_texture_crc32_words_le(source_words,16));
+        bf=fopen(numeric_png,"wb"); check(bf!=NULL,"numeric PNG open");
+        if(bf){check(png_write_rgba(bf,beetle_rgba,16,16),"numeric PNG fixture");fclose(bf);}
+        check(gpu_hd_textures_configure(numeric_root,1,0,error,sizeof(error)),"numeric names in replacements open");
+        state(); gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
+        gr_fill_rect(0,0,16,16,0x001f);
+        gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
+        check(sample(16,16)[0]>200 && sample(16,16)[1]<20,"numeric names in replacements are drawn");
+        /* A hashed pack with a numeric name among its pictures stays hashed. */
+        char mixed_root[2304];
+        snprintf(mixed_root,sizeof(mixed_root),"%s/mixed",argv[1]);
+        pack_png(mixed_root,0);
+        snprintf(numeric_png,sizeof(numeric_png),"%s/replacements/12345678-0.png",mixed_root);
+        bf=fopen(numeric_png,"wb"); check(bf!=NULL,"stray numeric PNG open");
+        if(bf){check(png_write_rgba(bf,beetle_rgba,16,16),"stray numeric PNG fixture");fclose(bf);}
+        check(gpu_hd_textures_configure(mixed_root,1,0,error,sizeof(error)),"mixed names in replacements open");
+        GpuHdTextureDiag mixed; gpu_hd_textures_get_diag(&mixed);
+        check(mixed.format==2 && mixed.replacement_count==1,"hashed pictures keep the hashed format");
+        state(); gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
+        gr_fill_rect(0,0,16,16,0x001f);
+        gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
+        check(sample(16,16)[0]>200 && sample(16,16)[1]<20,"hashed pictures beside a numeric name are drawn");
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"Beetle session after the numeric pack");
+        gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
+    }
     adv_hd_cases(beetle_root);
     /* Smooth motion with an HD pack: the same 30 Hz game (each frame shown
      * twice) with generation off, then forced on. Real frames and native VRAM
@@ -947,6 +1211,13 @@ int main(int argc,char** argv) {
         check(fg_real_hud_hd>0,"Smooth motion + HD: real HUD is the HD replacement");
     }
     indexed_palette_scene(argv[1]);
+    indexed_page_edge_scene(argv[1]);
+    page_wrap_scene(argv[1]);
+    replacement_brightness_scene(argv[1]);
+    block_restore_scene(argv[1]);
+    copied_restore_scene(argv[1]);
+    side_by_side_scene(argv[1]);
+    hole_blend_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();

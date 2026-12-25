@@ -21822,6 +21822,7 @@ int main(int argc, char** argv) {
         s_player_setting_titles["audio.volume"] = "100";
         s_player_setting_titles["hotkeys.fast_forward_speed"] = player_fast_forward_text(g_fast_forward_preference);
         s_player_setting_titles["hotkeys.fast_forward_mode"] = player_fast_forward_mode_text(g_fast_forward_toggle_mode);
+        s_player_setting_titles["controller.p1_deadzone"] = player_setting_text(player_deadzone[0]);
         s_player_settings_vulkan = vulkan_offered;
         player_settings_offer_devices(g_title_special_devices);
 #if !defined(RECOMP_LAUNCHER)
@@ -25586,6 +25587,8 @@ soft_return_lobby:
                 const std::string& d = player_device[i];
                 ls.player_src[i] =
                     PSXRecompV4::launcher_source_from_device(d, launcher_offers_mouse(), launcher_offers_guncon());
+                /* The running one: an in-game menu may have changed it. */
+                player_deadzone[i] = g_players[i].deadzone;
                 ls.deadzone[i] =
                     (player_deadzone[i] * 100 + 32767 / 2) / 32767;
                 /* Verbatim, as in the first launcher entry above. */

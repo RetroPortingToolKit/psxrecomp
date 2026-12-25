@@ -2106,6 +2106,7 @@ static const char *TEX_VS =
     "flat out int v_twin;\n"
     "flat out vec4 v_hd_source; flat out int v_hd_mode;\n"
     "flat out int v_filter;\n"
+    "flat out int v_seam; flat out vec4 v_uv_range;\n"
     "smooth out vec3 v_col_p; flat out int v_cp;\n"
     "noperspective out float v_b3d;   /* bloom source: 1 on a PGXP 3D vertex */\n"
     "noperspective out vec2 v_npos;  /* native VRAM position (dithering) */\n"
@@ -2119,7 +2120,11 @@ static const char *TEX_VS =
     "  v_twin = int(a_twin + 0.5);\n"
     "  v_filter = int(a_filter + 0.5);\n"
     "  v_hd_source=a_hd_source; v_hd_mode=int(a_hd_mode+0.5);\n"
-    "  v_limits = ivec4(floor(a_limits + 0.5));\n"
+    "  ivec4 lim = ivec4(floor(a_limits + 0.5));\n"
+    "  v_limits = lim & 255;\n"
+    "  /* A widened triangle (seam_uv_range) also carries its own UV range. */\n"
+    "  v_seam = lim.x > 255 ? 1 : 0;\n"
+    "  v_uv_range = vec4((lim >> 8) - 1) / 16.0;\n"
     "  /* u_shift: align GL's center-sample grid with the PS1 integer grid (see\n"
     "   * GEO_VS) so interpolated uv at a fragment equals the PS1 DDA value. */\n"
     "  float xb = a_pos.x;\n"
@@ -2162,6 +2167,7 @@ static const char *TEX_FS =
     "flat in int v_dith;      /* dither-eligible (modulated polygon, E1 bit 9) */\n"
     "flat in int v_twin;      /* texture window, GP0(E2h) bits 0..19 */\n"
     "flat in int v_filter;    /* sampling mode belongs to this primitive */\n"
+    "flat in int v_seam; flat in vec4 v_uv_range; /* widened: UVs before it */\n"
     "flat in vec4 v_hd_source; flat in int v_hd_mode;\n"
     "uniform sampler2D u_hd_texture;\n"
     "uniform usampler2D u_vram;\n"
@@ -2227,21 +2233,31 @@ static const char *TEX_FS =
     "  }\n"
     "  return sum;\n"
     "}\n"
-    "vec4 hd_texel(vec2 uv){\n"
+    /* centre: the fragment's own position; uv may be a footprint tap beside it. */
+    "vec4 hd_texel(vec2 uv, vec2 centre){\n"
     "  ivec2 p=ivec2(floor(uv)); vec2 f=fract(uv);\n"
-    "  p &= ivec2(255);\n"
     "  ivec4 tw=ivec4(v_twin&31,(v_twin>>5)&31,(v_twin>>10)&31,(v_twin>>15)&31);\n"
-    "  if((tw.x|tw.y)!=0) p=(p & ~(tw.xy*8)) | ((tw.zw & tw.xy)*8);\n"
+    "  if((tw.x|tw.y)!=0) p=((p & ivec2(255)) & ~(tw.xy*8)) | ((tw.zw & tw.xy)*8);\n"
     "  else {\n"
+    /* Clamp in the page the fragment itself samples, then wrap: a footprint
+     * tap just outside that page (v=-0.1 on a tile at v=0) stays on the near
+     * edge instead of wrapping to 255 and the opposite edge of the tile. A
+     * primitive that runs past 255 has bounds 0..255 and still repeats. */
     /* Clamped to the primitive's UV bounds: the sub-texel position goes to
      * the clamped edge too. Keeping the fraction of an outside sample
      * (u=39.99 -> texel 40 at 0.99) reads the replacement deep inside the
      * edge texel, a 1px sliver of the next glyph at the sprite border. */
-    "    ivec2 q=clamp(p,v_limits.xy,v_limits.zw);\n"
+    "    vec2 mid=vec2(v_limits.xy+v_limits.zw+ivec2(1))*0.5;\n"
+    "    ivec2 pg=ivec2(floor((centre-mid)/256.0+0.5))*256;\n"
+    "    ivec2 q=clamp(p,pg+v_limits.xy,pg+v_limits.zw);\n"
     "    f=vec2(q.x>p.x?0.0:(q.x<p.x?0.999:f.x), q.y>p.y?0.0:(q.y<p.y?0.999:f.y));\n"
-    "    p=q;\n"
+    "    p=q-pg;\n"
     "  }\n"
-    "  vec2 t=(vec2(p)+f-v_hd_source.xy)/v_hd_source.zw;\n"
+    "  vec2 o=vec2(p)-v_hd_source.xy;\n"
+    /* Identical uploads side by side match as one repeated replacement. Whole
+     * texels: fract() of a position rounded up to 1.0 would read the far edge. */
+    "  if(v_hd_mode==1 || v_hd_mode==5) o=vec2(ivec2(o+0.5)%ivec2(v_hd_source.zw+0.5));\n"
+    "  vec2 t=(o+f)/v_hd_source.zw;\n"
     "  ivec2 size=textureSize(u_hd_texture,0);\n"
     "  ivec2 at=clamp(ivec2(floor(t*vec2(size))),ivec2(0),size-ivec2(1));\n"
     "  return texelFetch(u_hd_texture,at,0);\n"
@@ -2251,11 +2267,13 @@ static const char *TEX_FS =
      * primitive's own UV bounds so atlas neighbours cannot bleed in. A texture
      * window (repeat) or a UV outside the page stays on hd_texel. */
     "vec4 hd_texel_filtered(vec2 uv, vec2 dx, vec2 dy){\n"
-    "  if((v_twin&1023)!=0 || any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(256.0)))) return hd_texel(uv);\n"
+    "  if((v_twin&1023)!=0 || any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(256.0)))) return hd_texel(uv,uv);\n"
     "  vec2 sz=vec2(textureSize(u_hd_texture,0));\n"
     "  vec2 lo=(vec2(v_limits.xy)-v_hd_source.xy)/v_hd_source.zw+0.5/sz;\n"
     "  vec2 hi=(vec2(v_limits.zw)+1.0-v_hd_source.xy)/v_hd_source.zw-0.5/sz;\n"
     "  vec2 t=clamp((uv-v_hd_source.xy)/v_hd_source.zw,lo,max(lo,hi));\n"
+    /* As in hd_texel; inside one upload t stays off 0 and 1 (lo, hi). */
+    "  if(v_hd_mode==1 || v_hd_mode==5) t=fract(t);\n"
     "  return textureGrad(u_hd_texture,t,dx/v_hd_source.zw,dy/v_hd_source.zw);\n"
     "}\n"
     /* [video] texture_lod: mip-level emulation for CLUT/15-bit pages, which
@@ -2338,6 +2356,10 @@ static const char *TEX_FS =
     "   * default is the PS1's affine (noperspective) mapping. */\n"
     "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
     "  vec2 dx=dFdx(uv), dy=dFdy(uv);\n"
+    "  /* The pixels a widened edge adds repeat the triangle's own edge texel.\n"
+    "   * v_limits is not enough: it can include the end texel no pixel of the\n"
+    "   * triangle reaches, and it applies after the wrap to 0..255. */\n"
+    "  if (v_seam != 0) uv = clamp(uv, v_uv_range.xy, max(v_uv_range.xy, v_uv_range.zw - 1.0/32.0));\n"
     "  vec2 uv0=uv, dx0=dx, dy0=dy;   /* the PS1 sample point (texture_lod) */\n"
     "  if (v_hd_mode == 5) {\n"
     "    /* Indexed replacement: red = CLUT index (alpha 0 = transparent),\n"
@@ -2351,22 +2373,26 @@ static const char *TEX_FS =
     "    vec3 sum=vec3(0.0); int hit=0; stp=0;\n"
     "    for(int j=0;j<n;++j) for(int i=0;i<n;++i){\n"
     "      vec2 o=dx*((float(i)+0.5)/float(n)-0.5)+dy*((float(j)+0.5)/float(n)-0.5);\n"
-    "      vec4 t=hd_texel(uv+o);\n"
+    "      vec4 t=hd_texel(uv+o,uv);\n"
     "      int raw=t.a<0.5 ? 0 : palette_at(v_clut.x+int(t.r*255.0+0.5),v_clut.y);\n"
     "      if(raw!=0){ sum+=col5(raw); if(hit==0) stp=(raw>>15)&1; ++hit; }\n"
     "    }\n"
     "    if(hit*2<n*n) discard;\n"
     "    rgb=sum/float(hit);\n"
     "  } else if (v_hd_mode != 0) {\n"
-    "    vec4 hd=fmode!=0 ? hd_texel_filtered(uv,dx,dy) : hd_texel(uv);\n"
-    "    rgb=hd.rgb;\n"
+    "    vec4 hd=fmode!=0 ? hd_texel_filtered(uv,dx,dy) : hd_texel(uv,uv);\n"
+    "    /* A replacement's white is 255; the surface's is 248 in the k*8 basis. */\n"
+    "    rgb=u_accurate != 0 ? hd.rgb*(248.0/255.0) : hd.rgb;\n"
     "    if(v_hd_mode==1){\n"
     "      /* Replacement alpha owns coverage; native holes must not punch\n"
     "       * the low-resolution silhouette through the HD artwork. Keep\n"
-    "       * the native STP bit for the primitive's blend classification. */\n"
+    "       * the native STP bit for the primitive's blend classification. A\n"
+    "       * native hole (0) has none: the artwork's alpha says it there (127\n"
+    "       * STP, 255 opaque), or a corner filled in by the artwork would be\n"
+    "       * opaque on a see-through box. */\n"
     "      if(hd.a==0.0) discard;\n"
     "      int native=fetch_texel(int(floor(uv.x)),int(floor(uv.y)));\n"
-    "      stp=(native>>15)&1;\n"
+    "      stp=native!=0 ? (native>>15)&1 : (hd.a<0.75 ? 1 : 0);\n"
     "    } else if(v_hd_mode==2){\n"
     "      if(hd.a<128.0/255.0) discard; stp=0;\n"
     "    } else if(v_hd_mode==4){\n"
@@ -4915,6 +4941,19 @@ static void seam_sz(const float B[3][3], float z[3]) {
     }
     for (int k = 0; k < 3; k++) z[k] = o[k];
 }
+/* The triangle's own UV range, before widening moves its corners, packed above
+ * the 8-bit sampling limits (a_limits, TEX_VS) in 1/16 texels: exact as a
+ * float, and the vertex stays TEXV floats. */
+static void seam_uv_range(float *t) {
+    for (int axis = 0; axis < 2; axis++) {
+        const float a = t[2 + axis], b = t[TEXV + 2 + axis], c = t[2 * TEXV + 2 + axis];
+        const float lo = ceilf(fminf(a, fminf(b, c)) * 16.0f), hi = floorf(fmaxf(a, fmaxf(b, c)) * 16.0f);
+        for (int i = 0; i < 3; i++) {
+            t[i * TEXV + 14 + axis] += 256.0f * (fmaxf(lo, 0.0f) + 1.0f);
+            t[i * TEXV + 16 + axis] += 256.0f * (fmaxf(hi, 0.0f) + 1.0f);
+        }
+    }
+}
 
 /* Untextured vertex colour: cs is 24-bit 0x00BBGGRR. Gouraud primitives pass
  * the command's 8-bit channels, so the shader interpolates them before it
@@ -5304,6 +5343,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
                 float x[3], y[3], B[3][3];
                 for (int i = 0; i < 3; i++) { x[i] = t0[i * TEXV]; y[i] = t0[i * TEXV + 1]; }
                 if (seam_expand(x, y, pgxp_seam_width(), B)) {
+                    seam_uv_range(t0);
                     float q[3] = { t0[19], t0[TEXV + 19], t0[2 * TEXV + 19] };
                     float qc[3] = { 1.0f / z[0], 1.0f / z[1], 1.0f / z[2] };
                     seam_attr(B, t0 + 2, TEXV, 2, s_pq_valid ? q : NULL);          /* uv  */

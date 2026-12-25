@@ -87,6 +87,23 @@ int main() {
     player_setting_typed_set(speed, "hotkeys.fast_forward_speed", "1.12");
     assert(player_setting_typed_get(speed, "hotkeys.fast_forward_speed", tenths) && tenths == "1.1");
 
+    /* Player 1's dead zone: a player with one of their own keeps it, the
+     * others follow, also when it changes again; reset removes it for them. */
+    PlayerPreferences sticks;
+    sticks.p_deadzone[1] = 9000; sticks.has_p_deadzone[1] = true;
+    for (const char* step : {"2000", "4000"}) {
+        player_setting_typed_set(sticks, "controller.p1_deadzone", step);
+        assert(PSXRecompV4::save_user_settings(path, sticks));
+        sticks = PSXRecompV4::load_user_settings(path);
+        const int now = std::atoi(step);
+        assert(sticks.p_deadzone[0] == now && sticks.p_deadzone[1] == 9000 && sticks.p_deadzone[2] == now);
+    }
+    player_setting_typed_erase(sticks, "controller.p1_deadzone");
+    assert(PSXRecompV4::save_user_settings(path, sticks));
+    sticks = PSXRecompV4::load_user_settings(path);
+    assert(!sticks.has_p_deadzone[0] && sticks.p_deadzone[1] == 9000 && !sticks.has_p_deadzone[2]);
+    assert(!player_menu_setting_accepts(*player_menu_setting("controller.p1_deadzone"), "32768"));
+
     /* Refused: unknown ids, values out of range, a renderer or a device the
      * title does not offer. */
     assert(!player_menu_setting(nullptr) && !player_menu_setting("video.nope"));

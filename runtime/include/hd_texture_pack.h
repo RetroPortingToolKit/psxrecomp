@@ -131,6 +131,26 @@ void hd_texture_pack_invalidate(HdTexturePack* pack,
                                 uint16_t y,
                                 uint16_t width_words,
                                 uint16_t height);
+/* VRAM to VRAM copies carry the residency of the uploads they copy, whole or
+ * in part. begin runs before the copy: it drops what the destination held and
+ * returns how many uploads the source rectangle shows. end runs after it and
+ * keeps them only when the destination words equal the source words (the mask
+ * bit can alter or skip some). A copy that wraps or overlaps itself carries
+ * nothing. */
+int hd_texture_pack_begin_copy(HdTexturePack* pack,
+                               uint16_t src_x,
+                               uint16_t src_y,
+                               uint16_t dst_x,
+                               uint16_t dst_y,
+                               uint16_t width_words,
+                               uint16_t height);
+int hd_texture_pack_end_copy(HdTexturePack* pack,
+                             const uint16_t* vram,
+                             size_t vram_word_count);
+/* Uploads the last ended copy carried whole and that have a replacement:
+ * returns how many, and the VRAM rectangle (x, y, width, height) of one. */
+size_t hd_texture_pack_copied_whole(const HdTexturePack* pack, size_t index,
+                                    uint16_t rect[4]);
 void hd_texture_pack_reset_tracking(HdTexturePack* pack);
 
 /* Beetle-style upload residency is host metadata, but it is required for an
@@ -152,7 +172,9 @@ int hd_texture_pack_tracking_state_load(HdTexturePack* pack,
 size_t hd_texture_pack_tracking_upload_count(const HdTexturePack* pack);
 
 /* Matches only when one uniquely-keyed tracked upload still contains every
- * word touched by the texture page/depth/UV query. Any pack-key or residency
+ * word touched by the texture page/depth/UV query, or when identical uploads
+ * aligned side by side do: the match is then the one with the first queried
+ * word, and the caller repeats its replacement. Any pack-key or residency
  * ambiguity falls back explicitly via HD_TEXTURE_LOOKUP_AMBIGUOUS. */
 int hd_texture_pack_match(HdTexturePack* pack,
                           const HdTextureDrawQuery* query,

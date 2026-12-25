@@ -213,6 +213,46 @@ if(CMAKE_C_COMPILER)
 endif()
 unset(_PSX_HOST_PREFIXES)
 list(REMOVE_DUPLICATES _PSX_TOOLCHAIN_PREFIX_HINTS)
+# A pack's own SDL3 and zlib are for the system the pack runs on. Its clang can
+# also build for another system (a Linux game on Windows), which cannot use
+# them, so leave such a pack out: the target's own copies are found or fetched.
+# The BIOS emitter, which runs on this computer, does use them.
+set(_PSX_HOST_TOOL_PREFIXES "")
+if(CMAKE_CROSSCOMPILING)
+    set(_psx_tc_target "${CMAKE_SYSTEM_NAME}")
+    if(_psx_tc_target STREQUAL "Darwin")
+        set(_psx_tc_target "macos")
+    endif()
+    string(TOLOWER "${_psx_tc_target}" _psx_tc_target)
+    set(_psx_tc_arch "")   # unknown: only the system is compared
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64)$")
+        set(_psx_tc_arch "x64")
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+        set(_psx_tc_arch "arm64")
+    endif()
+    set(_psx_tc_usable "")
+    foreach(_psx_tc_pfx IN LISTS _PSX_TOOLCHAIN_PREFIX_HINTS)
+        set(_psx_tc_os "")
+        if(EXISTS "${_psx_tc_pfx}/retcomm-toolchain.json")
+            file(STRINGS "${_psx_tc_pfx}/retcomm-toolchain.json" _psx_tc_os
+                 REGEX "\"os\"[ \t]*:" LIMIT_COUNT 1)
+        endif()
+        if(_psx_tc_os MATCHES "\"os\"[ \t]*:[ \t]*\"(([a-z]+)-([a-z0-9]+))\""
+           AND (NOT CMAKE_MATCH_2 STREQUAL _psx_tc_target OR
+                (_psx_tc_arch AND NOT CMAKE_MATCH_3 STREQUAL _psx_tc_arch)))
+            list(APPEND _PSX_HOST_TOOL_PREFIXES "${_psx_tc_pfx}")
+            message(STATUS "psxrecomp: not using the ${CMAKE_MATCH_1} SDL3 and zlib "
+                           "in ${_psx_tc_pfx} for ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}")
+        else()
+            list(APPEND _psx_tc_usable "${_psx_tc_pfx}")
+        endif()
+    endforeach()
+    set(_PSX_TOOLCHAIN_PREFIX_HINTS "${_psx_tc_usable}")
+    unset(_psx_tc_target)
+    unset(_psx_tc_arch)
+    unset(_psx_tc_usable)
+    unset(_psx_tc_os)
+endif()
 
 # A dependency found outside the compiler's sysroot may still be unusable: the
 # toolchain will not search it, and for headers under /usr/include CMake cannot
