@@ -1714,13 +1714,16 @@ static int cdrom_seek_cycles(int target) {
 /* Delay from a ReadN/ReadS that (re)starts the drive to its first sector: the
  * seek (above), then one sector period to read it, at the current speed, plus
  * the spread. A free seek keeps the spread: it belongs to the sector's arrival
- * and stops a retry loop from landing on the same moment for ever (#1149). */
+ * and stops a retry loop from landing on the same moment for ever (#1149). A
+ * flat pace (instant speed, a warm route) ignores the time it is given, so the
+ * spread is added after it, sped up as much as the sector itself is. */
 static int read_start_delay_cycles(int target) {
     int period = (mode_reg & 0x80)
         ? (CDROM_SINGLE_SPEED_SECTOR_CYCLES / 2)
         : CDROM_SINGLE_SPEED_SECTOR_CYCLES;
     const int seek = seek_is_free(0x48u) ? 0 : cdrom_seek_cycles(target);
-    return apply_read_speed(seek + seek_spread_next() + period);
+    const int64_t spread = (int64_t)seek_spread_next() * apply_read_speed(period) / period;
+    return apply_read_speed(seek + period) + (int)spread;
 }
 
 static void start_read_stream(uint8_t cmd) {

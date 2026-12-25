@@ -75,4 +75,5 @@ agrees with the text we have.
    long sled move gives that.
 
 The spread of up to 34,892 cycles that `cdrom.c` adds is separate: it is the
-range of the double-speed INT1 rate in [SPX] "Response Timings".
+range of the double-speed INT1 rate in [SPX] "Response Timings". When a load runs
+faster than the drive, the spread is sped up by the same factor.
