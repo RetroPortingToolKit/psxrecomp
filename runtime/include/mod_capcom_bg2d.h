@@ -15,9 +15,15 @@ typedef struct PSXCapcomTileMap {
     unsigned width, height, layer_stride, layer, left_screen, right_screen;
 } PSXCapcomTileMap;
 
+/* Optional replacement for one authored tile, in unwrapped layer pixels.
+ * Some titles animate scenery by stamping tiles into the live ring only, never
+ * into the authored map this renderer reads. Return the tile to draw. */
+typedef uint16_t (*PSXCapcomTileOverride)(unsigned layer, int x, int y, uint16_t authored);
+
 typedef struct PSXCapcomBackground {
     uint32_t heads, tails;
     unsigned layers, buckets, clut_base;
+    PSXCapcomTileOverride tile_override; /* NULL: draw the authored map. */
 } PSXCapcomBackground;
 
 #define PSX_CAPCOM_BG_LAYER_BYTES (1024u * 1024u)
@@ -121,10 +127,12 @@ static inline int psx_capcom_background_render(const PSXCapcomBackground *b,
     }
     for (int row = 0; row < 16; ++row) for (int col = -left; col < 21 + right; ++col) {
         int x = (start_col + col) * 16, y = (start_row + row) * 16;
+        const int live_x = x, live_y = y;
         unsigned mirror = 0;
         uint16_t bank = 0;
         if (policy) policy(map->layer, &x, &y, &mirror, &bank);
         uint16_t tile = psx_capcom_map_tile(map, x, y);
+        if (b->tile_override) tile = b->tile_override(map->layer, live_x, live_y, tile);
         if (!tile) continue;
         uint64_t desc_addr = (uint64_t)map->descriptors + (tile & 0x3fffu) * 4u;
         if (desc_addr > UINT32_MAX || !psx_capcom_ram_range((uint32_t)desc_addr, 4)) continue;

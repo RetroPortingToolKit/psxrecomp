@@ -118,6 +118,19 @@ for line, kind in SITES:
         f"the exit after {line} must be of kind {kind}"
     )
 
+# A mod session starts after Play has closed the launcher. Every way it can
+# fail names its reason, and both callers show it before they exit.
+session = MAIN[MAIN.index("auto start_mod_session = [&](bool netplay) -> bool {"):]
+session = session[: session.index("\n    };\n")]
+assert "return mod_session_failed(" in session
+assert not re.search(r"return false;", session), "a failed mod session must say why"
+calls = [m.start() for m in re.finditer(r"if \(!start_mod_session\(net_cfg\.enabled\)\) \{", MAIN)]
+assert len(calls) == 2
+for at in calls:
+    body = MAIN[at : at + 400]
+    assert re.search(r'const int refused = refuse_start\("mods", "Mods could not be started",', body)
+    assert "mod_session_error" in body and "return refused;" in body
+
 # A setup program links no game and no BIOS code. Its refusal has its own
 # kind, so a report from the kit's own exe is told from a product's.
 assert re.search(

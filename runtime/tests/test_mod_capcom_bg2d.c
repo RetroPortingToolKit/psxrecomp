@@ -28,6 +28,10 @@ void gpu_ws_bg2d_set_host_arena(uint32_t base, uint32_t bytes) {
     assert(base == 0x400000u && bytes == 6u * 1024u * 1024u);
 }
 
+static uint16_t live_tile(unsigned layer,int x,int y,uint16_t authored) {
+    assert(layer==0);
+    return x==528 && y==0 ? 0 : x==512 && y==0 ? 0xc002u : authored;
+}
 int main(void) {
     PSXPlacementRect original={0,320,0,240},wide={-160,480,0,240},strips[4];
     assert(psx_placement_exposed(original,wide,0,strips)==1);
@@ -76,7 +80,7 @@ int main(void) {
     assert(psx_capcom_tile_uvclut(0x42123400u,0x7900u)==0x7dc41020u);
     assert(psx_capcom_tile_uvclut(0x42123400u,0x7980u)==0x7e441020u);
     uint32_t arena=psx_capcom_background_activate(3);
-    PSXCapcomBackground b={0x80015000u,0x80016000u,3,17,0x7900};
+    PSXCapcomBackground b={0x80015000u,0x80016000u,3,17,0x7900,NULL};
     psx_mod_write_word(b.heads+408,0xdeadbeefu); /* Other display buffer. */
     psx_mod_write_word(b.heads+68,0x12345678u); /* Other layer. */
     psx_mod_write_word(0x80017004u,0x7d808080u);
@@ -93,6 +97,14 @@ int main(void) {
     /* Column33 atx528 exists past the512px native ring. */
     assert((int16_t)psx_mod_read_word(arena+33u*32u+8u)==528);
     assert(psx_mod_read_word(arena+560u*32u)==0); /* Slice overrun sentinel. */
+    /* A live tile replaces the authored one, past the native ring too; an
+     * empty live tile draws nothing. */
+    uint32_t authored32=psx_mod_read_word(arena+32u*32u+4u);
+    b.tile_override=live_tile;
+    assert(psx_capcom_background_render(&b,arena,0,&map,0,0,v,0x80017000u,NULL)==559);
+    assert(authored32==0x7d808080u && psx_mod_read_word(arena+32u*32u+4u)==0x7f808080u);
+    assert((int16_t)psx_mod_read_word(arena+33u*32u+8u)==544);
+    b.tile_override=NULL;
     writes=0;
     v.left=32768;
     assert(psx_capcom_background_render(&b,arena,0,&map,15,0,v,0x80017000u,NULL)==-1);
