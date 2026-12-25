@@ -28,6 +28,9 @@ and select OpenGL to see the example title textures.
    `replacements`, copy that directory's contents into this one.
    Numeric names (`<hash>-<palette>.png`) work there too, as PNG files directly in
    `replacements`, while it holds no picture with a hashed name.
+   A Beetle pack (`<hash>-<hash>.png` names, `Hashes.ini` and a
+   `<name>-texture-replacements` folder) also works copied as it is, beside
+   `replacements` or inside it.
 4. Leave **Load replacements** enabled and **Dump textures** disabled.
 5. Select **OpenGL** in Settings, then click **Play**.
 
@@ -124,7 +127,8 @@ Unsupported identities, configuration features, or images fall back to the
 original artwork. Beetle-keyed RGBA replacements use their own alpha for
 coverage: zero alpha is transparent, and occupied artwork can fill holes in
 the original low-resolution silhouette. Native texels still supply the STP
-bit for PSX blending; replacement coverage never changes native VRAM.
+bit for PSX blending; where the artwork fills a native hole, its alpha does
+(127 see-through, 255 opaque). Replacement coverage never changes native VRAM.
 Beetle-keyed uploads keep their identity when the game copies them, whole or
 in part, to another place in VRAM, unless the mask bit altered the copy or the
 copy overlaps itself or wraps. A draw across several uploads of one texture

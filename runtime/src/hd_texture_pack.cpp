@@ -938,25 +938,24 @@ int hd_texture_pack_create(const char* explicit_root,
             replacement = input;
             hashes_ini = fs::is_regular_file(input / "Hashes.ini", ec)
                 ? input / "Hashes.ini" : input.parent_path() / "Hashes.ini";
-        } else if (fs::is_regular_file(input / "Hashes.ini", ec)) {
+        } else {
+            /* Hashes.ini only names the images: a pack copied without it
+             * still loads from its one replacement directory. */
+            const bool named = fs::is_regular_file(input / "Hashes.ini", ec);
             std::vector<fs::path> children;
             for (fs::directory_iterator it(input, ec), end; !ec && it != end; it.increment(ec)) {
                 if (it->is_directory(ec) &&
                     ends_with_ci(it->path().filename().string(), "-texture-replacements"))
                     children.push_back(it->path());
             }
-            std::sort(children.begin(), children.end());
             if (children.size() != 1) {
-                write_error(error, error_capacity,
-                            "pack root must contain exactly one *-texture-replacements directory");
+                write_error(error, error_capacity, named || !children.empty()
+                    ? "pack root must contain exactly one *-texture-replacements directory"
+                    : "no numeric PNGs or *-texture-replacements directory found");
                 return 0;
             }
             replacement = children.front();
             hashes_ini = input / "Hashes.ini";
-        } else {
-            write_error(error, error_capacity,
-                        "no numeric PNGs or Hashes.ini + replacement directory found");
-            return 0;
         }
 
         auto pack = std::make_unique<HdTexturePack>();

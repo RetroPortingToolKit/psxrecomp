@@ -272,6 +272,18 @@ void test_scan_mapping(Fixture& fixture) {
         hd_texture_pack_destroy(pack);
     }
 
+    /* Hashes.ini only names the images: a pack copied without it loads. */
+    fs::rename(fixture.root / "Hashes.ini", fixture.root / "Hashes.off");
+    pack = open_pack(fixture.root);
+    if (pack) {
+        check(hd_texture_pack_lookup(pack, fixture.upload_hash,
+                                     fixture.palette4_hash, &entry) ==
+                  HD_TEXTURE_LOOKUP_FOUND && entry.logical_path[0] == '\0',
+              "a pack without Hashes.ini finds its replacement directory");
+        hd_texture_pack_destroy(pack);
+    }
+    fs::rename(fixture.root / "Hashes.off", fixture.root / "Hashes.ini");
+
 #ifdef _WIN32
     _putenv_s("PSXRECOMP_HD_TEXTURE_ROOT", fixture.root.string().c_str());
 #else
