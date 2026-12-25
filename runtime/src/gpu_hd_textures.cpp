@@ -526,6 +526,19 @@ extern "C" void gpu_hd_textures_invalidate(int x, int y, int width, int height) 
     hd_texture_pack_invalidate(session->beetle, x & 1023, y & 511, width, height);
     hashed_texture_pack_invalidate(session->hashed, x & 1023, y & 511, width, height);
 }
+/* Only a rectangle whose present words still hash to a replacement key
+ * becomes resident again: the same words at the same place as an upload this
+ * session saw, so no identity is invented. */
+static void readmit(const std::array<uint16_t, 4>& r) {
+    static std::vector<uint16_t> words;
+    const size_t count = size_t(r[2]) * r[3];
+    words.resize(count);
+    for (unsigned row = 0; row < r[3]; ++row)
+        for (unsigned col = 0; col < r[2]; ++col)
+            words[size_t(row) * r[2] + col] = native_vram[((r[1] + row) & 511) * 1024 + ((r[0] + col) & 1023)];
+    if (hd_texture_pack_has_texture(session->beetle, hd_texture_crc32_words_le(words.data(), count)))
+        hd_texture_pack_track_upload(session->beetle, r[0], r[1], r[2], r[3], words.data(), count, nullptr);
+}
 extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height,
                                              const uint16_t* words) {
     (void)words;
@@ -545,41 +558,37 @@ extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height
                                  applied.get(), count, &hash);
     hashed_texture_pack_track_upload(session->hashed, x & 1023, y & 511, width, height,
                                    native_vram, kVramWords);
-    if (session->beetle && hd_texture_pack_has_texture(session->beetle, hash)) {
-        const std::array<uint16_t, 4> rect{uint16_t(x & 1023), uint16_t(y & 511),
-                                           uint16_t(width), uint16_t(height)};
-        if (std::find(session->learned.begin(), session->learned.end(), rect) == session->learned.end()) {
-            /* Bounded by count and by area: a restage re-hashes at most one
-             * VRAM's worth of words (~1 MiB of CRC), however large or many
-             * the learned uploads (oldest dropped first). */
-            session->learned.push_back(rect);
-            size_t area = 0;
-            for (const auto& r : session->learned) area += size_t(r[2]) * r[3];
-            while (session->learned.size() > 1 &&
-                   (session->learned.size() > 256 || area > kVramWords)) {
-                const auto& r = session->learned.front();
-                area -= size_t(r[2]) * r[3];
-                session->learned.erase(session->learned.begin());
-            }
-        }
+    if (!session->beetle) return;
+    const std::array<uint16_t, 4> rect{uint16_t(x & 1023), uint16_t(y & 511),
+                                       uint16_t(width), uint16_t(height)};
+    if (!hd_texture_pack_has_texture(session->beetle, hash)) {
+        /* The game may have saved an area of VRAM and be putting it back in
+         * other blocks than the original uploads: look for those again. */
+        for (const auto& r : session->learned)
+            if (r != rect && r[0] < rect[0] + rect[2] && rect[0] < r[0] + r[2] &&
+                r[1] < rect[1] + rect[3] && rect[1] < r[1] + r[3])
+                readmit(r);
+        return;
     }
+    /* Newest last. Bounded by count and by area: a restage re-hashes at most
+     * one VRAM's worth of words (~1 MiB of CRC), however large or many the
+     * learned uploads (oldest dropped first). */
+    auto& learned = session->learned;
+    learned.erase(std::remove(learned.begin(), learned.end(), rect), learned.end());
+    learned.push_back(rect);
+    size_t area = 0;
+    for (const auto& r : learned) area += size_t(r[2]) * r[3];
+    size_t drop = 0;
+    while (learned.size() - drop > 1 && (learned.size() - drop > 2048 || area > kVramWords)) {
+        area -= size_t(learned[drop][2]) * learned[drop][3];
+        ++drop;
+    }
+    learned.erase(learned.begin(), learned.begin() + static_cast<std::ptrdiff_t>(drop));
 }
 extern "C" void gpu_hd_textures_restage(void) {
     gpu_hd_textures_reset_tracking();
     if (!session || !session->beetle || !native_vram) return;
-    /* Only a rectangle whose restored words still hash to a replacement key
-     * becomes resident again: the same words at the same place as an upload
-     * this session saw, so no identity is invented. */
-    std::vector<uint16_t> words;
-    for (const auto& r : session->learned) {
-        const size_t count = size_t(r[2]) * r[3];
-        words.resize(count);
-        for (unsigned row = 0; row < r[3]; ++row)
-            for (unsigned col = 0; col < r[2]; ++col)
-                words[size_t(row) * r[2] + col] = native_vram[((r[1] + row) & 511) * 1024 + ((r[0] + col) & 1023)];
-        if (hd_texture_pack_has_texture(session->beetle, hd_texture_crc32_words_le(words.data(), count)))
-            hd_texture_pack_track_upload(session->beetle, r[0], r[1], r[2], r[3], words.data(), count, nullptr);
-    }
+    for (const auto& r : session->learned) readmit(r);
 }
 static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                                             const int limits[4], uint32_t window,

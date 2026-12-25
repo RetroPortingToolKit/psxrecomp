@@ -608,6 +608,42 @@ static void replacement_brightness_scene(const char* root) {
           "a replacement is as bright as the native texture of the same colour");
 }
 
+/* A game may save an area of VRAM, use it for something else, then put it
+ * back in larger blocks. The textures inside must be replaced again. */
+static void block_restore_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],palette[16]={0},block[8*8],other[8*8];
+    for(int n=0;n<16;++n) words[n]=(uint16_t)(0x6666^(n<<8));
+    palette[6]=0x7c00;
+    for(int n=0;n<64;++n) { block[n]=0x7777; other[n]=0x1234; }
+    for(int y=0;y<4;++y) memcpy(block+(y+2)*8+2,words+y*4,8);
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,16));
+    static uint8_t rgba[64*16*4];
+    for(int n=0;n<64*16;++n) { rgba[n*4]=6; rgba[n*4+3]=255; }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"block restore fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"block restore fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"block restore session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(514,2,4,4,words);
+    const int bounds[4]={8,2,15,5};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"block restore replacement is selected");
+    gr_vram_transfer_in(512,0,8,8,other);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"other words at that place are not replaced");
+    gr_vram_transfer_in(512,0,8,4,block);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"half of the texture back is not enough");
+    gr_vram_transfer_in(512,4,8,4,block+4*8);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+    check(ready && image.origin_u==8 && image.origin_v==2,"a texture put back in larger blocks is replaced again");
+    gpu_hd_textures_release_image(&image);
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -1013,6 +1049,7 @@ int main(int argc,char** argv) {
     indexed_palette_scene(argv[1]);
     indexed_page_edge_scene(argv[1]);
     replacement_brightness_scene(argv[1]);
+    block_restore_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();
