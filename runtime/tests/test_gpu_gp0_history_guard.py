@@ -255,6 +255,9 @@ uint32_t debug_guest_sp(void) { return 0x8010FFF0u; }
 uint8_t *memory_get_ram_ptr(void) { static uint8_t ram[2 * 1024 * 1024]; return ram; }
 uint16_t psx_read_half(uint32_t addr) { (void)addr; return 0; }
 uint8_t psx_read_byte(uint32_t addr) { (void)addr; return 0; }
+uint32_t psx_host_read_word(uint32_t addr) { (void)addr; return 0; }
+uint16_t psx_host_read_half(uint32_t addr) { (void)addr; return 0; }
+uint8_t psx_host_read_byte(uint32_t addr) { (void)addr; return 0; }
 uint32_t psx_read_word(uint32_t addr) { (void)addr; return 0; }
 void psx_fatal_halt(const char *reason) { fprintf(stderr, "%s\n", reason); abort(); }
 void crash_trace_note_gpu_fatal(uint32_t opcode, uint32_t word) { (void)opcode; (void)word; }
@@ -403,6 +406,8 @@ void gr_fill_rect(int x, int y, int w, int h, uint16_t color)
 void gr_wide_clear(int x, int y, int h, uint16_t color)
 { (void)x; (void)y; (void)h; (void)color; }
 void gr_wide_disable_target(void) {}
+int gl_renderer_wide_fade(int y, int height, int gain, int apply)
+{ (void)y; (void)height; (void)gain; (void)apply; return 0; }
 void gr_wide_configure(int width, int offset) { (void)width; (void)offset; }
 void gr_wide_set_target(int base) { (void)base; }
 void gr_wide_set_view(int active, int shift, int pad_left, int pad_right)
