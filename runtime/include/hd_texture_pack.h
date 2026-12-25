@@ -147,6 +147,10 @@ int hd_texture_pack_begin_copy(HdTexturePack* pack,
 int hd_texture_pack_end_copy(HdTexturePack* pack,
                              const uint16_t* vram,
                              size_t vram_word_count);
+/* Uploads the last ended copy carried whole and that have a replacement:
+ * returns how many, and the VRAM rectangle (x, y, width, height) of one. */
+size_t hd_texture_pack_copied_whole(const HdTexturePack* pack, size_t index,
+                                    uint16_t rect[4]);
 void hd_texture_pack_reset_tracking(HdTexturePack* pack);
 
 /* Beetle-style upload residency is host metadata, but it is required for an

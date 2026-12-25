@@ -439,6 +439,77 @@ void test_copies_carry_residency(Fixture& fixture) {
     hd_texture_pack_destroy(pack);
 }
 
+/* Uploads, copies and draws add and drop residency one by one. The result must
+ * equal a tracker that indexes the same residency afresh. */
+void test_index_stays_exact(Fixture& fixture) {
+    HdTexturePack* pack = open_pack(fixture.root);
+    HdTexturePack* fresh = open_pack(fixture.root);
+    if (!pack || !fresh) return;
+    std::vector<uint16_t> vram = fixture.vram;
+    uint32_t seed = 7;
+    const auto roll = [&](unsigned n) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 16) % n;
+    };
+    bool same = true;
+    unsigned found = 0;
+    size_t whole = 0;
+    for (unsigned step = 0; step < 4000; ++step) {
+        const unsigned x = roll(60) * 4, y = 32 + roll(60) * 2;
+        const unsigned kind = roll(8);
+        if (kind < 4) {
+            for (unsigned r = 0; r < 4; ++r)
+                for (unsigned c = 0; c < 8; ++c)
+                    vram[(y + r) * 1024 + x + c] = fixture.upload_words[r * 8 + c];
+            hd_texture_pack_track_upload(pack, x, y, 8, 4, fixture.upload_words.data(),
+                                         fixture.upload_words.size(), nullptr);
+        } else if (kind < 7) {
+            const unsigned dx = 300 + roll(60) * 4, dy = 32 + roll(60) * 2;
+            const unsigned w = 8 + roll(24), h = 4 + roll(12);
+            hd_texture_pack_begin_copy(pack, x, y, dx, dy, w, h);
+            for (unsigned r = 0; r < h; ++r)
+                for (unsigned c = 0; c < w; ++c)
+                    vram[(dy + r) * 1024 + dx + c] = vram[(y + r) * 1024 + x + c];
+            hd_texture_pack_end_copy(pack, vram.data(), vram.size());
+            const size_t count = hd_texture_pack_copied_whole(pack, 0, nullptr);
+            whole += count;
+            for (size_t i = 0; i < count; ++i) {
+                uint16_t rect[4]{};
+                hd_texture_pack_copied_whole(pack, i, rect);
+                std::vector<uint16_t> words;
+                for (unsigned r = 0; r < rect[3]; ++r)
+                    for (unsigned c = 0; c < rect[2]; ++c)
+                        words.push_back(vram[(rect[1] + r) * 1024 + rect[0] + c]);
+                same &= hd_texture_crc32_words_le(words.data(), words.size()) == fixture.upload_hash;
+            }
+        } else {
+            hd_texture_pack_invalidate(pack, x + 300 * roll(2), y, 1 + roll(20), 1 + roll(8));
+        }
+        if (step % 40) continue;
+        uint8_t* state = nullptr;
+        size_t size = 0;
+        same &= hd_texture_pack_tracking_state_save(pack, &state, &size) == 1 &&
+                hd_texture_pack_tracking_state_load(fresh, state, size) == 1;
+        std::free(state);
+        for (unsigned n = 0; n < 400; ++n) {
+            HdTextureDrawQuery query = query4(vram, 0, 31);
+            query.page_x = static_cast<uint16_t>(roll(60) * 4 + 300 * roll(2));
+            query.page_y = static_cast<uint16_t>(32 + roll(60) * 2);
+            query.u_last = static_cast<uint8_t>(roll(2) ? 31 : 15);
+            HdTextureMatch one{}, two{};
+            const int first = hd_texture_pack_match(pack, &query, &one);
+            same &= first == hd_texture_pack_match(fresh, &query, &two) &&
+                    one.upload_serial == two.upload_serial &&
+                    one.source_word_x == two.source_word_x && one.source_y == two.source_y;
+            found += first == HD_TEXTURE_LOOKUP_FOUND;
+        }
+    }
+    check(same && found > 100 && whole > 100,
+          "residency kept through uploads, copies and draws equals a fresh index");
+    hd_texture_pack_destroy(pack);
+    hd_texture_pack_destroy(fresh);
+}
+
 void test_tracking_savestate_continuity(Fixture& fixture) {
     HdTexturePack* pack = open_pack(fixture.root);
     if (!pack) return;
@@ -683,6 +754,7 @@ int main() {
     test_scan_mapping(fixture);
     test_palette_match_and_invalidation(fixture);
     test_copies_carry_residency(fixture);
+    test_index_stays_exact(fixture);
     test_tracking_savestate_continuity(fixture);
     test_wrapping(fixture);
     test_ambiguity_fallback();

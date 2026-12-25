@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -304,6 +305,8 @@ struct Upload {
     /* Runtime-only broad-phase membership; never serialized. */
     std::vector<uint16_t> index_tiles;
 };
+
+using UploadList = std::list<Upload>;
 
 Rect fragment_bounds(const std::vector<Fragment>& fragments) {
     Rect bounds{};
@@ -725,15 +728,23 @@ struct HdTexturePack {
     size_t ambiguous_key_count = 0;
     size_t logical_mapping_count = 0;
     uint64_t next_upload_serial = 1;
-    std::vector<Upload> uploads;
+    /* A list: neither an added nor an erased upload moves the others, so the
+     * index below stays valid. */
+    UploadList uploads;
     std::array<std::vector<uint64_t>, kUploadIndexCells> upload_index;
-    std::unordered_map<uint64_t, Upload*> upload_by_serial;
+    std::unordered_map<uint64_t, UploadList::iterator> upload_by_serial;
     /* Conservative broad phase for the GPU primitive hot path.  Most scene
      * draws target frame-buffer VRAM and cannot affect texture uploads; avoid
      * allocating cut/candidate vectors for those draws.  This union may stay
      * larger after invalidation, but is reset with tracking and therefore can
      * only cause extra work, never a missed invalidation. */
     Rect upload_bounds{};
+    /* Uploads were cut since the union was last computed, and how many
+     * invalidations have reached the index since then. */
+    bool upload_bounds_stale = false;
+    unsigned stale_invalidations = 0;
+    /* What the last copy carried whole and the pack replaces (end_copy). */
+    std::vector<std::array<uint16_t, 4>> copied_whole;
     /* Between begin_copy and end_copy: the residency the copy carries. */
     std::vector<Upload> copied;
     Rect copy_source{};
@@ -763,7 +774,8 @@ void upload_index_remove(HdTexturePack* pack, Upload& upload) {
     pack->upload_by_serial.erase(upload.serial);
 }
 
-void upload_index_add(HdTexturePack* pack, Upload& upload) {
+void upload_index_add(HdTexturePack* pack, UploadList::iterator at) {
+    Upload& upload = *at;
     if (!pack || upload.fragments.empty() || upload.bounds.width == 0 ||
         upload.bounds.height == 0)
         return;
@@ -775,7 +787,7 @@ void upload_index_add(HdTexturePack* pack, Upload& upload) {
     const unsigned last_y = std::min(
         kUploadIndexRows - 1,
         (upload.bounds.y + upload.bounds.height - 1) / kUploadIndexTileSize);
-    pack->upload_by_serial[upload.serial] = &upload;
+    pack->upload_by_serial[upload.serial] = at;
     upload.index_tiles.reserve((last_x - first_x + 1) *
                                (last_y - first_y + 1));
     for (unsigned ty = first_y; ty <= last_y; ++ty) {
@@ -787,34 +799,50 @@ void upload_index_add(HdTexturePack* pack, Upload& upload) {
     }
 }
 
-void upload_index_refresh(HdTexturePack* pack, Upload& upload) {
-    upload_index_remove(pack, upload);
-    upload_index_add(pack, upload);
+void upload_index_refresh(HdTexturePack* pack, UploadList::iterator at) {
+    upload_index_remove(pack, *at);
+    upload_index_add(pack, at);
+}
+
+void grow_upload_bounds(HdTexturePack* pack, const Rect& added) {
+    if (pack->upload_bounds.width == 0 || pack->upload_bounds.height == 0) {
+        pack->upload_bounds = added;
+        return;
+    }
+    const unsigned right = std::max(
+        pack->upload_bounds.x + pack->upload_bounds.width, added.x + added.width);
+    const unsigned bottom = std::max(
+        pack->upload_bounds.y + pack->upload_bounds.height, added.y + added.height);
+    pack->upload_bounds.x = std::min(pack->upload_bounds.x, added.x);
+    pack->upload_bounds.y = std::min(pack->upload_bounds.y, added.y);
+    pack->upload_bounds.width = right - pack->upload_bounds.x;
+    pack->upload_bounds.height = bottom - pack->upload_bounds.y;
+}
+
+/* One upload more: a game can upload or copy hundreds of small textures a
+ * frame, so the others are not indexed again. */
+void upload_append(HdTexturePack* pack, Upload&& upload) {
+    grow_upload_bounds(pack, upload.bounds);
+    pack->uploads.push_back(std::move(upload));
+    upload_index_add(pack, std::prev(pack->uploads.end()));
+}
+
+void upload_bounds_compute(HdTexturePack* pack) {
+    pack->upload_bounds = Rect{};
+    pack->upload_bounds_stale = false;
+    pack->stale_invalidations = 0;
+    for (const Upload& upload : pack->uploads) grow_upload_bounds(pack, upload.bounds);
 }
 
 void upload_index_rebuild(HdTexturePack* pack) {
     if (!pack) return;
     for (auto& bucket : pack->upload_index) bucket.clear();
     pack->upload_by_serial.clear();
-    pack->upload_bounds = Rect{};
-    for (Upload& upload : pack->uploads) {
-        upload.index_tiles.clear();
-        upload_index_add(pack, upload);
-        if (pack->upload_bounds.width == 0 || pack->upload_bounds.height == 0) {
-            pack->upload_bounds = upload.bounds;
-        } else {
-            const unsigned right = std::max(
-                pack->upload_bounds.x + pack->upload_bounds.width,
-                upload.bounds.x + upload.bounds.width);
-            const unsigned bottom = std::max(
-                pack->upload_bounds.y + pack->upload_bounds.height,
-                upload.bounds.y + upload.bounds.height);
-            pack->upload_bounds.x = std::min(pack->upload_bounds.x, upload.bounds.x);
-            pack->upload_bounds.y = std::min(pack->upload_bounds.y, upload.bounds.y);
-            pack->upload_bounds.width = right - pack->upload_bounds.x;
-            pack->upload_bounds.height = bottom - pack->upload_bounds.y;
-        }
+    for (auto at = pack->uploads.begin(); at != pack->uploads.end(); ++at) {
+        at->index_tiles.clear();
+        upload_index_add(pack, at);
     }
+    upload_bounds_compute(pack);
 }
 
 void upload_index_collect(const HdTexturePack* pack,
@@ -1077,7 +1105,6 @@ void hd_texture_pack_invalidate(HdTexturePack* pack,
     if (!pack || width_words == 0 || height == 0 ||
         width_words > kVramWidth || height > kVramHeight)
         return;
-    bool erased_upload = false;
     if (pack->upload_bounds.width == 0 || pack->upload_bounds.height == 0)
         return;
     if ((unsigned{x} + width_words <= kVramWidth) &&
@@ -1085,19 +1112,25 @@ void hd_texture_pack_invalidate(HdTexturePack* pack,
         const Rect cut{unsigned{x}, unsigned{y}, width_words, height};
         if (!intersects(pack->upload_bounds, cut)) return;
     }
+    /* The union shrinks again now and then, not for every cut upload: a line by
+     * line copy or fill may cut hundreds a frame. */
+    if (pack->upload_bounds_stale && ++pack->stale_invalidations >= 64)
+        upload_bounds_compute(pack);
     const std::vector<Rect> cuts = physical_rects(x, y, width_words, height);
     std::vector<uint64_t> candidate_serials;
     upload_index_collect(pack, cuts, &candidate_serials);
     for (const uint64_t serial : candidate_serials) {
-        auto indexed = pack->upload_by_serial.find(serial);
-        if (indexed == pack->upload_by_serial.end() || !indexed->second)
+        const auto indexed = pack->upload_by_serial.find(serial);
+        if (indexed == pack->upload_by_serial.end())
             continue;
-        Upload& upload = *indexed->second;
+        const UploadList::iterator at = indexed->second;
+        Upload& upload = *at;
         for (const Rect& cut : cuts) {
             /* Most primitives are outside every tracked upload.  The union is
              * conservative, so this can only skip work that is provably
              * unrelated; individual fragments remain the source of truth. */
             if (!intersects(upload.bounds, cut)) continue;
+            pack->upload_bounds_stale = true;
             std::vector<Fragment> next;
             next.reserve(upload.fragments.size() + 4);
             for (const Fragment& fragment : upload.fragments) {
@@ -1113,36 +1146,10 @@ void hd_texture_pack_invalidate(HdTexturePack* pack,
             if (upload.fragments.empty()) {
                 upload_index_remove(pack, upload);
             } else {
-                upload_index_refresh(pack, upload);
+                upload_index_refresh(pack, at);
             }
         }
-    }
-    const auto old_size = pack->uploads.size();
-    pack->uploads.erase(
-        std::remove_if(pack->uploads.begin(), pack->uploads.end(),
-                       [](const Upload& upload) { return upload.fragments.empty(); }),
-        pack->uploads.end());
-    erased_upload = old_size != pack->uploads.size();
-    /* Vector erasure can move surviving Upload objects, invalidating the
-     * pointer map.  Rebuild only on this uncommon path; ordinary primitive
-     * invalidation updates only the few intersecting uploads. */
-    if (erased_upload) upload_index_rebuild(pack);
-}
-
-static void grow_upload_bounds(HdTexturePack* pack, const Rect& added) {
-    if (pack->upload_bounds.width == 0 || pack->upload_bounds.height == 0) {
-        pack->upload_bounds = added;
-    } else {
-        const unsigned right = std::max(
-            pack->upload_bounds.x + pack->upload_bounds.width,
-            added.x + added.width);
-        const unsigned bottom = std::max(
-            pack->upload_bounds.y + pack->upload_bounds.height,
-            added.y + added.height);
-        pack->upload_bounds.x = std::min(pack->upload_bounds.x, added.x);
-        pack->upload_bounds.y = std::min(pack->upload_bounds.y, added.y);
-        pack->upload_bounds.width = right - pack->upload_bounds.x;
-        pack->upload_bounds.height = bottom - pack->upload_bounds.y;
+        if (upload.fragments.empty()) pack->uploads.erase(at);
     }
 }
 
@@ -1168,12 +1175,7 @@ int hd_texture_pack_track_upload(HdTexturePack* pack,
     upload.height = height;
     upload.fragments = physical_fragments(x, y, width_words, height);
     upload.bounds = fragment_bounds(upload.fragments);
-    grow_upload_bounds(pack, upload.bounds);
-    pack->uploads.push_back(std::move(upload));
-    /* A push may reallocate the vector, so refresh all broad-phase pointers
-     * after adding an upload.  Upload creation is far less frequent than GPU
-     * primitive submission. */
-    upload_index_rebuild(pack);
+    upload_append(pack, std::move(upload));
     if (out_texture_hash) *out_texture_hash = hash;
     return 1;
 }
@@ -1187,6 +1189,7 @@ int hd_texture_pack_begin_copy(HdTexturePack* pack,
                                uint16_t height) {
     if (!pack) return 0;
     pack->copied.clear();
+    pack->copied_whole.clear();
     if (width_words == 0 || height == 0 ||
         width_words > kVramWidth || height > kVramHeight)
         return 0;
@@ -1203,7 +1206,7 @@ int hd_texture_pack_begin_copy(HdTexturePack* pack,
         upload_index_collect(pack, cuts, &candidate_serials);
         for (const uint64_t serial : candidate_serials) {
             const auto indexed = pack->upload_by_serial.find(serial);
-            if (indexed == pack->upload_by_serial.end() || !indexed->second)
+            if (indexed == pack->upload_by_serial.end())
                 continue;
             const Upload& upload = *indexed->second;
             Upload copy;
@@ -1251,12 +1254,23 @@ int hd_texture_pack_end_copy(HdTexturePack* pack,
                         size_t{from.width} * sizeof(uint16_t)) != 0)
             return 0;
     for (Upload& upload : copied) {
+        const Rect& r = upload.bounds;
+        if (upload.fragments.size() == 1 && r.width == upload.width &&
+            r.height == upload.height && pack->texture_hashes.count(upload.hash))
+            pack->copied_whole.push_back({uint16_t(r.x), uint16_t(r.y),
+                                          uint16_t(r.width), uint16_t(r.height)});
         upload.serial = pack->next_upload_serial++;
-        grow_upload_bounds(pack, upload.bounds);
-        pack->uploads.push_back(std::move(upload));
+        upload_append(pack, std::move(upload));
     }
-    upload_index_rebuild(pack);
     return static_cast<int>(copied.size());
+}
+
+size_t hd_texture_pack_copied_whole(const HdTexturePack* pack, size_t index,
+                                    uint16_t rect[4]) {
+    if (!pack) return 0;
+    if (rect && index < pack->copied_whole.size())
+        std::copy(pack->copied_whole[index].begin(), pack->copied_whole[index].end(), rect);
+    return pack->copied_whole.size();
 }
 
 /* Debug: uploads whose live fragments cover VRAM (x, y), newest first, as
@@ -1292,8 +1306,9 @@ void hd_texture_pack_reset_tracking(HdTexturePack* pack) {
     if (pack) {
         pack->uploads.clear();
         pack->copied.clear();
+        pack->copied_whole.clear();
         upload_index_clear(pack);
-        pack->upload_bounds = Rect{};
+        upload_bounds_compute(pack);
     }
 }
 
@@ -1396,7 +1411,9 @@ int hd_texture_pack_tracking_state_load(HdTexturePack* pack,
         if (!parse_tracking_state(data, size, &next_serial, &uploads)) return 0;
         if (pack) {
             pack->next_upload_serial = next_serial;
-            pack->uploads.swap(uploads);
+            UploadList loaded(std::make_move_iterator(uploads.begin()),
+                              std::make_move_iterator(uploads.end()));
+            pack->uploads.swap(loaded);
             upload_index_rebuild(pack);
         }
         return 1;
@@ -1438,7 +1455,7 @@ int hd_texture_pack_match(HdTexturePack* pack,
     bool any_replaceable = false;
     for (size_t ci = 0; ci < candidate_count && !any_replaceable; ++ci) {
         const auto indexed = pack->upload_by_serial.find(candidate_serials[ci]);
-        if (indexed != pack->upload_by_serial.end() && indexed->second &&
+        if (indexed != pack->upload_by_serial.end() &&
             pack->texture_hashes.count(indexed->second->hash))
             any_replaceable = true;
     }
@@ -1452,7 +1469,7 @@ int hd_texture_pack_match(HdTexturePack* pack,
     for (size_t ci = 0; ci < candidate_count; ++ci) {
         const uint64_t serial = candidate_serials[ci];
         const auto indexed = pack->upload_by_serial.find(serial);
-        if (indexed == pack->upload_by_serial.end() || !indexed->second)
+        if (indexed == pack->upload_by_serial.end())
             continue;
         const Upload& upload = *indexed->second;
         auto record = pack->entries.find(make_key(upload.hash, palette_hash));
@@ -1475,7 +1492,7 @@ int hd_texture_pack_match(HdTexturePack* pack,
         const unsigned at_y = (unsigned{query->page_y} + query->v_first) & (kVramHeight - 1);
         for (size_t ci = 0; ci < candidate_count && !candidate; ++ci) {
             const auto indexed = pack->upload_by_serial.find(candidate_serials[ci]);
-            if (indexed == pack->upload_by_serial.end() || !indexed->second) continue;
+            if (indexed == pack->upload_by_serial.end()) continue;
             const Upload& upload = *indexed->second;
             const Fragment* first = nullptr;
             for (const Fragment& fragment : upload.fragments)
@@ -1490,7 +1507,7 @@ int hd_texture_pack_match(HdTexturePack* pack,
             Upload tiled;
             for (size_t cj = 0; cj < candidate_count; ++cj) {
                 const auto other = pack->upload_by_serial.find(candidate_serials[cj]);
-                if (other == pack->upload_by_serial.end() || !other->second ||
+                if (other == pack->upload_by_serial.end() ||
                     other->second->hash != upload.hash || other->second->width != upload.width ||
                     other->second->height != upload.height) continue;
                 for (const Fragment& fragment : other->second->fragments)
