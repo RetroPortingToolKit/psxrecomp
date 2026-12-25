@@ -57,7 +57,7 @@ gpu.c:gpu_snap_emit 1a8d35f5523a8065
 gpu.c:gpu_snap_parse 2f8c1c8fa2964b02
 gpu.c:gpu_snapshot_bytes 8d01a8be9ee35d3d
 gpu.c:gpu_snapshot_write 89b17627aa039bfa
-gpu.c:gpu_snapshot_read c6f7df8b67afedc0
+gpu.c:gpu_snapshot_read 9067ad3592e4ee68
 spu.c:spu_w_voice a6a03c75d14347f5
 spu.c:spu_r_voice eeb9e1500378e56d
 spu.c:spu_snapshot_bytes_v1 490f2af22d458060
