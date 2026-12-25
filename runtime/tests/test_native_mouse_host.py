@@ -26,7 +26,8 @@ def main():
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
-extern "C" { extern uint64_t clock_now; extern uint32_t i_stat; }
+extern "C" { extern uint64_t clock_now; extern uint32_t i_stat;
+             uint8_t psx_host_read_byte(uint32_t) { return 0; } }
 using SDL_Window = int;
 using SDL_MouseButtonFlags = unsigned;
 constexpr unsigned SDL_BUTTON_LMASK=1, SDL_BUTTON_RMASK=4;
