@@ -10,6 +10,7 @@ extern "C" {
 #define MEMCARD_SIZE         (128 * 1024)   /* 128KB per card */
 #define MEMCARD_SECTOR_SIZE  128
 #define MEMCARD_SECTORS      1024
+#define MEMCARD_TEST_SECTOR  63             /* written to test a card; holds nothing */
 #define MEMCARD_EXTENSION_MAX 131072u
 
 /* Optional game-owned metadata after the standard 128KiB image. The serial

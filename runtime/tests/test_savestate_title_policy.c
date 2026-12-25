@@ -11,6 +11,10 @@ static char refusal_reason[128];
 static int snapshot_ready = 1;
 static int context_safe = 1;
 int psx_mod_snapshot_ready(void) { return snapshot_ready; }
+int sio_card_write_running(void) { return 0; }
+void psx_frontend_on_savestate_waiting(int load, int slot, const char* reason) {
+    (void)load; (void)slot; (void)reason; assert(0);
+}
 void psx_frontend_on_savestate_refused(int load, int slot, const char* reason) {
     (void)load; (void)slot;
     ++refusals;

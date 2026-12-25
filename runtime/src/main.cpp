@@ -1205,6 +1205,12 @@ extern "C" void psx_frontend_on_savestate_refused(int is_load, int slot,
     host_osd_push(reason, 3000);
 }
 
+extern "C" void psx_frontend_on_savestate_waiting(int is_load, int slot,
+                                                  const char *reason) {
+    (void)is_load; (void)slot;
+    host_osd_push(reason, 3000);
+}
+
 extern "C" void psx_frontend_on_savestate_loaded(void) {
     s_replay_guest_restored = true;
     s_replay_terminal_boundary = false;

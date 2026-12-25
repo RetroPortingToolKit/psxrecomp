@@ -14,6 +14,7 @@ static int function_entry_active, provider_ready = 1, capture_fails;
 static int capture_calls, load_attempts, quiet_rollbacks, observations;
 static int frontend_restores, cycle_restores, gpu_present_resets, cd_restores, resumes;
 static uint32_t hd_live;
+static int card_writing;
 static size_t hd_blob_size = 8;
 static jmp_buf resumed;
 int g_cosim_dirty_pump_site, g_call_unit_depth, g_psx_dispatch_depth;
@@ -22,6 +23,7 @@ int g_ls_suppress_record;
 
 int psx_mod_function_entry_active(void) { return function_entry_active; }
 int psx_mod_snapshot_ready(void) { return provider_ready; }
+int sio_card_write_running(void) { return card_writing; }
 int psx_netplay_active(void) { return 0; }
 int psx_hle_scheduler_enabled(void) { return 1; }
 int psx_is_dispatchable(uint32_t pc) { return pc == 0x80025070u || pc == 0x80025074u; }
@@ -115,6 +117,8 @@ int main(void) {
     assert_deferred(); g_cosim_dirty_pump_site=0; g_dirty_safe_resume_pc=0;
     /* Title-specific projection readiness remains an independent condition. */
     provider_ready=0; assert_deferred(); provider_ready=1;
+    /* The title's own memory card write finishes first. */
+    card_writing=1; assert_deferred(); card_writing=0;
     if(setjmp(resumed)==0) {
         psx_rewind_poll(&machine,machine.pc); assert(0);
     }
@@ -141,6 +145,11 @@ int main(void) {
     assert(load_attempts==2 && quiet_rollbacks==1 && observations==1 && resumes==1);
     assert(s_count==1 && s_frame==10 && rbe_snap_ring_has(s_ring,10));
     capture_fails=0;
+    /* No step is taken inside a card write; it follows right after it. */
+    card_writing=1; s_capture_due=1; psx_rewind_poll(&machine,machine.pc);
+    assert(s_capture_due && s_count==1); card_writing=0;
+    /* Opened again while a step waits: the panel's own answer counts. */
+    choose_first(); assert(psx_rewind_toggle() && !s_load_pending && psx_rewind_cancel());
     /* Replacement at the same tick, normal depth eviction and branching all
      * retain one owner for each small residency allocation. */
     capture(10,505); assert(s_count==1 && s_hd_bytes==8);

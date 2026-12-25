@@ -14,6 +14,7 @@
  *   - netplay, and a recorded input replay, see only the mounted disc;
  *   - only a player's own load takes a state from another build, and the slot
  *     check gives the same answer;
+ *   - a player's save or load waits while the game writes its memory card;
  *   - the BIOS folder is named after the booted image, and its old states
  *     move out of scph1001/ once (PS1B-291).
  *
@@ -167,6 +168,12 @@ void psx_frontend_on_savestate_notify(int load, int slot, int ok) {
 void psx_frontend_on_savestate_refused(int load, int slot, const char* reason) {
     (void)load; (void)slot;
     snprintf(s_refusal, sizeof(s_refusal), "%s", reason ? reason : "");
+}
+static int s_card_writing, s_waiting_notes;
+int sio_card_write_running(void) { return s_card_writing; }
+void psx_frontend_on_savestate_waiting(int load, int slot, const char* reason) {
+    (void)load; (void)slot;
+    if (reason && reason[0]) s_waiting_notes++;
 }
 void gpu_get_display_info(GpuDisplayInfo* out) { memset(out, 0, sizeof(*out)); out->disabled = 1; }
 uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* di, uint32_t x, uint32_t y) {
@@ -471,6 +478,57 @@ static void state_from_another_build(CPUState* cpu) {
     CHECK(s_saves == 2 && savestate_mono_ms() - start >= 499.0);
 }
 
+static int s_checkpoints;
+static void take_checkpoint(const CPUState* snap, uint32_t bios, uint32_t entry) {
+    (void)snap; (void)bios; (void)entry;
+    s_checkpoints++;
+}
+
+/* A state between two sectors of the game's own save would tear that save. */
+static void card_write_finishes_first(CPUState* cpu) {
+    char json[256];
+    launch(1, 1);
+    plant(0, 9, T_NEW);
+    s_saves = s_waiting_notes = 0;
+    s_card_writing = 1;
+    CHECK(!load(cpu, 9) && savestate_pending() && !s_loaded_path[0]);
+    savestate_status_json(json, sizeof(json));
+    CHECK(strstr(json, "\"wait\":\"card_write\"") != NULL);
+    CHECK(strstr(json, "\"pending\":1") != NULL && !g_psx_savestate_pending);  /* the game keeps its speed */
+    CHECK(savestate_request_save(1));
+    savestate_poll(cpu, cpu->pc);
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 0 && s_save_pending == 1 && s_load_pending == 9);
+    CHECK(s_waiting_notes == 2);               /* once for each request */
+    CHECK(!g_psx_savestate_pending);
+    s_card_writing = 0;
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 1 && s_loaded_path[0] && cpu->pc == RESUME_PC && !savestate_pending());
+
+    /* Netplay, recordings, anchors and checkpoints keep their exact moment. */
+    s_card_writing = 1;
+    s_netplay = 1;
+    s_saves = 0;
+    CHECK(savestate_request_save_protocol(1));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 1);
+    s_netplay = 0;
+    g_input_replay_on = 1;
+    CHECK(load(cpu, 9));
+    g_input_replay_on = 0;
+    CHECK(savestate_request_load_blob_quiet(kExternalState, sizeof(kExternalState) - 1));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(!savestate_pending() && savestate_take_load_completed());
+    s_checkpoints = 0;
+    CHECK(savestate_request_save(1) && savestate_request_checkpoint(take_checkpoint));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_checkpoints == 1 && s_saves == 1 && savestate_pending());
+    s_card_writing = 0;
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 2 && !savestate_pending());
+    unplant(0, 9);
+}
+
 /* PS1B-291: the BIOS folder is named after the booted image, and that image's
  * older build snapshots stay untouched in the old folder. */
 static void plant_header(const char* path, uint32_t cksum) {
@@ -563,6 +621,7 @@ int main(int argc, char** argv) {
     single_disc_unchanged();
     file_load_preserves_slot(&cpu);
     state_from_another_build(&cpu);
+    card_write_finishes_first(&cpu);
     bios_folder_named_after_image();
 
     if (s_fails) {

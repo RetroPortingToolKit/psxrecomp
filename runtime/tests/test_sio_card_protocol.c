@@ -42,6 +42,10 @@
 #include <sys/stat.h>
 #endif
 
+uint32_t sio_snapshot_bytes(void);
+void sio_snapshot_write(uint8_t *out);
+int sio_snapshot_read(const uint8_t *in, uint32_t len);
+
 /* ---- Stubs for sio.c's external dependencies ---- */
 uint32_t i_stat = 0;
 uint32_t i_mask = 0;
@@ -51,9 +55,9 @@ int psx_get_in_exception(void) { return 0; }
 uint8_t psx_read_byte(uint32_t addr) { (void)addr; return 0; }
 uint32_t psx_read_word(uint32_t addr) { (void)addr; return 0; }
 /* Advance the synthetic guest clock so SIO shift and ACK deadlines elapse. */
+static uint64_t guest_clock;
 uint64_t psx_get_cycle_count(void) {
-    static uint64_t t;
-    return t += 64;
+    return guest_clock += 64;
 }
 uint32_t memory_get_sr(void) { return 0; }
 void debug_server_poll(void) {}
@@ -596,6 +600,58 @@ static void test_replay_card_write_isolation(void) {
     EXPECT_EQ("handoff.next.native.persisted", 0x85, disk[0]);
 }
 
+/* Save states and rewind keep away from a card write that is under way
+ * (sio_card_write_running): its sectors come with pauses between them. */
+static void test_card_write_running(void) {
+    const uint64_t second = 33868800u;
+    uint8_t data[128], rx[140];
+    memset(data, 0x21, sizeof data);
+    sio_init();
+    memcard_init("test_dir");
+    EXPECT_EQ("running.start", 0, sio_card_write_running());
+    run_card_read(0, 1, rx);
+    run_card_write(0, MEMCARD_TEST_SECTOR, data, rx);
+    EXPECT_EQ("running.test_sector", 0, sio_card_write_running());
+    run_card_write(0, 1, data, rx);
+    EXPECT_EQ("running.directory_entry", 1, sio_card_write_running());
+    guest_clock += second * 3 / 2;
+    EXPECT_EQ("running.pause", 1, sio_card_write_running());
+    run_card_write(0, 64, data, rx);
+    guest_clock += second * 3 / 2;
+    EXPECT_EQ("running.next_sector", 1, sio_card_write_running());
+    guest_clock += second;
+    EXPECT_EQ("running.finished", 0, sio_card_write_running());
+
+    /* A title that never stops writing blocks nothing after a minute. */
+    int waits = 0;
+    for (int i = 0; i < 90; ++i) {
+        run_card_write(0, 64, data, rx);
+        waits += sio_card_write_running();
+        guest_clock += second;
+    }
+    EXPECT_EQ("running.limit", 1, waits >= 45 && waits <= 60);
+
+    /* A loaded state brings back another clock, and no write is under way. */
+    guest_clock += 3 * second;
+    run_card_write(0, 64, data, rx);
+    EXPECT_EQ("running.before_load", 1, sio_card_write_running());
+    guest_clock -= 60 * second;
+    EXPECT_EQ("running.earlier_state", 0, sio_card_write_running());
+
+    /* Nor when the loaded state's clock reaches the time of that write. */
+    {
+        static uint8_t state[1 << 16];
+        assert(sio_snapshot_bytes() <= sizeof state);
+        sio_snapshot_write(state);
+        guest_clock += 60 * second;
+        run_card_write(0, 64, data, rx);
+        guest_clock -= 60 * second;
+        EXPECT_EQ("running.state_read", 1, sio_snapshot_read(state, sio_snapshot_bytes()));
+        guest_clock += 60 * second;
+        EXPECT_EQ("running.same_time_again", 0, sio_card_write_running());
+    }
+}
+
 int main(int argc, char **argv) {
     fprintf(stderr, "=== sio card protocol tests ===\n");
     test_local_pad_report_delivery();
@@ -658,6 +714,7 @@ int main(int argc, char **argv) {
             g_checks - prev_checks);
 
     test_replay_card_write_isolation();
+    test_card_write_running();
     fprintf(stderr, "=== TOTAL: %d checks, %d failures ===\n",
             g_checks, g_failures);
     return g_failures > 0 ? 1 : 0;

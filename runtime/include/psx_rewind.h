@@ -61,7 +61,8 @@ int  psx_rewind_needs_present(void);
 /* Guest vblank: bump frame counter / schedule capture when not paused. */
 void psx_rewind_note_frame(void);
 
-/* Safe BB-edge (beside savestate_poll): capture due snap / apply load. */
+/* Safe BB-edge (beside savestate_poll): capture due snap / apply load. Both
+ * wait while the title writes its memory card (sio_card_write_running). */
 void psx_rewind_poll(CPUState *cpu, uint32_t resume_pc);
 
 int  psx_rewind_toggle(void);          /* open/close; 1 if state changed */
