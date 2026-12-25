@@ -87,6 +87,16 @@ int boot_state_check_buffer(const uint8_t* data, size_t size, uint32_t bios,
     assert(0); return 0;
 }
 
+int boot_state_check_buffer_any_build(const uint8_t* data, size_t size, uint32_t bios,
+                                      uint32_t entry, char* reason, size_t cap) {
+    return boot_state_check_buffer(data, size, bios, entry, reason, cap);
+}
+int boot_state_load_any_build(const char* path, uint32_t bios, uint32_t entry,
+                              CPUState* cpu, BootStateResumeAccept accept) {
+    return boot_state_load_checked(path, bios, entry, cpu, accept);
+}
+int boot_state_resume_pc_portable(uint32_t pc) { (void)pc; return 1; }
+
 static int checkpoint_calls;
 static uint32_t checkpoint_pc;
 static void checkpoint_probe(const CPUState* snap, uint32_t bios, uint32_t entry) {

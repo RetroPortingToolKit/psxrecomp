@@ -383,10 +383,6 @@ endif()
 # psxrecomp — games that need the launcher own the pin.
 option(PSX_MEMORY_CARD_MANAGER "Offer the optional PS1 memory-card editor" OFF)
 option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" ON)
-# Keep players' save states working after an update: a state also loads in
-# another build when its format, BIOS, game, memory size and mods fit
-# (docs/RELEASING_A_TITLE.md). Netplay, rewind and replays stay exact.
-option(PSX_PORTABLE_SAVE_STATES "Let players load save states from another build" OFF)
 option(PSX_SHELLWIN_INTERP "Default the shell-window dirty-RAM interpreter to ON ( BIOS without shell seeds )" OFF)
 set(RECOMP_UI_ROOT "" CACHE PATH
     "Path to recomp-ui; empty = <game>/recomp-ui")
@@ -2587,10 +2583,6 @@ function(psxrecomp_add_runtime_target target)
     # run) are driven in cycle-lockstep by tools/cosim.py.
     if(PSXRT_COSIM)
         target_compile_definitions(${target} PRIVATE PSX_COSIM=1 PSX_NO_DEBUG_TOOLS=1)
-    endif()
-
-    if(PSX_PORTABLE_SAVE_STATES)
-        target_compile_definitions(${target} PRIVATE PSX_PORTABLE_SAVE_STATES=1)
     endif()
 
     # Shared recomp-ui Dear ImGui launcher (not in the oracle build — that's headless).

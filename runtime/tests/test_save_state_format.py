@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A changed save state format must get a new number.
 
-With PSX_PORTABLE_SAVE_STATES a later build loads an older state when the format
-numbers match, so a format change without a new number would load wrong data.
+A later build loads an older state when the format numbers match, so a format
+change without a new number would load wrong data.
 This test keeps a fingerprint of every function and constant that writes, reads
 or checks a state section (comments and spacing ignored) in
 save_state_format.txt, and fails when one differs.

@@ -12,7 +12,7 @@ boot_state.c:write_resume_sections 17322add1827d30d
 boot_state.c:write_vram_section_full 538286fde0217e83
 boot_state.c:write_build_section c5a95b25724dd339
 boot_state.c:write_header_le 8a4332dc9c217428
-boot_state.c:boot_state_save_to 19d9f1bf70afc8bf
+boot_state.c:boot_state_save_to 2d263930fbba7635
 boot_state.c:boot_state_build_words 25269a5f4209b1fd
 boot_state.c:boot_state_parse_header 132d1602cab22ff0
 boot_state.c:boot_state_ram_cookie abf6d366024d2a31

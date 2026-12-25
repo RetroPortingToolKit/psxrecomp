@@ -1,8 +1,5 @@
-/* PSX_PORTABLE_SAVE_STATES: the real writer and loader accept a state from
- * another build only when everything the two builds must share matches. */
-#ifndef PSX_PORTABLE_SAVE_STATES
-#define PSX_PORTABLE_SAVE_STATES 1
-#endif
+/* The real writer and loader accept a state from another build only when
+ * everything the two builds must share matches. */
 #define main boot_state_handoff_tests
 #include "test_boot_state_handoff.c"
 #undef main
@@ -76,7 +73,7 @@ int main(void)
     size_t raw_len, offset, framed;
     char reason[256];
 
-    /* The option leaves every existing rule in place. */
+    /* Sets the test machine up; its exact-build rules stay in place. */
     assert(!boot_state_handoff_tests());
 
     cpu.pc = 0x80050044u;
@@ -131,7 +128,7 @@ int main(void)
     refused(TEST_BIOS, TEST_ENTRY, "main_ram=");
     ram_bytes = 2 * 1024 * 1024;
 
-    /* A state saved without the option has no record, and is not guessed at. */
+    /* A state from before the record existed is not guessed at. */
     from_another_build();
     assert(test_find_section(work, image_len, BS_SEC_BUILD, &offset, &framed));
     u32(work + offset, 0x7f000001u);

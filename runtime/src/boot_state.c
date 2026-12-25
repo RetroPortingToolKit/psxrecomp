@@ -163,10 +163,8 @@ int g_boot_state_cpu_timing_restored;
 #define BS_IRQ_TIMING_BYTES 64u
 #define BS_MEMCTRL_BYTES    (PSX_MEMORY_CONTROL_WORDS * 4u)
 #define BS_RESUME_SECTIONS  3u
-#if PSX_PORTABLE_SAVE_STATES
 #define BS_BUILD_VERSION    1u
 #define BS_BUILD_WORDS      8u
-#endif
 
 int boot_state_resume_sections_enabled(void) {
 #ifdef PSX_NO_DEBUG_TOOLS
@@ -710,7 +708,6 @@ static int write_vram_section_full(BsOut *o)
     return ok;
 }
 
-#if PSX_PORTABLE_SAVE_STATES
 static void boot_state_build_words(uint32_t out[BS_BUILD_WORDS]) {
     out[0] = BS_BUILD_VERSION;
     out[1] = BOOT_STATE_FORMAT_REVISION;
@@ -731,7 +728,6 @@ static int write_build_section(BsOut* o) {
         if (!pst_w_u32(&w, words[i])) return 0;
     return write_section(o, BS_SEC_BUILD, b, sizeof b);
 }
-#endif
 
 static int boot_state_save_to(BsOut* o, const CPUState* cpu,
                               uint32_t bios_checksum, uint32_t entry_pc) {
@@ -772,9 +768,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
     h.section_count = 19 + (cpu ? 1u : 0u) + (psx_mod_memory_snapshot_bytes() ? 1u : 0u) +
                       (psx_guest_cycle_scale_config() != 1u ? 1u : 0u) +
                       (resume ? BS_RESUME_SECTIONS : 0u);
-#if PSX_PORTABLE_SAVE_STATES
     if (!o->no_zlib) ++h.section_count; /* files, not ring snapshots */
-#endif
 
     /* Measure/write/validate the complete host payload before emitting any
      * section. Failed providers cannot leave a usable partial snapshot. */
@@ -938,9 +932,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
              write_section(o, BS_SEC_GCS, gb, sizeof gb);
     }
     if (ok) ok = write_resume_sections(o, resume);
-#if PSX_PORTABLE_SAVE_STATES
     if (ok && !o->no_zlib) ok = write_build_section(o);
-#endif
     if (ok && host_bytes) ok = write_section(o, BS_SEC_MOD_HOST, host_state, host_bytes);
     free(host_state);
     return ok;
@@ -1386,7 +1378,6 @@ static void boot_state_append_reason(char* reason, size_t reason_cap,
     snprintf(reason + n, reason_cap - n, "%s", part);
 }
 
-#if PSX_PORTABLE_SAVE_STATES
 /* The first `want` bytes of a section, inflated if needed (malloc'd, or NULL). */
 static uint8_t* boot_state_section_head(const uint8_t* payload, size_t len,
                                         int compressed, uint32_t want) {
@@ -1471,7 +1462,6 @@ static int boot_state_saved_parts(const uint8_t* file, size_t file_len,
     }
     return parts->ram_bytes != 0;
 }
-#endif
 
 int boot_state_check_buffer(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
@@ -1556,7 +1546,6 @@ int boot_state_check_buffer(const uint8_t* file, size_t file_len,
     return 1;
 }
 
-#if PSX_PORTABLE_SAVE_STATES
 int boot_state_resume_pc_portable(uint32_t pc) {
     const uint32_t phys = pc & 0x1FFFFFFFu;
     return !(pc & 3u) && phys >= 0x10000u && phys < memory_get_ram_bytes();
@@ -1615,7 +1604,6 @@ int boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
     boot_state_append_reason(reason, reason_cap, why);
     return !why[0];
 }
-#endif
 
 static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
@@ -1650,25 +1638,17 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
     uint32_t n_sections = 0;
 
     if (!psx_mod_snapshot_ready()) return 0;
-    int (*check)(const uint8_t*, size_t, uint32_t, uint32_t, char*, size_t) =
-        boot_state_check_buffer;
-#if PSX_PORTABLE_SAVE_STATES
-    if (any_build) check = boot_state_check_buffer_any_build;
-#else
-    (void)any_build;
-#endif
-    if (!check(file, file_len, bios_checksum, entry_pc, reject, sizeof(reject))) {
+    if (!(any_build ? boot_state_check_buffer_any_build : boot_state_check_buffer)(
+            file, file_len, bios_checksum, entry_pc, reject, sizeof(reject))) {
         fprintf(stderr, "boot_state: reject — %s\n",
                 reject[0] ? reject : "unknown");
         return 0;
     }
     if (!boot_state_parse_header(file, file_len, &h))
         return 0;
-#if PSX_PORTABLE_SAVE_STATES
     if (any_build && !boot_state_check_buffer(file, file_len, bios_checksum, entry_pc,
                                               reject, sizeof(reject)))
         fprintf(stderr, "boot_state: this state is from another build (%s)\n", reject);
-#endif
     if (h.section_count == 0u || h.section_count > BOOT_STATE_MAX_SECTIONS)
         return 0;
     sections = (BsSection*)calloc(h.section_count, sizeof(*sections));
@@ -1886,13 +1866,11 @@ int boot_state_load_checked(const char* path, uint32_t bios_checksum,
     return boot_state_load_file(path, bios_checksum, entry_pc, cpu, accept, 0);
 }
 
-#if PSX_PORTABLE_SAVE_STATES
 int boot_state_load_any_build(const char* path, uint32_t bios_checksum,
                               uint32_t entry_pc, CPUState* cpu,
                               BootStateResumeAccept accept) {
     return boot_state_load_file(path, bios_checksum, entry_pc, cpu, accept, 1);
 }
-#endif
 
 int boot_state_load(const char* path, uint32_t bios_checksum,
                     uint32_t entry_pc, CPUState* cpu) {

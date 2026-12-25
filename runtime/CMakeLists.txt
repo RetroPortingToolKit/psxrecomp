@@ -277,14 +277,6 @@ if(BUILD_TESTING)
     target_include_directories(savestate_disc_scope_test PRIVATE include)
     add_test(NAME savestate_disc_scope_test
              COMMAND savestate_disc_scope_test ${CMAKE_CURRENT_BINARY_DIR})
-    # The same with states from another build accepted for a player's own load.
-    add_executable(savestate_portable_scope_test tests/test_savestate_disc_scope.c
-        src/mod_netplay.c src/psx_sha256.c src/memcard.c)
-    target_include_directories(savestate_portable_scope_test PRIVATE include)
-    target_compile_definitions(savestate_portable_scope_test PRIVATE PSX_PORTABLE_SAVE_STATES=1)
-    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/portable-states")
-    add_test(NAME savestate_portable_scope_test
-             COMMAND savestate_portable_scope_test ${CMAKE_CURRENT_BINARY_DIR}/portable-states)
     add_executable(mod_capcom_bg2d_test tests/test_mod_capcom_bg2d.c)
     target_include_directories(mod_capcom_bg2d_test PRIVATE include)
     add_test(NAME mod_capcom_bg2d_test COMMAND mod_capcom_bg2d_test)
@@ -601,8 +593,7 @@ if(BUILD_TESTING)
         add_executable(portable_save_states_test
             tests/test_portable_save_states.c src/mod_snapshot.c)
         target_include_directories(portable_save_states_test PRIVATE include src)
-        target_compile_definitions(portable_save_states_test PRIVATE
-            PSX_COSIM=1 PSX_PORTABLE_SAVE_STATES=1)
+        target_compile_definitions(portable_save_states_test PRIVATE PSX_COSIM=1)
         target_compile_options(portable_save_states_test PRIVATE
             -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
         target_link_options(portable_save_states_test PRIVATE -flto -Wl,--gc-sections)
@@ -675,8 +666,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     set(PSX_GL_READBACK_COMPILER_BIN "${_gl_test_default_bin}" CACHE PATH "GCC/MinGW bin for GL fixture")
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
-        # A changed save state format has a new number, so that a build with
-        # PSX_PORTABLE_SAVE_STATES refuses the old states.
+        # A changed save state format has a new number, so that a later build
+        # refuses the old states.
         add_test(NAME save_state_format_test COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_save_state_format.py")
         # Every writer of guest RAM that bypasses psx_write_* tells the

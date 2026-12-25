@@ -12,8 +12,8 @@
  *     mounted, when the state is refused after the mount, or when its header
  *     is not this build's;
  *   - netplay, and a recorded input replay, see only the mounted disc;
- *   - built with PSX_PORTABLE_SAVE_STATES, only a player's own load takes a
- *     state from another build, and the slot check gives the same answer;
+ *   - only a player's own load takes a state from another build, and the slot
+ *     check gives the same answer;
  *   - the BIOS folder is named after the booted image, and its old states
  *     move out of scph1001/ once (PS1B-291).
  *
@@ -94,7 +94,6 @@ int boot_state_check_buffer(const uint8_t* data, size_t size, uint32_t bios,
     return s_header_ok;
 }
 
-#if PSX_PORTABLE_SAVE_STATES
 static int s_other_build_ok, s_any_build_loads;
 int boot_state_check_buffer_any_build(const uint8_t* data, size_t size, uint32_t bios,
                                       uint32_t entry, char* reason, size_t cap) {
@@ -106,7 +105,6 @@ int boot_state_load_any_build(const char* path, uint32_t bios, uint32_t entry,
     return boot_state_load_checked(path, bios, entry, cpu, accept);
 }
 int boot_state_resume_pc_portable(uint32_t pc) { return (pc & 0x1FFFFFFFu) - 0x10000u < 0x1F0000u; }
-#endif
 
 /* ---- stub drive: the mounted disc and the restore mount ------------------- */
 
@@ -416,7 +414,6 @@ static void file_load_preserves_slot(CPUState* cpu) {
     unplant(0, 0);
 }
 
-#if PSX_PORTABLE_SAVE_STATES
 static void state_from_another_build(CPUState* cpu) {
     char reason[160];
     double start;
@@ -471,7 +468,6 @@ static void state_from_another_build(CPUState* cpu) {
     while (s_saves == 1 && savestate_mono_ms() - start < 1500.0) savestate_poll(cpu, cpu->pc);
     CHECK(s_saves == 2 && savestate_mono_ms() - start >= 499.0);
 }
-#endif
 
 /* PS1B-291: the BIOS folder is named after the booted image, and that image's
  * older build snapshots stay untouched in the old folder. */
@@ -564,9 +560,7 @@ int main(int argc, char** argv) {
     mounted_disc_only();
     single_disc_unchanged();
     file_load_preserves_slot(&cpu);
-#if PSX_PORTABLE_SAVE_STATES
     state_from_another_build(&cpu);
-#endif
     bios_folder_named_after_image();
 
     if (s_fails) {
