@@ -26,6 +26,8 @@ and select OpenGL to see the example title textures.
 3. Copy the pack's replacement PNG, JPEG, or WebP images into `replacements`, preserving their
    filenames. Subdirectories are supported. If the download already contains
    `replacements`, copy that directory's contents into this one.
+   Numeric names (`<hash>-<palette>.png`) work there too, as PNG files directly in
+   `replacements`, while it holds no picture with a hashed name.
 4. Leave **Load replacements** enabled and **Dump textures** disabled.
 5. Select **OpenGL** in Settings, then click **Play**.
 

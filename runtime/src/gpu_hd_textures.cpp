@@ -372,10 +372,7 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
             if (!hd_texture_pack_create(root, &next->beetle, error, capacity)) return 0;
         } else {
             char ignored[256]{};
-            /* Numeric names put where hashed names go are still a pack. */
-            if (!hd_texture_pack_create(root, &next->beetle, ignored, sizeof(ignored)))
-                hd_texture_pack_create(psx_path::utf8(std::filesystem::u8path(root) / "replacements").c_str(),
-                                       &next->beetle, ignored, sizeof(ignored));
+            hd_texture_pack_create(root, &next->beetle, ignored, sizeof(ignored));
         }
         if (!next->beetle) {
             auto directory = std::filesystem::u8path(root);
@@ -384,6 +381,16 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
             std::filesystem::create_directories(directory / "dumps");
         }
         if (!hashed_texture_pack_create(root, &next->hashed, error, capacity)) return 0;
+        if (!next->beetle) {
+            /* Numeric names put where hashed names go are still a pack, but a
+             * session draws one format: hashed pictures there keep theirs. */
+            HashedTexturePackInfo hashed{};
+            hashed_texture_pack_get_info(next->hashed, &hashed);
+            char ignored[256]{};
+            if (!hashed.replacement_count)
+                hd_texture_pack_create(psx_path::utf8(std::filesystem::u8path(root) / "replacements").c_str(),
+                                       &next->beetle, ignored, sizeof(ignored));
+        }
         if (next->replacements) {
             /* Replacements decoded and resident before the game draws, within
              * kPreloadMaxBytes; the rest stays on the budgeted async path. */

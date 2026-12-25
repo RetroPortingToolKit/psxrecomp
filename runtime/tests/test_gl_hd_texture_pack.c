@@ -1116,6 +1116,20 @@ int main(int argc,char** argv) {
         gr_fill_rect(0,0,16,16,0x001f);
         gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
         check(sample(16,16)[0]>200 && sample(16,16)[1]<20,"numeric names in replacements are drawn");
+        /* A hashed pack with a numeric name among its pictures stays hashed. */
+        char mixed_root[2304];
+        snprintf(mixed_root,sizeof(mixed_root),"%s/mixed",argv[1]);
+        pack_png(mixed_root,0);
+        snprintf(numeric_png,sizeof(numeric_png),"%s/replacements/12345678-0.png",mixed_root);
+        bf=fopen(numeric_png,"wb"); check(bf!=NULL,"stray numeric PNG open");
+        if(bf){check(png_write_rgba(bf,beetle_rgba,16,16),"stray numeric PNG fixture");fclose(bf);}
+        check(gpu_hd_textures_configure(mixed_root,1,0,error,sizeof(error)),"mixed names in replacements open");
+        GpuHdTextureDiag mixed; gpu_hd_textures_get_diag(&mixed);
+        check(mixed.format==2 && mixed.replacement_count==1,"hashed pictures keep the hashed format");
+        state(); gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
+        gr_fill_rect(0,0,16,16,0x001f);
+        gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
+        check(sample(16,16)[0]>200 && sample(16,16)[1]<20,"hashed pictures beside a numeric name are drawn");
         check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"Beetle session after the numeric pack");
         gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
     }
