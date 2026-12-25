@@ -35,7 +35,7 @@ namespace PSXRecompV4 {
 namespace {
 
 constexpr uint32_t kMinFormatVersion = 1;
-constexpr uint32_t kMaxFormatVersion = 15;
+constexpr uint32_t kMaxFormatVersion = 16;
 
 /* A mod may only point the launcher at a file inside the game folder. */
 static fs::path relative_status_file(const std::string& text) {
@@ -708,7 +708,7 @@ const ModPackage* find_selected(
 
 bool target_matches(const ModPackage& package, const std::string& game,
                     const std::string& exe, const std::string& disc,
-                    const std::map<std::string, std::string>& disc_files,
+                    const DiscFileIdentities& disc_files,
                     std::string& reason) {
     if (package.targets.empty()) return false;
     for (const ModTarget& target : package.targets) {
@@ -727,17 +727,11 @@ bool target_matches(const ModPackage& package, const std::string& game,
                 (disc.empty() ? "no readable data" : disc);
             continue;
         }
-        bool files_match = true;
-        for (const auto& [path, expected] : target.disc_files) {
-            const auto found = disc_files.find(path);
-            if (found != disc_files.end() && found->second == expected) continue;
-            files_match = false;
-            if (reason.empty()) reason = path + " differs; expected SHA-256 " + expected +
-                "; found " + (found == disc_files.end() || found->second.empty()
-                    ? "missing or unreadable file" : found->second);
-            break;
+        std::string file_reason;
+        if (!disc_files_match(target.disc_files, disc_files, file_reason)) {
+            if (reason.empty()) reason = std::move(file_reason);
+            continue;
         }
-        if (!files_match) continue;
         return true;
     }
     return false;
@@ -1973,12 +1967,29 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
                     if (out.format_version < 15)
                         throw std::runtime_error("target disc_files requires format_version 15");
                     for (const auto& [path, value] : toml::find(v, "disc_files").as_table()) {
-                        auto hash = toml::get<std::string>(value);
+                        /* "FILE" = "sha256", or from format 16 a table that
+                         * also fixes the file's first sector, for a package
+                         * whose operations address the disc by sector. */
+                        DiscFileIdentity file;
+                        if (value.is_table()) {
+                            if (out.format_version < 16)
+                                throw std::runtime_error("target disc_files lba requires format_version 16");
+                            for (const auto& [key, field] : value.as_table()) {
+                                if (key == "sha256") file.sha256 = toml::get<std::string>(field);
+                                else if (key == "lba") file.lba = toml::get<int64_t>(field);
+                                else throw std::runtime_error("target disc_files has unknown field: " + key);
+                            }
+                            if (file.lba < 0 || file.lba > std::numeric_limits<uint32_t>::max())
+                                throw std::runtime_error("target disc_files requires a valid lba");
+                        } else {
+                            file.sha256 = toml::get<std::string>(value);
+                        }
+                        std::string& hash = file.sha256;
                         if (relative_status_file(path).empty() || !valid_sha256(hash))
                             throw std::runtime_error("target disc_files requires safe relative ISO paths and SHA-256 values");
                         std::transform(hash.begin(), hash.end(), hash.begin(),
                             [](unsigned char c) { return char(std::tolower(c)); });
-                        target.disc_files.emplace(path, std::move(hash));
+                        target.disc_files.emplace(path, std::move(file));
                     }
                     if (target.disc_files.empty())
                         throw std::runtime_error("target disc_files must not be empty");
@@ -2841,15 +2852,23 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
                 out.overlays.push_back(std::move(overlay));
                 ++declaration_index;
             }
+            /* An overlay replaces disc sectors. Either the target names the
+             * exact image, or it names original files and every overlay proves
+             * the bytes it replaces (checked when the plan is installed). */
+            const bool exact_ranges = out.format_version >= 16 &&
+                std::all_of(out.overlays.begin(), out.overlays.end(),
+                    [](const ModOverlay& overlay) { return !overlay.expected_sha256.empty(); });
             const bool guarded_stock = std::all_of(
                 out.targets.begin(), out.targets.end(),
-                [](const ModTarget& target) {
-                    return valid_sha256(target.disc_sha256);
+                [&](const ModTarget& target) {
+                    return valid_sha256(target.disc_sha256) ||
+                        (exact_ranges && !target.disc_files.empty());
                 });
             if (!out.overlays.empty() && !guarded_stock)
                 throw std::runtime_error(
                     "feature disc overlays require an exact disc_sha256 "
-                    "on every [[target]]");
+                    "on every [[target]], or format_version 16 with "
+                    "disc_files targets and expected_sha256 on every overlay");
         }
         if (cfg.contains("plugin")) {
             if (!feature_style)
@@ -3956,7 +3975,7 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
                                          const std::string& exe_sha256,
                                          const std::string& disc_sha256,
                                          bool defer_prepared_resources,
-                                         const std::map<std::string, std::string>& disc_files) const {
+                                         const DiscFileIdentities& disc_files) const {
     ModResolution result;
     /* Everything below reads the EFFECTIVE selection: the player's state plus
      * the features active [[requirement]]s derive. selections itself is never

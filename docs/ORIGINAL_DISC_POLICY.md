@@ -8,6 +8,20 @@ required_disc_sha256 = ["<64 hexadecimal characters for an original supported du
 required_disc_fps = ["<64 hexadecimal characters for its canonical mounted TOC>"]
 ```
 
+A title that needs the original game data, but not one exact image, lists the
+files instead. The value is the SHA-256 of the file's bytes, or a table that also
+fixes its first sector for a program that finds its data by sector:
+
+```toml
+[game.required_disc_files]
+"SLUS_000.00" = "<64 hexadecimal characters>"
+"GAME.DAT" = { sha256 = "<64 hexadecimal characters>", lba = 211998 }
+```
+
+Every listed file must match. Files that are not listed, sector headers,
+error-correction bytes and the image length may differ. A refusal names the file.
+The keys can be combined; every configured policy must pass.
+
 Each present allowlist must contain at least one valid SHA-256. Values normalize
 to lowercase; empty or malformed policies reject the configuration. Older
 unconfigured titles keep their previous policy. This is a title contract,

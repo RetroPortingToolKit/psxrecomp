@@ -51,6 +51,10 @@ extern "C" int psx_peek_word(uint32_t, uint32_t* out) { *out = 0; return 0; }
 extern "C" uint32_t psx_read_word(uint32_t a) {
     return (uint32_t)psx_read_half(a) | (uint32_t)psx_read_half(a + 2) << 16;
 }
+extern "C" uint8_t psx_host_read_byte(uint32_t a) { return psx_read_byte(a); }
+extern "C" uint16_t psx_host_read_half(uint32_t a) { return psx_read_half(a); }
+extern "C" uint32_t psx_host_read_word(uint32_t a) { return psx_read_word(a); }
+extern "C" void gpu_ws_set_edge_stretch(int) {}
 extern "C" void psx_write_word(uint32_t a, uint32_t v) {
     psx_write_half(a, (uint16_t)v); psx_write_half(a + 2, (uint16_t)(v >> 16));
 }

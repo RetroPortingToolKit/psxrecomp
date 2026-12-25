@@ -21061,6 +21061,10 @@ int main(int argc, char** argv) {
             game_disc_crc     = gc.disc_crc;
             PSXRecompV4::required_disc_sha256() = gc.required_disc_sha256;
             PSXRecompV4::required_disc_fps() = gc.required_disc_fps;
+            PSXRecompV4::required_disc_files().clear();
+            for (const auto& file : gc.required_disc_files)
+                PSXRecompV4::required_disc_files()[file.path] =
+                    PSXRecompV4::DiscFileIdentity(file.sha256, file.lba);
             resolved_audio_buffer_ms = gc.runtime.audio_buffer_ms;
             g_netplay_disc_expect.require_cue = gc.netplay_require_cue;
             g_netplay_disc_expect.required_tracks = gc.netplay_required_tracks;

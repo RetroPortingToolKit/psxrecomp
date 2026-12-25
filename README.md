@@ -400,7 +400,7 @@ my-mod/
 A minimal guarded executable patch looks like this:
 
 ```toml
-format_version = 1
+format_version = 15
 id = "example.quick-start"
 version = "1.0.0"
 name = "Quick-start example"
@@ -411,8 +411,9 @@ save_compatibility = "shared"
 
 [[target]]
 game_id = "SLUS-00000"
-# Replace this with the SHA-256 of the exact supported stock disc image.
-disc_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+# The original files this mod depends on. Replace the hash with that of the stock program.
+[target.disc_files]
+"SLUS_000.00" = "0000000000000000000000000000000000000000000000000000000000000000"
 
 [[feature]]
 id = "quick-start"

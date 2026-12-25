@@ -2726,7 +2726,7 @@ int main() {
         write_text(path, text(15, "STAGE.DAT", hash));
         ModPackageManager files(folder);
         check(files.scan(&error) && files.scan_errors().empty(), "format 15 file target parses");
-        const std::map<std::string, std::string> stock_files{{"STAGE.DAT", hash}};
+        const DiscFileIdentities stock_files{{"STAGE.DAT", hash}};
         check(files.resolve("SLUS-TEST", {}, "raw-a", false, stock_files).ok,
               "exact game file accepts the original image");
         check(files.resolve("SLUS-TEST", {}, "raw-b", false, stock_files).ok,
@@ -2748,6 +2748,45 @@ int main() {
             check(!ModPackageManager::read_manifest(path, parsed, &error),
                   "old schema, traversal and malformed file identities are rejected");
         }
+
+        // Format 16: the file's sector, and overlays without an exact image.
+        const auto placed = [&](int format, const std::string& file, const std::string& tail = "") {
+            return "format_version=" + std::to_string(format) +
+                "\nid=\"files.mod\"\nversion=\"1.0.0\"\nname=\"Files\"\n"
+                "[[target]]\ngame_id=\"SLUS-TEST\"\n[target.disc_files]\n\"STAGE.DAT\"=" + file +
+                "\n[[feature]]\nid=\"play\"\nname=\"Play\"\ndefault_enabled=true\n" + tail;
+        };
+        const std::string at_30 = "{sha256=\"" + hash + "\",lba=30}";
+        write_text(path, placed(16, at_30));
+        ModPackageManager sectors(folder);
+        check(sectors.scan(&error) && sectors.scan_errors().empty(), "format 16 sector target parses");
+        check(sectors.resolve("SLUS-TEST", {}, {}, false, {{"STAGE.DAT", {hash, 30}}}).ok,
+              "file at its declared sector matches");
+        auto moved = sectors.resolve("SLUS-TEST", {}, {}, false, {{"STAGE.DAT", {hash, 31}}});
+        check(!moved.ok && moved.errors[0].find("STAGE.DAT has the right data but starts at sector 31") !=
+                  std::string::npos, "moved file is refused and says where it is");
+        for (const auto& invalid : {placed(15, at_30), placed(16, "{sha256=\"" + hash + "\"}"),
+                                    placed(16, "{sha256=\"" + hash + "\",lba=-1}"),
+                                    placed(16, "{sha256=\"" + hash + "\",lba=30,size=2}")}) {
+            write_text(path, invalid);
+            ModPackage parsed;
+            check(!ModPackageManager::read_manifest(path, parsed, &error),
+                  "malformed or old-format sector identities are rejected");
+        }
+        write_bytes(path.parent_path() / "new.bin", {'n','e','w'});
+        const std::string overlay = "[[overlay]]\nfeature=\"play\"\ntarget=\"disc_user\"\noffset=61440\n"
+            "file=\"new.bin\"\nsha256=\"" + sha256_hex({'n','e','w'}) + "\"\n";
+        const std::string expected = "expected_sha256=\"" + sha256_hex({'o','l','d'}) + "\"\n";
+        ModPackage parsed;
+        write_text(path, placed(16, at_30, overlay + expected));
+        check(ModPackageManager::read_manifest(path, parsed, &error),
+              "guarded overlay accepts original file targets");
+        write_text(path, placed(16, at_30, overlay));
+        check(!ModPackageManager::read_manifest(path, parsed, &error),
+              "unguarded overlay still needs an exact image");
+        write_text(path, placed(15, "\"" + hash + "\"", overlay + expected));
+        check(!ModPackageManager::read_manifest(path, parsed, &error),
+              "format 15 overlays still need an exact image");
     }
 
     fs::remove_all(root, ec);
