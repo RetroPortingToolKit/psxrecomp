@@ -1304,8 +1304,9 @@ Opaque 3D triangles move each edge outward (mitred, limited at sharp
 corners): `fine` = 1 output px (`PSX_PGXP_SEAM_PX` tunes it), `wide` = half a
 native px. UVs, colour, q and SZ are extrapolated with the barycentric
 coordinates of the new corners (perspective-correct where the attribute is),
-so textures do not slide. `wide` closes larger gaps but smears edge texels
-and thickens silhouettes (beam undersides at the R4 tunnel entrance); `fine`
+so textures do not slide. The added pixels repeat the triangle's own edge
+texel; they never reach the next tile of the texture page. `wide` closes
+larger gaps but smears edge texels and thickens silhouettes (beam undersides at the R4 tunnel entrance); `fine`
 is the recommended setting. Both widths apply only above 1x, and only to
 triangles the depth buffer tests: with `pgxp_depth_buffer` off, and for
 near-camera triangles kept in painter order, a widened edge would draw over
