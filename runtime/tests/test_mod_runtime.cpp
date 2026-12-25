@@ -121,6 +121,10 @@ extern "C" uint32_t psx_read_word(uint32_t address) {
            ((uint32_t)ram[offset + 2] << 16) |
            ((uint32_t)ram[offset + 3] << 24);
 }
+extern "C" uint8_t psx_host_read_byte(uint32_t a) { return psx_read_byte(a); }
+extern "C" uint16_t psx_host_read_half(uint32_t a) { return psx_read_half(a); }
+extern "C" uint32_t psx_host_read_word(uint32_t a) { return psx_read_word(a); }
+extern "C" void gpu_ws_set_edge_stretch(int) {}
 
 extern "C" void psx_write_word(uint32_t address, uint32_t value) {
     const uint32_t offset = address & 0x1fffffu;
@@ -640,6 +644,9 @@ int main(int argc, char** argv) {
     }
 #if defined(PSX_LAUNCHER_MOD_COMMIT_WORKER_SAFE)
     const fs::path root = fs::temp_directory_path() / "psxrecomp-mod-runtime-cache-test";
+#else
+    const fs::path root = fs::temp_directory_path() / "psxrecomp-mod-runtime-test";
+#endif
     const auto isolated_cache = root / "test-cache";
 #if defined(_WIN32)
     check(_wputenv_s(L"LOCALAPPDATA", isolated_cache.c_str()) == 0,
@@ -659,9 +666,6 @@ int main(int argc, char** argv) {
 #endif
     check(configured_cache && fs::path(configured_cache) == isolated_cache,
           "CRT getenv observes the isolated audited cache");
-#else
-    const fs::path root = fs::temp_directory_path() / "psxrecomp-mod-runtime-test";
-#endif
     std::error_code ec;
 
     fs::remove_all(root, ec);
@@ -1580,6 +1584,37 @@ int main(int argc, char** argv) {
         check(PSXRecompV4::mod_runtime_initialize(guard_root,"READER",0,{},&error) &&
               PSXRecompV4::mod_runtime_commit(raw_path,&error), "original file target commits from raw BIN");
         const auto first_fp = PSXRecompV4::mod_runtime_plan_fingerprint_portable(raw_path);
+        // Another start of the same image reuses the kept file hashes.
+        const auto file_hashes = startup_counter("startup.disc_file_hash");
+        check(PSXRecompV4::mod_runtime_initialize(guard_root,"READER",0,{},&error) &&
+              PSXRecompV4::mod_runtime_commit(raw_path,&error) &&
+              startup_counter("startup.disc_file_hash") == file_hashes, "file hashes are measured once per image");
+#if !defined(PSX_LAUNCHER_MOD_COMMIT_WORKER_SAFE) && defined(RECOMP_LAUNCHER)
+        // An image changed after its digest must not leave file hashes under
+        // that digest. This build keeps the digest of an unchanged path.
+        const auto live_path = guard_root / "live.bin";
+        auto live = raw;
+        live[2350]^=1; // its own digest
+        write_bytes(live_path,live);
+        const auto kept = [&] {
+            size_t n=0;
+            for (const auto& entry : fs::directory_iterator(isolated_cache/"psxrecomp/imports/disc-files-v1")) {
+                (void)entry; ++n;
+            }
+            return n;
+        };
+        const auto receipts = kept();
+        const auto* guard_provider = PSXRecompV4::mod_runtime_launcher_provider();
+        check(guard_provider && guard_provider->feature_enable(guard_provider->ctx,"file.guard","guard",0) &&
+              PSXRecompV4::mod_runtime_commit(live_path,&error) && kept() == receipts,
+              "disabled package measures no file");
+        live[22*2352+24]^=1;
+        write_bytes(live_path,live);
+        fs::last_write_time(live_path,fs::last_write_time(live_path)+std::chrono::seconds(1));
+        check(guard_provider->feature_enable(guard_provider->ctx,"file.guard","guard",1) &&
+              !PSXRecompV4::mod_runtime_commit(live_path,&error) && kept() == receipts,
+              "image replaced after its digest keeps no file hashes");
+#endif
         raw[2351]^=1;
         const auto ecc_path = guard_root / "ecc-only.bin";
         write_bytes(ecc_path,raw);
@@ -1610,6 +1645,50 @@ int main(int argc, char** argv) {
         check(PSXRecompV4::mod_runtime_initialize(guard_root,"READER",0,{},&error) &&
               !PSXRecompV4::mod_runtime_commit(raw_path,&error) &&
               error.find("MISSING.BIN") != std::string::npos, "missing required file fails runtime preparation");
+
+        // Sector-addressed operations over any image with the same file.
+        raw[22*2352+24]^=1; // restore the file; the header byte stays changed
+        write_bytes(ecc_path,raw);
+        const auto old_range = std::vector<uint8_t>(iso.begin()+22*2048+100, iso.begin()+22*2048+103);
+        write_bytes(manifest_path.parent_path()/"new.bin",{'n','e','w'});
+        const auto sector_manifest = [&](const std::string& patch_expected, const std::string& overlay_expected) {
+            return "format_version=16\nid=\"file.guard\"\nversion=\"1.0.0\"\nname=\"File guard\"\n"
+                "[[target]]\ngame_id=\"READER\"\n[target.disc_files]\n\"S0/LEVEL.NSF\"={sha256=\""+expected+"\",lba=22}\n"
+                "[[feature]]\nid=\"guard\"\nname=\"Guard\"\ndefault_enabled=true\n"
+                "[[patch]]\nfeature=\"guard\"\ntarget=\"disc_user\"\noffset="+std::to_string(22*2048+10)+
+                "\nexpected=\""+patch_expected+"\"\nreplace=\"AA\"\n"
+                "[[overlay]]\nfeature=\"guard\"\ntarget=\"disc_user\"\noffset="+std::to_string(22*2048+100)+
+                "\nfile=\"new.bin\"\nsha256=\""+sha256_hex({'n','e','w'})+"\"\nexpected_sha256=\""+overlay_expected+"\"\n";
+        };
+        write_text(manifest_path,sector_manifest("46",sha256_hex(old_range))); // byte 10 is 70
+        check(PSXRecompV4::mod_runtime_initialize(guard_root,"READER",0,{},&error) &&
+              PSXRecompV4::mod_runtime_commit(raw_path,&error) &&
+              PSXRecompV4::mod_runtime_commit(ecc_path,&error),
+              "guarded patch and overlay accept every image with the same file");
+        write_text(manifest_path,sector_manifest("47",sha256_hex(old_range)));
+        check(PSXRecompV4::mod_runtime_initialize(guard_root,"READER",0,{},&error) &&
+              !PSXRecompV4::mod_runtime_commit(ecc_path,&error) &&
+              error.find("S0/LEVEL.NSF (sector 22)") != std::string::npos,
+              "failed patch guard refuses the start and names the file");
+        write_text(manifest_path,sector_manifest("46",sha256_hex({'x'})));
+        check(PSXRecompV4::mod_runtime_initialize(guard_root,"READER",0,{},&error) &&
+              !PSXRecompV4::mod_runtime_commit(ecc_path,&error) &&
+              error.find("S0/LEVEL.NSF (sector 22)") != std::string::npos,
+              "failed overlay guard refuses the start and names the file");
+
+        // Title policy by files instead of one image.
+        using PSXRecompV4::required_original_disc_matches;
+        PSXRecompV4::required_disc_files()={{"S0/LEVEL.NSF",{expected,22}}};
+        check(required_original_disc_matches(raw_path,&error) && required_original_disc_matches(ecc_path,&error) &&
+              required_original_disc_matches(iso_path,&error), "file policy accepts every image with the file");
+        PSXRecompV4::required_disc_files()={{"S0/LEVEL.NSF",{expected,23}}};
+        check(!required_original_disc_matches(raw_path,&error) && error.find("sector 22") != std::string::npos,
+              "file policy refuses a moved file");
+        PSXRecompV4::required_disc_files()={{"S0/OTHER.NSF",{expected}}};
+        check(!required_original_disc_matches(raw_path,&error) && error.find("S0/OTHER.NSF") != std::string::npos &&
+              !PSXRecompV4::mod_runtime_commit(raw_path,&error), "file policy names a missing file and guards commits");
+        check(!required_original_disc_matches({},&error), "file policy needs a disc");
+        PSXRecompV4::required_disc_files().clear();
     }
     check(PSXRecompV4::mod_runtime_initialize(disc_root,"READER",0,{},&error),"reader initialize");
     check(PSXRecompV4::mod_runtime_commit(iso_path,&error),"reader mount original ISO");

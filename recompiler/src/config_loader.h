@@ -1136,6 +1136,14 @@ struct GameConfig {
     std::vector<std::string> required_disc_sha256;
     // Optional original mount/TOC identities; same canonical disc_fp as netplay.
     std::vector<std::string> required_disc_fps;
+    // [game.required_disc_files]: original ISO files (exact bytes, and the first
+    // sector when lba >= 0) a disc image must hold, whatever else differs.
+    struct RequiredDiscFile {
+        std::string path;
+        std::string sha256;
+        int64_t     lba = -1;
+    };
+    std::vector<RequiredDiscFile> required_disc_files;
 
     // [netplay] disc mount policy (portable across psxrecomp titles).
     // Data-track CRC proves "right game"; these prove "same CD geometry"

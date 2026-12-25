@@ -2120,6 +2120,32 @@ GameConfig load_game_config(const fs::path& config_path_in) {
     };
     auto required_disc_sha256=required_hashes("required_disc_sha256");
     auto required_disc_fps=required_hashes("required_disc_fps");
+    std::vector<GameConfig::RequiredDiscFile> required_disc_files;
+    if (game.contains("required_disc_files")) {
+        for (const auto& [path, value] : toml::find(game, "required_disc_files").as_table()) {
+            GameConfig::RequiredDiscFile file;
+            file.path = path;
+            if (value.is_table()) {
+                for (const auto& [key, field] : value.as_table()) {
+                    if (key == "sha256") file.sha256 = toml::get<std::string>(field);
+                    else if (key == "lba") file.lba = toml::get<int64_t>(field);
+                    else throw std::runtime_error("game.required_disc_files has unknown field: " + key);
+                }
+                if (file.lba < 0) throw std::runtime_error("game.required_disc_files requires a valid lba");
+            } else {
+                file.sha256 = toml::get<std::string>(value);
+            }
+            if (path.empty() || file.sha256.size() != 64 ||
+                !std::all_of(file.sha256.begin(), file.sha256.end(), [](unsigned char c) { return std::isxdigit(c) != 0; }))
+                throw std::runtime_error("game.required_disc_files requires a file path and 64 hexadecimal characters");
+            for (char& c : file.sha256) c = (char)std::tolower((unsigned char)c);
+            required_disc_files.push_back(std::move(file));
+        }
+        if (required_disc_files.empty())
+            throw std::runtime_error("game.required_disc_files must not be empty");
+        std::sort(required_disc_files.begin(), required_disc_files.end(),
+                  [](const auto& a, const auto& b) { return a.path < b.path; });
+    }
 
     // [netplay] mount / TOC policy for online (see DiscIdentity::disc_fp).
     bool netplay_require_cue = false;
@@ -3221,6 +3247,7 @@ GameConfig load_game_config(const fs::path& config_path_in) {
         /*disc_sha1*/        disc_sha1,
         /*required_disc_sha256*/ required_disc_sha256,
         /*required_disc_fps*/ required_disc_fps,
+        /*required_disc_files*/ required_disc_files,
         /*netplay_require_cue*/ netplay_require_cue,
         /*netplay_required_tracks*/ netplay_required_tracks,
         /*has_netplay_required_leadout*/ has_netplay_required_leadout,

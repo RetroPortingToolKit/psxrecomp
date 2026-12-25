@@ -2574,7 +2574,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         include
         ../recompiler/include
         ../recompiler/lib/toml11)
-    target_link_libraries(netplay_view_mods_test PRIVATE chdr-static)
+    target_link_libraries(netplay_view_mods_test PRIVATE chdr-static sio_test_stubs)
     psxrecomp_sha256_file(netplay_view_mods_test)
     if(WIN32)
         if(MSVC)

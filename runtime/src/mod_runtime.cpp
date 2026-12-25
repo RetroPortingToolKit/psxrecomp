@@ -142,7 +142,7 @@ struct RuntimeMods {
     std::string exe_sha256;
     std::string disc_sha256;
     std::string disc_files_source_identity;
-    std::map<std::string, std::string> disc_files;
+    DiscFileIdentities disc_files;
     std::filesystem::path disc_path;
     std::filesystem::path effective_disc_path;
     uint32_t entry_phys = 0;
@@ -173,20 +173,44 @@ RuntimeMods& state() {
     return value;
 }
 
+std::string sha256_text(const std::string& value);
+bool digest_still_describes(const std::filesystem::path& path, const std::string& digest);
+
+// What the measured files of one image depend on: the digest of its data and,
+// when a sheet maps that data, the sheet's text. Empty means not reusable.
+std::string disc_files_identity(const std::filesystem::path& disc_path, const std::string& disc_sha256) {
+    if (disc_path.empty() || disc_sha256.empty()) return {};
+    const auto resolved = resolve_disc_path(disc_path);
+    if (resolved.mount.empty()) return {};
+    std::string sheet;
+    if (resolved.mount != resolved.data) {
+        constexpr size_t kMaxSheetBytes = 1024 * 1024;
+        std::ifstream file(resolved.mount, std::ios::binary);
+        if (!file) return {};
+        sheet.resize(kMaxSheetBytes + 1);
+        file.read(&sheet[0], (std::streamsize)sheet.size());
+        sheet.resize(size_t(file.gcount()));
+        if (sheet.size() > kMaxSheetBytes) return {};
+        sheet = sha256_text(sheet);
+    }
+    return disc_sha256 + "\n" + psx_path::utf8(resolved.mount) + "\n" + sheet;
+}
+
+std::string load_disc_files_receipt(const std::string& identity);
+void save_disc_files_receipt(const std::string& identity, const std::string& rows);
+
 // Measurements belong to the exact original disc digest, never to a filename
 // alone or to mod-effective bytes. Alternative targets may require different
 // files, so an unavailable file is recorded and resolution chooses/fails the
 // appropriate target. Disabled packages cannot require additional disc files.
-ModResolution resolve_with_disc_files(const ModPackageManager& manager,
-                                      RuntimeMods& s, bool deferred = false) {
-    const auto mount = s.disc_path.empty() ? std::filesystem::path{} :
-        resolve_disc_path(s.disc_path).mount;
-    std::string mount_stamp;
-    const bool reliable_mount = !mount.empty() && host_file_identity(mount, mount_stamp);
-    const std::string identity = s.disc_sha256 + "\n" + psx_path::utf8(mount) + "\n" + mount_stamp;
-    if (!reliable_mount || s.disc_files_source_identity != identity || s.disc_sha256.empty()) {
+// Rows measured earlier, also by another start, are reused only for the same
+// image digest and mount: the identity is content, never a file time.
+// cached_only fails instead of hashing.
+bool measure_disc_files(const ModPackageManager& manager, RuntimeMods& s, bool cached_only = false) {
+    const std::string identity = disc_files_identity(s.disc_path, s.disc_sha256);
+    if (identity.empty() || s.disc_files_source_identity != identity) {
         s.disc_files.clear();
-        s.disc_files_source_identity = reliable_mount ? identity : "";
+        s.disc_files_source_identity = identity;
     }
     std::set<std::string> needed;
     if (!s.disc_path.empty() && !s.disc_sha256.empty()) {
@@ -208,15 +232,41 @@ ModResolution resolve_with_disc_files(const ModPackageManager& manager,
             }
         }
     }
-    if (!needed.empty()) {
-        PS1::ISOReader disc;
-        const bool opened = disc.Open(psx_path::utf8(mount));
-        for (const auto& path : needed) {
-            std::string digest;
-            if (opened) disc_file_sha256(disc, path, digest);
-            s.disc_files[path] = std::move(digest);
+    if (!needed.empty() && !identity.empty()) {
+        std::istringstream rows(load_disc_files_receipt(identity));
+        for (std::string line; std::getline(rows, line); ) {
+            const size_t first = line.find('\t');
+            const size_t second = first == std::string::npos ? first : line.find('\t', first + 1);
+            if (first != 64 || second == std::string::npos) continue;
+            const std::string path = line.substr(second + 1);
+            if (!needed.erase(path)) continue;
+            s.disc_files[path] = DiscFileIdentity(line.substr(0, 64),
+                std::strtoll(line.c_str() + first + 1, nullptr, 10));
         }
     }
+    if (needed.empty()) return true;
+    if (cached_only) return false;
+    psx_mod_counter_add("startup.disc_file_hash", (uint32_t)needed.size());
+    PS1::ISOReader disc;
+    const bool opened = disc.Open(psx_path::utf8(resolve_disc_path(s.disc_path).mount));
+    for (const auto& path : needed)
+        s.disc_files[path] = opened ? measure_disc_file(disc, path) : DiscFileIdentity();
+    if (!identity.empty()) {
+        std::string rows;
+        for (const auto& [path, file] : s.disc_files)
+            if (!file.sha256.empty())
+                rows += file.sha256 + "\t" + std::to_string(file.lba) + "\t" + path + "\n";
+        // An image or sheet replaced since the digest makes these rows unusable.
+        if (digest_still_describes(s.disc_path, s.disc_sha256) &&
+            disc_files_identity(s.disc_path, s.disc_sha256) == identity)
+            save_disc_files_receipt(identity, rows);
+    }
+    return true;
+}
+
+ModResolution resolve_with_disc_files(const ModPackageManager& manager,
+                                      RuntimeMods& s, bool deferred = false) {
+    measure_disc_files(manager, s);
     return manager.resolve(s.game_id, s.exe_sha256, s.disc_sha256, deferred, s.disc_files);
 }
 
@@ -726,9 +776,35 @@ bool restored_main_matches_plan(const RuntimeMods& s, uint32_t& failed_at) {
     return true;
 }
 
+std::string disc_data_stamp(const std::filesystem::path& path) {
+    const auto data = resolve_disc_path(path).data;
+    std::error_code size_error, time_error;
+    const auto size = std::filesystem::file_size(data, size_error);
+    const auto time = std::filesystem::last_write_time(data, time_error);
+    if (size_error || time_error) return {};
+    return std::to_string(size) + ":" + std::to_string((long long)time.time_since_epoch().count());
+}
+
+/* The image as it was when its digest was taken. File hashes may be kept under
+ * that digest only while the image still looks the same. */
+struct DigestStamp { std::filesystem::path path; std::string digest, stamp; };
+DigestStamp& last_digest_stamp() {
+    static DigestStamp value;
+    return value;
+}
+
 bool sha256_file(const std::filesystem::path& path, std::string& out,
                  std::string* error) {
-    return disc_content_sha256(path, out, error);
+    const auto stamp = path.empty() ? std::string() : disc_data_stamp(path);
+    if (!disc_content_sha256(path, out, error)) return false;
+    last_digest_stamp() = {path, out, stamp};
+    return true;
+}
+
+bool digest_still_describes(const std::filesystem::path& path, const std::string& digest) {
+    const auto& last = last_digest_stamp();
+    return last.path == path && last.digest == digest && !last.stamp.empty() &&
+        disc_data_stamp(path) == last.stamp;
 }
 
 bool measured_disc_digest(const std::filesystem::path& path, std::string& digest, std::string* error) {
@@ -748,6 +824,60 @@ std::string sha256_text(const std::string& value) {
     return text.str();
 }
 
+/* A cache receipt is key + payload + newline, then the SHA-256 of that text.
+ * The key is stored in full and compared, so a file name collision or a
+ * damaged file is a miss. Only the caller's key says what the payload means. */
+constexpr size_t kMaxReceiptBytes = 1024 * 1024;
+
+bool load_receipt(const std::filesystem::path& receipt, const std::string& key, std::string& payload) {
+    std::ifstream file(receipt, std::ios::binary);
+    if (!file) return false;
+    std::string record(kMaxReceiptBytes + 1, '\0');
+    file.read(&record[0], (std::streamsize)record.size());
+    record.resize(size_t(file.gcount()));
+    if (!file.eof() || record.size() < key.size() + 66 || record.compare(0, key.size(), key) != 0)
+        return false;
+    const std::string body = record.substr(0, record.size() - 65);
+    if (body.back() != '\n' || record.compare(body.size(), 65, sha256_text(body) + "\n") != 0) return false;
+    payload = body.substr(key.size(), body.size() - key.size() - 1);
+    return true;
+}
+
+void save_receipt(const std::filesystem::path& receipt, const std::string& key, const std::string& payload) {
+    const std::string body = key + payload + "\n";
+    if (body.size() + 65 > kMaxReceiptBytes) return;
+    std::error_code ec;
+    std::filesystem::create_directories(receipt.parent_path(), ec);
+    if (ec) return;
+#if defined(_WIN32)
+    const auto temporary = receipt.string() + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
+#else
+    const auto temporary = receipt.string() + "." + std::to_string(getpid()) + ".tmp";
+#endif
+    { std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+      if (!(file << body << sha256_text(body) << '\n')) return; }
+#if defined(_WIN32)
+    MoveFileExW(std::filesystem::path(temporary).c_str(), receipt.c_str(), MOVEFILE_REPLACE_EXISTING);
+#else
+    std::filesystem::rename(temporary, receipt, ec);
+#endif
+}
+
+std::filesystem::path disc_files_receipt(const std::string& key) {
+    return media_cache_root() / "disc-files-v1" / (sha256_text(key) + ".txt");
+}
+
+std::string load_disc_files_receipt(const std::string& identity) {
+    const std::string key = "disc-files-v1\n" + identity + "\n";
+    std::string rows;
+    return load_receipt(disc_files_receipt(key), key, rows) ? rows : std::string();
+}
+
+void save_disc_files_receipt(const std::string& identity, const std::string& rows) {
+    const std::string key = "disc-files-v1\n" + identity + "\n";
+    if (!rows.empty()) save_receipt(disc_files_receipt(key), key, rows);
+}
+
 // Offline only: semantics match sha256_file (CUE data / CHD raw sectors).
 bool offline_disc_digest(const std::filesystem::path& path, std::string& digest,
                          std::string* error, bool cached_only) {
@@ -760,23 +890,15 @@ bool offline_disc_digest(const std::filesystem::path& path, std::string& digest,
     const std::string key = "disc-sha-v2\n" + resolved.mount.generic_string() + "\n" +
         resolved.data.generic_string() + "\n" + stamp + "\n" + mount_stamp + "\n";
     const bool cacheable = reliable && key.size() <= 4096;
-    const auto directory = media_cache_root() / "disc-digests-v2";
-    const auto receipt = directory / (sha256_text(key) + ".txt");
+    const auto receipt = media_cache_root() / "disc-digests-v2" / (sha256_text(key) + ".txt");
     if (cacheable) {
-        std::ifstream file(receipt, std::ios::binary);
-        std::array<char, 4227> buffer{};
-        file.read(buffer.data(), buffer.size());
-        const std::string record(buffer.data(), size_t(file.gcount()));
-        if (file.eof() && record.size() == key.size() + 130 &&
-            record.compare(0, key.size(), key) == 0) {
-            const std::string value = record.substr(key.size(), 64);
-            const std::string body = key + value + "\n";
-            if (std::all_of(value.begin(), value.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) &&
-                record == body + sha256_text(body) + "\n") {
-                digest = value;
-                psx_mod_counter_add("startup.disc_digest_hit", 1);
-                return true;
-            }
+        std::string value;
+        if (load_receipt(receipt, key, value) && value.size() == 64 &&
+            std::all_of(value.begin(), value.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); })) {
+            digest = value;
+            last_digest_stamp() = {path, digest, disc_data_stamp(path)};
+            psx_mod_counter_add("startup.disc_digest_hit", 1);
+            return true;
         }
     }
     if (cached_only) return false;
@@ -784,22 +906,7 @@ bool offline_disc_digest(const std::filesystem::path& path, std::string& digest,
     std::string after, mount_after;
     if (!cacheable || !host_file_identity(resolved.data, after) || after != stamp ||
         !host_file_identity(resolved.mount, mount_after) || mount_after != mount_stamp) return true;
-    std::error_code ec;
-    std::filesystem::create_directories(directory, ec);
-    if (ec) return true;
-#if defined(_WIN32)
-    const auto temporary = receipt.string() + "." + std::to_string(GetCurrentProcessId()) + ".tmp";
-#else
-    const auto temporary = receipt.string() + "." + std::to_string(getpid()) + ".tmp";
-#endif
-    const std::string body = key + digest + "\n";
-    { std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-      if (!(file << body << sha256_text(body) << '\n')) return true; }
-#if defined(_WIN32)
-    MoveFileExW(std::filesystem::path(temporary).c_str(), receipt.c_str(), MOVEFILE_REPLACE_EXISTING);
-#else
-    std::filesystem::rename(temporary, receipt, ec);
-#endif
+    save_receipt(receipt, key, digest);
     return true;
 }
 
@@ -946,6 +1053,63 @@ bool sha256_disc_range(const std::filesystem::path& image,
     for (uint8_t byte : digest)
         text << std::hex << std::setw(2) << std::setfill('0') << (unsigned)byte;
     out = text.str();
+    return true;
+}
+
+/* A package that accepts any image with the right files has not proved the disc
+ * layout by itself, so its sector-addressed operations are checked against the
+ * untouched disc before the plan is installed. The guard at read time stays:
+ * by then it can only disable the plan in the middle of a session. */
+bool targets_files_not_image(const ModPackage& package, const std::string& game_id) {
+    for (const auto& target : package.targets)
+        if ((target.game_id == "*" || target.game_id == game_id) &&
+            target.disc_sha256.empty() && !target.disc_files.empty()) return true;
+    return false;
+}
+
+std::string describe_disc_sector(const std::filesystem::path& mount, uint64_t lba) {
+    PS1::ISOReader disc;
+    const std::string file = lba <= std::numeric_limits<uint32_t>::max() && disc.Open(psx_path::utf8(mount))
+        ? disc_file_at(disc, (uint32_t)lba) : std::string();
+    return (file.empty() ? std::string("the disc directory") : file) + " (sector " + std::to_string(lba) + ")";
+}
+
+bool verify_disc_writes(const RuntimeMods& s, const ModResolution& plan, std::string* error) {
+    std::set<std::string> checked;
+    for (const ModPackage* package : plan.ordered)
+        if (package && targets_files_not_image(*package, s.game_id)) checked.insert(package->id);
+    std::vector<const ModResolution::Write*> writes;
+    for (const auto& write : plan.writes)
+        if (write.target != ModPatchTarget::MainExe && checked.count(write.package_id))
+            writes.push_back(&write);
+    if (writes.empty()) return true;
+    std::sort(writes.begin(), writes.end(), [](const auto* a, const auto* b) {
+        return std::make_pair(a->target, a->location) < std::make_pair(b->target, b->location);
+    });
+    const auto mount = resolve_disc_path(s.disc_path).mount;
+    PS1::ISOReader disc;
+    const bool opened = disc.Open(psx_path::utf8(mount));
+    std::array<uint8_t, 2352> sector{};
+    uint64_t loaded = std::numeric_limits<uint64_t>::max();
+    ModPatchTarget loaded_target = ModPatchTarget::MainExe;
+    bool readable = false;
+    for (const auto* write : writes) {
+        const uint64_t unit = write->target == ModPatchTarget::DiscRaw ? 2352u : 2048u;
+        const uint64_t lba = write->location / unit;
+        if (lba != loaded || write->target != loaded_target) {
+            loaded = lba;
+            loaded_target = write->target;
+            readable = opened && lba < disc.GetSectorCount() &&
+                (unit == 2352u ? disc.ReadRawSector((uint32_t)lba, sector.data())
+                               : disc.ReadSector((uint32_t)lba, sector.data()));
+        }
+        const size_t offset = size_t(write->location % unit);
+        if (readable && offset + write->expected.size() <= unit &&
+            std::equal(write->expected.begin(), write->expected.end(), sector.begin() + offset)) continue;
+        if (error) *error = write->package_id + "/" + write->feature_id +
+            ": your disc image has other data in " + describe_disc_sector(mount, lba);
+        return false;
+    }
     return true;
 }
 
@@ -2720,6 +2884,11 @@ static bool install_plan(RuntimeMods& s, ModResolution plan,
     }
     {
         HostLaunchTimingScope overlay_timing(HOST_LAUNCH_OVERLAY_VERIFY);
+        s.error.clear();
+        if (!verify_disc_writes(s, plan, &s.error)) {
+            if (error) *error = s.error;
+            return false;
+        }
         for (const ModResolution::Overlay& overlay : plan.overlays) {
             if (overlay.expected_sha256.empty()) continue;
             std::string actual;
@@ -2729,7 +2898,9 @@ static bool install_plan(RuntimeMods& s, ModResolution plan,
                 actual != overlay.expected_sha256) {
                 if (s.error.empty())
                     s.error = overlay.package_id + "/" + overlay.feature_id +
-                        ": stock overlay range checksum failed";
+                        ": stock overlay range checksum failed; your disc image has other data in " +
+                        describe_disc_sector(resolve_disc_path(s.disc_path).mount, overlay.location /
+                            (overlay.target == ModPatchTarget::DiscRaw ? 2352u : 2048u));
                 if (error) *error = s.error;
                 return false;
             }
@@ -2874,6 +3045,8 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path, std::string* err
 #else
     inputs.stable = false;
 #endif
+    // The preload before the launcher only reuses earlier measurements.
+    if (s.cached_prepare && !measure_disc_files(s.manager, s, true)) return false;
     ModResolution plan;
     {
         HostLaunchTimingScope resolve_timing(HOST_LAUNCH_RESOLVE);

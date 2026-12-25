@@ -368,6 +368,19 @@ class ModPackageImageTest(unittest.TestCase):
                 self.view(**changes)
         with self.assertRaisesRegex(ValueError, 'does not target'):
             pipeline.ModPackageView(self.disc, self.root, self.spec, 'OTHER')
+        lba = self.disc.files['DATA.BIN'][0]
+        image = f'disc_sha256 = "{sha(self.disc.data)}"\nexe_sha256 = "{sha(self.exe)}"\n'
+        for digest, sector, ok in [(sha(self.data), lba, True), (sha(self.data), lba + 1, False),
+                                   ('0' * 64, lba, False)]:
+            with self.subTest(digest=digest[:4], sector=sector):
+                self.write_manifest(self.manifest.replace(image, '[target.disc_files]\n'
+                    f'"GAME.EXE" = "{sha(self.exe)}"\n"DATA.BIN" = {{ sha256 = "{digest}", lba = {sector} }}\n', 1))
+                if ok:
+                    self.assertEqual(self.view().plugins, ['example.hook'])
+                else:
+                    with self.assertRaisesRegex(ValueError, 'does not target'):
+                        self.view()
+        self.write_manifest(self.manifest)
         for old, new, error in [('expected = "0000000000000000"\nreplace', 'expected = "0100000000000000"\nreplace',
                                  'expected bytes changed'),
                                 ('replace = "ffffffff"', 'replace_from = { option = "build" }', 'Unsupported'),

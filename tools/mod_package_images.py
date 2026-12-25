@@ -9,7 +9,7 @@ read those bytes. It implements the static declarative subset of the runtime
 resolver (runtime/src/mod_packages.cpp) and fails closed on anything else:
 
 * Identity: exact manifest SHA-256, package id/version, a [[target]] matching
-  the game id, original disc and boot-EXE hashes.
+  the game id, original disc and boot-EXE hashes, and original disc files.
 * Selection: named features with explicit or default option values. Choice and
   boolean values are validated; `when` / `when_option` conditions compare the
   effective values exactly as the runtime does.
@@ -62,7 +62,7 @@ SECTION_KEYS = {
                 'channel'},
     'option': {'feature', 'id', 'label', 'description', 'group', 'type', 'default', 'choice',
                'min', 'max', 'step', 'slider', 'allow_wheel', 'display_divisor'},
-    'target': {'game_id', 'disc_sha256', 'exe_sha256'},
+    'target': {'game_id', 'disc_sha256', 'exe_sha256', 'disc_files'},
 }
 
 
@@ -147,8 +147,18 @@ class ModPackageView:
                 continue
             if target.get('exe_sha256', exe_sha) != exe_sha:
                 continue
+            if not all(self._has_file(path, wanted) for path, wanted in target.get('disc_files', {}).items()):
+                continue
             return
         raise ValueError(f'Mod package does not target this game/disc: {self.manifest["id"]}')
+
+    def _has_file(self, path, wanted):
+        name = path.replace('\\', '/').upper()
+        wanted = wanted if isinstance(wanted, dict) else {'sha256': wanted}
+        require(set(wanted) <= {'sha256', 'lba'}, f'Unsupported disc file identity: {path}')
+        return (name in self.disc.files
+                and wanted.get('lba', self.disc.files[name][0]) == self.disc.files[name][0]
+                and hashlib.sha256(self.disc.read(name)).hexdigest() == wanted['sha256'].lower())
 
     def _select(self, features):
         known = {f['id'] for f in self.manifest['feature']}

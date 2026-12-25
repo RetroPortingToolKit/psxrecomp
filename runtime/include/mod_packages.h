@@ -1,5 +1,6 @@
 #pragma once
 
+#include "disc_file_identity.h"
 #include "mod_plugins.h"
 
 #include <cstdint>
@@ -157,7 +158,8 @@ struct ModTarget {
     std::string exe_sha256;
     std::string disc_sha256;
     // Format 15: exact original ISO file bytes, independent of raw-sector ECC.
-    std::map<std::string, std::string> disc_files;
+    // Format 16: optionally also the sector where the file starts.
+    DiscFileIdentities disc_files;
 };
 
 enum class ModPatchTarget {
@@ -606,7 +608,7 @@ public:
                           const std::string& exe_sha256 = {},
                           const std::string& disc_sha256 = {},
                            bool defer_prepared_resources = false,
-                           const std::map<std::string, std::string>& disc_files = {}) const;
+                           const DiscFileIdentities& disc_files = {}) const;
 
     static bool read_manifest(const std::filesystem::path& path, ModPackage& out,
                               std::string* error = nullptr);
