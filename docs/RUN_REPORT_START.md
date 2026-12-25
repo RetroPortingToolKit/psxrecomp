@@ -13,7 +13,7 @@ before the game runs has `frame` 0. Three fields say why it ended.
 
 | Field | Meaning |
 | --- | --- |
-| `exit_origin` | `start_refused`: the program refused to start the game. `launcher_closed`: the player closed the launcher without Play. `setup_relaunch`: setup finished and starts the game. |
+| `exit_origin` | `start_refused`: the program refused to start the game. `launcher_closed`: the player closed the launcher without Play. |
 | `start_refused` | `null`, or the refusal: `kind` for tools, and the `title` and `message` of the box the player was shown. |
 | `launcher_status` | `null`, or what the launcher's BIOS row and disc row said last. A red row blocks Play, so a start that ends as `launcher_closed` has its reason here. |
 

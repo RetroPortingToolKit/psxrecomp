@@ -13692,6 +13692,12 @@ namespace {
     int ae_bios_verify(const char* bios_path, RecompLauncherCBiosVerify* out) {
         if (!out) return 0;
         std::memset(out, 0, sizeof(*out));
+        /* The row's final text goes into the run report on every return: a
+         * red row blocks Play and the start then ends as "launcher closed". */
+        struct RowNote {
+            const RecompLauncherCBiosVerify* row;
+            ~RowNote() { psx_start_note_launcher("bios", row->detail); }
+        } note{out};
         if (s_board_inputs) {
             PsxBoardInputInfo input{};
             out->ok=board_select_input(PSX_BOARD_INPUT_BIOS,bios_path,&input)?1:0;
