@@ -1381,6 +1381,44 @@ int hd_texture_pack_match(HdTexturePack* pack,
         candidate = &upload;
         candidate_entry = &record->second;
     }
+    /* Identical uploads laid side by side (a water surface made of 2x2 copies
+     * of one tile): a draw across their seams reads one repeated texture. */
+    if (!candidate && candidate_count > 1) {
+        const unsigned per_word = query->depth == HD_TEXTURE_DEPTH_4BPP ? 4u :
+                                  query->depth == HD_TEXTURE_DEPTH_8BPP ? 2u : 1u;
+        const unsigned at_x = (unsigned{query->page_x} + query->u_first / per_word) & (kVramWidth - 1);
+        const unsigned at_y = (unsigned{query->page_y} + query->v_first) & (kVramHeight - 1);
+        for (size_t ci = 0; ci < candidate_count && !candidate; ++ci) {
+            const auto indexed = pack->upload_by_serial.find(candidate_serials[ci]);
+            if (indexed == pack->upload_by_serial.end() || !indexed->second) continue;
+            const Upload& upload = *indexed->second;
+            const Fragment* first = nullptr;
+            for (const Fragment& fragment : upload.fragments)
+                if (contains_point(fragment.rect, at_x, at_y)) { first = &fragment; break; }
+            if (!first) continue;
+            auto record = pack->entries.find(make_key(upload.hash, palette_hash));
+            if (record == pack->entries.end() && query->depth != HD_TEXTURE_DEPTH_16BPP)
+                record = pack->entries.find(make_key(upload.hash, HD_TEXTURE_PALETTE_INDEXED));
+            if (record == pack->entries.end() || record->second.ambiguous) continue;
+            const int origin_x = int(first->rect.x) - int(first->source_x);
+            const int origin_y = int(first->rect.y) - int(first->source_y);
+            Upload tiled;
+            for (size_t cj = 0; cj < candidate_count; ++cj) {
+                const auto other = pack->upload_by_serial.find(candidate_serials[cj]);
+                if (other == pack->upload_by_serial.end() || !other->second ||
+                    other->second->hash != upload.hash || other->second->width != upload.width ||
+                    other->second->height != upload.height) continue;
+                for (const Fragment& fragment : other->second->fragments)
+                    if ((int(fragment.rect.x) - int(fragment.source_x) - origin_x) % int(upload.width) == 0 &&
+                        (int(fragment.rect.y) - int(fragment.source_y) - origin_y) % int(upload.height) == 0)
+                        tiled.fragments.push_back(fragment);
+            }
+            if (wanted.empty()) wanted.assign(wanted_list.begin(), wanted_list.end());
+            if (!covered_by_upload(tiled, wanted)) continue;
+            candidate = &upload;
+            candidate_entry = &record->second;
+        }
+    }
     if (!candidate || !candidate_entry) return HD_TEXTURE_LOOKUP_NONE;
 
     if (out_match) {
