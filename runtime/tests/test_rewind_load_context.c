@@ -12,13 +12,14 @@
 static CPUState machine;
 static int function_entry_active, provider_ready = 1, capture_fails;
 static int capture_calls, load_attempts, quiet_rollbacks, observations;
-static int frontend_restores, cycle_restores, gpu_present_resets, cd_restores, resumes;
+static int frontend_restores, cycle_restores, gpu_present_resets, cd_restores, resumes, pads_kept;
 static uint32_t hd_live;
 static size_t hd_blob_size = 8;
 static jmp_buf resumed;
 int g_cosim_dirty_pump_site, g_call_unit_depth, g_psx_dispatch_depth;
 uint32_t g_dirty_safe_resume_pc;
 int g_ls_suppress_record;
+int g_input_replay_on;
 
 int psx_mod_function_entry_active(void) { return function_entry_active; }
 int psx_mod_snapshot_ready(void) { return provider_ready; }
@@ -36,6 +37,7 @@ uint32_t gpu_display_pixel_argb(const GpuDisplayInfo *out,uint32_t x,uint32_t y)
 void host_osd_push(const char *text,int ms) { (void)text; (void)ms; }
 void psx_cycles_resync_after_restore(CPUState *cpu) { assert(cpu==&machine); ++cycle_restores; }
 void cdrom_accelerate_after_savestate(void) { ++cd_restores; }
+void sio_keep_host_pads(void) { ++pads_kept; }
 void psx_frontend_on_savestate_loaded(void) { ++frontend_restores; hd_live=0; }
 int gpu_hd_textures_residency_save(uint8_t **data,size_t *size) {
     *data=malloc(hd_blob_size); assert(*data); *size=hd_blob_size;
@@ -121,6 +123,7 @@ int main(void) {
     assert(!s_load_pending && machine.pc==0x80025070u && machine.gpr[4]==101);
     assert(load_attempts==1 && capture_calls==3 && !quiet_rollbacks && observations==1 && resumes==1);
     assert(frontend_restores==1 && cycle_restores==1 && gpu_present_resets==1 && cd_restores==1);
+    assert(pads_kept==1);
     assert(s_frame==10 && s_count==1 && !rbe_snap_ring_has(s_ring,20));
     assert(hd_live==101 && s_hd_bytes==8); /* restore after frontend invalidation */
 

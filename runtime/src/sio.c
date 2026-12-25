@@ -199,6 +199,11 @@ static int8_t pad_type_req[PSX_MAX_PLAYERS] = {
  * or a native peripheral. sio_init keeps the selected host device; snapshots
  * restore its guest-visible unread motion, buttons, payload and device kind. */
 static PSX_BSS uint8_t pad_device_kind[PSX_MAX_PLAYERS];
+/* The host's plugs just before the latest snapshot read (sio_keep_host_pads). */
+static uint8_t host_pad_connected;
+static uint8_t host_pad_kind[PSX_MAX_PLAYERS];
+static uint8_t host_pad_type[PSX_MAX_PLAYERS];
+static uint8_t host_pad_analog_device[PSX_MAX_PLAYERS];
 /* PS1 Mouse (PSX-SPX "Controllers - Mouse"): motion not yet read, per axis
  * (X right-positive, Y down-positive), and the buttons (bit0 left, bit1
  * right; 1 = pressed). */
@@ -1495,6 +1500,23 @@ void sio_set_port_device(int slot, int kind) {
     memset(pad_rumble_map[slot], 0xFF, sizeof(pad_rumble_map[slot]));
     pad_rumble_small[slot] = 0;
     pad_rumble_large[slot] = 0;
+}
+
+void sio_keep_host_pads(void) {
+    for (int s = 0; s < PSX_MAX_PLAYERS; ++s) {
+        const int plugged = (host_pad_connected >> s) & 1;
+        if (pad_device_kind[s] == host_pad_kind[s] && sio_get_pad_connected(s) == plugged)
+            continue;
+        sio_set_pad_connected(s, 0);   /* the state's plug leaves with its motors */
+        sio_set_port_device(s, host_pad_kind[s]);
+        pad_commit_type(s, host_pad_type[s]);
+        pad_analog_device[s] = host_pad_analog_device[s];
+        pad_in_config[s] = 0;
+        pad_type_req[s] = -1;
+        analog_mode_locked[s] = 0;
+        memset(pad_rumble_map[s], 0xFF, sizeof(pad_rumble_map[s]));
+        sio_set_pad_connected(s, plugged);
+    }
 }
 
 int sio_get_port_device(int slot) {
@@ -3804,6 +3826,10 @@ int sio_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!sio_snapshot_validate(p, len))
         return 0;
+    host_pad_connected = pad_connected;
+    memcpy(host_pad_kind, pad_device_kind, sizeof(host_pad_kind));
+    memcpy(host_pad_type, pad_analog, sizeof(host_pad_type));
+    memcpy(host_pad_analog_device, pad_analog_device, sizeof(host_pad_analog_device));
     pst_r_init(&r, p, len);
     return sio_snap_parse(&r);
 }
