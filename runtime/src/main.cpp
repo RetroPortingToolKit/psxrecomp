@@ -21818,6 +21818,7 @@ int main(int argc, char** argv) {
         s_player_setting_titles["audio.volume"] = "100";
         s_player_setting_titles["hotkeys.fast_forward_speed"] = player_fast_forward_text(g_fast_forward_preference);
         s_player_setting_titles["hotkeys.fast_forward_mode"] = player_fast_forward_mode_text(g_fast_forward_toggle_mode);
+        s_player_setting_titles["controller.p1_deadzone"] = player_setting_text(player_deadzone[0]);
         s_player_settings_vulkan = vulkan_offered;
         player_settings_offer_devices(g_title_special_devices);
 #if !defined(RECOMP_LAUNCHER)
