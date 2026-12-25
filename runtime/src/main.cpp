@@ -10812,8 +10812,8 @@ static bool drain_host_events() {
                 host_volume_adjust(-5);
             }
             /* Fullscreen toggle: Alt+Enter or Cmd/Ctrl+F. Toggles between
-             * windowed and the CONFIGURED tri-state mode (g_fullscreen: 1
-             * borderless desktop fullscreen keeping the desktop resolution
+             * windowed and the last fullscreen mode (1, also when there was
+             * none: borderless desktop fullscreen keeping the desktop resolution
              * and letterboxing the image, or 2 exclusive fullscreen — a
              * real display-mode change). Track the selected live mode:
              * borderless deliberately leaves SDL's fullscreen bit clear. */
@@ -10821,8 +10821,7 @@ static bool drain_host_events() {
                      host_keymap_match_event(HOST_KEYMAP_FULLSCREEN,
                                              (int)key, (int)scancode,
                                              (int)mod)) {
-                const int target = s_window_fullscreen.mode ? 0 :
-                                   (g_fullscreen ? g_fullscreen : 1);
+                const int target = psx_window_fullscreen_toggled(s_window_fullscreen);
                 if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, target) == 0) {
                     apply_present_cadence();
                     log_present_cadence();
@@ -13037,6 +13036,7 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
     }
     if ((m & PSX_VIDEO_LIVE_FULLSCREEN) &&
         psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, next->fullscreen) == 0) {
+        g_fullscreen = next->fullscreen;
         apply_present_cadence();
         log_present_cadence();
     }
