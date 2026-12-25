@@ -144,6 +144,18 @@ int main(void) {
                "boot-skip never both granted and denied");
     }
 
+    /* ---- 5. The player's own fast_boot = false shows the intro ----------- */
+    for (int bits = 0; bits < 8; bits++) {
+        const int chosen = bits & 1, fast_boot = (bits >> 1) & 1, exact = (bits >> 2) & 1;
+        const int wants = psx_bios_player_wants_intro(chosen, fast_boot, exact);
+        expect(wants == (chosen && !fast_boot && !exact),
+               "only an explicit fast_boot = false without the exact key asks for the intro");
+        /* bios_hle on, as titles ship it, and keep_intro off. */
+        PsxBiosHlePlan p = psx_bios_hle_plan(req(1, wants, fast_boot, 1, 1, 1));
+        expect(p.boot_skip == !wants, "the intro plays when the player asks for it");
+        expect(p.call_hle == 1, "asking for the intro leaves kernel-call HLE on");
+    }
+
     if (s_fails) {
         fprintf(stderr, "bios_hle_plan_test: %d failure(s)\n", s_fails);
         return 1;

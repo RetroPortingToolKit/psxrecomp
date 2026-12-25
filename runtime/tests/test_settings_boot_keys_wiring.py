@@ -16,7 +16,9 @@ This proves main() does its part:
   1. it applies the keys only when the loader says the file set them, and
      remembers that;
   2. it marks them present for the launcher's save only in that case;
-  3. it says once that an old file's lines were ignored.
+  3. it says once that an old file's lines were ignored;
+  4. a fast_boot = false of the player's shows the boot animation, which
+     bios_hle would skip (psx_bios_player_wants_intro, bios_hle_plan.c).
 
 Reading source rather than running a binary is deliberate: the code is in the
 middle of main(), around a launcher round-trip, and no headless start saves
@@ -57,6 +59,17 @@ for key in ("fast_boot", "bios_hle"):
 # ---- 3. the old file's lines are reported, once -----------------------------
 assert MAIN.count("if (us.boot_keys_were_echoes)") == 1, (
     "main() must say once that an old file's bios_hle/fast_boot were ignored"
+)
+
+# ---- 4. the player's fast_boot = false reaches the boot decision ------------
+for prefs in ("us", "seed"):
+    asked = re.search(
+        rf"player_wants_intro = psx_bios_player_wants_intro\(\s*{prefs}\.has_fast_boot, {prefs}\.fast_boot,\s*"
+        rf"\(int\){prefs}\.extra_player_settings\.count\(\"runtime\.bios_hle_keep_intro\"\)\);", MAIN)
+    assert asked, f"the choice in `{prefs}` no longer decides about the boot animation"
+decided = MAIN.index("if (player_wants_intro) boot.keep_intro = 1;")
+assert MAIN.index("NetplayBootMode boot = {") < decided < MAIN.index("netplay_boot_mode_settle(&game, &boot)"), (
+    "the player's choice must be made before a netplay session replaces it"
 )
 
 # ---- the file side this depends on -------------------------------------------
