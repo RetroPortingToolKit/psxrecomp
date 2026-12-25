@@ -121,6 +121,10 @@ extern "C" uint32_t psx_read_word(uint32_t address) {
            ((uint32_t)ram[offset + 2] << 16) |
            ((uint32_t)ram[offset + 3] << 24);
 }
+extern "C" uint8_t psx_host_read_byte(uint32_t a) { return psx_read_byte(a); }
+extern "C" uint16_t psx_host_read_half(uint32_t a) { return psx_read_half(a); }
+extern "C" uint32_t psx_host_read_word(uint32_t a) { return psx_read_word(a); }
+extern "C" void gpu_ws_set_edge_stretch(int) {}
 
 extern "C" void psx_write_word(uint32_t address, uint32_t value) {
     const uint32_t offset = address & 0x1fffffu;
