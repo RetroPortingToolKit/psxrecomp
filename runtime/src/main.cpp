@@ -25583,6 +25583,8 @@ soft_return_lobby:
                 const std::string& d = player_device[i];
                 ls.player_src[i] =
                     PSXRecompV4::launcher_source_from_device(d, launcher_offers_mouse(), launcher_offers_guncon());
+                /* The running one: an in-game menu may have changed it. */
+                player_deadzone[i] = g_players[i].deadzone;
                 ls.deadzone[i] =
                     (player_deadzone[i] * 100 + 32767 / 2) / 32767;
                 /* Verbatim, as in the first launcher entry above. */
