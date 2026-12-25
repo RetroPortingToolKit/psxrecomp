@@ -1,4 +1,4 @@
-/* host_osd_wrap.h - line breaking for the host toast.
+/* host_osd_wrap.h - characters and line breaking for the host toast.
  *
  * The toast is drawn in an 8x8 font at 2x, 16 pixels a character at the
  * smallest scale, 8 pixels in from the left edge. The narrowest window the
@@ -12,12 +12,48 @@
  * then fits in the lines that are left; any other message breaks at spaces.
  * A word longer than a line is split.
  *
- * Kept free of SDL and of the OSD state so the breaking is unit-tested
+ * Kept free of SDL and of the OSD state so both parts are unit-tested
  * directly (test_host_osd_wrap.c). */
 #ifndef PSX_HOST_OSD_WRAP_H
 #define PSX_HOST_OSD_WRAP_H
 
+#include <stddef.h>
 #include <string.h>
+
+/* Copies UTF-8 text into dst (cap bytes with the terminator) as what the 8x8
+ * font can draw: ASCII and line feeds stay, common dashes, quotes, the
+ * ellipsis, the no-break space and the multiplication sign become their ASCII
+ * look-alikes, and any other character is one '?', however many bytes it has. */
+static inline void host_osd_ascii(char *dst, size_t cap, const char *src)
+{
+    const unsigned char *p = (const unsigned char *)(src ? src : "");
+    size_t n = 0;
+    if (!cap) return;
+    while (*p) {
+        unsigned c = *p++;
+        const char *out = "?";
+        char one[2] = { 0, 0 };
+        if (c < 0x80) {
+            one[0] = (char)c;
+            out = one;
+        } else {
+            int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+            c &= 0x3Fu >> more;
+            while (more-- > 0 && (*p & 0xC0) == 0x80) c = c << 6 | (*p++ & 0x3Fu);
+            if ((c >= 0x2010 && c <= 0x2015) || c == 0x2212) out = "-";
+            else if (c >= 0x2018 && c <= 0x201B) out = "'";
+            else if (c >= 0x201C && c <= 0x201F) out = "\"";
+            else if (c == 0x2026) out = "...";
+            else if (c == 0x00A0) out = " ";
+            else if (c == 0x00D7) out = "x";
+        }
+        const size_t len = strlen(out);
+        if (n + len >= cap) break;
+        memcpy(dst + n, out, len);
+        n += len;
+    }
+    dst[n] = 0;
+}
 
 #define HOST_OSD_COLS   38
 #define HOST_OSD_LINES  3
