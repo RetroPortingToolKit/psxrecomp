@@ -78,6 +78,7 @@ int main(void)
 
     cpu.pc = 0x80050044u;
     ram[0x100] = 0xab;
+    boot_state_set_game_id(0x12345678u);
     save(&cpu);
 
     /* Rewind and rollback snapshots carry no record. */
@@ -90,8 +91,13 @@ int main(void)
     assert(boot_state_check_buffer_any_build(image, image_len, TEST_BIOS, TEST_ENTRY,
                                              reason, sizeof reason) && !reason[0]);
 
-    /* Another build's: refused by netplay, rewind and replays, loaded for a player. */
     from_another_build();
+    if (!BOOT_STATE_ANY_BUILD) {
+        refused(TEST_BIOS, TEST_ENTRY, "execution_profile");
+        puts("portable save states: an arcade board's states need the exact build");
+        return 0;
+    }
+    /* Another build's: refused by netplay, rewind and replays, loaded for a player. */
     assert(accepted(TEST_BIOS, TEST_ENTRY));
     assert(!boot_state_load_buffer(work, image_len, TEST_BIOS, TEST_ENTRY, &cpu));
     assert(!boot_state_load_buffer_checked(work, image_len, TEST_BIOS, TEST_ENTRY, &cpu, NULL));
@@ -107,7 +113,7 @@ int main(void)
         static const struct { unsigned word; const char *reason; } fields[] = {
             {0, "build_record="}, {1, "format_revision="}, {2, "enhanced_profile="},
             {3, "implementation_tag="}, {4, "record_codegen_ver="},
-            {5, "record_abi_tag="}, {6, "mods_or_memory="},
+            {5, "record_abi_tag="}, {6, "mods_or_memory="}, {7, "game="},
         };
         for (unsigned i = 0; i < sizeof fields / sizeof *fields; i++) {
             from_another_build();
@@ -146,6 +152,38 @@ int main(void)
         assert(boot_state_check_buffer(image, image_len, TEST_BIOS, TEST_ENTRY, reason, sizeof reason));
         from_another_build();
         refused(TEST_BIOS, TEST_ENTRY, "resume_pc=");
+    }
+
+    /* Nor may another thread be waiting inside the BIOS: the kernel's table
+     * holds one running thread, one waiting and one closed. */
+    {
+        enum { PCB = 0xe1ecu, TCB = 0xe200u };
+        static const struct { uint32_t state, pc; int fits; } waiting[] = {
+            {0x4000u, 0x80050000u, 1}, {0x4000u, 0xbfc02b8cu, 0}, {0x4000u, 0x00000c80u, 0},
+            {0x4000u, 0u, 0}, {0x1000u, 0xbfc02b8cu, 1},
+        };
+        cpu.pc = 0x80050044u;
+        u32(ram + 0x108, 0xa0000000u + PCB);
+        u32(ram + 0x110, 0xa0000000u + TCB);
+        u32(ram + 0x114, 3u * 0xc0u);
+        u32(ram + PCB, 0xa0000000u + TCB);
+        u32(ram + TCB, 0x4000u);
+        u32(ram + TCB + 0x88, 0xbfc02b8cu); /* running: resumes at cpu.pc */
+        u32(ram + TCB + 2u * 0xc0u, 0x1000u);
+        for (unsigned i = 0; i < sizeof waiting / sizeof *waiting; i++) {
+            u32(ram + TCB + 0xc0, waiting[i].state);
+            u32(ram + TCB + 0xc0 + 0x88, waiting[i].pc);
+            save(&cpu);
+            from_another_build();
+            if (waiting[i].fits) assert(accepted(TEST_BIOS, TEST_ENTRY));
+            else refused(TEST_BIOS, TEST_ENTRY, "thread_pc=");
+        }
+        u32(ram + 0x114, 0xffffffffu);  /* a damaged table is not followed */
+        save(&cpu);
+        from_another_build();
+        assert(accepted(TEST_BIOS, TEST_ENTRY));
+        memset(ram + 0x100, 0, 0x20);
+        memset(ram + PCB, 0, 0x300);
     }
     assert(boot_state_resume_pc_portable(0x80010000u) && boot_state_resume_pc_portable(0x001ffffcu));
     assert(!boot_state_resume_pc_portable(0x80200000u) && !boot_state_resume_pc_portable(0x80010002u));

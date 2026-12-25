@@ -25035,6 +25035,17 @@ session_reboot:
                 ? PSXRecompV4::disc_roster_program_set_position(
                       g_program_discs, selected_disc_index)
                 : (game_discs.size() > 1 ? selected_disc_index : 0));
+        {   /* The program this build was generated from (FNV-1a). */
+            uint32_t count = 0, lo = 0, len = 0, id = 2166136261u;
+            const uint32_t *crcs = psx_game_source_page_crc32(&count, &lo, &len);
+            const auto mix = [&id](uint32_t v) {
+                for (int b = 0; b < 32; b += 8) id = (id ^ ((v >> b) & 0xFFu)) * 16777619u;
+            };
+            mix(lo);
+            mix(len);
+            for (uint32_t i = 0; crcs && i < count; ++i) mix(crcs[i]);
+            boot_state_set_game_id(crcs && count ? id : 0u);
+        }
         savestate_configure(memcard_dir.string().c_str(),
                             memory_get_bios_checksum(), game_entry_pc,
                             bios_token, openbios_ws);

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "cpu_state.h"
+#include "psx_board_config.h"
 
 /* Title adapters can require support before selecting HLE execution boundaries.
  * PSX_SAVESTATE_IMPL_TAG is a compile definition on boot_state.c, default zero. */
@@ -69,8 +70,13 @@ extern "C" {
  * matches. Netplay, rewind, replays and checkpoints need the exact build.
  *
  * Raise this when a section changes in a way that BOOT_STATE_VERSION does not
- * cover. tests/test_save_state_format.py fails until one of the two rises. */
+ * cover. tests/test_save_state_format.py fails until one of the two rises.
+ * It sees only the code that reads and writes sections: raise this too when
+ * other code gives a saved value a new meaning. */
 #define BOOT_STATE_FORMAT_REVISION 1u
+/* An arcade board runs native code only, so a state of another build could
+ * resume where this one has none. Its states need the exact build. */
+#define BOOT_STATE_ANY_BUILD (!PSX_BOARD_EXTERNAL)
 /* Section pad bit0: payload is u32 LE uncompressed_len + zlib deflate bytes. */
 #define BOOT_STATE_SEC_ZLIB 1u
 
@@ -117,7 +123,7 @@ enum {
                                  deferred thread switch; layout in boot_state.c */
     BS_SEC_BUILD = 0x444C4942, /* "BILD", 8 u32: record version, format revision,
                                   enhanced profile, implementation tag, codegen
-                                  version, ABI tag, execution cookie, zero.
+                                  version, ABI tag, execution cookie, game id.
                                   Files only, not ring snapshots. */
     BS_SEC_MOD_HOST = 0x16, /* enabled trusted-title host snapshot providers */
     BS_SEC_GAME_START = 0x12, /* u32 LE boolean: BIOS-to-game handoff completed */
@@ -238,7 +244,7 @@ int  boot_state_check_buffer(const uint8_t* file, size_t file_len,
 
 /* The two calls above for a player's own load: they also accept a state from
  * another build whose BS_SEC_BUILD record, BIOS, game, memory size, mods and
- * resume address fit this one. */
+ * resume addresses (every runnable thread's) fit this one. */
 int  boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
                                        uint32_t bios_checksum, uint32_t entry_pc,
                                        char* reason, size_t reason_cap);
@@ -249,6 +255,9 @@ int  boot_state_load_any_build(const char* path, uint32_t bios_checksum,
  * kernel, which the interpreter runs when it has no compiled entry. A BIOS
  * address needs an entry that another build may not have. */
 int  boot_state_resume_pc_portable(uint32_t pc);
+/* Names the executable this build was generated from, for BS_SEC_BUILD: discs
+ * of one game can share an entry PC. 0 = unknown. Set it before any save. */
+void boot_state_set_game_id(uint32_t id);
 
 /* Register a deferred capture: when boot_state_trigger_capture() fires (from
  * fntrace at game-start), serialize to path. One-shot. */

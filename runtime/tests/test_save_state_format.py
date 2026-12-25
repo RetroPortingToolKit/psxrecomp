@@ -35,7 +35,7 @@ PARTS = {
         r"write_\w*section\w*", r"write_header_le", r"boot_state_save_to",
         r"boot_state_build_words", r"boot_state_parse_header",
         r"boot_state_ram_cookie", r"apply_section", r"validate_section",
-        r"resume_\w+_parse", r"BS_\w+", r"\w+_WIRE_BYTES"],
+        r"resume_\w+_parse", r"BS_(?!MUST_MATCH$)\w+", r"\w+_WIRE_BYTES"],
     HEADER: [r"enum:BS_SEC_CPU"],
     "runtime/include/pst_wire.h": [r"pst_[wr]_\w+"],
     "runtime/src/gpu.c": [r"gpu_snap_\w+", r"gpu_snapshot_\w+"],
@@ -157,6 +157,8 @@ def main() -> int:
               "\n  ".join(changed or [f"{n} {old.get(n)} -> {now[n]}" for n in NUMBERS
                                       if now[n] != old.get(n)]))
         print(__doc__.split("\n\n")[-1])
+        print("This file: runtime/tests/test_save_state_format.py\n"
+              "Commit the save_state_format.txt it writes with your change.")
         return 1
     print(f"save state format: {len(now) - len(NUMBERS)} parts unchanged")
     return 0

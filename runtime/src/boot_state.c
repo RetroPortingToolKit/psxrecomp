@@ -708,6 +708,9 @@ static int write_vram_section_full(BsOut *o)
     return ok;
 }
 
+static uint32_t s_game_id;
+void boot_state_set_game_id(uint32_t id) { s_game_id = id; }
+
 static void boot_state_build_words(uint32_t out[BS_BUILD_WORDS]) {
     out[0] = BS_BUILD_VERSION;
     out[1] = BOOT_STATE_FORMAT_REVISION;
@@ -716,7 +719,7 @@ static void boot_state_build_words(uint32_t out[BS_BUILD_WORDS]) {
     out[4] = (uint32_t)PSX_OVERLAY_CODEGEN_VER;
     out[5] = (uint32_t)PSX_OVERLAY_ABI_TAG;
     out[6] = PSX_EXECUTION_COOKIE;
-    out[7] = 0u;
+    out[7] = s_game_id;
 }
 static int write_build_section(BsOut* o) {
     uint32_t words[BS_BUILD_WORDS];
@@ -1406,6 +1409,9 @@ static uint8_t* boot_state_section_head(const uint8_t* payload, size_t len,
 typedef struct {
     uint32_t ram_bytes, resume_pc, build[BS_BUILD_WORDS];
     unsigned builds;
+    const uint8_t* ram;   /* the RAM section's payload, still compressed */
+    size_t ram_len;
+    int ram_compressed;
 } BsSavedParts;
 
 /* Returns 0 when the sections cannot be read, as in a damaged file. */
@@ -1442,7 +1448,13 @@ static int boot_state_saved_parts(const uint8_t* file, size_t file_len,
         } else if (flags) {
             return 0;
         }
-        if (tag == BS_SEC_RAM) { parts->ram_bytes = raw_len; continue; }
+        if (tag == BS_SEC_RAM) {
+            parts->ram_bytes = raw_len;
+            parts->ram = payload;
+            parts->ram_len = (size_t)len;
+            parts->ram_compressed = flags == BOOT_STATE_SEC_ZLIB;
+            continue;
+        }
         want = tag == BS_SEC_CPU ? 33u * 4u : BS_BUILD_WORDS * 4u;
         if (raw_len < want || (tag == BS_SEC_BUILD && raw_len != want)) return 0;
         head = boot_state_section_head(payload, (size_t)len,
@@ -1551,17 +1563,61 @@ int boot_state_resume_pc_portable(uint32_t pc) {
     return !(pc & 3u) && phys >= 0x10000u && phys < memory_get_ram_bytes();
 }
 
+static uint32_t saved_word(const uint8_t* ram, uint32_t at) {
+    PstR r;
+    uint32_t v = 0;
+    pst_r_init(&r, ram + at, 4u);
+    (void)pst_r_u32(&r, &v);
+    return v;
+}
+
+/* A thread that is not running resumes at the address in its control block,
+ * which can be inside the BIOS while the running one is in the game. Returns
+ * the first such address that another build may not have, or 0. The kernel's
+ * RAM words: 0x108 points at the current block's address, 0x110 and 0x114 hold
+ * the table's address and size; a block has its state at 0, its PC at 0x88. */
+static uint32_t boot_state_bios_thread_pc(const BsSavedParts* parts) {
+    uint32_t current, table, size, end, found = 0;
+    uint8_t* ram = boot_state_section_head(parts->ram, parts->ram_len,
+                                           parts->ram_compressed, 0x118u);
+    if (!ram) return 0; /* damaged: the loader refuses it */
+    current = saved_word(ram, 0x108u) & 0x1FFFFFFFu;
+    table   = saved_word(ram, 0x110u) & 0x1FFFFFFFu;
+    size    = saved_word(ram, 0x114u);
+    free(ram);
+    if (!table || table >= parts->ram_bytes || size > parts->ram_bytes - table ||
+        current > parts->ram_bytes - 4u)
+        return 0; /* no threads yet */
+    end = table + size;
+    if (end < current + 4u) end = current + 4u;
+    ram = boot_state_section_head(parts->ram, parts->ram_len, parts->ram_compressed, end);
+    if (!ram) return 0;
+    current = saved_word(ram, current) & 0x1FFFFFFFu;
+    for (uint32_t at = table; !found && size >= 0xC0u; at += 0xC0u, size -= 0xC0u) {
+        const uint32_t pc = saved_word(ram, at + 0x88u);
+        if (at != current && saved_word(ram, at) == 0x4000u &&
+            !boot_state_resume_pc_portable(pc))
+            found = pc ? pc : 1u;
+    }
+    free(ram);
+    return found;
+}
+
 int boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
                                       uint32_t bios_checksum, uint32_t entry_pc,
                                       char* reason, size_t reason_cap) {
     BootStateHeader h;
     BsSavedParts saved;
-    uint32_t now[BS_BUILD_WORDS], providers;
+    uint32_t now[BS_BUILD_WORDS], providers, thread_pc;
     char why[256], part[96];
 
     if (reason && reason_cap) reason[0] = '\0';
     if (boot_state_check_buffer(file, file_len, bios_checksum, entry_pc, why, sizeof why))
         return 1;
+    if (!BOOT_STATE_ANY_BUILD) {
+        boot_state_append_reason(reason, reason_cap, why);
+        return 0;
+    }
     if (!boot_state_parse_header(file, file_len, &h) || h.magic != BOOT_STATE_MAGIC ||
         h.version < BOOT_STATE_VERSION_MIN_READ || h.version > BOOT_STATE_VERSION ||
         !boot_state_saved_parts(file, file_len, &h, &saved) || saved.builds != 1u) {
@@ -1581,6 +1637,7 @@ int boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
     } while (0)
     BS_MUST_MATCH("bios", h.bios_checksum, bios_checksum);
     BS_MUST_MATCH("entry", h.entry_pc, entry_pc);
+    BS_MUST_MATCH("game", saved.build[7], now[7]);
     BS_MUST_MATCH("build_record", saved.build[0], now[0]);
     BS_MUST_MATCH("format_revision", saved.build[1], now[1]);
     BS_MUST_MATCH("enhanced_profile", saved.build[2], now[2]);
@@ -1599,6 +1656,9 @@ int boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
 #undef BS_MUST_MATCH
     if (!boot_state_resume_pc_portable(saved.resume_pc)) {
         snprintf(part, sizeof part, "resume_pc=%08X(inside the BIOS)", (unsigned)saved.resume_pc);
+        boot_state_append_reason(why, sizeof why, part);
+    } else if ((thread_pc = boot_state_bios_thread_pc(&saved)) != 0u) {
+        snprintf(part, sizeof part, "thread_pc=%08X(inside the BIOS)", (unsigned)thread_pc);
         boot_state_append_reason(why, sizeof why, part);
     }
     boot_state_append_reason(reason, reason_cap, why);

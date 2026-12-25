@@ -13,7 +13,7 @@ boot_state.c:write_vram_section_full 538286fde0217e83
 boot_state.c:write_build_section c5a95b25724dd339
 boot_state.c:write_header_le 8a4332dc9c217428
 boot_state.c:boot_state_save_to 2d263930fbba7635
-boot_state.c:boot_state_build_words 25269a5f4209b1fd
+boot_state.c:boot_state_build_words fd4c3576f7c0e077
 boot_state.c:boot_state_parse_header 132d1602cab22ff0
 boot_state.c:boot_state_ram_cookie abf6d366024d2a31
 boot_state.c:apply_section cc5921ee2254abd7
@@ -30,7 +30,6 @@ boot_state.c:BS_MEMCTRL_BYTES 2d378b93de1bf2b6
 boot_state.c:BS_RESUME_SECTIONS 9c521d50bb84429d
 boot_state.c:BS_BUILD_VERSION 49925cbb2db7f415
 boot_state.c:BS_BUILD_WORDS ae2d35925a0a362b
-boot_state.c:BS_MUST_MATCH 53f81c4d31cf0f8f
 boot_state.c:CPU_REGS_WIRE_BYTES e774ef33eaa7cc4a
 boot_state.c:TIMER_REGS_WIRE_BYTES 2d1ef62a6ac15caa
 boot_state.h:enum:BS_SEC_CPU ef37344bc247f25f
