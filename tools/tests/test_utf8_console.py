@@ -6,10 +6,12 @@ case runs in a child process, because the console is process-wide state.
 """
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 CHILD = r'''
@@ -64,6 +66,46 @@ class Utf8ChildOutputTest(unittest.TestCase):
         r = subprocess.run([sys.executable, '-c', code, str(TOOLS)], env=env, capture_output=True, text=True,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class NonAsciiFolderTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('cmake'), 'needs cmake')
+    def test_generated_sources_are_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'Пользователь'
+            folder.mkdir()
+            source = folder / 'game_full_00.c'
+            listing = folder / 'sources.txt'
+            listing.write_text(source.as_posix() + '\n', encoding='utf-8')
+            command = ['cmake', '-DSOURCES_FILE=' + listing.as_posix(), '-DTARGET=t', '-P',
+                       str(TOOLS.parent / 'runtime/check_generated_sources.cmake')]
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            source.write_text('x')
+            r = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace')
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_shader_compiler_gets_plain_names(self):
+        sys.path.insert(0, str(TOOLS))
+        import embed_spirv
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'Пользователь'
+            folder.mkdir()
+            shader = folder / 'blit.frag'
+            shader.write_text('void main() {}')
+            seen = []
+
+            def compile_shader(command, cwd, **_):
+                seen.append(command[1:])
+                self.assertTrue((Path(cwd) / 'blit.frag').is_file())
+                (Path(cwd) / command[-1]).write_bytes(b'\3\2\x23\7')
+                return subprocess.CompletedProcess(command, 0, '', '')
+
+            with mock.patch.object(embed_spirv.subprocess, 'run', compile_shader), \
+                    mock.patch.object(sys, 'argv', ['embed_spirv.py', '--glslc', 'glslc', '--out',
+                                                    str(folder / 'out.h'), str(shader)]):
+                self.assertEqual(embed_spirv.main(), 0)
+            self.assertTrue(all(part.isascii() for command in seen for part in command))
+            self.assertIn('0x07230203', (folder / 'out.h').read_text())
 
 
 if __name__ == '__main__':
