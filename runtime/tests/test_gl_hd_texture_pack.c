@@ -544,6 +544,36 @@ static void indexed_palette_scene(const char* root) {
     check(native[0]==0x03e0,"indexed presentation preserves native source-index RGB");
 }
 
+/* A replacement with the native texture's colour must not look brighter than
+ * the native texture beside it: both are white here. */
+static void replacement_brightness_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],native[16],palette[16]={0};
+    for(int n=0;n<16;++n) { words[n]=0x4444; native[n]=0x5555; }
+    palette[4]=palette[5]=0x7fff;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-%x.png",dir,
+        hd_texture_crc32_words_le(words,16),hd_texture_crc32_words_le(palette,16));
+    static uint8_t rgba[64*16*4];
+    memset(rgba,255,sizeof rgba);
+    FILE* f=fopen(path,"wb");check(f!=NULL,"brightness fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"brightness fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"brightness session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);
+    gr_vram_transfer_in(512,0,4,4,words);gr_vram_transfer_in(516,0,4,4,native);
+    const int bounds[4]={0,0,7,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"brightness replacement is selected");
+    gr_fill_rect(0,0,32,16,0);
+    gr_draw_textured_rect(2,2,8,4,0,0,0,300,8u);
+    gr_draw_textured_rect(10,2,8,4,16,0,0,300,8u);capture();
+    check(sample(56,12)[0]>200 && !memcmp(sample(24,12),sample(56,12),3),
+          "a replacement is as bright as the native texture of the same colour");
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -941,6 +971,7 @@ int main(int argc,char** argv) {
         check(fg_real_hud_hd>0,"Smooth motion + HD: real HUD is the HD replacement");
     }
     indexed_palette_scene(argv[1]);
+    replacement_brightness_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();
