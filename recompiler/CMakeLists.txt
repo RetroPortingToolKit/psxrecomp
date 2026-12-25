@@ -1299,6 +1299,12 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_utf8_console.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # A player's PC has no git; the title still has to configure.
+        add_test(
+            NAME title_build_revision_py
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_title_build_revision.py
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         # update_disc_set.py writes in-project discs relative with '/' so one
         # game.toml resolves on every host.
         add_test(
