@@ -2816,6 +2816,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME cdrom_read_seek_time_test COMMAND cdrom_read_seek_time_test)
 
+    add_executable(cdrom_sync_completion_test tests/test_cdrom_sync_completion.c)
+    target_include_directories(cdrom_sync_completion_test PRIVATE include src)
+    add_test(NAME cdrom_sync_completion_test COMMAND cdrom_sync_completion_test)
+
     add_executable(cdrom_read_motor_test tests/test_cdrom_read_motor.c)
     target_include_directories(cdrom_read_motor_test PRIVATE include src)
     add_test(NAME cdrom_read_motor_test COMMAND cdrom_read_motor_test)
