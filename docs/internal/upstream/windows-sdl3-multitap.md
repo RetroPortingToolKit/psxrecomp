@@ -1,15 +1,13 @@
 # Windows SDL3 controller discovery
 
-Gregware-p wrote the [original change](https://github.com/Gregware-p/psxrecomp/commit/804fb86acf4fef43e920d8eec4a1f85a6076398c)
+Gregware-p authored the [original change](https://github.com/Gregware-p/psxrecomp/commit/804fb86acf4fef43e920d8eec4a1f85a6076398c)
 in [Gregware-p/psxrecomp](https://github.com/Gregware-p/psxrecomp)
-and remains the Git author of the runtime change here.
+and retains Git authorship here. The port applies both hints in
+`psx_host_controller_hints()`, behind an opt-in build flag. Game-specific
+flags, logging, settings persistence and SIO changes are excluded.
 
-The port keeps the early Raw Input and XInput correlation hints in both
-startup paths. It exposes them through an off-by-default CMake option
-and shares the hint helper with the tests. It leaves out game-specific
-build flags, startup logging, controller persistence and SIO changes.
-
-On master at `e59d6f7a`, a Windows SDL3 consumer built with the default
-and opt-in policies. Both startup paths reached game entry with the
-opt-in build. Both SDL hint tests and the binding snapshot test passed.
-The eight-controller hardware result covers the earlier input policy.
+On `fa5e969a`, the SDL hint, startup order and binding tests passed on
+Windows (SDL3 and SDL2) and Linux (SDL3). Both Windows SDL3 configurations
+reached game entry through the launcher and directly, with a local
+timestamp cast in recomp-image-core for Clang. The eight-pad hardware
+run was on an earlier game build.
