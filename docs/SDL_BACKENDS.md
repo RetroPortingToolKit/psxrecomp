@@ -13,25 +13,17 @@ requested backend. `PSX_SDL3_FETCH=OFF` makes an SDL3 build system-package-only.
 
 ## Windows multitap input
 
-For a game that supports more than four controllers, configure the game's
-build with `-DPSX_WINDOWS_RAW_MULTITAP=ON`. For example, for a game using
-`MAX_PLAYERS 8` in `psxrecomp_add_game_runtime`, run
-`cmake -S . -B build -DPSX_WINDOWS_RAW_MULTITAP=ON` and rebuild. Set the
-option back to `OFF` to restore the previous input policy. The switch only
-affects Windows SDL3 builds. The game still sets its player limit and
-multitap configuration independently.
+On Windows with SDL3, configure the game with `-DPSX_WINDOWS_RAW_MULTITAP=ON`
+and rebuild to read compatible controllers independently of the four XInput
+slots. Both launch paths request [Raw Input](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_RAWINPUT)
+without [XInput correlation](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_RAWINPUT_CORRELATE_XINPUT)
+before discovery. The default (`OFF`), SDL2 and other platforms request Raw
+Input off and leave correlation unchanged. The `SDL_JOYSTICK_RAWINPUT` and
+`SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT` environment variables take precedence.
 
-The launcher and direct runtime request [Raw Input](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_RAWINPUT)
-before gamepad discovery and disable [XInput correlation](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_RAWINPUT_CORRELATE_XINPUT).
-This lets compatible Xbox controllers supply reports independently of the
-four XInput user indices. SDL environment settings for either hint take
-precedence. The policy leaves HIDAPI and XInput available, including the
-existing Steam Input and Remote Play handling.
-
-Without correlation, trigger axes, Guide and rumble can behave differently.
-Check mixed or virtual controllers for duplicates and try reconnecting pads
-before relying on seat order. The switch changes SDL device discovery for
-the process. It cannot guarantee a device count on every driver or transport.
+Player limits, multitap settings and bindings stay with the game. Device
+count depends on the driver. Check for duplicate devices and changes to
+triggers, Guide, rumble and player order after reconnecting.
 
 ## Initial Windows A/B exercise
 
