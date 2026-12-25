@@ -90,7 +90,7 @@ int boot_state_save_buffer(const CPUState* cpu, uint32_t bios, uint32_t entry,
 int boot_state_check_buffer(const uint8_t* data, size_t size, uint32_t bios,
                             uint32_t entry, char* reason, size_t cap) {
     (void)data; (void)size; (void)bios; (void)entry;
-    if (reason && cap) reason[0] = '\0';
+    if (reason && cap) snprintf(reason, cap, "%s", s_header_ok ? "" : "codegen_hash");
     return s_header_ok;
 }
 
@@ -352,11 +352,13 @@ static void refusals_keep_the_disc(CPUState* cpu) {
     CHECK(savestate_disc_scope() == 1 && s_rewind_discards == 0);
     CHECK(s_notify_failed == 1 && s_rollbacks == 1);
 
-    /* Not a state of this build: nothing is mounted. */
+    /* Not a state of this build: nothing is mounted, and the player is told. */
     launch(1, 2);
     s_header_ok = 0;
+    s_refusal[0] = '\0';
     CHECK(!load(cpu, 6));
-    CHECK(s_begin_calls == 0 && s_mounted == 1 && s_notify_failed == 1);
+    CHECK(s_begin_calls == 0 && s_mounted == 1 && s_notify_failed == 0);
+    CHECK(strstr(s_refusal, "does not fit this version") != NULL);
     unplant(2, 6);
 }
 
@@ -465,7 +467,7 @@ static void state_from_another_build(CPUState* cpu) {
     CHECK(savestate_request_save(1));
     cpu->pc = 0xBFC01000u;
     start = savestate_mono_ms();
-    while (s_saves == 1 && savestate_mono_ms() - start < 1500.0) savestate_poll(cpu, cpu->pc);
+    while (savestate_pending()) savestate_poll(cpu, cpu->pc);
     CHECK(s_saves == 2 && savestate_mono_ms() - start >= 499.0);
 }
 

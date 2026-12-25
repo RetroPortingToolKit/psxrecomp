@@ -846,34 +846,32 @@ int savestate_slot_compatible(int slot, char* reason, size_t reason_cap) {
 
 /* 1 when the file's header carries this build's integrity key. Reads the
  * header only; no machine state is touched. */
-static int state_file_header_ok(const char* path) {
+static int state_file_header_ok(const char* path, char* reason, size_t reason_cap) {
     uint8_t head[256];
-    char reason[160];
     size_t got;
     FILE* f = fopen(path, "rb");
     if (!f) return 0;
     got = fread(head, 1, sizeof(head), f);
     fclose(f);
     return boot_state_check_buffer(head, got, s_bios_checksum, s_entry_pc,
-                                   reason, sizeof(reason));
+                                   reason, reason_cap);
 }
 
 static int read_state_file(const char* path, uint8_t** data_out, size_t* size_out);
 
-/* 1 when a pending slot load would accept this file. */
-static int state_file_loadable(const char* path) {
+/* 1 when a pending slot load would accept this file, else why not. */
+static int state_file_loadable(const char* path, char* reason, size_t reason_cap) {
     if (load_any_build()) {
         uint8_t* data = NULL;
         size_t size = 0;
-        char reason[256];
         int ok;
         if (!read_state_file(path, &data, &size)) return 0;
         ok = boot_state_check_buffer_any_build(data, size, s_bios_checksum, s_entry_pc,
-                                               reason, sizeof(reason));
+                                               reason, reason_cap);
         free(data);
         return ok;
     }
-    return state_file_header_ok(path);
+    return state_file_header_ok(path, reason, reason_cap);
 }
 
 static int read_state_file(const char* path, uint8_t** data_out, size_t* size_out) {
@@ -1219,7 +1217,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
         int pc_ok = savestate_resume_pc_ok(pc);
         /* Another build may not be able to resume inside the BIOS. Calls into
          * it are short, so wait up to half a second for game code first. */
-        if (pc_ok && !s_anchor_pending && !psx_netplay_active() && !g_input_replay_on &&
+        if (BOOT_STATE_ANY_BUILD && pc_ok && !s_anchor_pending && !psx_netplay_active() && !g_input_replay_on &&
             !boot_state_resume_pc_portable(pc) &&
             (s_save_defer_slot != slot || savestate_mono_ms() - s_save_defer_t0 < 500.0))
             pc_ok = 0;
@@ -1402,13 +1400,13 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
              * image in the drive, so that disc is mounted first, with no lid
              * event. Nothing is mounted for a state this build cannot load. */
             const int state_disc = slot_view_disc(slot);
-            char refusal[160];
-            refusal[0] = '\0';
+            char refusal[160], reason[256];
+            refusal[0] = reason[0] = '\0';
             if (state_disc == s_disc_number) {
                 loaded = load_state_file(path, cpu, savestate_resume_pc_ok);
-            } else if (!state_file_loadable(path)) {
-                fprintf(stderr, "savestate: slot %d (disc %d) is not a state of this build\n",
-                        slot, state_disc);
+            } else if (!state_file_loadable(path, reason, sizeof(reason))) {
+                fprintf(stderr, "savestate: slot %d (disc %d) does not fit this build: %s\n",
+                        slot, state_disc, reason[0] ? reason : "unreadable");
             } else if (!cdrom_disc_restore_begin(local_disc_for_token(state_disc))) {
                 snprintf(refusal, sizeof(refusal),
                          "This state needs disc %d, which could not be mounted",
@@ -1429,6 +1427,10 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                 }
             }
             if (!loaded) {
+                if (!refusal[0] && !state_file_loadable(path, reason, sizeof(reason)) &&
+                    reason[0])
+                    snprintf(refusal, sizeof(refusal),
+                             "This save state does not fit this version of the game");
                 fprintf(stderr,
                         "savestate: LOAD FAILED slot %d %s\n",
                         slot, path);

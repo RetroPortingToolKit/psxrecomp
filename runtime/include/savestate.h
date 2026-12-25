@@ -138,9 +138,11 @@ int savestate_capture_thumb(int slot);
 int savestate_read_thumb(int slot, uint32_t* out_argb,
                          int out_w, int out_h);
 
-/* 1 if the slot .pst header matches this build's integrity key (BIOS/entry/
- * codegen). 0 + optional reason when missing or stale — use before netplay
- * load probe so incompatible saves never enter the post-load barrier. */
+/* 1 if a load of the slot would be accepted now: a state of this build, or of
+ * another build that fits (boot_state_check_buffer_any_build). Netplay and
+ * input recording need this build. 0 + optional reason when missing or refused
+ * — use before netplay load probe so incompatible saves never enter the
+ * post-load barrier. */
 int savestate_slot_compatible(int slot, char* reason, size_t reason_cap);
 
 /* Stage a save/load of a manual slot or SAVESTATE_QUICK_SLOT. Executed at the next safe
