@@ -644,6 +644,45 @@ static void block_restore_scene(const char* root) {
     gpu_hd_textures_release_image(&image);
 }
 
+/* A surface may be one texture uploaded several times side by side. A draw
+ * across the seam must use the replacement of both copies, repeated. */
+static void side_by_side_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],other[16],palette[16]={0};
+    for(int n=0;n<16;++n) { words[n]=0x7777; other[n]=0x1111; }
+    palette[7]=0x03e0; palette[1]=0x03e0;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-%x.png",dir,
+        hd_texture_crc32_words_le(words,16),hd_texture_crc32_words_le(palette,16));
+    static uint8_t rgba[64*16*4]; /* left half red, right half blue */
+    for(int n=0;n<64*16;++n) {
+        const int right=n%64>=32;
+        rgba[n*4]=right?0:255; rgba[n*4+1]=0; rgba[n*4+2]=right?255:0; rgba[n*4+3]=255;
+    }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"side by side fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"side by side fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"side by side session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);
+    gr_vram_transfer_in(512,0,4,4,words);gr_vram_transfer_in(516,0,4,4,words);
+    const int one[4]={0,0,15,3},seam[4]={8,0,23,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,one,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"side by side replacement is selected");
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,seam,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(ready,"a draw across two identical uploads is replaced");
+    gr_fill_rect(0,0,32,16,0);gr_draw_textured_rect(0,2,16,4,8,0,0,300,8u);capture();
+    check(sample(16,12)[2]>200&&sample(16,12)[0]<20&&sample(48,12)[0]>200&&sample(48,12)[2]<20,"the replacement repeats past the seam");
+    gr_vram_transfer_in(516,0,4,4,other);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,seam,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"a draw across two different uploads stays native");
+    gr_vram_transfer_in(512,0,4,4,words);gr_vram_transfer_in(517,0,4,4,words);
+    const int gap[4]={8,0,27,3};
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,gap,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"identical uploads that do not line up stay native");
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -1050,6 +1089,7 @@ int main(int argc,char** argv) {
     indexed_page_edge_scene(argv[1]);
     replacement_brightness_scene(argv[1]);
     block_restore_scene(argv[1]);
+    side_by_side_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
     gpu_hd_textures_shutdown();

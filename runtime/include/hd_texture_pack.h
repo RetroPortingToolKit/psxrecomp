@@ -168,7 +168,9 @@ int hd_texture_pack_tracking_state_load(HdTexturePack* pack,
 size_t hd_texture_pack_tracking_upload_count(const HdTexturePack* pack);
 
 /* Matches only when one uniquely-keyed tracked upload still contains every
- * word touched by the texture page/depth/UV query. Any pack-key or residency
+ * word touched by the texture page/depth/UV query, or when identical uploads
+ * aligned side by side do: the match is then the one with the first queried
+ * word, and the caller repeats its replacement. Any pack-key or residency
  * ambiguity falls back explicitly via HD_TEXTURE_LOOKUP_AMBIGUOUS. */
 int hd_texture_pack_match(HdTexturePack* pack,
                           const HdTextureDrawQuery* query,

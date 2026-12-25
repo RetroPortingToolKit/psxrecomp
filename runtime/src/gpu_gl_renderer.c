@@ -2244,6 +2244,8 @@ static const char *TEX_FS =
     "    p=q;\n"
     "  }\n"
     "  vec2 t=(vec2(p)+f-v_hd_source.xy)/v_hd_source.zw;\n"
+    /* Identical uploads side by side match as one repeated replacement. */
+    "  if(v_hd_mode==1 || v_hd_mode==5) t=fract(t);\n"
     "  ivec2 size=textureSize(u_hd_texture,0);\n"
     "  ivec2 at=clamp(ivec2(floor(t*vec2(size))),ivec2(0),size-ivec2(1));\n"
     "  return texelFetch(u_hd_texture,at,0);\n"
@@ -2258,6 +2260,7 @@ static const char *TEX_FS =
     "  vec2 lo=(vec2(v_limits.xy)-v_hd_source.xy)/v_hd_source.zw+0.5/sz;\n"
     "  vec2 hi=(vec2(v_limits.zw)+1.0-v_hd_source.xy)/v_hd_source.zw-0.5/sz;\n"
     "  vec2 t=clamp((uv-v_hd_source.xy)/v_hd_source.zw,lo,max(lo,hi));\n"
+    "  if(v_hd_mode==1 || v_hd_mode==5) t=fract(t);\n"
     "  return textureGrad(u_hd_texture,t,dx/v_hd_source.zw,dy/v_hd_source.zw);\n"
     "}\n"
     /* [video] texture_lod: mip-level emulation for CLUT/15-bit pages, which
