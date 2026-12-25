@@ -33,6 +33,7 @@ from typing import Any, Optional
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
 from sdk_progress import ProgressReporter  # noqa: E402
+from utf8_console import use_utf8_console  # noqa: E402
 from disc_companion import CompanionError, inspect_companion  # noqa: E402
 import psx_chd  # noqa: E402
 from toolchain_pack import (  # noqa: E402
@@ -1686,6 +1687,20 @@ def _cmake_for_build_dir(build_dir: Path) -> Path:
     return found
 
 
+def _debug_tools_arg(user_extra: list[str]) -> str:
+    """Player builds are lean; debug and qa builds need their debug server.
+
+    Always explicit, so a build tree reused for another mode does not keep the
+    choice of the previous one.
+    """
+    mode = ""
+    for arg in user_extra:
+        name, _, value = arg.partition("=")
+        if name.split(":", 1)[0] == "-DPSX_BUILD_MODE":
+            mode = value
+    return "-DPSX_DEBUG_TOOLS=" + ("ON" if mode in ("debug", "qa") else "OFF")
+
+
 def _cmake_configure(
     project_root: Path,
     build_dir: Path,
@@ -1925,11 +1940,10 @@ def run_pgo_train(
     env = os.environ.copy()
     env.setdefault("PSX_BIOS_HLE", "0")
     env["LLVM_PROFILE_FILE"] = str(pgo_dir / "bpe-%p.profraw")
-    # Discard SDL output; SPU/CD still advance (profiles stay valid).
+    # Discard SDL output; SPU/CD still advance (profiles stay valid). SDL3 and
+    # SDL2 read different names.
     if mute_host_audio:
-        env["PSX_HOST_MUTE"] = "1"
-    else:
-        env.pop("PSX_HOST_MUTE", None)
+        env["SDL_AUDIO_DRIVER"] = env["SDL_AUDIODRIVER"] = "dummy"
     # No on-screen FMV (photosensitive / abrasive content). Guest MDEC/GPU
     # still run; host present is skipped. Matches prior CI train shape.
     if hide_video:
@@ -1943,7 +1957,7 @@ def run_pgo_train(
     # Always surface on the console even when JSONL owns stdout.
     print(f"\n*** {warning} ***\n", file=sys.stderr, flush=True)
     if mute_host_audio:
-        progress.log("Host audio muted for train (PSX_HOST_MUTE=1; SPU still runs).")
+        progress.log("Host audio muted for train (SDL dummy audio driver; SPU still runs).")
     else:
         progress.log("Host audio unmuted for train (speakers will play).")
     if hide_video:
@@ -2156,7 +2170,7 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
         if not pgo_enabled:
             progress.phase("build", pct=0.2, message="cmake Release build...")
             _cmake_configure(
-                project_root, build_dir, pgo="", extra=cmake_extra + ["-DPSX_DEBUG_TOOLS=OFF"] + user_extra, progress=progress
+                project_root, build_dir, pgo="", extra=cmake_extra + [_debug_tools_arg(user_extra)] + user_extra, progress=progress
             )
             _cmake_build(build_dir, target, progress)
         else:
@@ -2203,7 +2217,7 @@ def cmd_rebuild(args: argparse.Namespace, progress: ProgressReporter) -> int:
                 project_root,
                 build_dir,
                 pgo="use",
-                extra=cmake_extra + ["-DPSX_DEBUG_TOOLS=OFF"] + user_extra,
+                extra=cmake_extra + [_debug_tools_arg(user_extra)] + user_extra,
                 progress=progress,
             )
             _cmake_build(build_dir, target, progress)
@@ -2704,18 +2718,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _configure_stdio() -> None:
-    """Best-effort: don't crash on Windows cp1252 when logging Unicode."""
+    """Best-effort: log Unicode paths intact, and never crash on them."""
     for stream in (sys.stdout, sys.stderr):
         reconf = getattr(stream, "reconfigure", None)
         if callable(reconf):
             try:
-                reconf(errors="replace")
+                reconf(encoding="utf-8", errors="replace")
             except Exception:  # noqa: BLE001
                 pass
 
 
 def main() -> int:
     _configure_stdio()
+    use_utf8_console()
     args = build_parser().parse_args()
     progress = ProgressReporter(json_progress=bool(getattr(args, "json_progress", False)))
     try:

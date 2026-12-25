@@ -51,7 +51,7 @@ features also use these dependencies:
 
 | Dependency | Needed when |
 |---|---|
-| A downstream game's pinned `recomp-ui` | `-DPSX_RECOMP_UI=ON` (the launcher UI and the F7 save-state browser, `recomp_state_browser.h`). Configure fails if the UI source is absent or predates the browser. It is not a submodule of this framework repository. A build without it has no F7 browser unless `-DRECOMP_UI_ROOT=` names a checkout. |
+| A downstream game's pinned `recomp-ui` | `-DPSX_RECOMP_UI=ON` (the launcher UI and the F7 save-state browser, `recomp_state_browser.h`). Configure fails if the UI source is absent or predates the browser. It is not a submodule of this framework repository. A build without it has no F7 browser unless `-DRECOMP_UI_ROOT=` names a checkout; the browser's key then opens the title's own in-game menu (`psx_menu_host.h`), if it has one. |
 | `lib/recomp-net` | `-DPSX_NETPLAY=ON` (netplay). |
 | `lib/retcomm-rbengine` | Netplay or `-DPSX_REWIND=ON` (local rewind, enabled by default). An external checkout can be supplied with `-DRECOMP_RBENGINE_ROOT=/path/to/retcomm-rbengine`. |
 
@@ -127,6 +127,10 @@ cmake -S runtime -B runtime/build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build runtime/build --target psx-runtime
 ```
 
+A build without the launcher (`-DPSX_RECOMP_UI=OFF`) draws no on-screen messages
+such as "Quick saved" or the volume bar. Add `-DPSX_HOST_OSD=ON` to draw them
+with the runtime's own font.
+
 The recompiler writes `runtime/include/overlay_codegen_hash.h` inside its build
 directory. A runtime build writes its copy inside that runtime build directory.
 Neither build changes the source checkout. Setup packaging copies the exact
@@ -169,6 +173,7 @@ On Windows with MSVC or plain MinGW makefiles, swap `-G Ninja` for your generato
 |---|---|---|
 | `PSX_DEBUG_TOOLS` | ON for Debug/RelWithDebInfo, OFF for Release | TCP debug server + heartbeat + per-block recording |
 | `PSX_SDL_BACKEND` | `SDL3` | Host backend. Set `SDL2` explicitly for compatibility or A/B testing. |
+| `PSX_WINDOWS_RAW_MULTITAP` | OFF | [Use independent Raw Input reports](SDL_BACKENDS.md#windows-multitap-input) on Windows with SDL3. |
 | `PSX_SDL3_FETCH` | ON | Fetch the pinned SDL3 release when a compatible system SDL3 package is unavailable. Set OFF for offline/system-only builds. |
 | `PSX_DEPS_OFFLINE` | OFF (env `PSX_DEPS_OFFLINE=1` flips it) | Never download a dependency. A dependency that is not vendored in `third_party/` and has no pre-extracted source tree becomes a hard error naming the missing archive, instead of a fetch that stalls behind a proxy. |
 | `PSX_THIRD_PARTY_DIR` | `<framework>/third_party` | Where vendored dependency archives are looked up (`deps.manifest` lives there). |

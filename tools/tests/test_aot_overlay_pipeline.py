@@ -937,6 +937,49 @@ class AotMethodsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'excessive-gap'):
             pipeline.compose_records(left, right, a, b, 111)
 
+    def prepare_extents(self, extents, expected):
+        """prepare() over [(name, load_addr, body, entries)] with no generic records."""
+        disc = FakeDisc({name: body for name, _, body, _ in extents})
+        images = [dict(method='fixed_address_extents', allow_missing=True, extents=[
+            dict(file=name, address='0', size=len(body), load_addr=hex(base),
+                 entries=[hex(entry) for entry in entries], sha256=sha(body))])
+            for name, base, body, entries in extents]
+        with tempfile.TemporaryDirectory() as directory:
+            disc.binary = Path(directory) / 'track.bin'
+            disc.binary.write_bytes(b'disc')
+            inventory = pipeline.prepare(dict(game_id='TEST', images=images, expected_records=expected,
+                                              strict_bounds=True), disc, [], Path(directory))
+            return inventory['jobs'], [json.loads(Path(job['input']).read_text())[0]
+                                       for job in inventory['jobs']]
+
+    def test_identical_extents_are_one_recipe_with_both_entries(self):
+        code = struct.pack('<IIII', 0x03E00008, 0, 0x03E00008, 0)
+        (job,), (record,) = self.prepare_extents([
+            ('MAP1', 0x80100000, code, [0x80100000]), ('MAP2', 0x80100000, code, [0x80100008])], 1)
+        self.assertEqual(job['sources'], ['MAP1@00000000+10', 'MAP2@00000000+10'])
+        self.assertEqual(job['required_entries'], [0x80100000, 0x80100008])
+        self.assertEqual(record['producer_ranges'], [dict(start='0x80100000', end='0x80100010')])
+        self.assertLessEqual({'0x80100000', '0x80100008'}, set(record['dispatch_entry_pcs']))
+
+    def test_contained_extent_does_not_claim_its_bytes_twice(self):
+        code = struct.pack('<IIII', 0x03E00008, 0, 0x03E00008, 0)
+        for order in (1, -1):
+            jobs, records = self.prepare_extents([
+                ('WHOLE', 0x80100000, code, [0x80100000]),
+                ('PIECE', 0x80100008, code[8:], [0x80100008])][::order], 2)
+            ranges = {len(job['sources']): record['producer_ranges'] for job, record in zip(jobs, records)}
+            self.assertEqual(ranges, {2: [dict(start='0x80100000', end='0x80100010')],
+                                      1: [dict(start='0x80100008', end='0x80100010')]})
+            for job, record in zip(jobs, records):
+                self.assertLessEqual(set(job['required_entries']),
+                                     {int(pc, 16) for pc in record['function_entry_pcs']})
+
+    def test_partly_overlapping_images_are_named(self):
+        source = lambda name, base: dict(name=name, base=base, body=bytes(16), spec={})
+        left, right = source('LEFT', 0x80100000), source('RIGHT', 0x80100008)
+        with self.assertRaisesRegex(ValueError, 'LEFT .*0x80100010.* and RIGHT .*0x80100008'):
+            pipeline.owning_matches([(s, s['base'], s['base'] + 16) for s in (left, right)])
+
     def test_runtime_observations_rejected(self):
         record = pipeline.extractor.rec(0x80100000, b'1234', [])
         record['executed_pcs'] = ['0x80100000']
@@ -1456,7 +1499,7 @@ class StaticGenerationTest(unittest.TestCase):
                 '--game-toml', str(self.root / 'game.toml'), '--recompiler', str(self.track),
                 '--work-dir', str(self.root / 'work'), *extra]
         out, err = io.StringIO(), io.StringIO()
-        disc = lambda cue: mock.Mock(binary=self.track)
+        disc = lambda cue, work_dir=None: mock.Mock(binary=self.track)
         with mock.patch.object(sys, 'argv', argv), mock.patch.object(pipeline, 'Disc', disc), \
              mock.patch.object(pipeline, 'write_codegen_hash_header') as header, \
              mock.patch.object(pipeline, 'generation_inputs', return_value=({}, 'inputs-a')), \

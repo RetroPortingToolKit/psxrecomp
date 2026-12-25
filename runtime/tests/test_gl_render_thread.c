@@ -78,6 +78,8 @@ int g_ws_tex_edge_pct=0;
 void psx_ws_dbg_gate_frame_snapshot(void){}
 void gpu_depth24_upload_span_reset(void){}
 int gpu_ws_netplay_local_viewport_width(void){return 0;}
+int gpu_ws_display_width(void){return 320;}
+int g_psx_render_pass_active=0; /* standalone fixture has no title render pass */
 static int g_split_width;
 int gpu_ws_local_split_source_width(void){return g_split_width;}
 int render_pass_netplay_enabled(void){return 0;}

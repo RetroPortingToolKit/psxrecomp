@@ -94,6 +94,25 @@ canonical identity to a friendly PNG/JPEG/WebP filename relative to
 `replacements`; aliases do not alter the matching identity. See the format
 guide for the supported keys and their bounds.
 
+## Preload memory
+
+Enabling replacements starts a preload on pack load or reload so more
+textures are ready for their first draw. Up to four workers share a 512 MiB
+limit on pinned pixel buffers across both naming schemes. Repeated calls
+count existing pins. The separate on-demand cache still handles images
+that do not fit.
+
+With LZ4 enabled, each worker tries one standard block per full RGBA8
+image. The pack keeps the smaller allocation and falls back to RGBA if
+compression fails. While a compressed block could still fit, workers
+may decode many more images than they can keep. This can increase load
+time for packs that compress poorly.
+
+Worker scratch, metadata and active pixel views use additional CPU memory.
+A CPU lease expands a compressed image for its lifetime. A composition
+expands one source at a time on a cache miss. Reusing a resident GL texture
+avoids another expansion for upload. GPU storage and pack files are unchanged.
+
 ## Compatibility and diagnostics
 
 Pack artwork is supplied separately. Matching depends on native game pixels

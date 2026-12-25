@@ -69,7 +69,7 @@ import socket
 import sys
 import argparse
 
-from debug_transport import DebugClient, DebugError
+from debug_transport import DebugClient, DebugError, open_connection
 
 DEFAULT_HOST = "127.0.0.1"
 NATIVE_PORT = 4370
@@ -89,10 +89,7 @@ REG_NAMES = [
 # ---------------------------------------------------------------------------
 
 def connect(host=DEFAULT_HOST, port=NATIVE_PORT, timeout=10.0):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(timeout)
-    s.connect((host, port))
-    return s
+    return open_connection(host, port, timeout)
 
 
 def send_cmd(sock, cmd_dict):

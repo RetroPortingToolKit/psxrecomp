@@ -97,7 +97,7 @@ static int s_trigger_override;
 static uint32_t s_trigger_lt,s_trigger_rt;
 '''
     body = '\n'.join(function(source, name) for name in (
-        'input_port_valid', 'arm_tap_pad', 'handle_set_input', 'handle_press',
+        'input_port_valid', 'arm_tap_pad', 'apply_set_input', 'handle_set_input', 'handle_press',
         'handle_clear_input', 'handle_input_route_clear', 'handle_input_route_append',
         'handle_input_route_start', 'handle_input_route_stop', 'handle_input_route_status',
         'input_route_loaded', 'debug_server_note_savestate_loaded',

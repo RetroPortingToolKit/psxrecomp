@@ -141,7 +141,7 @@ def _linux_pick(
                         for label, pattern in (filetypes or [("All", "*")])
                     )
                     cmd.extend(["--getopenfilename", initial, filt])
-            r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         except OSError:
             continue
         if r.returncode == 0:
@@ -185,7 +185,7 @@ def _macos_pick(
         r = subprocess.run(
             ["osascript", "-e", script],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=False,
         )
     except OSError:
@@ -260,7 +260,7 @@ def _venv_can_import_ctk(venv_py: Path) -> bool:
             [str(venv_py), "-c", "import customtkinter"],
             check=False,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
         return r.returncode == 0
     except OSError:

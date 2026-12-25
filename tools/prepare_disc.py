@@ -11,6 +11,10 @@ Accepted inputs:
   * Cooked 2048-byte/sector ``.iso`` (RomM-style libraries)
   * 2448-byte/sector raw dumps (legacy MotK ISO conversion): trim to 2352
 
+With ``[prepare_disc] in_place = true`` a raw MODE2/2352 ``.cue`` is not copied:
+only ``SYSTEM.CNF``, the boot EXE and the declared extra files are extracted, and
+``RESULT_CUE`` names the source cue. Other inputs are converted as usual.
+
 Writes working ``.bin`` + ``.cue`` (or copies a multi-track Redump set),
 extracts ``SYSTEM.CNF`` + boot EXE, and prints ``RESULT_CUE=<abs path>``
 for the first-run wizard / Retro.
@@ -110,6 +114,7 @@ class PrepareConfig:
     known: list[KnownImage] = field(default_factory=list)
     skip_hash_check: bool = False
     extra_files: tuple[str, ...] = ()
+    in_place: bool = False
 
 
 def file_hashes(path: Path) -> tuple[str, str, int]:
@@ -207,6 +212,7 @@ def load_config(project_root: Path, config_path: Path | None, out_dir_cli: str |
         known=known,
         skip_hash_check=skip_hash,
         extra_files=tuple(str(name).upper().replace('\\', '/') for name in prep.get('extra_files', [])),
+        in_place=bool(prep.get("in_place", False)),
     )
 
 
@@ -594,12 +600,16 @@ def main() -> int:
 
     kind = detect_kind(src, src_size)
 
+    # Only a raw cue/bin can be read where it is; other dumps need converting.
+    in_place = cfg.in_place and kind == "bin2352" and cue_src == selected_image
+
     # Bind the selected CUE basename, not its first track's basename.
     try:
         companion, companion_data = inspect_companion(selected_image, src_size, src_sha1)
         if companion.get("warning"):
             print(companion["warning"], file=sys.stderr)
-        check_destination(cfg.out_dir / cfg.cue_name, companion_data)
+        if not in_place:
+            check_destination(cfg.out_dir / cfg.cue_name, companion_data)
     except CompanionError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -626,7 +636,8 @@ def main() -> int:
     cfg.out_dir.mkdir(parents=True, exist_ok=True)
 
     def finish(cue_path: Path) -> None:
-        report = stage_companion(cue_path, companion, companion_data)
+        # In place, the companion already sits beside the cue the runtime opens.
+        report = companion if in_place else stage_companion(cue_path, companion, companion_data)
         receipt = {
             "schema": "psxrecomp-disc-preparation-v1",
             "source_image": str(selected_image),
@@ -634,14 +645,16 @@ def main() -> int:
             "output_cue": str(cue_path.resolve()),
             "subchannel": report,
         }
-        cue_path.with_suffix(".disc-receipt.json").write_text(
+        receipt_name = cue_path.with_suffix(".disc-receipt.json").name
+        (cfg.out_dir / receipt_name).write_text(
             json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
         print(f"subchannel: {report['status']}")
         print(f"RESULT_CUE={cue_path.resolve()}")
 
     # Multi-track Redump: keep the cue + every track bin so CDDA works.
-    if cue_src is not None and len(cue_bins) > 1 and kind == "bin2352":
-        print(f"  preserving multi-track Redump set ({len(cue_bins)} files)")
+    if in_place or (cue_src is not None and len(cue_bins) > 1 and kind == "bin2352"):
+        if not in_place:
+            print(f"  preserving multi-track Redump set ({len(cue_bins)} files)")
         bin_data = src.read_bytes()
         entries, files = extract_via(read_user_bin, bin_data, cfg.boot_exe, cfg.extra_files)
         print(f"  root entries: {sorted(entries)[:24]}")
@@ -652,6 +665,10 @@ def main() -> int:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(blob)
             print(f"wrote {out_path} ({len(blob)} bytes)")
+        if in_place:
+            print(f"  reading the disc in place: {cue_src}")
+            finish(cue_src)
+            return 0
         cue_path = stage_multitrack_cue(
             cue_src, cue_bins, cfg.out_dir, cfg.cue_name
         )

@@ -337,6 +337,8 @@ void gl_renderer_set_cpu_wide_shutter(uint32_t open_q16, int reveal_src, int tot
  * output rectangle. The projection expands by their ratio. */
 void gl_renderer_set_base_aspect(int num, int den);
 void gl_renderer_set_display_aspect(int num, int den);
+/* [video] integer_scaling: size the picture in whole steps (integer_fit.h). */
+void gl_renderer_set_integer_scaling(int on);
 
 /* Scanline post-process (host display setting). on toggles the effect; strength
  * (0..1) is the depth of the dark gap between PS1 scanlines. Applied at the

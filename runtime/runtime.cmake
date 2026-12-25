@@ -153,7 +153,11 @@ option(PSX_LOBBY_DEV_LIST "Lobby browser ignores game_version (dev testing only)
 # Diagnostics recording defaults on in every channel, with explicit saved
 # choices preserved. See runtime/playtest_diagnostics.cmake.
 include("${CMAKE_CURRENT_LIST_DIR}/psx_release_channel.cmake")
+option(PSX_WINDOWS_RAW_MULTITAP
+    "Use independent Raw Input reports for Windows SDL3 gamepads" OFF)
 set(PSX_SDL_BACKEND "SDL3" CACHE STRING "SDL backend (SDL3 or SDL2)")
+option(PSX_WINDOWS_RAW_MULTITAP
+    "Use independent Raw Input reports for Windows SDL3 gamepads" OFF)
 set_property(CACHE PSX_SDL_BACKEND PROPERTY STRINGS SDL3 SDL2)
 string(TOUPPER "${PSX_SDL_BACKEND}" _psx_sdl_backend)
 if(NOT _psx_sdl_backend STREQUAL "SDL3" AND
@@ -383,6 +387,10 @@ endif()
 # psxrecomp — games that need the launcher own the pin.
 option(PSX_MEMORY_CARD_MANAGER "Offer the optional PS1 memory-card editor" OFF)
 option(PSX_RECOMP_UI "Build the shared recomp-ui Dear ImGui launcher" ON)
+
+# On-screen messages (save states, volume bar, disc...) in a build without the
+# launcher. They use the runtime's own font. Launcher builds always have them.
+option(PSX_HOST_OSD "Draw on-screen messages in builds without the launcher" OFF)
 option(PSX_SHELLWIN_INTERP "Default the shell-window dirty-RAM interpreter to ON ( BIOS without shell seeds )" OFF)
 set(RECOMP_UI_ROOT "" CACHE PATH
     "Path to recomp-ui; empty = <game>/recomp-ui")
@@ -390,7 +398,12 @@ if(PSX_RECOMP_UI AND (NOT RECOMP_UI_ROOT OR RECOMP_UI_ROOT STREQUAL ""))
     if(EXISTS "${CMAKE_SOURCE_DIR}/recomp-ui/recomp_ui.cmake")
         set(RECOMP_UI_ROOT "${CMAKE_SOURCE_DIR}/recomp-ui" CACHE PATH
             "Path to recomp-ui; empty = <game>/recomp-ui" FORCE)
+        set(PSX_RECOMP_UI_ROOT_FOUND "${RECOMP_UI_ROOT}" CACHE INTERNAL "Not chosen by the caller")
     endif()
+elseif(NOT PSX_RECOMP_UI AND RECOMP_UI_ROOT AND RECOMP_UI_ROOT STREQUAL "${PSX_RECOMP_UI_ROOT_FOUND}")
+    # This tree was configured with the launcher ON before. Only a root the
+    # caller names may supply recomp-ui sources to an OFF build.
+    set(RECOMP_UI_ROOT "" CACHE PATH "Path to recomp-ui; empty = <game>/recomp-ui" FORCE)
 endif()
 
 set(PSXRECOMP_RUNTIME_SOURCES
@@ -1903,7 +1916,7 @@ function(psxrecomp_add_runtime_target target)
             "${PSXRECOMP_ROOT}/recompiler/src/ps1_exe_parser.cpp"
             APPEND PROPERTY COMPILE_DEFINITIONS FMT_CONSTEVAL=)
     endif()
-    target_link_libraries(${target} PRIVATE chdr-static psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
+    target_link_libraries(${target} PRIVATE chdr-static psx_texture_preload psx_texture_image_decode mips-recomp-core::core recomp-image-core::core recomp-audio::core recomp-persistence-core::core recomp-input::core retro-runtime::presentation recomp-diagnostics-core::core recomp-mod-core::core)
     if(PSX_MEMORY_CARD_MANAGER)
         target_compile_definitions(${target} PRIVATE PSX_MEMORY_CARD_MANAGER=1)
         if(WIN32)
@@ -2340,6 +2353,9 @@ function(psxrecomp_add_runtime_target target)
             "MAX_PLAYERS must be in 1..8 (got ${PSXRT_MAX_PLAYERS})")
     endif()
     message(STATUS "psxrecomp ${target}: PSX_MAX_PLAYERS=${PSXRT_MAX_PLAYERS}")
+    if(WIN32 AND PSX_SDL3 AND PSX_WINDOWS_RAW_MULTITAP)
+        target_compile_definitions(${target} PRIVATE PSX_WINDOWS_RAW_MULTITAP=1)
+    endif()
 
     psxrt_resolve_memcard_slots(PSXRT_MEMCARD_SLOTS "${PSXRT_MEMCARD_SLOTS}")
 
@@ -2366,6 +2382,9 @@ function(psxrecomp_add_runtime_target target)
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>
         $<$<CXX_COMPILER_ID:MSVC>:SDL_MAIN_HANDLED>
     )
+    if(WIN32 AND PSX_SDL3 AND PSX_WINDOWS_RAW_MULTITAP)
+        target_compile_definitions(${target} PRIVATE PSX_WINDOWS_RAW_MULTITAP=1)
+    endif()
     # Version / git rev change often on package updates. Keep them off the
     # target-wide compile line so Ninja does not rebuild every runtime + shard TU.
     set_source_files_properties(
@@ -2583,6 +2602,10 @@ function(psxrecomp_add_runtime_target target)
     # run) are driven in cycle-lockstep by tools/cosim.py.
     if(PSXRT_COSIM)
         target_compile_definitions(${target} PRIVATE PSX_COSIM=1 PSX_NO_DEBUG_TOOLS=1)
+    endif()
+
+    if(PSX_HOST_OSD AND NOT PSXRT_ORACLE)
+        target_compile_definitions(${target} PRIVATE PSX_HOST_OSD=1)
     endif()
 
     # Shared recomp-ui Dear ImGui launcher (not in the oracle build — that's headless).
@@ -3125,10 +3148,11 @@ function(psxrecomp_add_game_runtime target)
     endif()
 
     # Use a game-root recomp-ui only when the caller did not select one.
-    if((NOT RECOMP_UI_ROOT OR RECOMP_UI_ROOT STREQUAL "")
+    if(PSX_RECOMP_UI AND (NOT RECOMP_UI_ROOT OR RECOMP_UI_ROOT STREQUAL "")
        AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui/recomp_ui.cmake")
         set(RECOMP_UI_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui" CACHE PATH
             "Path to recomp-ui launcher" FORCE)
+        set(PSX_RECOMP_UI_ROOT_FOUND "${RECOMP_UI_ROOT}" CACHE INTERNAL "Not chosen by the caller")
     endif()
 
     # Optional: enable netplay when recomp-net is present.

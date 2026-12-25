@@ -76,6 +76,7 @@ TOOLS = Path(__file__).resolve().parent
 FRAMEWORK = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 import runtime_hot_pgo
+from utf8_console import use_utf8_console
 
 CHANNELS = ('public', 'playtest')
 DIAGNOSTICS_DEFAULTS = {'recording': True, 'osd': False}
@@ -156,7 +157,9 @@ def run(command, what, cwd=None, env=None, capture=False):
     kwargs = dict(cwd=str(cwd) if cwd else None, env=env, stdin=subprocess.DEVNULL,
                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if os.name == 'nt':
-        kwargs['creationflags'] = CREATE_NO_WINDOW
+        # A console of its own would read batch files in the legacy code page, so
+        # share this process's (hidden when it had none) once that is UTF-8.
+        kwargs['creationflags'] = 0 if use_utf8_console() else CREATE_NO_WINDOW
     try:
         process = subprocess.Popen(command, **kwargs)
     except OSError as error:
@@ -262,12 +265,15 @@ class Config:
         build = self._table(data, 'build')
         self.cmake_args = self._args(build, 'cmake_args')
         self.compression = False
+        # Ships without recomp-ui: declared here, or a PSX_RECOMP_UI=OFF build.
+        self.external_launcher = False
         manifest = next((arg.split('=', 1)[1] for arg in self.cmake_args
                          if arg.startswith('-DPSX_TITLE_MANIFEST=')), 'title.toml')
         if (self.root / manifest).is_file():
             from title_project import load_title
             title = load_title(self.root, manifest)
             self.compression = title['build'].get('compression', False)
+            self.external_launcher = title['title']['launcher'] == 'external'
             if self.launcher_boxart is None:
                 cover = title['title'].get('cover')
                 if isinstance(cover, str) and cover.startswith('@BUILD@/'):
@@ -512,6 +518,10 @@ def provenance(root, ui_root, *, framework_root=None):
                 source_dirty=bool(dirty),
                 dirty_paths=dirty, framework_commit=git(framework_root, 'rev-parse', 'HEAD'),
                 recomp_ui_commit=ui_commit, packager_commit=git(FRAMEWORK, 'rev-parse', 'HEAD'))
+
+
+def recomp_ui_root(ctx):
+    return None if ctx.config.external_launcher else ctx.root / 'recomp-ui'
 
 
 def retained_framework_root(ctx):
@@ -998,8 +1008,7 @@ def configure_and_build(ctx):
         if not same:
             fail('configured %s=%r but CMakeCache.txt has %r (the title CMake overrode it?)'
                  % (key, want, got))
-    if cache.get('PSX_RECOMP_UI', 'ON').upper() == 'OFF':
-        fail('PSX_RECOMP_UI=OFF: a player release needs the recomp-ui launcher')
+    check_launcher(ctx, cache)
     check_diagnostic_rings(ctx, cache)
     if not ctx.config.selective_pgo:
         ctx.runtime_pgo = dict(status='disabled-explicit', requested=False)
@@ -1019,6 +1028,20 @@ def configure_and_build(ctx):
     rings = check_diagnostic_rings(ctx, ctx.cache)
     if cmake_bool(ctx.cache['PSX_DEBUG_TOOLS']) != expected_debug_tools(ctx.config, ctx.runtime_pgo, rings):
         fail('final developer tools setting does not match the release build policy')
+
+
+def check_launcher(ctx, cache):
+    """A PSX_RECOMP_UI=OFF build ships nothing of recomp-ui."""
+    if cmake_bool(cache.get('PSX_RECOMP_UI', 'ON')):
+        if ctx.config.external_launcher:
+            fail('PSX_RECOMP_UI=ON: this title declares an external launcher')
+        return
+    if cache.get('RECOMP_UI_ROOT'):
+        fail('PSX_RECOMP_UI=OFF, but RECOMP_UI_ROOT=%s compiles recomp-ui sources in; '
+             'configure without it' % cache['RECOMP_UI_ROOT'])
+    ctx.config.external_launcher = True
+    ctx.config.launcher_boxart = ctx.config.generated_boxart = None
+    ctx.prov['recomp_ui_commit'] = None
 
 
 def locate_executable(ctx):
@@ -1268,11 +1291,16 @@ def stage_payload(ctx):
         os.chmod(stage / exe_name, 0o755)
     copy(ctx.exe_dir / 'psx_game_version.txt', stage / 'psx_game_version.txt')
 
-    for tree in ('assets/fonts', 'assets/img'):
-        if not (exe_dir / tree).is_dir():
-            fail('%s missing: the recomp-ui launcher assets were not staged by the build'
-                 % (exe_dir / tree))
-    shutil.copytree(exe_dir / 'assets', stage / 'assets')
+    if not config.external_launcher:
+        for tree in ('assets/fonts', 'assets/img'):
+            if not (exe_dir / tree).is_dir():
+                fail('%s missing: the recomp-ui launcher assets were not staged by the build'
+                     % (exe_dir / tree))
+    if (exe_dir / 'assets').is_dir():
+        # A reused build folder can hold what an earlier recomp-ui build staged.
+        stale = {'fonts', 'img', 'theme_game.ini'} if config.external_launcher else set()
+        shutil.copytree(exe_dir / 'assets', stage / 'assets', ignore=lambda folder, names:
+                        stale if Path(folder) == exe_dir / 'assets' else set())
     if config.generated_boxart is not None:
         config.launcher_boxart = ctx.runtime_build / config.generated_boxart
         if not config.launcher_boxart.is_file():
@@ -1362,14 +1390,15 @@ def stage_payload(ctx):
     copy(FRAMEWORK / 'PERMISSIONS.md', licenses / 'psxrecomp-PERMISSIONS.md')
     if (FRAMEWORK / 'THIRD_PARTY_ATTRIBUTION.md').is_file():
         copy(FRAMEWORK / 'THIRD_PARTY_ATTRIBUTION.md', licenses / 'psxrecomp-THIRD_PARTY_ATTRIBUTION.md')
-    ui_root = Path(ctx.cache.get('RECOMP_UI_ROOT') or (config.root / 'recomp-ui'))
-    if not (ui_root / 'LICENSE').is_file():
-        fail('recomp-ui LICENSE not found under %s' % ui_root)
-    copy(ui_root / 'LICENSE', licenses / 'recomp-ui-LICENSE')
-    for sub in ('fonts', 'img'):
-        notice_md = ui_root / 'assets/common' / sub / 'NOTICE.md'
-        if notice_md.is_file():
-            copy(notice_md, stage / 'assets' / sub / 'NOTICE.md')
+    if not config.external_launcher:
+        ui_root = Path(ctx.cache.get('RECOMP_UI_ROOT') or (config.root / 'recomp-ui'))
+        if not (ui_root / 'LICENSE').is_file():
+            fail('recomp-ui LICENSE not found under %s' % ui_root)
+        copy(ui_root / 'LICENSE', licenses / 'recomp-ui-LICENSE')
+        for sub in ('fonts', 'img'):
+            notice_md = ui_root / 'assets/common' / sub / 'NOTICE.md'
+            if notice_md.is_file():
+                copy(notice_md, stage / 'assets' / sub / 'NOTICE.md')
 
     for source, rel in config.files:
         if config.speedrun and str(rel).replace('\\', '/') in ('README.md', 'docs/DIAGNOSTICS.md', 'RELEASE_NOTES.md'):
@@ -1490,7 +1519,8 @@ def package_existing(args):
     for key, value in ctx.cache.items():
         if key.endswith('GEOMETRY_VALIDATE') and cmake_bool(value):
             fail('cannot package a private geometry-validation build')
-    ctx.prov = provenance(ctx.root, ctx.root / 'recomp-ui')
+    ctx.prov = provenance(ctx.root, recomp_ui_root(ctx))
+    check_launcher(ctx, ctx.cache)
     if ctx.prov['source_dirty'] and not args.allow_dirty:
         fail('tracked release source changes; commit them before packaging')
     ctx.tc = Toolchain(plat, args.toolchain_bin)
@@ -2136,7 +2166,7 @@ def package(args):
         ensure_openbios(ctx)
         if ctx.config.aot_mode == 'audited-cache':
             fail('audited-cache uses package-existing with an exact build and audit attempt')
-        ui_root = ctx.root / 'recomp-ui'
+        ui_root = recomp_ui_root(ctx)
         compiled_framework = retained_framework_root(ctx) if args.reuse_build else FRAMEWORK
         ctx.prov = provenance(ctx.root, ui_root, framework_root=compiled_framework)
         if ctx.prov['source_dirty'] and not args.allow_dirty:
@@ -2211,6 +2241,7 @@ def stage_compiled_payload(ctx, args, *, shared_emitters=None):
         if not receipt.is_file():
             fail('no retained release build receipt: %s' % receipt)
         saved = json.loads(read_text(receipt))
+        check_launcher(ctx, cmake_cache(ctx.runtime_build))
         want = dict(source=ctx.prov['source_commit'], framework=ctx.prov['framework_commit'],
                     ui=ctx.prov['recomp_ui_commit'], config=sha256(ctx.config.path),
                     channel=ctx.channel, platform=plat)

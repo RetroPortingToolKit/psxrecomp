@@ -41,6 +41,8 @@ import json
 import socket
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from debug_transport import open_connection
+
 DUMP_KIND = "psx-gpu-frame"
 DUMP_VERSION = 1
 
@@ -93,8 +95,7 @@ class DebugConn:
     def connect(self) -> None:
         """Probe that a server is there. Not required before cmd()."""
         try:
-            socket.create_connection((self.host, self.port),
-                                     timeout=self.timeout).close()
+            open_connection(self.host, self.port, self.timeout).close()
         except OSError as e:
             raise DebugError(f"no debug server on {self.host}:{self.port} ({e})") from e
 
@@ -116,7 +117,7 @@ class DebugConn:
         line = (json.dumps(req) + "\n").encode()
 
         try:
-            sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            sock = open_connection(self.host, self.port, self.timeout)
         except OSError as e:
             raise DebugError(f"{name}: no debug server on "
                              f"{self.host}:{self.port} ({e})") from e

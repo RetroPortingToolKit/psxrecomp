@@ -1,20 +1,9 @@
 /* The existing provider's typed option interface also presents host settings.
  * These pages are not installed packages or activation plugins: they are
  * edited only on Settings and persist to settings.toml. No launcher ABI moves. */
+#include "player_settings_store.inc"
 namespace {
-using PlayerPreferences = PSXRecompV4::UserSettings;
-using PlayerSpec = PSXRecompV4::PlayerSettingSpec;
-using PlayerKind = PSXRecompV4::PlayerSettingKind;
 const char kPlayerSettingsPackage[] = "psx.runtime.settings";
-const PlayerSpec kExistingPlayerSettings[] = {
-    {"video","fov_scale","Projection scale (0-8)","Display",PlayerKind::Number,0.000001,8,""},
-    {"video","fast_boot","Skip BIOS boot animation","General",PlayerKind::Boolean,0,1,""},
-    {"video","bios_hle","Use BIOS kernel HLE","General",PlayerKind::Boolean,0,1,""},
-    {"video","low_latency_input","Resample input before present","General",PlayerKind::Boolean,0,1,""},
-    {"memcard","dir","Default memory-card folder","General",PlayerKind::Text,0,0,""},
-    {"controller","mouse_sensitivity","PS1 Mouse sensitivity (0.05-10)","General",PlayerKind::Number,0.05,10,"",PSXRecompV4::kPs1Mouse,PSXRecompV4::SPECIAL_DEVICE_MOUSE},
-    {"controller","mouse_capture","Capture PS1 Mouse pointer","General",PlayerKind::Boolean,0,1,"",PSXRecompV4::kPs1Mouse,PSXRecompV4::SPECIAL_DEVICE_MOUSE},
-};
 /* One provider feature per page: its id, the page (the feature's group, and
  * the spec's `page`) and its name. Each option's group is its heading. */
 struct PlayerSettingsPage { const char *id, *page, *name; };
@@ -24,34 +13,9 @@ const PlayerSettingsPage kPlayerSettingsPages[] = {
     {"pgxp","PGXP","PGXP preferences"},
 };
 constexpr int kPlayerSettingsPageCount=int(sizeof kPlayerSettingsPages/sizeof kPlayerSettingsPages[0]);
-std::filesystem::path s_player_settings_path;
-std::map<std::string,std::string> s_player_setting_values;
-std::string s_player_settings_error;
-/* The special controller devices this title offers (game.toml [controller]
- * special_devices; psx_special_devices.h). A device's settings are listed only
- * for a title that offers it; values already saved stay in settings.toml. */
-unsigned s_player_settings_devices=PSXRecompV4::kSpecialDevicesNone;
 const RecompLauncherCModProvider* s_player_settings_original=nullptr;
 RecompLauncherCModProvider s_player_settings_provider{};
 
-template<class T> std::string player_setting_text(T value) {
-    std::ostringstream text;
-    text << std::setprecision(17) << value;
-    return text.str();
-}
-std::string player_setting_flag(bool value) { return value?"true":"false"; }
-
-template<class F> void each_player_setting(F callback) {
-    for (const auto& spec:kExistingPlayerSettings) callback(spec);
-    for (const auto& spec:PSXRecompV4::kExtraPlayerSettings) callback(spec);
-}
-void player_settings_offer_devices(unsigned devices) { s_player_settings_devices=devices; }
-/* Every setting but a special device's, and that one only for a title that
- * offers the device. Saving and merging still walk every setting, so a
- * hidden device setting keeps its saved value. */
-bool player_setting_listed(const PlayerSpec& spec) {
-    return !spec.device || PSXRecompV4::special_device_offered(s_player_settings_devices,spec.device);
-}
 const PlayerSpec* player_setting_at(const char* page,int index) {
     const PlayerSpec* result=nullptr;
     each_player_setting([&](const PlayerSpec& spec) {
@@ -59,45 +23,7 @@ const PlayerSpec* player_setting_at(const char* page,int index) {
     });
     return result;
 }
-const PlayerSpec* player_setting_named(const char* id) {
-    const PlayerSpec* result=nullptr;
-    each_player_setting([&](const PlayerSpec& spec) {
-        if (PSXRecompV4::player_setting_id(spec)==id) result=&spec;
-    });
-    return result;
-}
 
-bool player_setting_typed_get(const PlayerPreferences& prefs,const std::string& id,std::string& value) {
-#define PLAYER_BOOL(key,field) if (id==key && prefs.has_##field) { value=player_setting_flag(prefs.field); return true; }
-#define PLAYER_NUMBER(key,field) if (id==key && prefs.has_##field) { value=player_setting_text(prefs.field); return true; }
-    PLAYER_BOOL("video.fast_boot",fast_boot)
-    PLAYER_BOOL("video.bios_hle",bios_hle)
-    PLAYER_BOOL("video.low_latency_input",low_latency_input)
-    PLAYER_BOOL("controller.mouse_capture",mouse_capture)
-    PLAYER_NUMBER("video.fov_scale",fov_scale)
-    PLAYER_NUMBER("controller.mouse_sensitivity",mouse_sensitivity)
-#undef PLAYER_BOOL
-#undef PLAYER_NUMBER
-    if (id=="memcard.dir" && prefs.has_memcard_dir) { value=psx_path::utf8(prefs.memcard_dir); return true; }
-    auto found=prefs.extra_player_settings.find(id);
-    if (found==prefs.extra_player_settings.end()) return false;
-    value=found->second;
-    return true;
-}
-void player_setting_typed_set(PlayerPreferences& prefs,const std::string& id,const std::string& value) {
-#define PLAYER_BOOL(key,field) if (id==key) { prefs.field=value=="true"; prefs.has_##field=true; return; }
-#define PLAYER_NUMBER(key,field) if (id==key) { prefs.field=std::strtod(value.c_str(),nullptr); prefs.has_##field=true; return; }
-    PLAYER_BOOL("video.fast_boot",fast_boot)
-    PLAYER_BOOL("video.bios_hle",bios_hle)
-    PLAYER_BOOL("video.low_latency_input",low_latency_input)
-    PLAYER_BOOL("controller.mouse_capture",mouse_capture)
-    PLAYER_NUMBER("video.fov_scale",fov_scale)
-    PLAYER_NUMBER("controller.mouse_sensitivity",mouse_sensitivity)
-#undef PLAYER_BOOL
-#undef PLAYER_NUMBER
-    if (id=="memcard.dir") { prefs.memcard_dir=std::filesystem::u8path(value); prefs.has_memcard_dir=true; return; }
-    prefs.extra_player_settings[id]=value;
-}
 void player_settings_merge(PlayerPreferences& seed) {
     /* A Settings edit is saved immediately. The launcher's older snapshot must
      * not erase it when Play or Quit persists the remaining controls. */
@@ -113,19 +39,6 @@ void player_settings_merge(PlayerPreferences& seed) {
         if (player_setting_typed_get(current,id,value)) player_setting_typed_set(seed,id,value);
     });
 }
-void player_settings_configure(const std::filesystem::path& path,
-                                std::map<std::string,std::string> baseline) {
-    s_player_settings_path=path;
-    s_player_setting_values=std::move(baseline);
-    const auto prefs=PSXRecompV4::load_user_settings(path);
-    each_player_setting([&](const PlayerSpec& spec) {
-        const std::string id=PSXRecompV4::player_setting_id(spec);
-        std::string value;
-        if (player_setting_typed_get(prefs,id,value)) s_player_setting_values[id]=value;
-    });
-    s_player_settings_error.clear();
-}
-
 bool player_settings_own(const char* package) { return package && !std::strcmp(package,kPlayerSettingsPackage); }
 const char* player_settings_page(const char* feature) {
     for (const auto& page:kPlayerSettingsPages) if (feature && !std::strcmp(feature,page.id)) return page.page;

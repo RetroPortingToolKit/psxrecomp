@@ -663,6 +663,9 @@ struct RuntimeConfig {
     // fmv_chroma_smoothing: on 24-bit (MDEC) presents keep luma and smooth
     // chroma over 3x3 source pixels (hides 4:2:0 colour blocks). OpenGL only.
     bool                  video_fmv_chroma_smoothing = false;
+    // integer_scaling: size the picture in whole steps of the guest frame, so
+    // every guest pixel covers the same number of screen pixels.
+    bool                  video_integer_scaling = false;
     // texture_lod: "off" (default) or "mipmap" — mip-level emulation for
     // minified 3D world textures (CLUT pages have no GL mip chain; the
     // footprint is box-averaged inside the primitive's UV bounds).

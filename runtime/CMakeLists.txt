@@ -80,6 +80,12 @@ if(BUILD_TESTING)
     add_executable(menu_look_choices_test tests/test_menu_look_choices.cpp)
     target_include_directories(menu_look_choices_test PRIVATE include ../recompiler/src)
     add_test(NAME menu_look_choices_test COMMAND menu_look_choices_test)
+    add_executable(player_settings_store_test tests/test_player_settings_store.cpp
+        ../recompiler/src/config_loader.cpp ../recompiler/src/ps1_exe_parser.cpp)
+    target_include_directories(player_settings_store_test PRIVATE include ../recompiler/src
+        ../recompiler/include ../recompiler/lib/fmt/include ../recompiler/lib/toml11)
+    target_compile_definitions(player_settings_store_test PRIVATE FMT_HEADER_ONLY=1)
+    add_test(NAME player_settings_store_test COMMAND player_settings_store_test)
     if(PSX_RECOMP_UI AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
         add_executable(player_settings_provider_test tests/test_player_settings_provider.cpp
             ../recompiler/src/config_loader.cpp ../recompiler/src/ps1_exe_parser.cpp)
@@ -318,6 +324,18 @@ if(BUILD_TESTING)
     # Run the real production executable, including persisted mod activation.
     # A static Windows player can be copied to a disposable profile without
     # inheriting the developer's settings, DLL lookup paths or native saves.
+    if(WIN32 AND PSX_STATIC_RUNTIME AND "OpenBIOS" IN_LIST _psxrt_bios_linked)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        get_target_property(_debug_step_defs psx-runtime COMPILE_DEFINITIONS)
+        if(Python3_FOUND AND "PSX_HAS_TCP_DEBUG=1" IN_LIST _debug_step_defs)
+            add_test(NAME debug_step_test
+                COMMAND "${Python3_EXECUTABLE}" -I -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debug_step.py"
+                    --runtime "$<TARGET_FILE:psx-runtime>"
+                    --bios "${PSXRECOMP_ROOT}/bios/OpenBIOS.BIN"
+                    --scratch "${CMAKE_CURRENT_BINARY_DIR}")
+        endif()
+    endif()
     if(NOT PSX_DEBUG_TOOLS AND WIN32 AND PSX_STATIC_RUNTIME
        AND "OpenBIOS" IN_LIST _psxrt_bios_linked)
         find_package(Python3 QUIET COMPONENTS Interpreter)
@@ -340,6 +358,19 @@ if(BUILD_TESTING)
                     SKIP_REGULAR_EXPRESSION "^SKIP:")
             endif()
             set_tests_properties(debug_server_opt_in_test PROPERTIES TIMEOUT 0)
+        endif()
+    endif()
+    # TCP turbo exists only with the debug tools. Copied like the check above.
+    if(PSX_DEBUG_TOOLS AND WIN32 AND PSX_STATIC_RUNTIME
+       AND "OpenBIOS" IN_LIST _psxrt_bios_linked)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_FOUND)
+            add_test(NAME present_shot_turbo_test
+                COMMAND "${Python3_EXECUTABLE}" -I -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_present_shot_turbo.py"
+                    --runtime "$<TARGET_FILE:psx-runtime>"
+                    --bios "${PSXRECOMP_ROOT}/bios/OpenBIOS.BIN"
+                    --scratch "${CMAKE_CURRENT_BINARY_DIR}")
         endif()
     endif()
     find_package(Threads REQUIRED)
@@ -1057,13 +1088,19 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-fsr-results")
         set_tests_properties(gl_fsr_test PROPERTIES
             LABELS "gpu;opengl;hardware" TIMEOUT 0 SKIP_RETURN_CODE 77)
+        set(_hd_lz4_args "")
+        if(TARGET psx_texture_lz4)
+            list(APPEND _hd_lz4_args
+                --lz4-include "$<TARGET_PROPERTY:psx_texture_lz4,INTERFACE_INCLUDE_DIRECTORIES>"
+                --lz4-library "$<TARGET_FILE:psx_texture_lz4>")
+        endif()
         add_test(NAME gl_hd_texture_pack_test
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_texture_filter.py"
                 --hd-pack --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_hd_texture_pack.c"
                 --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}"
                 --webp-include "$<TARGET_PROPERTY:psx_texture_image_decode,PSX_WEBP_INCLUDE_DIR>"
-                --webp-decoder "$<TARGET_FILE:webpdecoder>"
+                --webp-decoder "$<TARGET_FILE:webpdecoder>" ${_hd_lz4_args}
                 --sdl-include "$<TARGET_PROPERTY:SDL3::Headers,INTERFACE_INCLUDE_DIRECTORIES>"
                 --sdl-library "$<TARGET_FILE:SDL3::SDL3-static>"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-hd-texture-results")
@@ -1339,14 +1376,29 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
 
     # One set of controller settings, applied before either launch path starts
     # SDL's gamepads.
-    add_executable(host_controller_hints_test tests/test_host_controller_hints.c)
-    target_include_directories(host_controller_hints_test PRIVATE
-        include ${PSX_SDL_INCLUDE_DIRS})
-    target_compile_definitions(host_controller_hints_test PRIVATE
-        SDL_MAIN_HANDLED
-        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
-    target_link_libraries(host_controller_hints_test PRIVATE ${PSX_SDL_LIBRARIES})
-    add_test(NAME host_controller_hints_test COMMAND host_controller_hints_test)
+    function(add_host_controller_hints_test target raw correlate env_raw)
+        add_executable(${target} tests/test_host_controller_hints.c)
+        target_include_directories(${target} PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+        target_compile_definitions(${target} PRIVATE SDL_MAIN_HANDLED
+            $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+        target_link_libraries(${target} PRIVATE ${PSX_SDL_LIBRARIES})
+
+        # Pass the expected values independently of the feature definition.
+        set(env ${CMAKE_COMMAND} -E env
+            --unset=SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS --unset=SDL_JOYSTICK_HIDAPI
+            --unset=SDL_JOYSTICK_HIDAPI_XBOX --unset=SDL_JOYSTICK_HIDAPI_STEAM)
+        add_test(NAME ${target} COMMAND ${env}
+            --unset=SDL_JOYSTICK_RAWINPUT --unset=SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT
+            $<TARGET_FILE:${target}> ${raw} ${correlate})
+        add_test(NAME ${target}_env COMMAND ${env}
+            SDL_JOYSTICK_RAWINPUT=${env_raw} SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT=1
+            $<TARGET_FILE:${target}> ${env_raw} 1)
+    endfunction()
+    add_host_controller_hints_test(host_controller_hints_test 0 "" 1)
+    if(WIN32 AND PSX_SDL3)
+        add_host_controller_hints_test(host_controller_hints_raw_test 1 0 0)
+        target_compile_definitions(host_controller_hints_raw_test PRIVATE PSX_WINDOWS_RAW_MULTITAP=1)
+    endif()
     if(Python3_Interpreter_FOUND)
         add_test(NAME host_controller_hints_order
             COMMAND ${Python3_EXECUTABLE}
@@ -1367,6 +1419,16 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
     target_link_libraries(host_osd_diagnostics_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME host_osd_diagnostics_test COMMAND host_osd_diagnostics_test)
+    # The same messages without the launcher (PSX_HOST_OSD=ON).
+    add_executable(host_osd_no_launcher_test
+        tests/test_host_osd_diagnostics.c src/host_osd.c)
+    target_include_directories(host_osd_no_launcher_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(host_osd_no_launcher_test PRIVATE
+        SDL_MAIN_HANDLED PSX_HOST_OSD=1 PSX_SDL_NO_RENDER=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(host_osd_no_launcher_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME host_osd_no_launcher_test COMMAND host_osd_no_launcher_test)
 
     add_executable(keyboard_pad_chord_test
         tests/test_keyboard_pad_chord.c
@@ -1385,6 +1447,22 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(controller_binding_snapshot_test PRIVATE ${PSX_SDL_LIBRARIES} recomp-input::core)
     add_test(NAME controller_binding_snapshot_test COMMAND controller_binding_snapshot_test)
 
+    if(WIN32 AND PSX_SDL3)
+        foreach(mode default raw)
+            set(t controller_input_hints_${mode}_test)
+            add_executable(${t} tests/test_controller_input_hints.cpp)
+            target_include_directories(${t} PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+            target_compile_definitions(${t} PRIVATE SDL_MAIN_HANDLED PSX_SDL3=1)
+            if(mode STREQUAL "raw")
+                target_compile_definitions(${t} PRIVATE PSX_WINDOWS_RAW_MULTITAP=1)
+            endif()
+            target_link_libraries(${t} PRIVATE ${PSX_SDL_LIBRARIES})
+            add_test(NAME ${t} COMMAND ${CMAKE_COMMAND} -E env
+                --unset=SDL_JOYSTICK_RAWINPUT --unset=SDL_JOYSTICK_RAWINPUT_CORRELATE_XINPUT
+                $<TARGET_FILE:${t}>)
+        endforeach()
+    endif()
+
     add_executable(mouse_binding_suppression_test tests/test_mouse_binding_suppression.c)
     target_include_directories(mouse_binding_suppression_test PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
     target_compile_definitions(mouse_binding_suppression_test PRIVATE
@@ -1400,13 +1478,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         src/hd_texture_pack.cpp)
     target_include_directories(hd_texture_pack_test PRIVATE include)
     find_package(Threads REQUIRED)
-    target_link_libraries(hd_texture_pack_test PRIVATE Threads::Threads)
+    target_link_libraries(hd_texture_pack_test PRIVATE psx_texture_preload Threads::Threads)
     add_test(NAME hd_texture_pack_test COMMAND hd_texture_pack_test)
     add_executable(hashed_texture_pack_test
         tests/test_hashed_texture_pack.cpp
         src/hashed_texture_pack.cpp)
     target_include_directories(hashed_texture_pack_test PRIVATE include)
-    target_link_libraries(hashed_texture_pack_test PRIVATE Threads::Threads)
+    target_link_libraries(hashed_texture_pack_test PRIVATE psx_texture_preload Threads::Threads)
     target_link_libraries(hashed_texture_pack_test PRIVATE psx_texture_image_decode)
     add_test(NAME hashed_texture_pack_test COMMAND hashed_texture_pack_test)
     # Exercise real discovery/decode (including its Unicode directory) with
@@ -1418,8 +1496,15 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     set_target_properties(hashed_texture_pack_cpp20_test PROPERTIES
         CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
     target_link_libraries(hashed_texture_pack_cpp20_test PRIVATE
-        Threads::Threads psx_texture_image_decode)
+        Threads::Threads psx_texture_image_decode psx_texture_preload)
     add_test(NAME hashed_texture_pack_cpp20_test COMMAND hashed_texture_pack_cpp20_test)
+    add_executable(texture_preload_test
+        tests/test_texture_preload.cpp
+        src/hd_texture_pack.cpp
+        src/hashed_texture_pack.cpp)
+    target_link_libraries(texture_preload_test PRIVATE
+        psx_texture_preload psx_texture_image_decode Threads::Threads)
+    add_test(NAME texture_preload_test COMMAND texture_preload_test)
     add_executable(texture_image_decode_test tests/test_texture_image_decode.cpp)
     target_link_libraries(texture_image_decode_test PRIVATE psx_texture_image_decode)
     add_test(NAME texture_image_decode_test COMMAND texture_image_decode_test
@@ -1482,6 +1567,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_native_guncon_host.py
             --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER})
     endif()
+    # [video] integer_scaling: the picture in whole steps.
+    add_executable(integer_fit_test tests/test_integer_fit.c)
+    target_include_directories(integer_fit_test PRIVATE include)
+    add_test(NAME integer_fit_test COMMAND integer_fit_test)
     add_executable(guncon_map_test tests/test_guncon_map.c)
     target_include_directories(guncon_map_test PRIVATE include)
     if(NOT MSVC)
@@ -3784,7 +3873,7 @@ endif()
 if(BUILD_TESTING)
     foreach(fixture pgxp_session_test pgxp_session_hooks_test mod_runtime_test netplay_view_mods_test mod_runtime_cache_test mod_resident_test)
         target_sources(${fixture} PRIVATE src/texture_pack_install.cpp src/hashed_texture_pack.cpp tests/texture_install_stb.cpp)
-        target_link_libraries(${fixture} PRIVATE psx_texture_image_decode Threads::Threads)
+        target_link_libraries(${fixture} PRIVATE psx_texture_image_decode psx_texture_preload Threads::Threads)
     endforeach()
 endif()
 

@@ -118,6 +118,19 @@ for line, kind in SITES:
         f"the exit after {line} must be of kind {kind}"
     )
 
+# A mod session starts after Play has closed the launcher. Every way it can
+# fail names its reason, and both callers show it before they exit.
+session = MAIN[MAIN.index("auto start_mod_session = [&](bool netplay) -> bool {"):]
+session = session[: session.index("\n    };\n")]
+assert "return mod_session_failed(" in session
+assert not re.search(r"return false;", session), "a failed mod session must say why"
+calls = [m.start() for m in re.finditer(r"if \(!start_mod_session\(net_cfg\.enabled\)\) \{", MAIN)]
+assert len(calls) == 2
+for at in calls:
+    body = MAIN[at : at + 400]
+    assert re.search(r'const int refused = refuse_start\("mods", "Mods could not be started",', body)
+    assert "mod_session_error" in body and "return refused;" in body
+
 # A setup program links no game and no BIOS code. Its refusal has its own
 # kind, so a report from the kit's own exe is told from a product's.
 assert re.search(
@@ -142,11 +155,9 @@ config = before_frame[before_frame.index('"psxrecomp: failed to load --game %s: 
 assert 'psx_start_refusal_set("config_unreadable",' in config
 assert 'psx_crash_trace_set_exit_origin("start_refused");' in config
 
-# The two ends that are not refusals name themselves too.
+# Closing the launcher is not a refusal and names itself too.
 closed = before_frame[before_frame.index('"psxrecomp: launcher closed; exiting.\\n"'):][:500]
 assert 'psx_crash_trace_set_exit_origin("launcher_closed");' in closed
-relaunch = before_frame[before_frame.index('"psxrecomp: relaunch after generate/rebuild\\n"'):][:300]
-assert 'psx_crash_trace_set_exit_origin("setup_relaunch");' in relaunch
 
 # What the launcher's rows said last goes into the report: a red row blocks
 # Play, and that start ends as "launcher closed".
@@ -163,7 +174,7 @@ assert re.search(r"psx_start_refusal_reset\(\);\s*/\* Execute\. \*/\s*std::fprin
 )
 
 # The document names the keys, the kinds and the rule for file names.
-for word in ("start_refused", "launcher_status", "launcher_closed", "setup_relaunch", "base name"):
+for word in ("start_refused", "launcher_status", "launcher_closed", "base name"):
     assert word in DOC, f"docs/RUN_REPORT_START.md must name {word}"
 for _, kind in SITES + [("", "config_unreadable"), ("", "setup_program")]:
     assert f"`{kind}`" in DOC, f"docs/RUN_REPORT_START.md must list the kind {kind}"

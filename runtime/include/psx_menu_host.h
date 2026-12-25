@@ -67,6 +67,23 @@ enum { PSX_MENU_SESSION_RESTART_GAME = 5,
  * the bit a row keeps the fixed lists above. */
 #define PSX_MENU_HOST_HAS_LOOK_CHOICES 1
 #define PSX_MENU_SESSION_LAUNCHER_CHOICES 0x100
+/* PsxMenuHost.setting_* are present (appended, ABI-compatible). The ids are
+ * every setting of the launcher's Settings pages (player_settings.h, plus
+ * video.fov_scale, video.fast_boot, video.bios_hle, video.low_latency_input,
+ * memcard.dir, controller.mouse_sensitivity, controller.mouse_capture) and
+ *   video.renderer      software, opengl, vulkan (when the title offers it)
+ *   video.vsync         on, immediate, adaptive, vrr
+ *   video.fullscreen    0 window, 1 borderless, 2 exclusive
+ *   video.window_width  320..7680; 0 from get: fits the display
+ *   audio.volume        0..100
+ *   hotkeys.fast_forward_speed  1..5 times real time, in tenths
+ *   hotkeys.fast_forward_mode   hold, toggle
+ * A setting of a controller device is known only when the title offers the
+ * device. Environment and command-line overrides still win. */
+#define PSX_MENU_HOST_HAS_PLAYER_SETTINGS 1
+#define PSX_MENU_SETTING_REFUSED 0    /* unknown, not valid, or not now (netplay) */
+#define PSX_MENU_SETTING_LIVE 1       /* saved, in effect from the next frame */
+#define PSX_MENU_SETTING_AT_RESTART 2 /* saved for the next start */
 
 /* request_exit */
 enum {
@@ -151,6 +168,15 @@ typedef struct PsxMenuHost {
      * the label of choice index, NULL past the last or for an on/off row.
      * The text stays valid for the process. */
     const char *(*session_choice)(int setting, int index);
+    /* Player settings by their settings.toml name, "section.key"
+     * (PSX_MENU_HOST_HAS_PLAYER_SETTINGS, below). get writes the value as
+     * text: the player's choice, or the title's own value when there is none.
+     * It returns 1, or 0 for an unknown setting or a buffer that is too small.
+     * set and reset return PSX_MENU_SETTING_*; reset removes the player's
+     * choice, so the title's own value counts again. Both save settings.toml. */
+    int  (*setting_get)(const char *id, char *out, int cap);
+    int  (*setting_set)(const char *id, const char *value);
+    int  (*setting_reset)(const char *id);
 } PsxMenuHost;
 
 typedef struct PsxMenuProvider {

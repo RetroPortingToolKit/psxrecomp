@@ -75,6 +75,19 @@ into `licenses/`. Developers can use the verified archive or an explicit
 `FETCHCONTENT_SOURCE_DIR_PSX_LIBWEBP` / `PSX_LIBWEBP_SOURCE_DIR` source override.
 PNG and JPEG continue to use the existing shared stb_image implementation.
 
+## LZ4 - HD texture preload
+
+The runtime builds the block implementation (`lib/lz4.c`) from
+[LZ4 1.10.0](https://github.com/lz4/lz4/releases/tag/v1.10.0) by Yann Collet
+under **BSD-2-Clause**. The release archive and SHA-256 are pinned in
+`third_party/deps.manifest`. Redistribute `runtime/licenses/lz4-LICENSE.txt`
+with binaries that include it. No DLL or command-line tool is required.
+
+`PSX_HD_TEXTURE_LZ4` defaults to ON. For offline builds, stage the archive
+with `tools/ci/vendor_deps.sh psx_lz4` or set `FETCHCONTENT_SOURCE_DIR_PSX_LZ4`
+to an extracted tree. Offline bundles without LZ4 and builds configured
+with `-DPSX_HD_TEXTURE_LZ4=OFF` retain uncompressed RGBA.
+
 ## xBR — edge-directed texture filter (Hyllian)
 
 The `texture_filtering = "xbr"` mode in `runtime/src/gpu_gl_renderer.c`

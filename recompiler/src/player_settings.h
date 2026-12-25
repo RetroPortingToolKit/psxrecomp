@@ -60,6 +60,7 @@ inline const PlayerSettingSpec kExtraPlayerSettings[] = {
     {"video","crt_filter","Screen model","Display",PlayerSettingKind::Choice,0,0,"raw,crt,composite,trinitron",kCrtFilter},
     {"video","scanlines","Scanlines","Display",PlayerSettingKind::Boolean,0,1,"",kCrtFilter},
     {"video","scanline_strength","Scanline strength (0-1)","Display",PlayerSettingKind::Number,0,1,"",kCrtFilter},
+    {"video","integer_scaling","Whole-pixel scaling","Display",PlayerSettingKind::Boolean,0,1,"",kImageFiltering},
     {"video","antialiasing","Smooth scaling","Display",PlayerSettingKind::Boolean,0,1,"",kImageFiltering},
     {"video","texture_filtering","Texture filtering","Display",PlayerSettingKind::Choice,0,0,"nearest,bilinear,stable,xbr",kImageFiltering},
     {"video","fmv_filter","Movie filtering","Display",PlayerSettingKind::Choice,0,0,"nearest,bilinear,sharp,bicubic",kImageFiltering},

@@ -36,7 +36,7 @@ def _run(cmd: list[str], cwd: Path, dry_run: bool) -> tuple[bool, str]:
             cmd,
             cwd=str(cwd),
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             check=False,
         )
     except OSError as exc:
@@ -1062,7 +1062,7 @@ def op_record_framework_pins(root: Path, options: MigrateOptions) -> ApplyResult
         # POSIX-style paths: Git Bash / MSYS2 read backslashes as escapes.
         [bash, record.as_posix(), "--root", root.as_posix()],
         capture_output=True,
-        text=True,
+        text=True, encoding="utf-8", errors="replace",
         check=False,
         cwd=str(root),
     )

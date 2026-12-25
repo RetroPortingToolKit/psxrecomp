@@ -68,7 +68,7 @@ def toolchain_bin_runs(bin_dir: Path, log=None) -> bool:
         proc = subprocess.run(
             [str(cmake), "--version"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=45,
             check=False,
         )
@@ -967,7 +967,7 @@ def ensure_toolchain(
             if command:
                 try:
                     result = subprocess.run([command, "--version"], capture_output=True,
-                                            text=True, timeout=30, check=False)
+                                            text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
                     if result.returncode == 0:
                         resolved.append(command)
                         continue

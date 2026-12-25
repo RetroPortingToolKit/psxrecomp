@@ -100,7 +100,7 @@ No step warns and then continues.
    explicitly recorded portable unprofiled build.
 5. **Stage.** Stages these items:
    - the executable and its version stamp
-   - launcher assets
+   - launcher assets (recomp-ui builds only)
    - OpenBIOS and its MIT notice
    - `game.toml` and `game_options.toml`
    - the mod catalog, checked against the build's own catalog list.
@@ -162,6 +162,13 @@ derived from it. Configure fails in these cases:
 A tree configured with no channel is a dev build. The packager configures its
 own tree with the channel, then reads it back before staging.
 
+### Titles with their own launcher
+
+A title that declares `launcher = "external"` in `title.toml`, or whose build
+sets `PSX_RECOMP_UI=OFF`, ships without recomp-ui: no recomp-ui commit, assets,
+box art or licence is required or packaged. Every other check is unchanged. Add
+the external launcher's own files and notices through `[payload]`.
+
 ## `packaging/release.toml`
 
 Unknown keys are errors, so a typo cannot silently drop a step.
@@ -178,7 +185,7 @@ version_file = "packaging/release/VERSION"   # raw text = PSX_GAME_VERSION and @
 # player_game_toml = "game.toml"      # shipped config (default = game_toml)
 # runtime_target = "psx-runtime"
 # zip_folder = "MediEvilIIRecomp"     # optional single top-level ZIP folder
-launcher_boxart = "launcher_assets/img/boxart.tga"   # staged copy must match
+launcher_boxart = "launcher_assets/img/boxart.tga"   # staged copy must match (recomp-ui only)
 
 [build]
 cmake_args = ["-DPSX_SDL_BACKEND=SDL3", "-DPSX_PGXP_VARIANT=OFF"]

@@ -1,7 +1,7 @@
 /* host_osd.c — top-left toast messages for host hotkeys / savestate results.
  *
- * Visual OSD is gated on RECOMP_LAUNCHER (recomp-ui bundled). Volume state
- * remains available for headless / launcher-less builds. */
+ * Visual OSD is gated on RECOMP_LAUNCHER (recomp-ui bundled) or
+ * PSX_HOST_OSD=ON. Volume state remains available without it. */
 
 #include "host_osd.h"
 #ifdef PSX_SPEEDRUN
@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#if defined(RECOMP_LAUNCHER)
+#if defined(RECOMP_LAUNCHER) || defined(PSX_HOST_OSD)
 #define HOST_OSD_VISUAL 1
 #else
 #define HOST_OSD_VISUAL 0
