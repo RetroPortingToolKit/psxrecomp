@@ -638,7 +638,7 @@ static int do_load(CPUState *cpu, uint32_t tick)
     (void)gpu_hd_textures_residency_save(&rollback_hd, &rollback_hd_size);
     loaded = boot_state_load_buffer_checked(data, size, s_bios, s_entry, cpu,
                                             resume_pc_ok);
-    if (!loaded) {
+    if (!loaded && boot_state_load_unfinished()) {
         (void)boot_state_load_buffer_quiet(rollback, rollback_size, s_bios, s_entry, cpu);
         if (rollback_hd)
             (void)gpu_hd_textures_residency_load(rollback_hd, rollback_hd_size);

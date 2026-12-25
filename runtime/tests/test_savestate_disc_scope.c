@@ -10,7 +10,7 @@
  *   - the mounted disc's own state wins over another disc's;
  *   - the load is refused, and disc 1 stays mounted, when disc 2 cannot be
  *     mounted, when the state is refused after the mount, or when its header
- *     is not this build's;
+ *     is not this build's. Only a load that changed the machine is undone;
  *   - netplay, and a recorded input replay, see only the mounted disc;
  *   - only a player's own load takes a state from another build, and the slot
  *     check gives the same answer;
@@ -49,6 +49,8 @@ static char s_loaded_path[700];
 static int  s_load_result = 1;
 static int  s_header_ok = 1;
 static int  s_rollbacks;
+static int  s_refuse_late, s_unfinished; /* refused once the state was applied */
+static int  s_hd_live, s_hd_restores;
 static const char kExternalState[] = "external state";
 static int  s_saves;
 
@@ -59,7 +61,8 @@ int boot_state_load_checked(const char* path, uint32_t bios, uint32_t entry,
                             CPUState* cpu, BootStateResumeAccept accept) {
     (void)bios; (void)entry; (void)accept;
     snprintf(s_loaded_path, sizeof(s_loaded_path), "%s", path);
-    if (s_load_result) cpu->pc = RESUME_PC;
+    if (s_load_result || s_refuse_late) cpu->pc = RESUME_PC;
+    if (s_refuse_late) { s_unfinished = 1; s_hd_live = 0; return 0; }
     return s_load_result;
 }
 int boot_state_load_buffer_checked(const uint8_t* data, size_t size, uint32_t bios,
@@ -71,10 +74,13 @@ int boot_state_load_buffer_checked(const uint8_t* data, size_t size, uint32_t bi
 }
 int boot_state_load_buffer_quiet(const uint8_t* data, size_t size, uint32_t bios,
                                  uint32_t entry, CPUState* cpu) {
-    (void)data; (void)size; (void)bios; (void)entry; (void)cpu;
+    (void)data; (void)size; (void)bios; (void)entry;
     s_rollbacks++;
+    s_unfinished = 0;
+    cpu->pc = 0x80010000u;
     return 1;
 }
+int boot_state_load_unfinished(void) { return s_unfinished; }
 int boot_state_save_buffer_raw(const CPUState* cpu, uint32_t bios, uint32_t entry,
                                uint8_t** data, size_t* size) {
     (void)cpu; (void)bios; (void)entry;
@@ -172,8 +178,15 @@ void gpu_get_display_info(GpuDisplayInfo* out) { memset(out, 0, sizeof(*out)); o
 uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* di, uint32_t x, uint32_t y) {
     (void)di; (void)x; (void)y; return 0;
 }
-int gpu_hd_textures_residency_save(uint8_t** data, size_t* size) { (void)data; (void)size; return 0; }
-int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) { (void)data; (void)size; return 0; }
+int gpu_hd_textures_residency_save(uint8_t** data, size_t* size) {
+    if (!s_hd_live) return 0;
+    *data = (uint8_t*)malloc(1);
+    *size = 1;
+    return *data != NULL;
+}
+int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) {
+    (void)data; (void)size; s_hd_live = 1; s_hd_restores++; return 1;
+}
 
 /* ---- helpers --------------------------------------------------------------- */
 
@@ -305,7 +318,7 @@ static void nonidentity_program_tokens(CPUState* cpu) {
     s_load_result=0;
     CHECK(!load(cpu,7));
     CHECK(s_mounted==1 && s_mount_disc==2 && savestate_disc_scope()==2);
-    CHECK(s_rollbacks==1 && s_rewind_discards==0);
+    CHECK(s_rollbacks==0 && s_rewind_discards==0);
     unplant(4,7);
 }
 
@@ -342,7 +355,7 @@ static void refusals_keep_the_disc(CPUState* cpu) {
     CHECK(!load(cpu, 6));
     CHECK(s_mounted == 1 && savestate_disc_scope() == 1 && s_end_calls == 0);
     CHECK(strstr(s_refusal, "needs disc 2") != NULL);
-    CHECK(s_rollbacks == 1 && s_rewind_discards == 0);
+    CHECK(s_rollbacks == 0 && s_rewind_discards == 0);
 
     /* Disc 2 mounts, then the state is refused: disc 1 goes back. */
     launch(1, 2);
@@ -350,7 +363,17 @@ static void refusals_keep_the_disc(CPUState* cpu) {
     CHECK(!load(cpu, 6));
     CHECK(s_begin_calls == 1 && s_end_calls == 1 && s_mounted == 1);
     CHECK(savestate_disc_scope() == 1 && s_rewind_discards == 0);
-    CHECK(s_notify_failed == 1 && s_rollbacks == 1);
+    CHECK(s_notify_failed == 1 && s_rollbacks == 0);
+
+    /* Refused once it is applied: the machine and its replacement pictures
+     * go back to what they were. */
+    launch(1, 2);
+    s_refuse_late = s_hd_live = 1;
+    s_hd_restores = 0;
+    CHECK(!load(cpu, 6));
+    CHECK(s_rollbacks == 1 && cpu->pc == 0x80010000u && s_mounted == 1);
+    CHECK(s_hd_live && s_hd_restores == 1);
+    s_refuse_late = s_hd_live = 0;
 
     /* Not a state of this build: nothing is mounted, and the player is told. */
     launch(1, 2);
