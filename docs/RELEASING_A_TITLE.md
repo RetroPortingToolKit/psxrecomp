@@ -74,6 +74,38 @@ with an artifact but no matching checksum is incomplete.
    selected pairs and run `sha256sum -c ./*.sha256` in their directory. A
    missing sidecar or failed checksum blocks publication.
 
+## Save states from an older release
+
+A player's own load takes a save state from an older build of the title when it
+fits the new one. All of these must match:
+
+- the BIOS, the game, and the size of main memory;
+- the save format: `BOOT_STATE_VERSION` and `BOOT_STATE_FORMAT_REVISION`;
+- the faithful or enhanced profile, the PGXP or widescreen code flavor, and
+  `PSX_SAVESTATE_IMPL_TAG`;
+- the extra memory of mods and enhancements, and the mods that keep data in the
+  state;
+- the address the game resumes at, which must be in game memory. A save made
+  while the BIOS runs waits up to half a second for game code.
+
+Otherwise the state is refused and the running game does not change. The log says
+what differs, and `savestate_slot_compatible()` (`savestate.h`) gives the same
+text for one slot, so a menu can mark such states. Netplay, rewind, input
+recordings and checkpoints always need the exact build.
+
+Before a release:
+
+- Try one state from the release before it. If states are refused, say so in the
+  release notes and tell players to save to the memory card before they update.
+  Memory cards are not affected.
+- States from toolkit versions before this record existed (`no_build_record` in
+  the log) stay with their own build.
+- The check cannot see a change in your own mods or hooks that gives their saved
+  memory a new meaning. Change their data version when that happens.
+- When you change a save state section, raise one of the two format numbers.
+  `runtime/tests/test_save_state_format.py` fails until you do. Old states are
+  then refused, not misread.
+
 ## What the command does
 
 Any failure ends with `PACKAGING FAILED: <reason>` and a non-zero exit code.

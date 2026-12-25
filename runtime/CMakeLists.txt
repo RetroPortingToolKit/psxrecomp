@@ -621,6 +621,15 @@ if(BUILD_TESTING)
         target_link_options(mod_snapshot_boot_state_test PRIVATE -flto -Wl,--gc-sections)
         target_link_libraries(mod_snapshot_boot_state_test PRIVATE ZLIB::ZLIB)
         add_test(NAME mod_snapshot_boot_state_test COMMAND mod_snapshot_boot_state_test)
+        add_executable(portable_save_states_test
+            tests/test_portable_save_states.c src/mod_snapshot.c)
+        target_include_directories(portable_save_states_test PRIVATE include src)
+        target_compile_definitions(portable_save_states_test PRIVATE PSX_COSIM=1)
+        target_compile_options(portable_save_states_test PRIVATE
+            -O2 -flto -ffunction-sections -fdata-sections -UNDEBUG)
+        target_link_options(portable_save_states_test PRIVATE -flto -Wl,--gc-sections)
+        target_link_libraries(portable_save_states_test PRIVATE ZLIB::ZLIB)
+        add_test(NAME portable_save_states_test COMMAND portable_save_states_test)
         add_executable(boot_state_impl_tag_test tests/test_boot_state_handoff.c src/mod_snapshot.c)
         target_include_directories(boot_state_impl_tag_test PRIVATE include src)
         target_compile_definitions(boot_state_impl_tag_test PRIVATE PSX_COSIM=1 PSX_SAVESTATE_IMPL_TAG=0x54474801u)
@@ -688,6 +697,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     set(PSX_GL_READBACK_COMPILER_BIN "${_gl_test_default_bin}" CACHE PATH "GCC/MinGW bin for GL fixture")
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        # A changed save state format has a new number, so that a later build
+        # refuses the old states.
+        add_test(NAME save_state_format_test COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_save_state_format.py")
         # Every writer of guest RAM that bypasses psx_write_* tells the
         # kernel-bless table (psx_kernel_bless_note_range) next to the write.
         add_test(NAME raw_ram_writers_test COMMAND "${Python3_EXECUTABLE}" -B
