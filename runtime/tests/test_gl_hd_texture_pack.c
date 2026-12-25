@@ -888,6 +888,22 @@ int main(int argc,char** argv) {
         check(after_draw.applied_draws>before_draw.applied_draws,"the restored upload's draw applied a replacement");
         free(res);
     }
+    /* Numeric names in replacements/, the folder of the hashed format. */
+    {
+        char numeric_root[2304],numeric_png[2400];
+        snprintf(numeric_root,sizeof(numeric_root),"%s/numeric",argv[1]);
+        snprintf(numeric_png,sizeof(numeric_png),"%s/replacements/%x-0.png",numeric_root,
+                 hd_texture_crc32_words_le(source_words,16));
+        bf=fopen(numeric_png,"wb"); check(bf!=NULL,"numeric PNG open");
+        if(bf){check(png_write_rgba(bf,beetle_rgba,16,16),"numeric PNG fixture");fclose(bf);}
+        check(gpu_hd_textures_configure(numeric_root,1,0,error,sizeof(error)),"numeric names in replacements open");
+        state(); gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
+        gr_fill_rect(0,0,16,16,0x001f);
+        gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page); capture();
+        check(sample(16,16)[0]>200 && sample(16,16)[1]<20,"numeric names in replacements are drawn");
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"Beetle session after the numeric pack");
+        gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
+    }
     adv_hd_cases(beetle_root);
     /* Smooth motion with an HD pack: the same 30 Hz game (each frame shown
      * twice) with generation off, then forced on. Real frames and native VRAM
