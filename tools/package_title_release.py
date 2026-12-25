@@ -76,6 +76,7 @@ TOOLS = Path(__file__).resolve().parent
 FRAMEWORK = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 import runtime_hot_pgo
+from utf8_console import use_utf8_console
 
 CHANNELS = ('public', 'playtest')
 DIAGNOSTICS_DEFAULTS = {'recording': True, 'osd': False}
@@ -156,7 +157,9 @@ def run(command, what, cwd=None, env=None, capture=False):
     kwargs = dict(cwd=str(cwd) if cwd else None, env=env, stdin=subprocess.DEVNULL,
                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if os.name == 'nt':
-        kwargs['creationflags'] = CREATE_NO_WINDOW
+        # A console of its own would read batch files in the legacy code page, so
+        # share this process's (hidden when it had none) once that is UTF-8.
+        kwargs['creationflags'] = 0 if use_utf8_console() else CREATE_NO_WINDOW
     try:
         process = subprocess.Popen(command, **kwargs)
     except OSError as error:

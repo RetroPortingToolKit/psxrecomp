@@ -12,12 +12,15 @@ from pathlib import Path
 _TOOLKIT = Path(__file__).resolve().parent.parent
 if str(_TOOLKIT) not in sys.path:
     sys.path.insert(0, str(_TOOLKIT))
+if str(_TOOLKIT.parent) not in sys.path:
+    sys.path.append(str(_TOOLKIT.parent))
 
 from project_studio import __version__  # noqa: E402
 from project_studio.detect import audit_project  # noqa: E402
 from project_studio.models import MigrateOptions  # noqa: E402
 from project_studio.ops import apply_plan, list_ops  # noqa: E402
 from project_studio.plan import build_plan  # noqa: E402
+from utf8_console import use_utf8_console  # noqa: E402
 
 
 def _print_audit(report, *, as_json: bool) -> int:
@@ -2368,6 +2371,7 @@ def main(argv: list[str] | None = None) -> int:
                 stream.reconfigure(errors="replace")
             except (ValueError, OSError):
                 pass
+    use_utf8_console()
     ap = build_parser()
     args = ap.parse_args(argv)
     return int(args.func(args))

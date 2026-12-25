@@ -1293,6 +1293,12 @@ if(BUILD_TESTING)
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_cli_rebuild_host.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        # Build children read CMake's UTF-8 batch files from any folder.
+        add_test(
+            NAME utf8_console
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_utf8_console.py
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         # update_disc_set.py writes in-project discs relative with '/' so one
         # game.toml resolves on every host.
         add_test(
