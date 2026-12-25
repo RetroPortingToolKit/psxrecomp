@@ -23320,6 +23320,15 @@ int main(int argc, char** argv) {
      * precedes them either way. A netplay clear leaves no plan, so nothing
      * activates and the session stays vanilla. */
     const int configured_audio_buffer_ms = resolved_audio_buffer_ms;
+    /* Why start_mod_session() returned false. Every false return sets it: this
+     * runs after Play has closed the launcher, so an exit that only wrote to
+     * stderr looked like "nothing happens when Play is clicked". */
+    std::string mod_session_error;
+    auto mod_session_failed = [&](const std::string& reason) {
+        mod_session_error = reason;
+        std::fprintf(stderr, "psxrecomp: mod session failed: %s\n", reason.c_str());
+        return false;
+    };
     auto start_mod_session = [&](bool netplay) -> bool {
         mod_runtime_set_progress_hook(starvation_watchdog_heartbeat);
         /* Clear game-owned controller overrides/policies and load/disc-speed
@@ -23361,9 +23370,7 @@ int main(int argc, char** argv) {
          * retire registrations first, after renderer/audio/window teardown. */
         if (!mod_texture_banks_begin_session(PSX_MOD_SESSION_RESOURCES) ||
             !psx_mod_memory_begin_session(PSX_MOD_SESSION_RESOURCES)) {
-            std::fprintf(stderr,
-                         "psxrecomp: cannot reset enhancement resources at session start\n");
-            return false;
+            return mod_session_failed("The mods' enhancement resources could not be prepared.");
         }
         /* Netplay own-view mods: the widescreen margin follows them into the
          * sandboxed own view only; the shared game keeps the stock cull. */
@@ -23378,31 +23385,27 @@ int main(int argc, char** argv) {
         mod_runtime_activate_plugins();
 #ifdef PSX_SPEEDRUN
         if (!psx_mod_feature_active(PSX_RUN_ID, "recording") || netplay) {
-            std::fprintf(stderr, "psxrecomp: speedrun requires local recording.\n");
-            return false;
+            return mod_session_failed("A speedrun needs its local recording turned on.");
         }
 #endif
         if (const char* error = mod_runtime_activation_error()) {
-            std::fprintf(stderr,"psxrecomp: %s\n",error);
-            return false;
+            return mod_session_failed(error);
         }
         resolved_audio_buffer_ms = psx_audio_sync_target(configured_audio_buffer_ms);
         func_override_install();
         if (!psx_mod_immediate_session_valid()) {
-            std::fprintf(stderr, "psxrecomp: immediate-selector enhancements are offline-only\n");
-            return false;
+            return mod_session_failed("A selected mod works offline only.");
         }
         std::string save_scope, save_error;
         if (!PSXRecompV4::mod_runtime_savestate_scope(save_scope, &save_error) ||
             !savestate_set_content_scope(save_scope.c_str())) {
             (void)savestate_set_content_scope("invalid");
-            std::fprintf(stderr, "psxrecomp: cannot establish save-state scope: %s\n", save_error.c_str());
-            return false;
+            return mod_session_failed("Save states could not be tied to the selected mods: " +
+                                      save_error);
         }
         if (netplay && memcard_extension_codec_active()) {
-            std::fprintf(stderr,
-                "psxrecomp: selected mod uses extended memory cards, which are unsupported in netplay\n");
-            return false;
+            return mod_session_failed(
+                "A selected mod uses extended memory cards, which online play does not support.");
         }
         const PSXModNetplayProfile* profile = psx_mod_netplay_profile();
         if (netplay && profile && profile->fixed_aspect_mask) {
@@ -23443,8 +23446,10 @@ int main(int argc, char** argv) {
         return true;
     };
     if (!start_mod_session(net_cfg.enabled)) {
+        const int refused = refuse_start("mods", "Mods could not be started",
+            "The game cannot start with the selected mods.\n\n" + mod_session_error);
         SDL_Quit();
-        return 1;
+        return refused;
     }
 
     /* Re-apply the resolved language to the translation layer. text_xlate_init
@@ -26012,8 +26017,10 @@ soft_return_lobby:
                 g_video_aspect_den = 3;
             }
             if (!start_mod_session(net_cfg.enabled)) {
+                const int refused = refuse_start("mods", "Mods could not be started",
+                    "The game cannot start with the selected mods.\n\n" + mod_session_error);
                 SDL_Quit();
-                return 1;
+                return refused;
             }
             disc_path_str = session_disc_path(resolved_disc);
             std::printf("psxrecomp: rematch from lobby (netplay=%d)\n",
