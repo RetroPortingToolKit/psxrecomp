@@ -2227,25 +2227,31 @@ static const char *TEX_FS =
     "  }\n"
     "  return sum;\n"
     "}\n"
-    "vec4 hd_texel(vec2 uv){\n"
+    /* centre: the fragment's own position; uv may be a footprint tap beside it. */
+    "vec4 hd_texel(vec2 uv, vec2 centre){\n"
     "  ivec2 p=ivec2(floor(uv)); vec2 f=fract(uv);\n"
     "  ivec4 tw=ivec4(v_twin&31,(v_twin>>5)&31,(v_twin>>10)&31,(v_twin>>15)&31);\n"
     "  if((tw.x|tw.y)!=0) p=((p & ivec2(255)) & ~(tw.xy*8)) | ((tw.zw & tw.xy)*8);\n"
     "  else {\n"
-    /* No page wrap before this clamp: a footprint tap just outside the page
-     * (v=-0.1 on a tile at v=0) would wrap to 255 and clamp to the opposite
-     * edge of the tile, a 1px line of the wrong row at the border. */
+    /* Clamp in the page the fragment itself samples, then wrap: a footprint
+     * tap just outside that page (v=-0.1 on a tile at v=0) stays on the near
+     * edge instead of wrapping to 255 and the opposite edge of the tile. A
+     * primitive that runs past 255 has bounds 0..255 and still repeats. */
     /* Clamped to the primitive's UV bounds: the sub-texel position goes to
      * the clamped edge too. Keeping the fraction of an outside sample
      * (u=39.99 -> texel 40 at 0.99) reads the replacement deep inside the
      * edge texel, a 1px sliver of the next glyph at the sprite border. */
-    "    ivec2 q=clamp(p,v_limits.xy,v_limits.zw);\n"
+    "    vec2 mid=vec2(v_limits.xy+v_limits.zw+ivec2(1))*0.5;\n"
+    "    ivec2 pg=ivec2(floor((centre-mid)/256.0+0.5))*256;\n"
+    "    ivec2 q=clamp(p,pg+v_limits.xy,pg+v_limits.zw);\n"
     "    f=vec2(q.x>p.x?0.0:(q.x<p.x?0.999:f.x), q.y>p.y?0.0:(q.y<p.y?0.999:f.y));\n"
-    "    p=q;\n"
+    "    p=q-pg;\n"
     "  }\n"
-    "  vec2 t=(vec2(p)+f-v_hd_source.xy)/v_hd_source.zw;\n"
-    /* Identical uploads side by side match as one repeated replacement. */
-    "  if(v_hd_mode==1 || v_hd_mode==5) t=fract(t);\n"
+    "  vec2 o=vec2(p)-v_hd_source.xy;\n"
+    /* Identical uploads side by side match as one repeated replacement. Whole
+     * texels: fract() of a position rounded up to 1.0 would read the far edge. */
+    "  if(v_hd_mode==1 || v_hd_mode==5) o=vec2(ivec2(o+0.5)%ivec2(v_hd_source.zw+0.5));\n"
+    "  vec2 t=(o+f)/v_hd_source.zw;\n"
     "  ivec2 size=textureSize(u_hd_texture,0);\n"
     "  ivec2 at=clamp(ivec2(floor(t*vec2(size))),ivec2(0),size-ivec2(1));\n"
     "  return texelFetch(u_hd_texture,at,0);\n"
@@ -2255,11 +2261,12 @@ static const char *TEX_FS =
      * primitive's own UV bounds so atlas neighbours cannot bleed in. A texture
      * window (repeat) or a UV outside the page stays on hd_texel. */
     "vec4 hd_texel_filtered(vec2 uv, vec2 dx, vec2 dy){\n"
-    "  if((v_twin&1023)!=0 || any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(256.0)))) return hd_texel(uv);\n"
+    "  if((v_twin&1023)!=0 || any(lessThan(uv,vec2(0.0))) || any(greaterThanEqual(uv,vec2(256.0)))) return hd_texel(uv,uv);\n"
     "  vec2 sz=vec2(textureSize(u_hd_texture,0));\n"
     "  vec2 lo=(vec2(v_limits.xy)-v_hd_source.xy)/v_hd_source.zw+0.5/sz;\n"
     "  vec2 hi=(vec2(v_limits.zw)+1.0-v_hd_source.xy)/v_hd_source.zw-0.5/sz;\n"
     "  vec2 t=clamp((uv-v_hd_source.xy)/v_hd_source.zw,lo,max(lo,hi));\n"
+    /* As in hd_texel; inside one upload t stays off 0 and 1 (lo, hi). */
     "  if(v_hd_mode==1 || v_hd_mode==5) t=fract(t);\n"
     "  return textureGrad(u_hd_texture,t,dx/v_hd_source.zw,dy/v_hd_source.zw);\n"
     "}\n"
@@ -2356,14 +2363,14 @@ static const char *TEX_FS =
     "    vec3 sum=vec3(0.0); int hit=0; stp=0;\n"
     "    for(int j=0;j<n;++j) for(int i=0;i<n;++i){\n"
     "      vec2 o=dx*((float(i)+0.5)/float(n)-0.5)+dy*((float(j)+0.5)/float(n)-0.5);\n"
-    "      vec4 t=hd_texel(uv+o);\n"
+    "      vec4 t=hd_texel(uv+o,uv);\n"
     "      int raw=t.a<0.5 ? 0 : palette_at(v_clut.x+int(t.r*255.0+0.5),v_clut.y);\n"
     "      if(raw!=0){ sum+=col5(raw); if(hit==0) stp=(raw>>15)&1; ++hit; }\n"
     "    }\n"
     "    if(hit*2<n*n) discard;\n"
     "    rgb=sum/float(hit);\n"
     "  } else if (v_hd_mode != 0) {\n"
-    "    vec4 hd=fmode!=0 ? hd_texel_filtered(uv,dx,dy) : hd_texel(uv);\n"
+    "    vec4 hd=fmode!=0 ? hd_texel_filtered(uv,dx,dy) : hd_texel(uv,uv);\n"
     "    /* A replacement's white is 255; the surface's is 248 in the k*8 basis. */\n"
     "    rgb=u_accurate != 0 ? hd.rgb*(248.0/255.0) : hd.rgb;\n"
     "    if(v_hd_mode==1){\n"

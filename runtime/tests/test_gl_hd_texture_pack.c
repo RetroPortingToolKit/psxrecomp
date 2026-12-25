@@ -578,6 +578,40 @@ static void indexed_page_edge_scene(const char* root) {
     check(sample(8,22)[0]>200&&sample(62,10)[0]>200,"page edge far row and column still draw");
 }
 
+/* A sprite may run past u=255 and continue at u=0 of the same page (scrolling
+ * backgrounds), forwards or mirrored. Its replacement must do the same. */
+static void page_wrap_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    static uint16_t words[64*256];uint16_t palette[16]={0};
+    for(int n=0;n<64*256;++n) words[n]=(n%64)<4?0x9999:0x8888;   /* u 0..15 blue, else red */
+    palette[8]=0x001f; palette[9]=0x7c00;
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,64*256));
+    static uint8_t rgba[512*512*4];
+    for(int n=0;n<512*512;++n) { rgba[n*4]=n%512<32?9:8; rgba[n*4+3]=255; }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"page wrap fixture opens");
+    if(f){check(png_write_rgba(f,rgba,512,512),"page wrap fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"page wrap session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(512,0,64,256,words);
+    const int bounds[4]={0,0,255,3};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image) && image.alpha_mode==5;
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"page wrap replacement is selected");
+    gr_fill_rect(0,0,16,16,0);
+    gr_draw_textured_rect(0,0,16,4,248,0,0,300,8u);
+    gr_draw_textured_rect_scaled(0,8,16,4,7,0,-9,4,0,300,8u);capture();
+    int bad=0;
+    for(int x=1;x<63;++x) {
+        const int far_side=x>=32;if(x==31||x==32) continue;
+        if((sample(x,8)[2]>200)!=far_side||(sample(x,8)[0]>200)==far_side) ++bad;
+        if((sample(x,40)[2]>200)==far_side||(sample(x,40)[0]>200)!=far_side) ++bad;
+    }
+    check(bad==0,"a replacement drawn past the page edge repeats from the other side");
+}
+
 /* A replacement with the native texture's colour must not look brighter than
  * the native texture beside it: both are white here. */
 static void replacement_brightness_scene(const char* root) {
@@ -1087,6 +1121,7 @@ int main(int argc,char** argv) {
     }
     indexed_palette_scene(argv[1]);
     indexed_page_edge_scene(argv[1]);
+    page_wrap_scene(argv[1]);
     replacement_brightness_scene(argv[1]);
     block_restore_scene(argv[1]);
     side_by_side_scene(argv[1]);
