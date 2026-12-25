@@ -472,15 +472,18 @@ extern "C" void gpu_hd_textures_begin_copy(int sx, int sy, int dx, int dy, int w
     if (!session || !native_vram) return;
     session->copy_pending = false;
     if (width < 1 || width > 1024 || height < 1 || height > 512) { gpu_hd_textures_reset_tracking(); return; }
-    hd_texture_pack_invalidate(session->beetle, dx & 1023, dy & 511, width, height);
+    const bool carried = hd_texture_pack_begin_copy(session->beetle, sx & 1023, sy & 511,
+        dx & 1023, dy & 511, width, height) > 0;
     session->copy_pending = hashed_texture_pack_begin_copy(session->hashed, sx & 1023, sy & 511,
         dx & 1023, dy & 511, width, height, native_vram, kVramWords) > 0;
     if (!session->copy_pending)
         hashed_texture_pack_invalidate(session->hashed, dx & 1023, dy & 511, width, height);
+    session->copy_pending |= carried;
 }
 extern "C" void gpu_hd_textures_end_copy(void) {
     if (!session || !session->copy_pending) return;
     session->copy_pending = false;
+    hd_texture_pack_end_copy(session->beetle, native_vram, kVramWords);
     if (hashed_texture_pack_end_copy(session->hashed, native_vram, kVramWords) < 0)
         gpu_hd_textures_reset_tracking();
 }

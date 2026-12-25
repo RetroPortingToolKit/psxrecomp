@@ -131,6 +131,22 @@ void hd_texture_pack_invalidate(HdTexturePack* pack,
                                 uint16_t y,
                                 uint16_t width_words,
                                 uint16_t height);
+/* VRAM to VRAM copies carry the residency of the uploads they copy, whole or
+ * in part. begin runs before the copy: it drops what the destination held and
+ * returns how many uploads the source rectangle shows. end runs after it and
+ * keeps them only when the destination words equal the source words (the mask
+ * bit can alter or skip some). A copy that wraps or overlaps itself carries
+ * nothing. */
+int hd_texture_pack_begin_copy(HdTexturePack* pack,
+                               uint16_t src_x,
+                               uint16_t src_y,
+                               uint16_t dst_x,
+                               uint16_t dst_y,
+                               uint16_t width_words,
+                               uint16_t height);
+int hd_texture_pack_end_copy(HdTexturePack* pack,
+                             const uint16_t* vram,
+                             size_t vram_word_count);
 void hd_texture_pack_reset_tracking(HdTexturePack* pack);
 
 /* Beetle-style upload residency is host metadata, but it is required for an

@@ -368,6 +368,77 @@ void test_palette_match_and_invalidation(Fixture& fixture) {
     hd_texture_pack_destroy(pack);
 }
 
+/* A game may upload a texture, then copy it elsewhere in VRAM and draw from
+ * the copy (Micro Machines V3 does so with its vehicle skins). */
+void test_copies_carry_residency(Fixture& fixture) {
+    HdTexturePack* pack = open_pack(fixture.root);
+    if (!pack) return;
+    std::vector<uint16_t> vram = fixture.vram;
+    const auto upload = [&] {
+        hd_texture_pack_reset_tracking(pack);
+        for (unsigned y = 0; y < 4; ++y)
+            for (unsigned x = 0; x < 8; ++x)
+                vram[(20 + y) * 1024 + 10 + x] = fixture.upload_words[y * 8 + x];
+        hd_texture_pack_track_upload(pack, 10, 20, 8, 4, fixture.upload_words.data(),
+                                     fixture.upload_words.size(), nullptr);
+    };
+    const auto copy = [&](unsigned sx, unsigned sy, unsigned dx, unsigned dy,
+                          unsigned w, unsigned h) {
+        for (unsigned y = 0; y < h; ++y)
+            for (unsigned x = 0; x < w; ++x)
+                vram[(dy + y) * 1024 + dx + x] = vram[(sy + y) * 1024 + sx + x];
+    };
+    HdTextureMatch match{};
+    HdTextureDrawQuery moved = query4(vram, 0, 31);
+    moved.page_x = 300; moved.page_y = 200;
+
+    upload();
+    check(hd_texture_pack_begin_copy(pack, 10, 20, 300, 200, 8, 4) == 1,
+          "a copy sees the upload it copies");
+    check(hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "nothing matches at the destination before the copy ends");
+    copy(10, 20, 300, 200, 8, 4);
+    check(hd_texture_pack_end_copy(pack, vram.data(), vram.size()) == 1 &&
+              hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_FOUND &&
+              match.source_word_x == 0 && match.source_y == 0,
+          "a copied upload matches at its new place");
+    HdTextureDrawQuery original = query4(vram, 0, 31);
+    check(hd_texture_pack_match(pack, &original, &match) == HD_TEXTURE_LOOKUP_FOUND,
+          "the original still matches after the copy");
+    hd_texture_pack_invalidate(pack, 10, 20, 8, 4);
+    check(hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_FOUND,
+          "the copy outlives the original");
+    hd_texture_pack_invalidate(pack, 300, 200, 1, 1);
+    check(hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "a draw over the copy ends its residency");
+
+    upload();
+    hd_texture_pack_begin_copy(pack, 14, 22, 300, 200, 4, 2);
+    copy(14, 22, 300, 200, 4, 2);
+    hd_texture_pack_end_copy(pack, vram.data(), vram.size());
+    HdTextureDrawQuery part = query4(vram, 0, 15);
+    part.page_x = 300; part.page_y = 200; part.v_first = 0; part.v_last = 1;
+    check(hd_texture_pack_match(pack, &part, &match) == HD_TEXTURE_LOOKUP_FOUND &&
+              match.source_word_x == 4 && match.source_y == 2,
+          "a partial copy keeps the source offset in the upload");
+    check(hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "a partial copy does not cover the whole upload");
+
+    upload();
+    hd_texture_pack_begin_copy(pack, 10, 20, 300, 200, 8, 4);
+    copy(10, 20, 300, 200, 8, 4);
+    vram[200 * 1024 + 303] ^= 0x8000u;
+    check(hd_texture_pack_end_copy(pack, vram.data(), vram.size()) == 0 &&
+              hd_texture_pack_match(pack, &moved, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "a copy whose words differ (mask bit) carries nothing");
+
+    upload();
+    check(hd_texture_pack_begin_copy(pack, 10, 20, 12, 20, 8, 4) == 0 &&
+              hd_texture_pack_match(pack, &original, &match) == HD_TEXTURE_LOOKUP_NONE,
+          "an overlapping copy carries nothing and invalidates its destination");
+    hd_texture_pack_destroy(pack);
+}
+
 void test_tracking_savestate_continuity(Fixture& fixture) {
     HdTexturePack* pack = open_pack(fixture.root);
     if (!pack) return;
@@ -611,6 +682,7 @@ int main() {
     Fixture fixture;
     test_scan_mapping(fixture);
     test_palette_match_and_invalidation(fixture);
+    test_copies_carry_residency(fixture);
     test_tracking_savestate_continuity(fixture);
     test_wrapping(fixture);
     test_ambiguity_fallback();
