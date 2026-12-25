@@ -22412,6 +22412,9 @@ int main(int argc, char** argv) {
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "0");
 #endif
         psx_host_controller_hints();
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_CONTROLLER_DB)
+        recomp_launcher_use_controller_db();
+#endif
         if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) == 0) {
             launcher_boot_timing_mark("host:after_sdl_init");
             recomp_launcher_set_preserve_sdl(1);
@@ -24307,6 +24310,9 @@ session_reboot:
      * window is resized; nearest preserves crisp pixels otherwise. */
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, g_video_aa ? "1" : "0");
     psx_host_controller_hints();
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_CONTROLLER_DB)
+    recomp_launcher_use_controller_db();
+#endif
     if (!SDL_WasInit(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)) {
     /* Per-monitor DPI awareness, BEFORE any SDL_Init.
      *
