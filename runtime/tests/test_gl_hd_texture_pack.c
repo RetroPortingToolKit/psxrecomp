@@ -678,6 +678,42 @@ static void block_restore_scene(const char* root) {
     gpu_hd_textures_release_image(&image);
 }
 
+/* The same for a texture that only a VRAM copy put there: found again after
+ * the area comes back in blocks, and after a savestate restores VRAM. */
+static void copied_restore_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[16],palette[16]={0},block[8*8],other[8*8];
+    for(int n=0;n<16;++n) words[n]=(uint16_t)(0x3333^(n<<8));
+    palette[3]=0x7c00;
+    for(int n=0;n<64;++n) { block[n]=0x7777; other[n]=0x1234; }
+    for(int y=0;y<4;++y) memcpy(block+(y+2)*8+2,words+y*4,8);
+    snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+        hd_texture_crc32_words_le(words,16));
+    static uint8_t rgba[64*16*4];
+    for(int n=0;n<64*16;++n) { rgba[n*4]=3; rgba[n*4+3]=255; }
+    FILE* f=fopen(path,"wb");check(f!=NULL,"copied restore fixture opens");
+    if(f){check(png_write_rgba(f,rgba,64,16),"copied restore fixture writes");fclose(f);}
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"copied restore session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);
+    gr_vram_transfer_in(576,64,4,4,words);gr_copy_rect(576,64,522,10,4,4);
+    const int bounds[4]={40,10,55,13};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"a copied texture is replaced");
+    gr_vram_transfer_in(520,8,8,8,other);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(!ready,"other words over the copy are not replaced");
+    gr_vram_transfer_in(520,8,8,4,block);gr_vram_transfer_in(520,12,8,4,block+4*8);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(ready,"a copied texture put back in larger blocks is replaced again");
+    gl_renderer_restage_vram_after_savestate();
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(ready,"restage re-admits a copied texture");
+}
+
 /* A surface may be one texture uploaded several times side by side. A draw
  * across the seam must use the replacement of both copies, repeated. */
 static void side_by_side_scene(const char* root) {
@@ -1124,6 +1160,7 @@ int main(int argc,char** argv) {
     page_wrap_scene(argv[1]);
     replacement_brightness_scene(argv[1]);
     block_restore_scene(argv[1]);
+    copied_restore_scene(argv[1]);
     side_by_side_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));
     gl_renderer_set_cpu_auth_dual(1);
