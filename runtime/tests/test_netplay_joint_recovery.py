@@ -137,6 +137,8 @@ def main():
                           source.index('/* BASELINE that arrived before follow/begin')]
     refusal = source.index('/* Last epoch refused because this peer had already')
     functions = source[refusal:source.index('/* MotK convention: SYNC op=NACK', refusal)]
+    start = source.index('        /* Prefer pin when it matches the load tick: live realign')
+    loader = source[start:source.index('        if (!loaded) {', start)]
     for signature in (
         'static int joint_retained_load(uint32_t tick, uint32_t mismatch)',
         'static int joint_offer_below(uint32_t ceiling, uint32_t mismatch, uint32_t *offer)',
@@ -212,6 +214,30 @@ static void ownership_on_post_match(uint32_t tip) {
     enter_tip_hold(tip);
 }
 
+static uint8_t loaded_byte;
+static uint8_t *g_pin_data; static size_t g_pin_size;
+static int g_tip_extend_rereplay, g_media_kf_episode;
+static const uint32_t checksum, entry_pc;
+static struct { const uint32_t *bios_checksum, *entry_pc; } identity = {&checksum, &entry_pc};
+static int boot_state_load_buffer(const uint8_t *data, size_t size, uint32_t bios,
+                                  uint32_t entry, void *cpu) {
+    (void)bios; (void)entry; (void)cpu; assert(size == 1);
+    loaded_byte = *data; return 1;
+}
+static int netplay_snap_ring_load(NetplaySnapRing *ring, uint32_t tick, void *cpu,
+                                  uint32_t bios, uint32_t entry) {
+    size_t size = 0; const uint8_t *data = rbe_snap_ring_peek(ring, tick, &size);
+    return data && boot_state_load_buffer(data, size, bios, entry, cpu);
+}
+/* The production source selection for one agreed load. */
+#define g_b identity
+static int load_agreed(uint32_t loaded_tick, int live_realign, int *from_pin) {
+    void *cpu_in = NULL; int loaded = 0, loaded_from_pin = 0;
+''' + loader + r'''
+    *from_pin = loaded_from_pin; return loaded;
+}
+#undef g_b
+
 static void store(uint32_t tick) {
     uint8_t *blob = malloc(1); assert(blob); *blob = (uint8_t)tick;
     assert(rbe_snap_ring_store(g_snaps, tick, blob, 1));
@@ -272,6 +298,25 @@ int main(void) {
     /* A pinned snapshot remains loadable after the ring removes its slot. */
     g_pin_valid = 1; g_pin_tick = 0;
     assert(joint_retained_load(0, 21));
+    /* Recorded at 100 ms each way: 3664 was offered from the pin and accepted,
+     * then loaded from the ring alone, which had already dropped it. */
+    {
+        uint8_t pinned = 0xa5; int from_pin = 0;
+        g_pin_data = &pinned; g_pin_size = 1;
+        if (!load_agreed(0, 0, &from_pin) || !from_pin || loaded_byte != 0xa5) {
+            fputs("FAIL: an agreed pinned snapshot could not be loaded\n", stderr);
+            return 6;
+        }
+        /* The ring's own copy still wins an ordinary load ... */
+        store(0); loaded_byte = 0xff;
+        assert(load_agreed(0, 0, &from_pin) && !from_pin && loaded_byte == 0);
+        /* ... and the pin a live realign, as before. */
+        assert(load_agreed(0, 1, &from_pin) && from_pin && loaded_byte == 0xa5);
+        /* A pin for another tick is never substituted. */
+        assert(!load_agreed(7, 0, &from_pin) && !from_pin);
+        g_pin_data = NULL; g_pin_size = 0;
+        rbe_snap_ring_clear(g_snaps); store(22);
+    }
     g_pin_valid = 0; g_boot_dig0_synced = 0;
     assert(!joint_retained_load(0, 21));
     /* A progress advert, including one from before this correction, cannot

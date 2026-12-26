@@ -7225,10 +7225,13 @@ static int try_apply_pending_load(CPUState *cpu_in)
             return 0;
         /* Prefer pin when it matches the load tick: live realign and §76
          * tip-hold flush (sealed tip at tip-hold entry — ring may still be
-         * invent-poisoned). §97 MEDIA-KF always prefers the sealed pin. */
+         * invent-poisoned). §97 MEDIA-KF always prefers the sealed pin.
+         * A tick the ring has dropped is still offered to the peer from the
+         * pin (joint_retained_load), so an agreed load must accept it too. */
         if (g_pin_valid && g_pin_tick == loaded_tick && g_pin_data &&
             g_pin_size &&
-            (live_realign || g_tip_extend_rereplay || g_media_kf_episode)) {
+            (live_realign || g_tip_extend_rereplay || g_media_kf_episode ||
+             !netplay_snap_ring_has(g_snaps, loaded_tick))) {
             loaded = boot_state_load_buffer(g_pin_data, g_pin_size,
                                             *g_b.bios_checksum, *g_b.entry_pc,
                                             cpu_in);
