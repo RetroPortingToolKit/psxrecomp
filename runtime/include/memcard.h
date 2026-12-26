@@ -11,6 +11,7 @@ extern "C" {
 #define MEMCARD_SECTOR_SIZE  128
 #define MEMCARD_SECTORS      1024
 #define MEMCARD_EXTENSION_MAX 131072u
+#define MEMCARD_PATH_MAX     4096           /* longer names are refused, never cut */
 
 /* Optional game-owned metadata after the standard 128KiB image. The serial
  * device and raw export see only the standard image. A missing codec preserves
@@ -50,6 +51,17 @@ typedef struct {
  * An enabled slot loads its file, or formats+creates it if missing. `dir` is
  * only used to derive default paths for slots whose path is NULL. */
 void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]);
+
+/* Why an enabled slot was left empty by the last init. The file, when there is
+ * one, is as it was: a card is only created where there is no file or an empty one. */
+typedef enum {
+    MEMCARD_PROBLEM_NONE = 0,
+    MEMCARD_PROBLEM_UNREADABLE,     /* there is a file, but it does not open */
+    MEMCARD_PROBLEM_SIZE,           /* the file is smaller than a card */
+    MEMCARD_PROBLEM_NOT_CREATED,    /* no card yet, and none could be made */
+    MEMCARD_PROBLEM_PATH_TOO_LONG
+} MemcardProblem;
+MemcardProblem memcard_slot_problem(int card);
 
 /* Stateless on-disk introspection (used by the launcher before boot). Parses a
  * .mcd file's directory frames without touching the live card array. */
@@ -104,12 +116,14 @@ int memcard_debug_read_buffer(int card, uint32_t offset, uint32_t len,
                               uint8_t *dst);
 
 /* Export / import a full 128KB card image (present cards only for export).
- * import marks dirty and flushes to the bound filepath. Returns 0 on success. */
+ * import marks dirty and flushes to the bound filepath, but refuses a slot with
+ * a memcard_slot_problem(). Returns 0 on success. */
 int memcard_export_raw(int card, uint8_t *dst);
 int memcard_import_raw(int card, const uint8_t *src);
 
 /* Redirect on-disk paths for both slots (e.g. guest netplay sandbox) without
- * reloading RAM. Subsequent flushes write to the new paths. Returns 0. */
+ * reloading RAM. Subsequent flushes write to the new paths. Returns 0, or -1
+ * when a name does not fit: that card then has no file. */
 int memcard_rebind_dir(const char *dir);
 
 /* Restore explicit per-slot filepaths (from a prior snapshot). NULL path skips. */
@@ -117,7 +131,8 @@ int memcard_rebind_paths(const char *path0, const char *path1);
 
 /* Rebind ONE slot's on-disk path without touching RAM. An empty/NULL path
  * unbinds the slot (no file, not present) — the way to put back a slot the
- * player had disabled after a sandbox bound it. Returns 0, -1 on bad slot. */
+ * player had disabled after a sandbox bound it. Returns 0, -1 on bad slot or
+ * when the name does not fit (the slot is then unbound). */
 int memcard_rebind_path(int card, const char *path);
 
 /* Reload in-memory images from the currently bound filepaths (0 = ok). */

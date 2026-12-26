@@ -635,8 +635,8 @@ typedef struct {
     /* Guest sandbox: personal roots restored on shutdown. */
     int          guest_sandbox;
     char         personal_save_dir[512];
-    char         personal_mc0[512];
-    char         personal_mc1[512];
+    char         personal_mc0[MEMCARD_PATH_MAX];
+    char         personal_mc1[MEMCARD_PATH_MAX];
     uint32_t     bios_checksum;
     uint32_t     entry_pc;
     /* Host-owned save/memcard sync. */

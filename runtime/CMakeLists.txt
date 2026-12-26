@@ -3030,6 +3030,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME memcard_extensions_test COMMAND memcard_extensions_test
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/memcard_extensions_scratch)
 
+    # A card file that cannot be used is never written over (includes memcard.c).
+    add_executable(memcard_files_test tests/test_memcard_files.c)
+    target_include_directories(memcard_files_test PRIVATE include)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/memcard_files_scratch)
+    add_test(NAME memcard_files_test COMMAND memcard_files_test
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/memcard_files_scratch)
+
     # Dynamic resolution's controller against synthetic load: step rules,
     # hysteresis, transient spikes, CPU-bound stretches, holds, the floor.
     add_executable(dynamic_resolution_test
@@ -3957,7 +3964,7 @@ foreach(_target IN LISTS _shared_targets)
   elseif("${_sources}" MATCHES "psx_sha256[.]c")
     target_link_libraries(${_target} PRIVATE recomp-mod-core::hash)
   endif()
-  if("${_sources}" MATCHES "memcard[.]c|boot_state|portable_save_states|capture_writer|tas_checkpoint_roundtrip|netplay_capture_ring|atomic_file_write")
+  if("${_sources}" MATCHES "memcard[.]c|memcard_files|boot_state|portable_save_states|capture_writer|tas_checkpoint_roundtrip|netplay_capture_ring|atomic_file_write")
     target_link_libraries(${_target} PRIVATE recomp-persistence-core::core)
   endif()
   if("${_sources}" MATCHES "(iso_reader|cue_sheet)[.]cpp")
