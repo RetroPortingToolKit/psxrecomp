@@ -20,6 +20,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 /* After failed attempt number `tried` (from 0): wait and return 1 to try again. */
@@ -52,8 +55,18 @@ static inline FILE *psx_player_file_open(const char *path, int *missing) {
 
 /* Replace the file with these bytes. 0: it still holds what it held. */
 static inline int psx_player_file_store(const char *path, const void *data, size_t size) {
+#ifndef _WIN32
+    /* A rename asks only for the folder: a file the player made read-only is
+     * refused here, as Windows does by itself, and its other modes are kept. */
+    struct stat old;
+    const int there = stat(path, &old) == 0;
+    if (there && access(path, W_OK) != 0) return 0;
+#endif
     for (int tried = 0; !recomp_atomic_file_store(path, data, size); ++tried)
         if (!psx_player_file_again(tried)) return 0;
+#ifndef _WIN32
+    if (there) (void)chmod(path, old.st_mode & 07777);
+#endif
     return 1;
 }
 

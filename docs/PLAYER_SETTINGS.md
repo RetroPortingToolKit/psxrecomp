@@ -12,7 +12,8 @@ disk leaves the old one. `save_user_settings()` refuses settings that were not
 read: a file with a typing error (`parse_error`) or one that could not be opened
 (`unreadable`). The first is kept as `settings.toml.bad` (`.bad2`, ... when that
 name is taken) at the next start, the second is left alone, and the start says
-so. Comments and keys the program does not know are lost at the next save.
+so. A read-only file is not replaced. Comments and keys the program does not know
+are lost at the next save.
 
 The typed provider covers 49 values: seven existing preferences plus 42 additional
 runtime preferences. Existing launcher controls supply renderer, aspect, VSync,

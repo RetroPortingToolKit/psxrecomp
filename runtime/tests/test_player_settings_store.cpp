@@ -109,6 +109,24 @@ static void never_lost(const std::filesystem::path& path) {
                "settings that were not read do not replace the file");
     }
 
+    /* A file the player made read-only stays as it is; other modes stay too. */
+    using Perms = std::filesystem::perms;
+    const auto mode = [&](Perms p) { std::filesystem::permissions(path, p); };
+    put(path, good);
+    prefs = PSXRecompV4::load_user_settings(path);
+    prefs.volume = 41;
+    if (Held::works()) {
+        mode(Perms::owner_read | Perms::group_read | Perms::others_read);
+        expect(!PSXRecompV4::save_user_settings(path, prefs), "a save into a read-only file is reported");
+        expect(bytes(path) == good, "a read-only file keeps its text");
+        expect((std::filesystem::status(path).permissions() & Perms::owner_write) == Perms::none, "and stays read-only");
+    }
+    mode(Perms::owner_read | Perms::owner_write);
+    const Perms before = std::filesystem::status(path).permissions();
+    expect(PSXRecompV4::save_user_settings(path, prefs) && PSXRecompV4::load_user_settings(path).volume == 41,
+           "writable again, it is saved");
+    expect(std::filesystem::status(path).permissions() == before, "a save keeps the file's mode");
+
     const std::string broken = good + "renderer = \n";
     put(path, broken);
     prefs = PSXRecompV4::load_user_settings(path);
