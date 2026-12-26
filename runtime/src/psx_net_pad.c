@@ -25,3 +25,13 @@ void psx_netplay_normalize_pad(PsxNetPad *pad)
     pad->rx = centre_deadzone(pad->rx);
     pad->ry = centre_deadzone(pad->ry);
 }
+
+void psx_netplay_released_pad(PsxNetPad *pad, uint8_t type)
+{
+    if (!pad) return;
+    pad->buttons = 0xFFFFu;
+    pad->analog = type > PSX_NETPAD_TYPE_MAX ? 0u : type;
+    pad->lx = 0x80u;
+    pad->ly = pad->rx = pad->ry = pad->analog == SIO_PAD_NEGCON ? 0u : 0x80u;
+    pad->connected = 1;
+}

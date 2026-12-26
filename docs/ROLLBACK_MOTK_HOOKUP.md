@@ -103,7 +103,7 @@ Adaptive mid-match delay bumps are always on (no lobby disable).
 - [x] Storm calm: **abort/storm** cooldown + promote-sweep only (not after
       clean commit). Post-commit promote-only made char-select D-pad feel
       rejected (hist ok, sim not rolled). Live invent is **hold-last** (idle
-      invent → hold mismatch every tick = episode storm). Seal gap-fill idle.
+      invent → hold mismatch every tick = episode storm). Seal gap-fill predicts the same way.
       Menu release soft-promote removed (forked sticky Up with hold-last);
       FMV settle still soft-promotes releases. Press/release → episode; held
       matching invent → no episode.
@@ -380,7 +380,10 @@ Adaptive mid-match delay bumps are always on (no lobby disable).
 - [x] Per-slot input history ring (`netplay_input_hist`)
 - [x] Local path: `is_predicted = 0`
 - [x] Remote invent = **hold-last** (neutral if no prior); stall when ahead of
-      remote tip by > P. Seal `get_input_row` gap-fill remains **idle**.
+      remote tip by > P. Seal `get_input_row` gap-fill uses the same
+      `netplay_ih_predict` (last confirmed row): the span ends past the newest
+      input, and an idle fill opened one more episode after each commit for as
+      long as the player held a button.
 - [x] Late wire → `rnet_input_contract_stick_replace_decide` + `hash_confirm_promote`
 - [x] Rewind → `psx_netplay_rb_begin_rewind` (episode)
 - [x] `get_input_row` vtable → `netplay_ih_get`
@@ -1432,8 +1435,10 @@ stayed at **0**, and every tip-hold→commit pair was still adjacent
 - [x] **HC prime on tip-hold enter + finalize:**
       `netplay_hc_prime_after(hc, tip)` (+ `set_peer_convergence`) so
       invent-hold FRAME_COMMITs past the tip cannot immediately re-ADVANCE.
-- [x] **Scrub-ahead on digital release promote:** rewrite predicted hist
-      `release_tick+1..sim` to the released pad (`rb scrub-ahead release`).
+- [x] **Scrub-ahead on digital release promote:** removed. It marked ticks
+      nobody had sent as confirmed, so another button right after a release
+      was never compared with what had run. A prediction now comes from the
+      last confirmed row only, so a stale held row cannot feed the next one.
 - [x] **Tip-hold coalesce-ahead:** while tip-holding, peek wire
       `tip+1..tip+runway` (no predicted hist required); on first pad delta
       vs tip hist, promote the span and `tip_extend` (`rb tip-hold

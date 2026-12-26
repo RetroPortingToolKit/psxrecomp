@@ -108,10 +108,41 @@ int main(void)
     CHECK(got.analog == 1u, "get analog");
 
     /* Invent remote at 11 with no history → neutral digital. */
-    CHECK(netplay_ih_invent_hold_last(&h, 1, 11, &got), "invent neutral");
+    CHECK(netplay_ih_invent(&h, 1, 11, &got), "invent neutral");
     CHECK(got.is_predicted && got.buttons == 0xFFFFu, "invent predicted neutral");
     CHECK(got.stick_x == 0 && got.stick_y == 0, "invent sticks zero");
     CHECK(got.analog == 0u, "invent neutral digital");
+    {   /* A released pad's real row must confirm the invented one: any
+         * difference, in RX/RY too, opens an episode. */
+        static const uint8_t types[] = { SIO_PAD_DIGITAL, SIO_PAD_DUALSHOCK,
+                                         SIO_PAD_JOGCON, SIO_PAD_NEGCON };
+        RNetRbFrame real;
+        PsxNetPad released, back;
+        unsigned i;
+        netplay_ih_pad_to_frame(NULL, 11, 0, &real);
+        CHECK(netplay_ih_pad_payload_equal(&got, &real), "neutral equals an absent pad");
+        psx_netplay_released_pad(&released, SIO_PAD_DIGITAL);
+        netplay_ih_pad_to_frame(&released, 11, 0, &real);
+        CHECK(netplay_ih_pad_payload_equal(&got, &real), "neutral equals a released pad");
+        for (i = 0; i < sizeof(types); ++i) {
+            const uint8_t rest = types[i] == SIO_PAD_NEGCON ? 0u : 0x80u;
+            psx_netplay_released_pad(&released, types[i]);
+            netplay_ih_pad_to_frame(&released, 11, 0, &real);
+            netplay_ih_frame_to_pad(&real, &back);
+            CHECK(back.buttons == 0xFFFFu && back.analog == types[i] && back.lx == 0x80 &&
+                  back.ly == rest && back.rx == rest && back.ry == rest,
+                  "released pad of each type survives the row");
+        }
+    }
+    {   /* Only a confirmed row feeds a prediction, and predicting writes nothing. */
+        RNetRbFrame stale = got, seen;
+        stale.tick = 13; stale.buttons = 0x7FFFu; stale.is_predicted = 1;
+        CHECK(netplay_ih_put(&h, 1, &stale), "put stale prediction");
+        CHECK(netplay_ih_predict(&h, 1, 14, &seen) && seen.is_predicted && seen.is_valid &&
+              seen.tick == 14u && seen.buttons == 0xFFFFu, "stale prediction is not held");
+        CHECK(!netplay_ih_get(&h, 1, 14, &seen), "predict leaves the ring alone");
+        CHECK(netplay_ih_get(&h, 1, 13, &seen) && seen.buttons == 0x7FFFu, "executed row kept");
+    }
     CHECK(h.invent_count == 1u, "invent count");
 
     /* Store auth remote at 11 then invent 12 → hold-last (incl. analog). */
@@ -122,20 +153,15 @@ int main(void)
     f.analog = 1u;
     f.is_predicted = 0;
     CHECK(netplay_ih_put(&h, 1, &f), "put auth remote");
-    CHECK(netplay_ih_invent_hold_last(&h, 1, 12, &got), "invent hold-last");
+    CHECK(netplay_ih_invent(&h, 1, 12, &got), "invent hold-last");
     CHECK(got.buttons == 0xFBFFu && got.stick_x == -20, "held buttons/stick");
     CHECK(got.analog == 1u, "held analog");
     CHECK(got.is_predicted, "hold-last predicted");
 
-    /* Idle invent ignores prior hold (MotK menu path). */
-    CHECK(netplay_ih_invent_idle(&h, 1, 13, &got), "invent idle");
-    CHECK(got.is_predicted && got.buttons == 0xFFFFu, "idle buttons");
-    /* recomp-net keeps the seat's last device type on an idle fill
-     * (rnet_input_hist.c; recomp-net tests/input_hist_test.c). */
-    CHECK(got.stick_x == 0 && got.stick_y == 0 && got.analog == 1u, "idle sticks, device kept");
-    CHECK(h.invent_count == 3u, "invent count after idle");
+    CHECK(netplay_ih_invent(&h, 1, 13, &got) && got.buttons == 0xFBFFu, "hold through a prediction");
+    CHECK(h.invent_count == 3u, "invent count after hold");
 
-    /* Promote replaces predicted (tick 13 idle row). */
+    /* Promote replaces predicted (tick 13 row). */
     f = got;
     f.stick_x = -18;
     f.is_predicted = 0;

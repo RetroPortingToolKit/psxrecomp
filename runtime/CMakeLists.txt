@@ -3603,6 +3603,11 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_netplay_commit_lineage.py
                                  --compiler ${CMAKE_C_COMPILER}
                                  --recomp-net ${_RNET_ROOT})
+                add_test(NAME netplay_seal_prediction_test
+                         COMMAND ${Python3_EXECUTABLE}
+                                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_netplay_seal_prediction.py
+                                 --compiler ${CMAKE_C_COMPILER}
+                                 --recomp-net ${_RNET_ROOT})
                 add_test(NAME netplay_begin_ownership_test
                          COMMAND ${Python3_EXECUTABLE}
                                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_netplay_begin_ownership.py

@@ -386,6 +386,11 @@ void psx_netplay_link_diag(char *out, size_t cap);
  * pressure bytes (ly/rx/ry) are kept exactly; digital centres everything. */
 void psx_netplay_normalize_pad(PsxNetPad *pad);
 
+/* A connected pad of this type with nothing touched: buttons released, sticks,
+ * wheel and twist centred, NeGcon pressures at 0. Every row the runtime makes
+ * up comes from here, so it equals the row a player who touches nothing sends. */
+void psx_netplay_released_pad(PsxNetPad *pad, uint8_t type);
+
 void psx_netplay_release_pads(void);
 
 /*

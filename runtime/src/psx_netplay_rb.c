@@ -3095,19 +3095,30 @@ static void host_prefresh_seal_range(int slot, uint32_t lo, uint32_t hi)
 
 static uint8_t host_get_input_row(void *ctx, int32_t slot, uint32_t tick, RNetRbFrame *out)
 {
+    RNetRbFrame seen;
+    int have;
     (void)ctx;
     if (!g_b.ih || !out)
         return 0;
-    /* Prefer delay-ring (auth) over hist — invent-idle may have poisoned hist
-     * while Live was invent-cap stalled during tip-hold. */
+    /* Prefer delay-ring (auth) over hist, which may lack or only predict the
+     * tick while Live was invent-cap stalled during tip-hold. */
     if (host_promote_from_session((int)slot, tick, out))
         return 1u;
-    if (netplay_ih_get(g_b.ih, (int)slot, tick, out))
+    have = netplay_ih_get(g_b.ih, (int)slot, tick, &seen);
+    if (have && !seen.is_predicted) {
+        *out = seen;
         return 1u;
-    /* Seal path requires is_valid=1 rows or the peer never completes SealInputs
-     * (apply_peer_seal_rows ignores invalid). MotK: idle invent fills gaps —
-     * hold-last reintroduced sticky D-pad into Replay seals. */
-    return netplay_ih_invent_idle(g_b.ih, (int)slot, tick, out) ? 1u : 0u;
+    }
+    /* A span ends past the newest input, and the peer needs a valid row for
+     * every tick of it. The last of these rows is what Live holds after the
+     * commit, so an idle fill opened the next rewind for as long as the player
+     * held anything. An already executed prediction stays in the history: the
+     * real row is compared with what ran, not with this newer guess. */
+    if (!netplay_ih_predict(g_b.ih, (int)slot, tick, out))
+        return 0;
+    if (!have)
+        (void)netplay_ih_put(g_b.ih, (int)slot, out);
+    return 1u;
 }
 
 static uint8_t host_hash_confirm_promote(void *ctx)
