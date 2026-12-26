@@ -1946,6 +1946,9 @@ function(psxrecomp_add_runtime_target target)
         ${generated_sources}
         ${PSXRT_EXTRAS_SOURCES}
     )
+    if(_ov_static_present)
+        psxrecomp_overlay_static_job_pool(${target})
+    endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # These runtime adapters use the legacy header-only fmt copy. Its
         # compile-time parser forms an end-iterator reference, rejected by

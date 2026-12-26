@@ -3755,6 +3755,9 @@ def namespace_generated_static(src: str, namespace: str,
         return f'{namespace}_alias_body_{addr:08X}'
 
     src = re.sub(r'\bpsx_alias_body_([0-9A-Fa-f]{8})\b', rename_alias, src)
+    # The dashes in the recompiler's comments make Python hold the whole text
+    # two bytes per character, and every image's text is held to the end.
+    src = src.replace('\u2014', '-')
     symbols = {va: f'{namespace}_func_{va:08X}' for va in func_set}
     return src, symbols
 
@@ -7977,6 +7980,60 @@ def _write_if_changed(path: str, text: str) -> bool:
     return True
 
 
+# A region part above this many characters becomes several translation units,
+# because the C compiler's memory follows the size of a unit: 3.1 GB for an 83 MB
+# overlay in one process, about 400 MB for a unit of this size (Apple clang,
+# arm64, -O3). Ninja compiles as many units at once as there are cores, so their
+# sum counts; overlay_static_sources.cmake holds it.
+STATIC_UNIT_CHARS = 8 << 20
+_STATIC_ENTRY_RE = re.compile(r'^void (\w+)\(CPUState\* ?cpu\)\n\{', re.M)
+_STATIC_NAME_RE = re.compile(r'\bov_\w+')
+_STATIC_LOCAL_RE = re.compile(r'^static\b', re.M)
+_STATIC_COND_RE = re.compile(r'^[ \t]*#[ \t]*(if|endif)', re.M)
+
+
+def split_static_source(src: str, limit: int | None = None) -> list:
+    """Cut one region part between functions, into sources of about `limit`.
+
+    A part is a head (includes, declarations, small static helpers) followed by
+    functions with external linkage. Every piece gets the head, plus a prototype
+    for each function it names that the head does not declare. A part of any
+    other shape is returned whole. The scans keep no copy or list of matches:
+    a part is tens of MB and names functions a million times."""
+    limit = limit or STATIC_UNIT_CHARS
+    if len(src) <= limit:
+        return [src]
+    entries = [(entry.start(), entry.group(1))
+               for entry in _STATIC_ENTRY_RE.finditer(src)]
+    if len(entries) < 2:
+        return [src]
+    first = entries[0][0]
+    if _STATIC_LOCAL_RE.search(src, first):
+        return [src]                    # file-local data shared by functions
+    cuts = [first]
+    for (start, _name), (end, _next) in zip(entries, entries[1:] + [(len(src), '')]):
+        if end - cuts[-1] > limit and start > cuts[-1]:
+            cuts.append(start)
+    spans = list(zip(cuts, cuts[1:] + [len(src)]))
+    for lo, hi in spans:
+        depth = 0
+        for line in _STATIC_COND_RE.finditer(src, lo, hi):
+            depth += 1 if line.group(1) == 'if' else -1
+        if depth:
+            return [src]                # a conditional spans a cut
+    defined = {name for _start, name in entries}
+    head = src[:first]
+    declared = set(re.findall(r'^void (\w+)\(CPUState\* ?cpu\);', head, re.M))
+    pieces = []
+    for lo, hi in spans:
+        known = declared | {name for start, name in entries if lo <= start < hi}
+        named = {name.group() for name in _STATIC_NAME_RE.finditer(src, lo, hi)}
+        pieces.append(head + ''.join(f'void {name}(CPUState* cpu);\n'
+                                     for name in sorted((named & defined) - known))
+                      + src[lo:hi])
+    return pieces
+
+
 def write_static_outputs(static_out: str, parts: list, variants: list,
                          dispatch_src: str, single_file: bool = False) -> list:
     """Emit the static overlay C.
@@ -7988,6 +8045,7 @@ def write_static_outputs(static_out: str, parts: list, variants: list,
     The build then parallelizes across parts, and because unchanged parts are
     not rewritten, only overlays whose code changed recompile. Stale parts from
     a previous, larger run are deleted so a glob never links a leftover.
+    A very large part is cut into several units (split_static_source).
 
     single_file: the pre-split behaviour, everything in `static_out`.
 
@@ -8024,14 +8082,24 @@ def write_static_outputs(static_out: str, parts: list, variants: list,
             frag_units[key][1].append(part)
         else:
             units.append([part['namespace'], [part]])
+
+    def sources():
+        # One unit in memory at a time: a game's parts add up to hundreds of MB.
+        for label, unit_parts in units:
+            if label.endswith('_fragments'):
+                yield label, ''.join(part['src'] for part in unit_parts)
+                continue
+            for number, piece in enumerate(split_static_source(unit_parts[0]['src'])):
+                yield label + (f' piece {number}' if number else ''), piece
+
     written = []
-    for index, (label, unit_parts) in enumerate(units):
+    for index, (label, source) in enumerate(sources()):
         path = os.path.join(d, f'{stem}_{index:04d}.c')
         # No part COUNT in the header: adding or dropping an overlay must leave
         # every unchanged unit byte-identical (and therefore not rebuilt).
         text = (STATIC_HEADER +
                 f'/* Static overlay translation unit {index}: {label} */\n' +
-                ''.join(part['src'] for part in unit_parts))
+                source)
         _write_if_changed(path, text)
         written.append(path)
     keep = set(written)
