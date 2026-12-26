@@ -50,6 +50,37 @@ uses its own native emitter directory.
 `verify --channel C ARTIFACT...` extracts finished artifacts and re-runs every
 check. The command already does this after each package.
 
+`--disc PATH` names the original disc for the online-play check, for packaging
+and for `verify`. The default is `disc` (or the first of `discs`) under
+`[game]` in the title's config.
+
+## Online play must start
+
+The engine admits a match only when the title's host profile catalog names the
+exact build that runs ([NETPLAY.md](NETPLAY.md)). An engine, compiler or title
+change gives the build a new execution identity, a new engine can also bring a
+new bundled BIOS, and a catalog that still names the old ones refuses every
+match. No other check notices.
+
+So the last verification step starts the program from the extracted ZIP or
+AppImage, hidden and muted, as player one of a two-player LAN session:
+
+- `netplay waiting for peer` means the match is admitted. The check then ends
+  that private copy.
+- `netplay refused: <reason>` fails the package, and `PACKAGING FAILED` repeats
+  the program's reason word for word.
+- An exit with neither answer fails the package with the last output lines.
+
+It has no time limit: it ends when the program answers or exits. On Linux it
+uses SDL's offscreen driver, so it needs no display. The addresses are names
+(`localhost`), so a profile that is limited to numeric loopback, such as a lab
+profile, does not count. A missing disc is an error, not a skip. Packages with
+regional backends start every backend that offers online play, each with the disc
+its own config names.
+
+A refusal is not fixed in the packager. Qualify the new build with two real
+players, then update the title's catalog for that identity.
+
 ## Publishing the verified artifacts
 
 Packaging writes local files; publication is a separate step. Treat each
@@ -178,6 +209,9 @@ No step warns and then continues.
    fixed linuxdeploy `1-alpha-20251107-1` and appimagetool `1.9.1`, checked by
    SHA-256. The command writes the `.sha256` file, then extracts the artifact
    and verifies it.
+8. **Start online play.** Applies to titles built with `PSX_NETPLAY=ON`
+   (`[build] netplay = true` in `title.toml`); other titles are not started.
+   See [Online play must start](#online-play-must-start).
 
 Linux needs `cmake`, `ninja` (or make), `gcc`, Python 3.11+, ImageMagick,
 `curl`, `file` and the SDL3/OpenGL development packages. On a Windows host,

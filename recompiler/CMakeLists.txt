@@ -1486,6 +1486,7 @@ if(BUILD_TESTING)
                 bpe_container
                 audit_playtest_diagnostics_package
                 package_title_release
+                netplay_admission
                 package_setup_host_lookup
                 collect_game_misses
                 cursor_writers
