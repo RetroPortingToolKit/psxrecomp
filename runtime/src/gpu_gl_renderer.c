@@ -5157,7 +5157,9 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
     }
     if (n == 3 && pgxp_tri_is_3d()) {
         float z[3] = { s_pz[0], s_pz[1], s_pz[2] };
-        /* Only a triangle the depth buffer tests (mode 1) expands: without
+        /* The depth shares a float with the mask bit, which would take on a
+         * widened corner's fraction: whole SZ here, as the GTE gives.
+         * Only a triangle the depth buffer tests (mode 1) expands: without
          * depth, or near the camera where triangles stay painter-ordered, a
          * widened edge would draw over its neighbour. */
         if (dmode == 1 && s_pgxp_seam) {
@@ -5173,7 +5175,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
         for (int i = 0; i < 3; i++)
             v0[i * 6 + 5] = z[i] > 65535.0f
                 ? -pgxp_far_vertex_code(z[i], ((int)mask_a & 1), mask_a >= GPU_GEO_DITHER_CODE)
-                : mask_a + 2.0f * pgxp_vertex_code(z[i]);
+                : mask_a + 2.0f * pgxp_vertex_code(floorf(z[i] + 0.5f));
     }
     if (n == 3) pgxp_tri_log_tri('G', dmode, semi, v0, 6);
 }
