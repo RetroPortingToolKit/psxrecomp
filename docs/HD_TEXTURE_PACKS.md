@@ -138,7 +138,7 @@ rectangles already seen in the session are then re-admitted when their
 restored words still hash to a replacement key. The same check runs when the
 game puts VRAM back in other blocks than the original uploads. The session
 remembers at most 2048 upload rectangles and 256 copied ones, each list
-covering at most one VRAM's worth of words (about 1 MiB of CRC per load or
+covering at most four VRAMs' worth of words (about 4 MiB of CRC per load or
 rewind step, least recently seen dropped first). Saving a state also writes the Beetle-format upload
 residency beside the slot (`*.hdres`, host metadata only, never in the `.pst`).
 Loading that slot restores it when the restored VRAM is exactly the VRAM it

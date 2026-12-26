@@ -45,8 +45,10 @@ const uint16_t* native_vram = nullptr;
 /* VRAM rectangles that held a texture the pack replaces, so that it can be
  * found again when the same words come back without its own upload: a restored
  * savestate, or an area the game saved and puts back in other blocks. Bounded
- * by count and by area (checking all of them again hashes at most one VRAM's
- * worth of words), the least recently seen dropped first. */
+ * by count and by area, the least recently seen dropped first. The area is four
+ * VRAMs, not one: a game may upload its tiles once and change the other sheets
+ * for twenty levels, and the tiles must still be known when their area is saved
+ * and put back. Only a restored savestate checks all of them again. */
 class LearnedRects {
 public:
     using Rect = std::array<uint16_t, 4>;   /* x, y, width, height in words */
@@ -65,7 +67,7 @@ public:
             if (seen.count < seen.marks.size()) seen.marks[seen.count++] = mark;
             else seen.marks[seen.next++ % seen.marks.size()] = mark;
         }
-        while (rects_.size() > 1 && (rects_.size() > most_ || area_ > kVramWords)) {
+        while (rects_.size() > 1 && (rects_.size() > most_ || area_ > kMostArea)) {
             const size_t oldest = size_t(std::min_element(seen_.begin(), seen_.end(),
                 [](const Seen& a, const Seen& b) { return a.last < b.last; }) - seen_.begin());
             area_ -= area(rects_[oldest]);
@@ -116,6 +118,7 @@ private:
         for (const size_t i : found) result.push_back(rects_[i]);
         return result;
     }
+    static constexpr size_t kMostArea = 4 * kVramWords;
     size_t most_;
     std::vector<Rect> rects_;
     std::vector<Seen> seen_;
