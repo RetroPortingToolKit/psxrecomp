@@ -16,8 +16,127 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <iterator>
 #include <sstream>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <csignal>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 #include "../src/player_settings_store.inc"
+
+static int failures = 0;
+static void expect(bool ok, const char* what) {
+    if (ok) return;
+    std::fprintf(stderr, "FAIL %s\n", what);
+    ++failures;
+}
+static std::string bytes(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+static void put(const std::filesystem::path& p, const std::string& text) {
+    std::ofstream(p, std::ios::binary | std::ios::trunc) << text;
+}
+
+/* While it lives, a file cannot be read; `writes` instead: it can be read, but
+ * a write into it fails after the file was opened, as on a full disk. */
+struct Held {
+#ifdef _WIN32
+    HANDLE handle;
+    Held(const std::filesystem::path& p, bool writes)
+        : handle(CreateFileW(p.c_str(), GENERIC_READ | GENERIC_WRITE,
+                             writes ? FILE_SHARE_READ | FILE_SHARE_WRITE : 0, nullptr, OPEN_EXISTING, 0, nullptr)) {
+        if (writes) LockFile(handle, 0, 0, 0x10000, 0);
+    }
+    ~Held() { CloseHandle(handle); }
+    static bool works() { return true; }
+#else
+    std::filesystem::path path;
+    bool writes;
+    rlimit before{};
+    Held(const std::filesystem::path& p, bool w) : path(p), writes(w) {
+        if (!writes) { std::filesystem::permissions(p, std::filesystem::perms::none); return; }
+        std::signal(SIGXFSZ, SIG_IGN);
+        getrlimit(RLIMIT_FSIZE, &before);
+        rlimit small = before;
+        small.rlim_cur = 16;
+        setrlimit(RLIMIT_FSIZE, &small);
+    }
+    ~Held() {
+        if (writes) setrlimit(RLIMIT_FSIZE, &before);
+        else std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    }
+    static bool works() { return geteuid() != 0; }   /* root reads everything */
+#endif
+};
+
+/* settings.toml keeps what it holds when it cannot be read or written. */
+static void never_lost(const std::filesystem::path& path) {
+    const std::string good = "settings_format = 2\n[audio]\nvolume = 40\n[memcard]\ndir = \"cards\"\n";
+    put(path, good);
+    PlayerPreferences prefs = PSXRecompV4::load_user_settings(path);
+    prefs.volume = 41;
+    {
+        Held held(path, true);
+        expect(!PSXRecompV4::save_user_settings(path, prefs), "a write that fails is reported");
+    }
+    expect(bytes(path) == good, "a write that fails leaves the old settings");
+    expect(PSXRecompV4::save_user_settings(path, prefs) && PSXRecompV4::load_user_settings(path).volume == 41,
+           "the next save works");
+    const std::string stem = path.filename().string();
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        const std::string name = entry.path().filename().string();
+        expect(name == stem || name.compare(0, stem.size(), stem) != 0, "no temporary file stays");
+    }
+
+    if (Held::works()) {
+        put(path, good);
+        {
+            Held held(path, false);
+            prefs = PSXRecompV4::load_user_settings(path);
+        }
+        expect(!prefs.parse_error, "a file that cannot be opened is not a broken file");
+        expect(prefs.unreadable, "a file that cannot be opened is reported");
+        prefs.volume = 41;
+        prefs.has_volume = true;
+        expect(!PSXRecompV4::save_user_settings(path, prefs) && bytes(path) == good,
+               "settings that were not read do not replace the file");
+    }
+
+    const std::string broken = good + "renderer = \n";
+    put(path, broken);
+    prefs = PSXRecompV4::load_user_settings(path);
+    expect(prefs.parse_error && !prefs.unreadable, "a typing error is a broken file");
+    prefs.volume = 41;
+    prefs.has_volume = true;
+    expect(!PSXRecompV4::save_user_settings(path, prefs) && bytes(path) == broken,
+           "a file with a typing error is not written over");
+
+    /* No file: nothing to protect. */
+    std::filesystem::remove(path);
+    prefs = PSXRecompV4::load_user_settings(path);
+    expect(!prefs.parse_error && !prefs.unreadable, "a missing file is a first start");
+    prefs.netplay_player_name = "a \"b\" \\ \x01\x7f";
+    prefs.has_netplay_player_name = true;
+    prefs.memcard_dir = std::filesystem::u8path("my \"cards\"");
+    prefs.has_memcard_dir = true;
+    prefs.p_device[0] = "pad\\1";
+    prefs.has_p_device[0] = true;
+    prefs.extra_player_settings["video.post_shader"] = "looks \"x\"";
+    expect(PSXRecompV4::save_user_settings(path, prefs), "special characters are saved");
+    const PlayerPreferences back = PSXRecompV4::load_user_settings(path);
+    expect(!back.parse_error && back.netplay_player_name == prefs.netplay_player_name &&
+               back.memcard_dir == prefs.memcard_dir && back.p_device[0] == prefs.p_device[0] &&
+               back.extra_player_settings.count("video.post_shader") &&
+               back.extra_player_settings.at("video.post_shader") == "looks \"x\"",
+           "special characters come back unchanged");
+}
 
 int main() {
     const auto path = std::filesystem::temp_directory_path() /
@@ -116,5 +235,7 @@ int main() {
     assert(player_menu_setting_accepts(*player_menu_setting("video.renderer"), "vulkan"));
     player_settings_offer_devices(PSXRecompV4::kSpecialDevicesNone);
     assert(!player_menu_setting("controller.mouse_capture") && player_menu_setting("controller.anti_deadzone"));
+    never_lost(path);
+    if (failures) return 1;
     std::puts("player settings store: title values and saved choices without the launcher PASS");
 }

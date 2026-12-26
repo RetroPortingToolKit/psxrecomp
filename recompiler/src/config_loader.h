@@ -1670,6 +1670,10 @@ struct UserSettings {
     // hand-edited settings looks like the settings "don't work", and a later
     // launcher save would overwrite their file with defaults.
     bool parse_error = false;
+    // The file is there, but it could not be opened or read (another program
+    // holds it, no permission). Its settings are not in here either.
+    bool unreadable = false;
+    bool not_loaded() const { return parse_error || unreadable; }
 
     // The top-level `settings_format` of the file that was read; 0 when the
     // file has none (every file written before format 2). save_user_settings
@@ -1878,12 +1882,14 @@ GameOptions load_game_options(const std::filesystem::path& path,
                               const std::string& game_id = {});
 
 // Load settings.toml. Returns an all-defaults (all has_*=false) struct if the
-// file is missing or unreadable. Malformed values are skipped (best-effort:
-// the launcher must still be able to start so the user can fix them), so this
-// never throws.
+// file is missing, unreadable or broken (not_loaded() tells the last two).
+// Malformed values are skipped (best-effort: the launcher must still be able
+// to start so the user can fix them), so this never throws.
 UserSettings load_user_settings(const std::filesystem::path& path);
 
-// Write settings.toml deterministically. Returns false on I/O failure.
+// Write settings.toml deterministically. Returns false on I/O failure, and for
+// settings that are not_loaded(): they would replace a file whose choices are
+// not in them. The file then keeps what it holds.
 bool save_user_settings(const std::filesystem::path& path, const UserSettings& s);
 
 // `p` relative to `folder` when it lies inside it; otherwise `p` unchanged.

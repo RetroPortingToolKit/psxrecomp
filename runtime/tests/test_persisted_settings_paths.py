@@ -79,6 +79,7 @@ def main():
 #include <string>
 #include "host_path.h"
 #include "disc_path.h"
+#include "psx_player_file.h"
 namespace fs = std::filesystem;
 namespace PSXRecompV4 {
 fs::path relative_to_folder(const fs::path& p, const fs::path& folder,
@@ -86,6 +87,8 @@ fs::path relative_to_folder(const fs::path& p, const fs::path& folder,
 struct UserSettings {
     bool has_memcard_dir = false, has_memcard1_path = false, has_memcard2_path = false;
     fs::path memcard_dir, memcard1_path, memcard2_path;
+    bool parse_error = false, unreadable = false;
+    bool not_loaded() const { return parse_error || unreadable; }
 };
 ''' + relative_adapter + '''
 }
@@ -117,6 +120,12 @@ int main(int argc, char** argv) {
             save.has_memcard2_path || !save.memcard1_path.empty() ||
             !save.memcard2_path.empty()) return 1;
         resolved = save.memcard_dir;
+        /* Stored places that were not read must not be saved as "none". */
+        if (save.unreadable) return 2;
+        stored = {};
+        stored.unreadable = true;
+        keep_stored_card_paths(argv[3], save, stored);
+        if (!save.unreadable) return 3;
     }
     if (mode == "sidecar") {
         write_cached_path(argv[3], "disc.cfg", path);
@@ -134,8 +143,13 @@ int main(int argc, char** argv) {
         env['PATH'] = str(Path(compiler).parent) + os.pathsep + env.get('PATH', '')
         exe = base / ('probe.exe' if os.name == 'nt' else 'probe')
         image = root.parent/'external/shared-cores/recomp-image-core'  # owns the CUE parser
+        persistence = root.parent/'external/shared-cores/recomp-persistence-core'  # owns the file writer
+        writer = base / 'atomic_file.o'
+        subprocess.run([compiler, '-x', 'c', '-std=c11', '-I'+str(persistence/'include'), '-c',
+                        str(persistence/'src/atomic_file.c'), '-o', str(writer)], check=True, env=env)
         subprocess.run([compiler, '-std=c++17', '-Werror=return-type', '-I'+str(root/'include'),
-                        '-I'+str(root.parent/'recompiler/include'), '-I'+str(image/'include'), str(source),
+                        '-I'+str(root.parent/'recompiler/include'), '-I'+str(image/'include'),
+                        '-I'+str(persistence/'include'), str(source), str(writer),
                         str(root/'src/disc_path.cpp'), str(image/'src/cue_sheet.cpp'), '-o', str(exe)],
                        check=True, env=env)
 
