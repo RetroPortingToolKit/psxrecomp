@@ -2212,15 +2212,16 @@ static const char *TEX_FS =
     "  vec3 k = vec3(float(raw & 31), float((raw >> 5) & 31), float((raw >> 10) & 31));\n"
     "  return u_accurate != 0 ? k * (8.0 / 255.0) : k / 31.0;\n"
     "}\n"
+    "ivec4 g_lim;   /* v_limits, less the end texel for a pixel that widening added */\n"
     "int neighbour_texel(ivec2 base, ivec2 p){\n"
     "  /* Clamp in the base texel's page before fetch_texel wraps: a neighbour\n"
     "   * past u/v=255 must not wrap to 0 and blend the far side of the prim. */\n"
-    "  if ((v_twin & 1023) == 0){ ivec2 pg=base & ivec2(~255); p=clamp(p,pg+v_limits.xy,pg+v_limits.zw); }\n"
+    "  if ((v_twin & 1023) == 0){ ivec2 pg=base & ivec2(~255); p=clamp(p,pg+g_lim.xy,pg+g_lim.zw); }\n"
     "  return fetch_texel(p.x,p.y);\n"
     "}\n"
     "int stable_texel(ivec2 p){\n"
     "  /* Clamp before wrap, so a footprint left of u=0 cannot pick up u=255. */\n"
-    "  if ((v_twin & 1023) == 0) p=clamp(p,v_limits.xy,v_limits.zw);\n"
+    "  if ((v_twin & 1023) == 0) p=clamp(p,g_lim.xy,g_lim.zw);\n"
     "  return fetch_texel(p.x,p.y);\n"
     "}\n"
     "vec4 stable_bilinear(vec2 uv,int stp){\n"
@@ -2348,6 +2349,17 @@ static const char *TEX_FS =
     "  float a = clamp((l.x + l.y - 1.5) / w + 0.5, 0.0, 1.0);\n"
     "  return mix(xbr_c(E), xbr_c(px), a);\n"
     "}\n"
+    /* From the PS1's top-left sample point to the middle of the pixel, whichever
+     * way the texture runs (move: its change per pixel, right + down), but never
+     * out of the triangle's own coordinates (psx_uv_tri_open_ends). */
+    "vec2 recentre(vec2 uv, vec2 move){\n"
+    "  vec2 to = uv + move * (0.5 * u_shift / (u_shift + 1.0/64.0));   /* u_shift = 0.5/S - 1/64 */\n"
+    "  vec2 end = max(floor(uv) + 1.0, vec2(v_limits.zw)) - 1.0/64.0;\n"
+    "  to = max(to, min(floor(uv), vec2(v_limits.xy)));\n"
+    "  if ((v_filter & 32) != 0) to.x = min(to.x, end.x);\n"
+    "  if ((v_filter & 64) != 0) to.y = min(to.y, end.y);\n"
+    "  return to;\n"
+    "}\n"
     "void main(){\n"
     "  int stp; vec3 rgb;\n"
     "  int fmode = v_filter & 15;\n"
@@ -2359,7 +2371,13 @@ static const char *TEX_FS =
     "  /* The pixels a widened edge adds repeat the triangle's own edge texel.\n"
     "   * v_limits is not enough: it can include the end texel no pixel of the\n"
     "   * triangle reaches, and it applies after the wrap to 0..255. */\n"
-    "  if (v_seam != 0) uv = clamp(uv, v_uv_range.xy, max(v_uv_range.xy, v_uv_range.zw - 1.0/32.0));\n"
+    "  g_lim = v_limits;\n"
+    "  if (v_seam != 0) {\n"
+    "    ivec2 last = max(ivec2(v_uv_range.xy), ivec2(ceil(v_uv_range.zw)) - 1);\n"
+    "    if (uv.x > v_uv_range.z) g_lim.z = min(g_lim.z, max(g_lim.x, last.x));\n"
+    "    if (uv.y > v_uv_range.w) g_lim.w = min(g_lim.w, max(g_lim.y, last.y));\n"
+    "    uv = clamp(uv, v_uv_range.xy, max(v_uv_range.xy, v_uv_range.zw - 1.0/32.0));\n"
+    "  }\n"
     "  vec2 uv0=uv, dx0=dx, dy0=dy;   /* the PS1 sample point (texture_lod) */\n"
     "  if (v_hd_mode == 5) {\n"
     "    /* Indexed replacement: red = CLUT index (alpha 0 = transparent),\n"
@@ -2413,7 +2431,7 @@ static const char *TEX_FS =
     "    stp = (raw >> 15) & 1;\n"
     "    rgb = xbr_sample(uv, raw, abs(dx) + abs(dy));\n"
     "  } else if (fmode == 2) {\n"
-    "    uv+=vec2(u_shift); int raw=stable_texel(ivec2(floor(uv)));\n"
+    "    uv=recentre(uv,dx+dy); int raw=stable_texel(ivec2(floor(uv)));\n"
     "    if(raw==0) discard; stp=(raw>>15)&1;\n"
     "    float lx=length(dx), ly=length(dy);\n"
     "    dx*=min(1.0,8.0/max(lx,0.001)); dy*=min(1.0,8.0/max(ly,0.001));\n"
@@ -2433,7 +2451,7 @@ static const char *TEX_FS =
     "     * cutout borders keep their colour instead of dissolving into the\n"
     "     * transparent (black) neighbour and discarding whole edge columns.\n"
     "     * Recenter from PS1 top-left point sampling to the bilinear footprint. */\n"
-    "    uv += vec2(u_shift);\n"
+    "    uv = recentre(uv, dx + dy);\n"
     "    int iu = int(floor(uv.x)), iv = int(floor(uv.y));\n"
     "    float fx = uv.x - float(iu) - 0.5, fy = uv.y - float(iv) - 0.5;\n"
     "    int sx = fx < 0.0 ? -1 : 1, sy = fy < 0.0 ? -1 : 1;\n"
@@ -5226,7 +5244,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
     const int filter = s_selected_bank_tex ? 0 :
         ((s_tex_filter==2 && untracked ? 0 : s_tex_filter) |
          (s_tex_lod && !untracked ? 16 : 0));
-    int lim_buf[4];
+    int lim_buf[4], open_ends = 0;
     int uv_buf[6];
     if (!lim) {
         /* World polygons keep authored UVs and inclusive atlas bounds.
@@ -5235,6 +5253,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
         int *mu = uv_buf, *mv = uv_buf + 3;
         for (int i = 0; i < 3; i++) { mu[i] = us[i]; mv[i] = vs[i]; }
         psx_uv_tri_center_sample(xs, ys, mu, mv, s_pq_valid, lim_buf);
+        open_ends = psx_uv_tri_open_ends(xs, ys, us, vs, s_pq_valid, lim_buf);
         us = mu; vs = mv;
         lim = lim_buf;
     }
@@ -5334,7 +5353,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             vp[21] = (float)hd.origin_u; vp[22] = (float)hd.origin_v;
             vp[23] = (float)hd.source_width; vp[24] = (float)hd.source_height;
             vp[25] = (float)hd.alpha_mode;
-            vp[26] = (float)filter; /* per-primitive filter */
+            vp[26] = (float)(filter | open_ends * 32); /* per-primitive filter */
         }
         if (pgxp_tri_is_3d()) {
             float *t0 = &s_tb[s_tb_n * TEXV];
