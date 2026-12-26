@@ -7320,7 +7320,7 @@ static void set_player_device(PlayerInput& p, const std::string& dev, int mode) 
 static bool controller_source_pressed_h(SDL_GameController* h, const ControllerSource& source,
                                         int deadzone_raw) {
     if (!h) return false;
-    const int dz = deadzone_raw > 0 ? deadzone_raw : controller_deadzone;
+    const int dz = psx_stick_deadzone(deadzone_raw, controller_deadzone);
 
     uint32_t binding = 0;
     if (source.kind == ControllerSource::Kind::Button && (unsigned)source.id < 32) {
@@ -7411,7 +7411,7 @@ static uint16_t controller_pad_buttons(const ControllerMap& map,
 static void axes_to_pad_pair(int16_t vx, int16_t vy, uint8_t* obx, uint8_t* oby,
                              int deadzone_raw) {
     psx_stick_to_dualshock(vx, vy,
-                           deadzone_raw > 0 ? deadzone_raw : controller_deadzone,
+                           psx_stick_deadzone(deadzone_raw, controller_deadzone),
                            controller_anti_deadzone, obx, oby);
 }
 
@@ -7528,7 +7528,7 @@ static bool controller_stick_active(SDL_GameController* handle, int deadzone) {
         SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTX);
     const double ly =
         SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTY);
-    const double dz = (double)(deadzone > 0 ? deadzone : controller_deadzone);
+    const double dz = (double)psx_stick_deadzone(deadzone, controller_deadzone);
     return std::sqrt(lx * lx + ly * ly) > dz;
 }
 static bool controller_mapped_dpad_active(const PlayerInput& p,
@@ -20547,6 +20547,7 @@ static void host_pause_service(void) {
     if (g_ovl_reload_binds.exchange(0)) {
         psx_keybinds_init(g_ovl_argv0.c_str());
         load_input_config(g_ovl_argv0.c_str());
+        controller_deadzone = g_players[0].deadzone;   /* not input.ini's, as at the start */
         load_host_keymap(g_ovl_argv0.c_str());
         load_pad_hotkeys(g_ovl_argv0.c_str());
     }
