@@ -189,6 +189,7 @@ extern "C" void gpu_ws_set_shutter_open(uint32_t) {}
 extern "C" uint32_t gpu_ws_shutter_open(void) { return 65536u; }
 extern "C" void gpu_ws_set_fixed_frame(int) {}
 extern "C" void gpu_ws_tag_world_primitive(uint32_t, int) {}
+extern "C" void gpu_ws_tag_world_primitive_layer(uint32_t, unsigned) {}
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int) {}
 extern "C" int gpu_ws_configured_x_reveal(void) { return 0; }
 extern "C" void gpu_ws_set_manual_view_anchor(int, int) {}
