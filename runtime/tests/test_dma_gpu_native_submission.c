@@ -30,11 +30,15 @@ uint32_t psx_read_word(uint32_t address) {
     return fixture_read_word(address);
 }
 void gpu_ws_native_list_begin(void) {}
+static int guest_still;
+int gpu_ws_guest_still_begin(void) { int outer = guest_still; guest_still = 1; return outer; }
+void gpu_ws_guest_still_end(int outer) { guest_still = outer; }
 void gpu_ws_native_list_node(uint32_t a, uint32_t h, const uint32_t *words) {
     (void)a; (void)h; (void)words;
 }
 void gpu_ws_native_list_end(void) {}
 void gpu_submit_gp0_node(uint32_t a, uint32_t n, const uint32_t *words) {
+    CHECK(guest_still, "list node submitted outside the guest-still bracket");
     gpu_set_gp0_linked_list_node(a, n);
     native_nodes++;
     for (uint32_t i = 0; i < n; ++i) gpu_write_gp0(words[i]);
@@ -49,6 +53,7 @@ int main(void) {
     CHECK(!kick(0), "native kick returned with an active list");
     DMAGpuNativeStats st;
     dma_debug_get_gpu_native(&st);
+    CHECK(!guest_still, "guest-still bracket left open after the list");
     CHECK(helper_reads == 0, "native operation made %llu helper reads",
           (unsigned long long)helper_reads);
     CHECK(native_nodes - nodes0 == 3, "native operation did not submit exactly three nodes");

@@ -84,6 +84,38 @@ int main(void) {
     assert(bg.shift == -41 && bg.left == 12 && bg.right == 94);
     gp0_cmd_source_addr = 0x10004;
     assert(ws_view_packet().shift == -3);
+    /* A sprite on a parallax layer takes the view that layer is drawn with;
+     * its neighbours, and a layer without a current view, keep the world's. */
+    {
+        const uint32_t sprite = 0x80020000u;
+        const WsViewAnchor slow = {25, 81, -28, 0, 0};
+        gp0_cmd_source_addr = 0x00020004u;
+        gpu_ws_tag_world_primitive_layer(sprite, 1);
+        assert(ws_view_packet().shift == -3);
+        gpu_ws_bg2d_set_layer_view(1, &slow);
+        assert(ws_view_packet().shift == -28 && ws_view_packet().left == 25);
+        assert(ws_tagged_world_primitive());
+        gpu_ws_tag_world_primitive(sprite, 1); /* Recycled for the foreground. */
+        assert(ws_view_packet().shift == -3);
+        gpu_ws_tag_world_primitive_layer(sprite, 0);
+        assert(ws_view_packet().shift == -3);
+        gpu_ws_tag_world_primitive_layer(sprite, 2);
+        assert(ws_view_packet().shift == -3);
+        gpu_ws_tag_world_primitive_layer(sprite, 200);
+        assert(ws_view_packet().shift == -3);
+        gpu_ws_tag_world_primitive_layer(sprite, 1);
+        gp0_cmd_source_addr = 0x00020104u;
+        assert(ws_view_packet().shift == -3);
+        gp0_cmd_source_addr = 0x00020004u;
+        s_frame_count += 2; ws_view_frame += 2; /* The layer's view is stale. */
+        assert(ws_view_packet().shift == -3);
+        s_frame_count -= 2; ws_view_frame -= 2;
+        ws_mode = 0;
+        assert(ws_view_packet().shift == 0);
+        ws_mode = 2;
+        gpu_ws_tag_world_primitive(sprite, 0);
+        gp0_cmd_source_addr = 0x10004;
+    }
     /* Transient camera writes do not change geometry after renderer setup. */
     half_at(0x80097202u, 0);
     assert(ws_view_current().left == 50);

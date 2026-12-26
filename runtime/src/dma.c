@@ -1068,11 +1068,13 @@ static int submit_native_gpu_linked_list(void) {
     gpu_ot_stats.starts++;
     gpu_ot_start_cycle = cyc0;
     gpu_ot_polls_this_walk = 0;
+    const int still = gpu_ws_guest_still_begin();
     for (uint32_t i = 0; i < node_count; ++i) {
         const NativeGpuNode *node = &s_native_nodes[i];
         gpu_submit_gp0_node(node->address, node->header >> 24,
                              s_native_words + node->offset);
     }
+    gpu_ws_guest_still_end(still);
     const NativeGpuNode *last = &s_native_nodes[node_count - 1u];
     gpu_linked_list.active = 0; /* A device catch-up must not walk it again. */
     gpu_linked_list.phase = DMA_GPU_LL_PHASE_IDLE;
