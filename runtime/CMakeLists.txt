@@ -2179,6 +2179,21 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(overlay_capture_retry_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME overlay_capture_retry_test COMMAND overlay_capture_retry_test)
 
+    # Capture also starts in a session that boots into a save state and reads no disc.
+    add_executable(overlay_capture_no_dma_test
+        tests/test_overlay_capture_no_dma.cpp
+        src/overlay_capture.c
+        src/host_span_ring.c
+        src/psx_ram_geometry.c
+        src/turbo_loads_gate.c)
+    target_include_directories(overlay_capture_no_dma_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(overlay_capture_no_dma_test PRIVATE
+        SDL_MAIN_HANDLED PSX_OVERLAY_CAPTURE_TEST=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(overlay_capture_no_dma_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME overlay_capture_no_dma_test COMMAND overlay_capture_no_dma_test)
+
     # The queue of outgoing snapshots (a 2 MiB RAM copy each) stops at its cap,
     # also when the store cannot be written, and the store holds the same files
     # with the cap as without it. Unbounded, a cold start grew by many GB.
