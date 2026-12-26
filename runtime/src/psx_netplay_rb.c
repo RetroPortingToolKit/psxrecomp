@@ -4302,6 +4302,32 @@ static uint32_t remote_wire_hole_end_after(uint32_t demote, uint32_t live_sim)
     return hole_end;
 }
 
+/* Last epoch refused because this peer had already committed it. Kept apart
+ * from g_last_commit_epoch, which moves on while the NACK is retransmitted. */
+static uint32_t g_follow_nack_committed_epoch = 0xffffffffu;
+typedef struct {
+    int recovery, load_valid, reopen, slot, transfer;
+    uint32_t mismatch, target, load;
+} JointHold;
+static JointHold joint_hold_save(void)
+{
+    const JointHold h = { g_joint_recovery, g_joint_load_valid, g_joint_reopen,
+                          g_joint_slot, g_joint_transfer, g_joint_mismatch,
+                          g_joint_target, g_joint_load };
+    return h;
+}
+static void joint_hold_restore(const JointHold *h)
+{
+    g_joint_recovery = h->recovery;
+    g_joint_load_valid = h->load_valid;
+    g_joint_reopen = h->reopen;
+    g_joint_slot = h->slot;
+    g_joint_transfer = h->transfer;
+    g_joint_mismatch = h->mismatch;
+    g_joint_target = h->target;
+    g_joint_load = h->load;
+}
+
 /* MotK convention: SYNC op=NACK = follower cannot open episode (missing load
  * snap / past frontier / zombie load). Initiator aborts SealInputs instead of
  * hanging. target field carries this follower's frontier (recomputed every
@@ -4314,7 +4340,15 @@ static void send_follow_nack(uint32_t epoch, uint32_t mismatch, uint32_t load,
     rnet_u8 flags = 0u;
     /* The initiator aborts the epoch this answers; it must stay dead here. */
     netplay_rb_begin_seen_note(&g_begin_seen, epoch, RB_EPOCH_SLOT_MASK, 1);
+    if (epoch == g_last_commit_epoch)
+        g_follow_nack_committed_epoch = epoch;
     if (joint_recovery_enabled()) {
+        /* A BEGIN retransmitted after both POSTs matched is answered with the
+         * same offer, but nothing is owed here. A hold for that finished
+         * epoch made the next abort skip the Live rewind its peer performed,
+         * and the two waited for each other until the match ended. */
+        const int committed = epoch == g_follow_nack_committed_epoch;
+        const JointHold owed = joint_hold_save();
         joint_recovery_hold(mismatch, target, slot);
         mismatch = g_joint_mismatch;
         g_joint_load_valid = joint_offer_below(load, g_joint_mismatch, &g_joint_load);
@@ -4332,7 +4366,9 @@ static void send_follow_nack(uint32_t epoch, uint32_t mismatch, uint32_t load,
                                       : PSX_RB_SYNC_FLAG_NO_RETAINED_LOAD;
             frontier = g_joint_load_valid ? g_joint_load : 0u;
         }
-        if (g_joint_load_valid)
+        if (committed)
+            joint_hold_restore(&owed);
+        else if (g_joint_load_valid)
             pin_baseline_from_ring(g_joint_load);
     }
     (void)target; /* episode target is not useful to the initiator; send frontier */
@@ -6790,6 +6826,7 @@ static void rb_start(int clear_guest_resume)
     g_stash_begin_valid = 0;
     g_stash_begin_logged = 0;
     g_last_commit_epoch = 0xffffffffu;
+    g_follow_nack_committed_epoch = 0xffffffffu;
     netplay_rb_begin_seen_reset(&g_begin_seen);
     g_peer_commit_epoch = 0xffffffffu;
     g_peer_commit_tick = 0;
@@ -6958,6 +6995,7 @@ static void rb_shutdown(int clear_guest_resume)
     g_last_begin_rexmit_ms = 0;
     g_begin_rexmit_logged = 0;
     g_last_commit_epoch = 0xffffffffu;
+    g_follow_nack_committed_epoch = 0xffffffffu;
     netplay_rb_begin_seen_reset(&g_begin_seen);
     g_peer_commit_epoch = 0xffffffffu;
     g_peer_commit_tick = 0;

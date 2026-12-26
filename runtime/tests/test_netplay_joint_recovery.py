@@ -135,7 +135,8 @@ def main():
         source, 'static int maybe_abandon_tip_extend(void)\n{')
     declarations = source[source.index('#define PSX_RB_SYNC_FLAG_RETAINED_LOAD'):
                           source.index('/* BASELINE that arrived before follow/begin')]
-    functions = ''
+    refusal = source.index('/* Last epoch refused because this peer had already')
+    functions = source[refusal:source.index('/* MotK convention: SYNC op=NACK', refusal)]
     for signature in (
         'static int joint_retained_load(uint32_t tick, uint32_t mismatch)',
         'static int joint_offer_below(uint32_t ceiling, uint32_t mismatch, uint32_t *offer)',
@@ -145,6 +146,8 @@ def main():
         'static void joint_recovery_post_match(uint32_t tip)',
         'static int joint_accept_peer_commit(void)',
         'static void apply_peer_resolved(int from, uint32_t advert)',
+        'static void send_follow_nack(uint32_t epoch, uint32_t mismatch, uint32_t load,\n'
+        '                             uint32_t target, int slot, int log_line)',
     ):
         functions += signature + '\n{' + function_body(source, signature + '\n{') + '}\n'
     fixture = r'''
@@ -176,6 +179,21 @@ static int tip_hold_calls, ownership_calls, g_episode_baseline_matched;
 static uint32_t g_peer_commit_epoch, g_peer_commit_tick;
 static void ownership_on_post_match(uint32_t tip);
 static uint32_t psx_netplay_peer_seats(void) { return 2u; }
+#define RB_EPOCH_SLOT_MASK 7u
+static NetplayRbBeginSeen g_begin_seen;
+static uint32_t g_last_commit_epoch = 0xffffffffu;
+static int joint_enabled = 1, baseline_pins;
+static int joint_recovery_enabled(void) { return joint_enabled; }
+static void pin_baseline_from_ring(uint32_t tick) { (void)tick; ++baseline_pins; }
+static RNetSession *sess(void) { return (RNetSession *)&baseline_pins; }
+static struct { uint32_t epoch, mismatch, load, frontier; uint8_t op, flags; } nack;
+int rnet_session_send_rb_sync(RNetSession *s, rnet_u32 epoch, rnet_u32 mismatch,
+        rnet_u32 load, rnet_u32 target, rnet_u8 slot, rnet_u8 op, rnet_u8 flags) {
+    (void)s; (void)slot;
+    nack.epoch = epoch; nack.mismatch = mismatch; nack.load = load;
+    nack.frontier = target; nack.op = op; nack.flags = flags;
+    return 1;
+}
 static void enter_tip_hold(uint32_t tip) {
     (void)tip; ++tip_hold_calls;
     rnet_rb_set_phase(g_rb, nRNetRbPhaseTipHold);
@@ -302,6 +320,38 @@ int main(void) {
     rnet_rb_set_phase(g_rb, nRNetRbPhaseVerify);
     apply_peer_resolved(1, 96);
     assert(rnet_rb_get_phase(g_rb) == nRNetRbPhaseTipHold && tip_hold_calls == 2);
+    /* Recorded on Windows and Linux at 100 ms each way: BEGIN 7072 (6689..6691)
+     * is retransmitted after this follower committed it. The refusal must
+     * answer the initiator, but a hold for a finished epoch made the next
+     * abort skip the rewind its peer did, and both waited until the match
+     * ended. */
+    rbe_snap_ring_clear(g_snaps); g_boot_dig0_synced = 1;
+    netplay_hc_reset(&hc); netplay_hc_prime_after(&hc, 6691);
+    store(6680); store(6688); store(6691);
+    g_agreed_valid = 1; g_agreed_span_lo = 6680; g_agreed_through = 6691;
+    local_slot = 1; g_joint_recovery = 0; baseline_pins = 0;
+    g_last_commit_epoch = 7072;
+    send_follow_nack(7072, 6689, 6688, 6691, 0, 0);
+    if (g_joint_recovery || g_joint_load_valid || baseline_pins) {
+        fputs("FAIL: refusing a committed BEGIN armed a recovery hold\n", stderr);
+        return 5;
+    }
+    assert(nack.op == RNET_RB_SYNC_OP_NACK && nack.epoch == 7072);
+    assert(nack.frontier == 6688 && nack.flags == PSX_RB_SYNC_FLAG_RETAINED_LOAD);
+    /* Its retransmits stay neutral after a newer epoch commits. */
+    g_last_commit_epoch = 7081;
+    send_follow_nack(7072, 6689, 6688, 6691, 0, 0);
+    assert(!g_joint_recovery && !baseline_pins && nack.frontier == 6688);
+    /* A hold that was already owed survives such a refusal unchanged. */
+    joint_recovery_hold(6690, 6700, 0); g_joint_load = 6680; g_joint_load_valid = 1;
+    send_follow_nack(7072, 6689, 6688, 6691, 0, 0);
+    assert(g_joint_recovery && g_joint_mismatch == 6690 && g_joint_target == 6700);
+    assert(g_joint_load == 6680 && g_joint_load_valid && !baseline_pins);
+    /* A correction this peer never took part in still parks Live for it. */
+    g_joint_recovery = g_joint_load_valid = 0;
+    send_follow_nack(7088, 6692, 6691, 6696, 0, 0);
+    assert(g_joint_recovery && g_joint_mismatch == 6692 && g_joint_target == 6696);
+    assert(g_joint_load_valid && g_joint_load == 6691 && baseline_pins == 1);
     rnet_rb_destroy(g_rb);
     rbe_snap_ring_destroy(g_snaps);
     puts("production retained-prefix and POST/COMMIT proof: PASS");
