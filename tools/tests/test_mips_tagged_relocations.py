@@ -36,9 +36,14 @@ class TaggedRelocationTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 parse(data)
 
+    def test_relocates_into_expanded_main_ram(self):
+        data = packed([12, 8, 0, 4, 0xFFFFFFFF])
+        image, _ = relocate(data, 0x807D8D78)
+        self.assertEqual(struct.unpack('<3I', image), (12, 0x807D8D80, 0))
+
     def test_rejects_unproven_memory_layout(self):
         data = packed([8, 0, 0xFFFFFFFF])
-        for base in [0, 0x80000002, 0x80200000, 0x801FFFFC]:
+        for base in [0, 0x80000002, 0x80800000, 0x807FFFFC]:
             with self.subTest(base=base), self.assertRaises(ValueError):
                 relocate(data, base)
 

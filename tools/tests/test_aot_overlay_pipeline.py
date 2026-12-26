@@ -671,6 +671,35 @@ class AotMethodsTest(unittest.TestCase):
         self.assertEqual(inventory['required_images'], ['MODULE.DLL'])
         self.assertEqual(inventory['jobs'][0]['required_entries'], [0x80100008])
 
+    def test_tagged_relocated_file_at_several_heap_placements(self):
+        original = struct.pack('<6I', 16, 8, 0x03e00008, 0, 4, 0xFFFFFFFF)
+        disc = FakeDisc({'MODULE.DLL': original})
+        spec = dict(method='tagged_relocated_files', files=['MODULE.DLL'], allow_missing=True,
+                    placements=[dict(load_addr='0x80100000', entry_pointer_offsets=[4]),
+                                dict(load_addr='0x80700000', entries=['0x80700008'])])
+        near, far = pipeline.positioned_sources(disc, [spec], ram_bytes=0x800000)
+        self.assertEqual([near['name'], far['name']], ['MODULE.DLL@80100000', 'MODULE.DLL@80700000'])
+        self.assertEqual(far['body'], struct.pack('<4I', 16, 0x80700008, 0x03e00008, 0))
+        # Placement facts belong to their own placement.
+        self.assertEqual(pipeline.declared_entries(near, disc), {0x80100008})
+        self.assertEqual(pipeline.declared_entries(far, disc), {0x80700008})
+        for change, error in ((dict(placements=[]), 'established placement'),
+                              (dict(load_addr='0x80100000'), 'either load_addr or placements'),
+                              (dict(placements=spec['placements'][:1] * 2), 'Duplicate')):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                pipeline.positioned_sources(disc, [{**spec, **change}], ram_bytes=0x800000)
+        with tempfile.TemporaryDirectory() as directory:
+            disc.binary = Path(directory) / 'source.bin'
+            disc.binary.write_bytes(original)
+            profile = dict(game_id='TEST', images=[spec], expected_records=2, strict_bounds=True,
+                           main_ram_bytes='0x800000')
+            inventory = pipeline.prepare(profile, disc, [], Path(directory))
+            self.assertEqual([job['required_entries'] for job in inventory['jobs']], [[0x80100008], [0x80700008]])
+        # The pipeline's check says why retail RAM cannot hold an image across 2 MiB.
+        crossing = dict(spec, placements=[dict(load_addr='0x801ffff8')])
+        with self.assertRaisesRegex(ValueError, 'main_ram_bytes'):
+            pipeline.positioned_sources(disc, [crossing])
+
     def test_resident_preload_metadata_survives_build_audit_and_stage(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

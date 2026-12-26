@@ -400,6 +400,8 @@ def spec_sources(disc, spec):
         return flagged_archive_sources(disc, spec)
     if method == 'counted_relocated_members':
         return counted_relocated_sources(disc, spec)
+    if method == 'tagged_relocated_files':
+        return tagged_relocated_sources(disc, spec)
     if method == 'fixed_address_extents':
         return extent_sources(disc, spec)
     if method == 'aligned_lzss_banks':
@@ -486,11 +488,6 @@ def spec_sources(disc, spec):
             offset = 0x800
         elif method == 'fixed_address_files':
             base = number(spec['load_addr'])
-        elif method == 'tagged_relocated_files':
-            base = number(spec['load_addr'])
-            require(not spec.get('verify_duplicate_names'),
-                    'Relocated sources need individual source identities')
-            body, _ = relocate_tagged_image(body, base)
         else:
             raise ValueError(f'Unknown image method: {method}')
         require(in_ram(base, len(body)), f'{name}: image outside RAM')
@@ -551,6 +548,34 @@ def flagged_archive_sources(disc, spec):
         sources.append(dict(name=f"{spec['file'].upper()}:ENTRY_{member.index:04X}",
             base=base, body=body, spec={**spec, **item}, source_file=spec['file'].upper(),
             source_offset=member.source_offset, aliases=[]))
+    return sources
+
+
+def tagged_relocated_sources(disc, spec):
+    """Whole relocatable files at one `load_addr`, or at each of `placements`.
+
+    A heap allocator can put the same module at several addresses, one per
+    situation in which it is loaded. Every placement is separate evidence and
+    its own guarded native variant; any other address stays interpreted.
+    """
+    require(not spec.get('verify_duplicate_names'),
+            'Relocated sources need individual source identities')
+    require(('load_addr' in spec) != ('placements' in spec),
+            'Relocated files need either load_addr or placements')
+    several = 'placements' in spec
+    placements = spec['placements'] if several else [{'load_addr': spec['load_addr']}]
+    require(placements, 'Relocated files need an established placement')
+    bases = [number(p['load_addr']) for p in placements]
+    require(len(bases) == len(set(bases)), 'Duplicate relocated file placement')
+    sources = []
+    for name in spec['files']:
+        data = disc.read(name)
+        for placement, base in zip(placements, bases):
+            body, _ = relocate_tagged_image(data, base)
+            require(in_ram(base, len(body)), f'{name}: image outside RAM')
+            sources.append(dict(name=name.upper() + (f'@{base:08X}' if several else ''),
+                base=base, body=body, spec={**spec, **placement},
+                source_offset=0, source_file=name.upper(), aliases=[]))
     return sources
 
 
