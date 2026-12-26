@@ -9292,6 +9292,16 @@ void gpu_cosim_dump(char *out, int cap) {
     APPEND("%s", "\n");
 #undef APPEND
 }
+/* The renderer learns its drawing settings from GP0(E1h..E6h) only: hand it
+ * the restored ones, or it keeps the old ones until the game's next E command. */
+static void gpu_push_draw_settings(void) {
+    gr_set_texture_window(texture_window_value);
+    gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
+                     (int)draw_area_right, (int)draw_area_bottom);
+    gr_set_draw_offset(draw_offset_x, draw_offset_y);
+    gr_set_mask_bits((int)set_mask_bit, (int)check_mask_bit);
+    gr_set_dither((int)dither_enabled);
+}
 int gpu_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (len != gpu_snapshot_bytes()) return 0;
@@ -9312,14 +9322,7 @@ int gpu_snapshot_read(const uint8_t *p, uint32_t len) {
     ws_radial_mask_clear(ws_radial_screen_mask_tags);
     ws_repeat_rect_tag_clear(ws_repeat_rect_tags);
     ws_repeat_rect_tag_clear(ws_feedback_rect_tags);
-    /* Sync renderer clip/scissor to restored GP0(E3/E4); vars alone leave GL
-     * on a stale draw area after savestate load. */
-    gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
-                     (int)draw_area_right, (int)draw_area_bottom);
-    /* GP0(E1h) bit 9 is restored with the registers; the renderer only
-     * learns it from E1, so push it now (else dithering keeps the pre-load
-     * setting until the game's next E1). */
-    gr_set_dither((int)dither_enabled);
+    gpu_push_draw_settings();
     /* A state saved mid-A0 resumes streaming its payload into the array. */
     gr_vram_upload_set_open(gp0_state == GP0_VRAM_WRITE);
     ws_nw_sync_target();
@@ -9477,12 +9480,7 @@ void gpu_pass_checkpoint_restore(void) {
     split_trace_this = s_pass_split_this;
     gpu_pass_provenance_transfer(1);
     gpu_pass_scene_transfer(1);
-    gr_set_texture_window(texture_window_value);
-    gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
-                     (int)draw_area_right, (int)draw_area_bottom);
-    gr_set_draw_offset(draw_offset_x, draw_offset_y);
-    gr_set_mask_bits((int)set_mask_bit, (int)check_mask_bit);
-    gr_set_dither((int)dither_enabled);
+    gpu_push_draw_settings();
     ws_nw_sync_target();
     /* Target sync may classify the scene before render_pass.c restores RAM.
      * Do not retain history learned from the synthetic draw or that query. */
