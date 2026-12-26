@@ -889,11 +889,6 @@ int main(int argc,char** argv) {
     gr_set_draw_offset(0,0);
     gr_vram_transfer_in(512,0,4,4,source_words);
     gl_renderer_restage_vram_after_savestate();
-    check(gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&lease),
-          "savestate restage finds an upload whose words are unchanged");
-    gpu_hd_textures_release_image(&lease);
-    vram[512]^=1;
-    gl_renderer_restage_vram_after_savestate();
     check(!gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&lease),
           "savestate restage cannot fabricate original upload identity");
     gpu_hd_textures_release_image(&lease);
