@@ -457,6 +457,14 @@ DLL per combination is unnecessary. Conversely, a successful file inventory
 cannot excuse a compile/audit rejection. Keep nonzero outcomes visible and
 review any accepted partial result explicitly.
 
+An entry that no function owns is compiled alone, as a fragment. The static
+build first asks whether that entry can be code at all: when some path from it
+meets a word that is no instruction, or runs off the end of the image without a
+return or a jump out, the entry is data in this image. It stays with the
+interpreter instead of becoming a fragment that takes in everything behind it.
+The build prints how many entries were left out for this reason.
+`PSX_STATIC_NO_ISOLATED=1` skips all fragments, for comparisons only.
+
 During a static-cache playtest set `PSX_OVERLAY_AUTOCOMPILE_OFF=1` and omit the
 configured runtime compilation command. Inspect `autocompile_status` to verify
 that compilation is disabled and no builds ran. Inspect `overlay_loader_status`

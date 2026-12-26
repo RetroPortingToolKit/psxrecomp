@@ -4970,6 +4970,70 @@ def static_partition_boundaries(parts) -> dict:
             for image_crc, addrs in entries.items()}
 
 
+_MIPS_SPECIAL = frozenset((*range(0x00, 0x05), 0x06, 0x07, 0x08, 0x09, 0x0C, 0x0D,
+                           *range(0x10, 0x14), *range(0x18, 0x1C),
+                           *range(0x20, 0x28), 0x2A, 0x2B)) - {0x01}
+_MIPS_PRIMARY = frozenset((*range(0x00, 0x10), 0x10, 0x12, *range(0x20, 0x27),
+                           *range(0x28, 0x2C), 0x2E, 0x32, 0x3A))
+
+
+def _next_words(word: int, index: int, base: int):
+    """Indices that can run after the word at `index`, its delay slot skipped.
+
+    None when no R3000 instruction (or none the native lowering supports) has
+    this encoding. A return, and a jump out of the image, end the path; a call
+    is expected to come back."""
+    op = word >> 26
+    if op not in _MIPS_PRIMARY or _mips_control_kind(word) < 0:
+        return None
+    if op == 0x00:
+        funct = word & 0x3F
+        if funct not in _MIPS_SPECIAL:
+            return None
+        return () if funct == 0x08 else (index + (2 if funct == 0x09 else 1),)
+    if op == 0x02:
+        return ((((word & 0x03FFFFFF) << 2) - base) >> 2,)
+    if op == 0x03:
+        return (index + 2,)
+    if op == 0x01 or 0x04 <= op <= 0x07:
+        rs, rt = (word >> 21) & 31, (word >> 16) & 31
+        target = index + 1 + (((word & 0xFFFF) ^ 0x8000) - 0x8000)
+        always = (op == 0x04 and rs == rt or op == 0x06 and rs == 0 or
+                  op == 0x01 and rs == 0 and rt & 1)
+        links = op == 0x01 and rt & 0x10
+        return (target,) if always and not links else (target, index + 2)
+    return (index + 1,)
+
+
+def data_words(data: bytes, load_addr: int, end: int) -> bytearray:
+    """Flag every word of data[:end] from which execution cannot stay in code.
+
+    Some path from a flagged word meets an encoding that is no instruction, or
+    runs off the end of the image without a return or a jump out. No compiled
+    function starts there: read as code, such a word is the start of a "function"
+    that takes in all the data behind it, and its guard then covers bytes that
+    the game writes. One backward pass serves every entry of the image."""
+    count, base = end // 4, load_addr & PHYS_MASK
+    flags, before, pending = bytearray(count), {}, []
+    for index, word in enumerate(struct.unpack_from(f'<{count}I', data)):
+        following = _next_words(word, index, base)
+        jump = word >> 26 == 0x02
+        for target in following or ():
+            if 0 <= target < count:
+                before.setdefault(target, []).append(index)
+            elif not jump:
+                following = None
+        if following is None:
+            flags[index] = 1
+            pending.append(index)
+    while pending:
+        for index in before.get(pending.pop(), ()):
+            if not flags[index]:
+                flags[index] = 1
+                pending.append(index)
+    return flags
+
+
 _STATIC_IMAGE_SOURCES: dict = {}
 
 
@@ -9621,6 +9685,8 @@ def main():
         fragment_jobs = []      # (demand key, memo key, image key)
         image_sources = {}      # image key -> source tuple + partition boundaries
         fragment_memo_skipped = 0
+        fragment_data = 0
+        data_flags = {}
         for key in unresolved:
             source = static_entry_sources.get(key)
             if source is None:
@@ -9628,6 +9694,18 @@ def main():
             entry, image_crc = key
             (data, load_addr, size, phys_addr, guard_bytes, producer_ranges,
              cross_call_allow) = source
+            # An entry that is data in this image would become a fragment that
+            # takes in everything behind it: leave it to the interpreter.
+            flags_key = (image_crc, phys_addr, size, guard_bytes)
+            if flags_key not in data_flags:
+                data_flags[flags_key] = data_words(
+                    data, load_addr, min(size, len(data)) - guard_bytes)
+            word = ((entry & PHYS_MASK) - (load_addr & PHYS_MASK)) // 4
+            if ((entry & 0x1FFFFFFF) not in forced_phys and
+                    0 <= word < len(data_flags[flags_key]) and
+                    data_flags[flags_key][word]):
+                fragment_data += 1
+                continue
             boundaries = boundaries_by_image.get(image_crc, ())
             memo_key = _interior_fail_key(
                 phys_addr, entry, data, load_addr, size, producer_ranges,
@@ -9647,6 +9725,9 @@ def main():
             image_sources.setdefault(image_key, (*source, boundaries))
             fragment_jobs.append((key, memo_key, image_key))
 
+        if fragment_data:
+            print(f'Static fragments not built, data in their image: {fragment_data}')
+            stats.add_skip(fragment_data)
         # Fragments are independent recompiler subprocesses; run them on the
         # same pool as the regions. Results are merged in demand order and a
         # result whose entry an earlier-merged part already serves for the
