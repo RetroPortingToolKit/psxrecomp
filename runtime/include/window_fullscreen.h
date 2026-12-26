@@ -14,7 +14,14 @@ struct PsxWindowFullscreen {
     bool bordered = true;
     bool resizable = true;
     bool cursor_visible = true;
+    int last_fullscreen = 1; /* the mode Alt+Enter returns to: the last one that was not 0 */
 };
+
+/* The mode Alt+Enter changes to. */
+static inline int psx_window_fullscreen_toggled(const PsxWindowFullscreen& state)
+{
+    return state.mode ? 0 : state.last_fullscreen;
+}
 
 static inline int psx_window_fullscreen_set(SDL_Window* window,
                                            PsxWindowFullscreen* state, int mode)
@@ -113,6 +120,7 @@ static inline int psx_window_fullscreen_set(SDL_Window* window,
         }
     }
     state->mode = mode;
+    if (mode) state->last_fullscreen = mode;
 #if defined(PSX_SDL3)
     if (mode || !state->cursor_visible) SDL_HideCursor();
     else SDL_ShowCursor();

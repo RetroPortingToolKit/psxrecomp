@@ -10708,15 +10708,14 @@ static void toggle_live_pad_mode(int s) {
                                                "Analog mode requested", 1500);
 }
 
-/* Between windowed and the CONFIGURED tri-state mode (g_fullscreen: 1
+/* Between windowed and the last fullscreen mode (1, also when there was none:
  * borderless desktop fullscreen keeping the desktop resolution and
  * letterboxing the image, or 2 exclusive fullscreen — a real display-mode
  * change). Track the selected live mode: borderless deliberately leaves SDL's
  * fullscreen bit clear. */
 static void host_fullscreen_toggle(void) {
     if (!sdl_window) return;
-    const int target = s_window_fullscreen.mode ? 0 :
-                       (g_fullscreen ? g_fullscreen : 1);
+    const int target = psx_window_fullscreen_toggled(s_window_fullscreen);
     if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, target) == 0) {
         apply_present_cadence();
         log_present_cadence();
@@ -13111,6 +13110,7 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
     }
     if ((m & PSX_VIDEO_LIVE_FULLSCREEN) &&
         psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, next->fullscreen) == 0) {
+        g_fullscreen = next->fullscreen;
         apply_present_cadence();
         log_present_cadence();
     }

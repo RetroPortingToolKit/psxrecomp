@@ -2401,6 +2401,12 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(window_size_test tests/test_window_size.cpp)
     target_include_directories(window_size_test PRIVATE include)
     add_test(NAME window_size_test COMMAND window_size_test)
+    add_executable(fullscreen_toggle_test tests/test_fullscreen_toggle.cpp)
+    target_include_directories(fullscreen_toggle_test PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(fullscreen_toggle_test PRIVATE
+        SDL_MAIN_HANDLED $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(fullscreen_toggle_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME fullscreen_toggle_test COMMAND fullscreen_toggle_test)
     option(PSX_WINDOW_FULLSCREEN_TEST "Run fullscreen transitions on a real desktop" OFF)
     if(PSX_WINDOW_FULLSCREEN_TEST)
         add_executable(window_fullscreen_test tests/test_window_fullscreen.cpp)
