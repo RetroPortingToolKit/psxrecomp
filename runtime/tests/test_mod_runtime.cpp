@@ -159,7 +159,9 @@ static int hud_calls;
 static void old_session_hud(int, int, void*) { ++hud_calls; }
 static int hd_replacements_value, hd_reload_calls;
 static std::string hd_root;
-extern "C" void gpu_hd_textures_shutdown(void) { ++hd_shutdown_calls; hd_root.clear(); }
+static std::string hd_fallback;
+extern "C" void gpu_hd_textures_set_fallback(const char* root) { hd_fallback = root ? root : ""; }
+extern "C" void gpu_hd_textures_shutdown(void) { ++hd_shutdown_calls; hd_root.clear(); hd_fallback.clear(); }
 extern "C" int gpu_hd_textures_configure(const char* root, int replacements, int dump,
                                           char*, size_t) {
     ++hd_configure_calls;
@@ -2450,11 +2452,18 @@ int main(int argc, char** argv) {
               "dump-only session can turn capture back on after turning it off");
         check(psx_mod_reload_hd_texture_pack() && hd_reload_calls == 1,
               "pack reload forwards to renderer");
+        check(psx_mod_set_hd_texture_fallback("made here") && hd_fallback == "made here" &&
+                  hd_reload_calls == 2 && hd_configure_calls == 1 && hd_root == expected.string(),
+              "a fallback joins the running pack and does not replace it");
         check(PSXRecompV4::mod_runtime_clear_for_netplay(&error), "HD plan clears");
         mod_runtime_activate_plugins();
         check(hd_shutdown_calls == shutdown_before + 2 && hd_configure_calls == 1,
               "disabled HD feature leaves no previous session pack active");
         check(!psx_mod_set_hd_texture_dump(1), "live dump control refuses an unconfigured session");
+        check(psx_mod_set_hd_texture_fallback("made here") && hd_configure_calls == 2 &&
+                  hd_root == "made here" && hd_replacements_value == 1 && hd_dump_value == 0,
+              "without a selected pack the fallback is the pack");
+        hd_configure_calls = 1; hd_root.clear(); hd_fallback.clear();
         const fs::path custom = hd_mods / fs::u8path(u8"chosen pack # % \u65e5\u672c");
         fs::create_directories(custom);
         write_text(hd_mods / "state.toml",

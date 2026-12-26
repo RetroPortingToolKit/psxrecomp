@@ -700,6 +700,10 @@ int psx_mod_current_resource_path(const char* resource_id,
  * Activation/emulation-thread only. Failure is reported to the runtime log. */
 int psx_mod_set_hd_texture_pack(const char* resource_id,
                                 int replacements_enabled, int dump_enabled);
+/* A pack for the textures that the player's own pack (a feature with the
+ * "psx.hd-textures" plugin) does not replace. It is the only pack when no such
+ * feature is on. Beetle format; path is UTF-8. Activation only. */
+int psx_mod_set_hd_texture_fallback(const char* path);
 /* Emulation-thread controls for an already configured pack. */
 int psx_mod_set_hd_texture_dump(int enabled);
 int psx_mod_reload_hd_texture_pack(void);

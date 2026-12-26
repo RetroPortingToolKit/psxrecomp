@@ -37,6 +37,8 @@ extern "C" int psx_mod_local_view_scope(void) { return test_scope; }
 extern "C" const PsxLobbyMatchCaps* psx_lobby_match_caps(void) { return nullptr; }
 /* No renderer or external pack exists in this mod-policy fixture. */
 extern "C" void gpu_hd_textures_shutdown(void) {}
+extern "C" void gpu_hd_textures_set_fallback(const char*) {}
+extern "C" int gpu_hd_textures_active(void) { return 0; }
 extern "C" int gpu_hd_textures_configure(const char*, int, int, char*, size_t) { return 0; }
 extern "C" void gpu_hd_textures_get_diag(GpuHdTextureDiag* out) { *out = {}; }
 extern "C" void gpu_hd_textures_set_dump_enabled(int) {}
