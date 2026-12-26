@@ -147,6 +147,7 @@ int savestate_slot_compatible(int slot, char* reason, size_t reason_cap);
 
 /* Stage a save/load of a manual slot or SAVESTATE_QUICK_SLOT. Executed at the next safe
  * boundary by savestate_poll (called every block from psx_check_interrupts).
+ * A player's request waits until the title has finished writing its memory card.
  * Safe to call from the SDL key handler or a debug-server command.
  * Returns 1 if staged, 0 if refused (not configured, bad slot, LLE load, or
  * netplay guest — only the match host may initiate user save/load). */
@@ -213,6 +214,9 @@ void psx_frontend_on_savestate_notify(int is_load, int slot, int ok);
 /* Frontend hook (main.cpp): a user save/load was refused before it was staged
  * (so no notify follows). `reason` is short, plain text for the OSD. */
 void psx_frontend_on_savestate_refused(int is_load, int slot, const char *reason);
+/* Frontend hook (main.cpp): a staged user save/load has to wait, for example
+ * for the end of a memory card write. The notify follows when it is done. */
+void psx_frontend_on_savestate_waiting(int is_load, int slot, const char *reason);
 
 /* Called every block from psx_check_interrupts (in_exception == 0). If a save is
  * pending, serialize with cpu->pc = resume_pc; if a load is pending, restore and

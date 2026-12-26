@@ -10,6 +10,7 @@ extern "C" {
 #define MEMCARD_SIZE         (128 * 1024)   /* 128KB per card */
 #define MEMCARD_SECTOR_SIZE  128
 #define MEMCARD_SECTORS      1024
+#define MEMCARD_TEST_SECTOR  63             /* written to test a card; holds nothing */
 #define MEMCARD_EXTENSION_MAX 131072u
 #define MEMCARD_PATH_MAX     4096           /* longer names are refused, never cut */
 
