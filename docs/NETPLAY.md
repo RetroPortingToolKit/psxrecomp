@@ -455,7 +455,9 @@ Generate & rebuild / prepare flows should point at the **`.cue`**, not a lone
 The peers of a match must boot the BIOS the same way. Offline, the boot mode
 is the player's choice: `[runtime] bios_hle`, `bios_hle_keep_intro` and
 `fast_boot` come from the game's `game.toml`, then the player's
-`settings.toml`, then the launcher. A match takes all three from the game's
+`settings.toml`, then the launcher. A `fast_boot = false` of the player's own
+shows the boot animation even when `bios_hle` would skip it, unless their file
+also sets `bios_hle_keep_intro`. A match takes all three from the game's
 `game.toml`, which both peers of one build share. A player who had chosen
 otherwise sees "Netplay: this match uses the game's own BIOS setting." at the
 start of the match; the choice is not changed and applies again offline.

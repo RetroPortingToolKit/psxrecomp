@@ -67,6 +67,13 @@ typedef struct PsxBiosHlePlan {
 /* Pure function: same request in, same plan out, no globals touched. */
 PsxBiosHlePlan psx_bios_hle_plan(PsxBiosHleRequest req);
 
+/* Do the player's own settings ask for the boot animation, over bios_hle
+ * which skips it? `*_chosen` says that settings.toml holds the key: a
+ * fast_boot that is only the default asks for nothing, and the player's own
+ * bios_hle_keep_intro is the more exact key, so it decides alone. */
+int psx_bios_player_wants_intro(int fast_boot_chosen, int fast_boot,
+                                int keep_intro_chosen);
+
 #ifdef __cplusplus
 }
 #endif

@@ -21025,6 +21025,7 @@ int main(int argc, char** argv) {
      * has no control for either, so it writes them back only then. */
     bool       settings_chose_fast_boot = false;
     bool       settings_chose_bios_hle  = false;
+    bool       player_wants_intro = false;  /* psx_bios_player_wants_intro */
 
     /* Overlay cache init is deferred until after the launcher window so ABI
      * preflight / resident DLL loads do not delay first paint. */
@@ -21922,6 +21923,9 @@ int main(int argc, char** argv) {
         if (us.has_bios_hle)       bios_hle  = us.bios_hle;
         settings_chose_fast_boot = us.has_fast_boot;
         settings_chose_bios_hle  = us.has_bios_hle;
+        player_wants_intro = psx_bios_player_wants_intro(
+            us.has_fast_boot, us.fast_boot,
+            (int)us.extra_player_settings.count("runtime.bios_hle_keep_intro"));
         if (us.has_fullscreen)     g_fullscreen      = us.fullscreen;
         select_base_aspect(us.base_aspect.c_str());
         if (us.has_aspect_ratio) {
@@ -23168,6 +23172,9 @@ int main(int argc, char** argv) {
                     turbo_loads_offered && seed.turbo_loads ? 1 : 0;
                 fast_boot = seed.fast_boot;
                 bios_hle  = seed.bios_hle;
+                player_wants_intro = psx_bios_player_wants_intro(
+                    seed.has_fast_boot, seed.fast_boot,
+                    (int)seed.extra_player_settings.count("runtime.bios_hle_keep_intro"));
                 g_fullscreen      = seed.fullscreen;
                 g_frame_interpolation = 0; /* retired legacy presentation */
                 g_frame_interpolation_fps = seed.frame_interpolation_fps;
@@ -24928,6 +24935,7 @@ session_reboot:
          * peers). */
         NetplayBootMode boot = { bios_hle ? 1 : 0, bios_hle_keep_intro ? 1 : 0,
                                  fast_boot ? 1 : 0 };
+        if (player_wants_intro) boot.keep_intro = 1;
         if (net_cfg.enabled) {
             const NetplayBootMode game = { game_bios_hle ? 1 : 0,
                                            game_bios_hle_keep_intro ? 1 : 0,
