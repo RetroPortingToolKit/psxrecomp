@@ -986,6 +986,7 @@ if(BUILD_TESTING)
     # add_test() entries ctest could neither run nor fail them.
     add_test(NAME l2_structural_test COMMAND l2_structural_test)
     add_test(NAME reachable_discovery_test COMMAND reachable_discovery_test)
+    add_test(NAME ownership_convergence_test COMMAND ownership_convergence_test)
 
     find_package(Python3 COMPONENTS Interpreter)
     add_executable(pgxp_dataflow_test tests/test_pgxp_dataflow.cpp)
@@ -1486,6 +1487,7 @@ if(BUILD_TESTING)
                 audit_playtest_diagnostics_package
                 package_title_release
                 shared_library_notices
+                netplay_admission
                 package_setup_host_lookup
                 collect_game_misses
                 cursor_writers
@@ -1531,6 +1533,11 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_compile_overlays_static_split.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         add_test(
+            NAME compile_overlays_block_reach
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_block_reach.py
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        add_test(
             NAME aot_overlay_spike_coverage_report
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/aot_overlay_spike/test_coverage_report.py
@@ -1554,6 +1561,7 @@ if(BUILD_TESTING)
                 msvc_cps_codegen
                 no_overlapping_bodies
                 overlay_guard_codegen
+                ownership_convergence_codegen
                 overlay_store_barrier_codegen
                 reachable_discovery_codegen)
             add_test(
@@ -1751,6 +1759,18 @@ target_include_directories(reachable_discovery_test PRIVATE
     lib/fmt/include
 )
 target_link_libraries(reachable_discovery_test PRIVATE fmt)
+
+# Function ownership settles on one closed, seed-order independent partition.
+add_executable(ownership_convergence_test
+    tests/ownership_convergence_test.cpp
+    src/function_analysis.cpp
+    src/ps1_exe_parser.cpp
+)
+target_include_directories(ownership_convergence_test PRIVATE
+    include
+    lib/fmt/include
+)
+target_link_libraries(ownership_convergence_test PRIVATE fmt)
 
 # Straight-line interpretation keeps going through game text that dispatch
 # refuses (live bytes differ from the boot EXE) instead of handing each

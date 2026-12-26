@@ -69,6 +69,17 @@ renderer behavior and does not provide software retained-bank rendering or
 prove visual equivalence to authoritative VRAM. Validate gameplay state and
 GL presentation separately. The flag is part of the session content identity.
 
+`host_profiles` is the profile's catalog of qualified host simulations
+(`netplay_host_profile.h`). Before a match starts, the engine asks it for the
+running build and refuses the match when nothing is offered. An entry names one
+exact build: compiler, `PSX_EXECUTION_ID`, bundled BIOS and the settings two real
+players ran. The identity changes with the engine, the compiled game code and the
+title's sources, so a new engine pin needs a new two-player run and a new entry.
+It does not cover the platform, the compiler or the bundled BIOS image; the entry
+must check those itself, and a re-pinned `bios/openbios.bin` makes it stale too.
+The release packager starts every finished netplay package and fails when the
+match is refused ([RELEASING_A_TITLE.md](RELEASING_A_TITLE.md#online-play-must-start)).
+
 For an offline mode whose host state is not serialized, a trusted plugin can
 call `psx_mod_set_savestate_blocked(1)` and `psx_mod_set_rewind_blocked(1)` during
 activation. These policies reset before each new session; save blocking also

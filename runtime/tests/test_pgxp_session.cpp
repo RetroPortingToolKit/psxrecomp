@@ -71,6 +71,8 @@ static int g_texture = -1;
 extern "C" int psx_netplay_active(void) { return 0; }
 /* No external HD pack is configured by the PGXP session fixture. */
 extern "C" void gpu_hd_textures_shutdown(void) {}
+extern "C" void gpu_hd_textures_set_fallback(const char*) {}
+extern "C" int gpu_hd_textures_active(void) { return 0; }
 extern "C" int gpu_hd_textures_configure(const char*, int, int, char*, size_t) { return 0; }
 extern "C" int gpu_hd_textures_reload(char*, size_t) { return 0; }
 extern "C" void gpu_hd_textures_set_dump_enabled(int) {}
@@ -122,6 +124,10 @@ extern "C" void psx_host_write_word(uint32_t a, uint32_t v) { psx_write_word(a, 
 /* This fixture installs presentation policy; it never dispatches guest code,
  * credits guest cycles, or installs an audio callback. Fail on accidental use. */
 extern "C" uint32_t psx_peek_word_untraced(uint32_t a) { return psx_read_word(a); }
+extern "C" uint8_t psx_host_read_byte(uint32_t a) { return psx_read_byte(a); }
+extern "C" uint16_t psx_host_read_half(uint32_t a) { return psx_read_half(a); }
+extern "C" uint32_t psx_host_read_word(uint32_t a) { return psx_read_word(a); }
+extern "C" void gpu_ws_set_edge_stretch(int) {}
 extern "C" {
 uint64_t psx_cycle_count=0, psx_next_service_cycle=0;
 int psx_in_device_service=0, g_event_step_conservative=0, g_ls_replay_active=0;
@@ -149,6 +155,7 @@ extern "C" void gpu_ws_set_shutter_open(uint32_t) {}
 extern "C" uint32_t gpu_ws_shutter_open(void) { return 65536u; }
 extern "C" void gpu_ws_set_fixed_frame(int) {}
 extern "C" void gpu_ws_tag_world_primitive(uint32_t, int) {}
+extern "C" void gpu_ws_tag_world_primitive_layer(uint32_t, unsigned) {}
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int) {}
 extern "C" void psx_projection_reset_session(void) {}
 extern "C" void gpu_ws_set_native_scene_predicate(int (*)(void)) {}

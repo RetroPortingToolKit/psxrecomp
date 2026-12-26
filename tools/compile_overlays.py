@@ -2182,6 +2182,128 @@ def possible_function_starts(data: bytes, load_addr: int,
     return starts
 
 
+@functools.lru_cache(maxsize=4)
+def _control_transfers(data: bytes, load_addr: int) -> dict:
+    """{pc: _classify_cf(pc, word)} for every word that is not 'normal'."""
+    words = array.array('I')
+    words.frombytes(data[:len(data) & ~3])
+    if sys.byteorder != 'little':
+        words.byteswap()
+    found = {}
+    for index, word in enumerate(words):
+        op = word >> 26
+        if 0 < op < 8 or 0x10 < op < 0x18 or (op == 0 and word & 0x3E == 8):
+            pc = load_addr + index * 4
+            transfer = _classify_cf(pc, word)
+            if transfer[0] != 'normal':
+                found[pc] = transfer
+    return found
+
+
+class _BlockReach:
+    """The addresses _walk_overlay_function visits, found block by block.
+
+    That walk steps one instruction at a time, which is slow when an image has
+    tens of thousands of possible function starts. Here a run of instructions
+    up to the next control transfer is one step. The two agree unless a delay
+    slot is also reached as an instruction of its own: the walk marks a delay
+    slot visited without following it, so its answer then depends on the
+    order. visits() returns None for that case, and for the shapes it does not
+    model; the caller then asks the walk itself.
+    """
+
+    def __init__(self, data: bytes, load_addr: int, size: int,
+                 producer_ranges=()):
+        self.data, self.load_addr, self.size = data, load_addr, size
+        self.producer_ranges = [tuple(r) for r in producer_ranges]
+        spans = sorted(self.producer_ranges)
+        self.usable = (len(data) >= size and not size & 3 and
+                       not load_addr & 3 and
+                       all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
+        if not self.usable:
+            return
+        count = size >> 2
+        self.cf = {(pc - load_addr) >> 2: transfer for pc, transfer in
+                   _control_transfers(bytes(data), load_addr).items()}
+        # The first control transfer at or after each word, or the word count.
+        self.next_cf = array.array('I', bytes(4 * (count + 1)))
+        following = self.next_cf[count] = count
+        for index in range(count - 1, -1, -1):
+            if index in self.cf:
+                following = index
+            self.next_cf[index] = following
+
+    def visits(self, entry: int, hard_cap: int, wanted):
+        """The addresses of ``wanted`` (sorted) that the walk visits."""
+        if not self.usable:
+            return None
+        base = self.load_addr
+        low, top = max(entry, base), min(hard_cap, base + self.size)
+        producer = None
+        if self.producer_ranges:
+            producer = next((r for r in self.producer_ranges
+                             if r[0] <= entry < r[1]), None)
+            if producer is None:
+                return set()
+            low, top = max(low, producer[0]), min(top, producer[1])
+        if entry & 3 or not low <= entry < top:
+            return set()
+        if top & 3:
+            return None
+        next_cf, cf = self.next_cf, self.cf
+        first, limit = (low - base) >> 2, (top - base) >> 2
+        runs = {}      # transfer that ends the run -> lowest index entered
+        delays = set()
+        work = [(entry - base) >> 2]
+        while work:
+            index = work.pop()
+            end = next_cf[index]
+            known = runs.get(end)
+            if known is not None:
+                if index < known:
+                    runs[end] = index
+                continue
+            runs[end] = index
+            if end >= limit:
+                continue
+            kind, target = cf[end]
+            if kind != 'branch_never_likely' and end + 1 < limit:
+                delays.add(end + 1)
+            if kind in ('branch', 'jal', 'jalr', 'branch_never',
+                        'branch_never_likely') and end + 2 < limit:
+                work.append(end + 2)
+            if kind in ('branch', 'j'):
+                targets = (target,)
+            elif kind == 'jr':
+                pc = base + end * 4
+                register = (_word_at(self.data, base, pc) >> 21) & 0x1F
+                target = _resolve_constant_transfer(
+                    self.data, base, entry, pc, register)
+                if (target is not None and
+                        base <= target < base + self.size and
+                        not target & 3):
+                    targets = (target,)
+                else:
+                    targets = _find_jump_table_targets(
+                        self.data, base, self.size, entry, hard_cap, pc,
+                        register, producer, [])
+            else:
+                continue
+            for target in targets:
+                if low <= target < top and not target & 3:
+                    work.append((target - base) >> 2)
+        for index in delays:
+            if runs.get(next_cf[index], limit) <= index:
+                return None
+        found = set()
+        for addr in wanted[bisect_left(wanted, low):bisect_left(wanted, top)]:
+            index = (addr - base) >> 2
+            if not addr & 3 and (index in delays or
+                                 runs.get(next_cf[index], limit) <= index):
+                found.add(addr)
+        return found
+
+
 def derive_enrichment_roots(data: bytes, load_addr: int, size: int,
                             producer_ranges=(), analysis_hi: int | None = None,
                             explicit=(), walk=None,
@@ -2218,10 +2340,21 @@ def derive_enrichment_roots(data: bytes, load_addr: int, size: int,
              possible_function_starts(data, load_addr, hi, producer_ranges))
     reached = set()
     if weak:
+        blocks = _BlockReach(data, load_addr, size, producer_ranges)
+        pending = sorted(weak)
         for host in sorted(hosts):
-            hits = walk(host, load_addr + size)['visited'] & weak
-            hits.discard(host)
-            reached |= hits
+            # A walk never goes below its entry, and an answer already known
+            # needs no second witness.
+            if not pending or pending[-1] <= host:
+                break
+            hits = blocks.visits(host, load_addr + size,
+                                 pending[bisect_left(pending, host + 1):])
+            if hits is None:
+                hits = walk(host, load_addr + size)['visited'] & weak
+                hits.discard(host)
+            if hits:
+                reached |= hits
+                pending = [a for a in pending if a not in hits]
     accepted = weak - reached
     return strong | accepted, {
         'strong': len(strong), 'weak': len(weak),
@@ -2472,8 +2605,10 @@ def _walk_overlay_function(data: bytes, load_addr: int, size: int,
 
     entry_producer = producer_for(entry)
 
+    first, last = max(lo, entry), min(hi, hard_cap)
+
     def in_function(addr: int) -> bool:
-        return (lo <= addr < hi and entry <= addr < hard_cap and
+        return (first <= addr < last and
                 (addr & 3) == 0 and
                 (not producer_ranges or
                  (entry_producer is not None and
@@ -2511,23 +2646,24 @@ def _walk_overlay_function(data: bytes, load_addr: int, size: int,
         rejected_cross_producer_calls.add(target)
         return False
 
+    transfers = _control_transfers(bytes(data), load_addr)
+    data_end = load_addr + (len(data) & ~3)
     while work:
         pc = work.popleft()
-        if pc in visited or not in_function(pc):
-            continue
-        word = _word_at(data, load_addr, pc)
-        if word is None:
+        if pc in visited or not in_function(pc) or pc >= data_end:
             continue
         visited.add(pc)
-        kind, target = _classify_cf(pc, word)
+        transfer = transfers.get(pc)
+        if transfer is None:
+            work.append(pc + 4)
+            continue
+        kind, target = transfer
+        word = _word_at(data, load_addr, pc)
         delay = pc + 4
 
         if kind in ('branch', 'j') and (word >> 26) != 0x02:
             local_branch_spans.append((min(pc, target), max(pc, target)))
-        if kind == 'normal':
-            if in_function(pc + 4):
-                work.append(pc + 4)
-        elif kind == 'branch':
+        if kind == 'branch':
             if in_function(delay):
                 visited.add(delay)
             if in_function(pc + 8):
@@ -4988,20 +5124,27 @@ def static_fragment_job(entry: int, image_key, args):
 
     Module-level and self-contained so it runs in a ProcessPoolExecutor.
     Returns (part or None, reason)."""
-    data, load_addr, size, phys_addr, guard_bytes, boundaries = \
-        _STATIC_IMAGE_SOURCES[image_key]
+    (data, load_addr, size, phys_addr, guard_bytes, producer_ranges,
+     cross_call_allow, boundaries) = _STATIC_IMAGE_SOURCES[image_key]
     with image_segment(segment_of(load_addr)):
         return generate_interior_fragment_static(
             entry, data, load_addr, size, phys_addr, args,
-            guard_bytes=guard_bytes, partition_boundaries=boundaries)
+            guard_bytes=guard_bytes, partition_boundaries=boundaries,
+            producer_ranges=producer_ranges, cross_call_allow=cross_call_allow)
 
 
 def generate_interior_fragment_static(interior: int, data: bytes,
                                       load_addr: int, size: int,
                                       phys_addr: int, args, *,
                                       guard_bytes: int,
-                                      partition_boundaries=()):
+                                      partition_boundaries=(),
+                                      producer_ranges=(),
+                                      cross_call_allow=()):
     """Generate one isolated, exact-range-gated static interior shard.
+
+    ``producer_ranges`` are the known spans of the image. The walk stays in the
+    requested entry's span, as in the region shard and the DLL fragment: the
+    padding between spans is not code, and a guard over it never matches RAM.
 
     Returns (part, reason): part is None on failure and reason then says
     why. Reasons starting with 'generated-c-audit:', 'requested-entry-audit:'
@@ -5025,10 +5168,15 @@ def generate_interior_fragment_static(interior: int, data: bytes,
         sub_env = dict(os.environ)
         if args.cps:
             sub_env['PSX_CPS'] = '1'
+        known = any(lo <= interior < hi for lo, hi in producer_ranges)
 
         def generate(capped: bool):
             seeds_path = os.path.join(tmp, 'seeds.txt')
             with open(seeds_path, 'w') as f:
+                for range_lo, range_hi in (producer_ranges if known else ()):
+                    f.write(f'producer_range 0x{range_lo:08X} 0x{range_hi:08X}\n')
+                for target in (sorted(set(cross_call_allow)) if known else ()):
+                    f.write(f'cross_call_allow 0x{target:08X}\n')
                 for boundary in (boundaries if capped else ()):
                     f.write(f'partition_boundary 0x{boundary:08X}\n')
                 f.write(f'dispatch_root 0x{interior:08X}\n')
@@ -7639,7 +7787,7 @@ def static_capture_job(cap: dict, args, toml: dict, forced_interiors: set,
             part (the static_parts entry, or None),
             requested_entries (set of (entry, image_crc)),
             entry_sources ({(entry, image_crc): (data, load_addr, size,
-            phys_addr, guard_bytes)}), log.
+            phys_addr, guard_bytes, producer_ranges, cross_call_allow)}), log.
 
     Requested entries are keyed by (entry, image crc), never by the bare
     address: the dispatcher validates every variant against the exact bytes
@@ -7703,7 +7851,7 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
         key = (entry, crc32)
         result['requested_entries'].add(key)
         result['entry_sources'][key] = (
-            data, load_addr, size, phys_addr, guard_bytes)
+            data, load_addr, size, phys_addr, guard_bytes, (), ())
     # --force-interior is an explicit operator assertion that a live dispatch
     # entry was observed even if the retained capture lost its classifier
     # provenance. Bind the requested PC to this capture's exact bytes; the
@@ -7717,12 +7865,16 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
             key = (entry, crc32)
             result['requested_entries'].add(key)
             result['entry_sources'][key] = (
-                data, load_addr, size, phys_addr, guard_bytes)
+                data, load_addr, size, phys_addr, guard_bytes, (), ())
 
     seeds, seed_audit = classify_overlay_seeds(
         cap, data, load_addr, size, crc32, toml,
         root_enrichment=getattr(args, 'root_enrichment', None),
         external_call_targets=external_call_targets)
+    spans = (tuple(seed_audit['producer_ranges']),
+             tuple(sorted(seed_audit['accepted_cross_producer_calls'])))
+    for key, source in result['entry_sources'].items():
+        result['entry_sources'][key] = (*source[:5], *spans)
     print(f'Overlay  load=0x{load_addr:08X}  size={size}  crc32=0x{crc32:08X}'
           + (f'  guard={guard_bytes}B (delay-slot only, not analysed)'
              if guard_bytes else ''))
@@ -9603,17 +9755,19 @@ def main():
         forced_phys = {entry & 0x1FFFFFFF for entry in forced_interiors}
         boundaries_by_image = static_partition_boundaries(static_parts)
         fragment_jobs = []      # (demand key, memo key, image key)
-        image_sources = {}      # image key -> (data, load, size, phys, guard, bounds)
+        image_sources = {}      # image key -> source tuple + partition boundaries
         fragment_memo_skipped = 0
         for key in unresolved:
             source = static_entry_sources.get(key)
             if source is None:
                 continue
             entry, image_crc = key
-            data, load_addr, size, phys_addr, guard_bytes = source
+            (data, load_addr, size, phys_addr, guard_bytes, producer_ranges,
+             cross_call_allow) = source
             boundaries = boundaries_by_image.get(image_crc, ())
             memo_key = _interior_fail_key(
-                phys_addr, entry, data, load_addr, size, [], [],
+                phys_addr, entry, data, load_addr, size, producer_ranges,
+                cross_call_allow,
                 expected_abi, bool(args.cps), toml, guard_bytes=guard_bytes,
                 partition_boundaries=boundaries)
             if (memo_key in fail_memo and
@@ -9624,7 +9778,8 @@ def main():
             # the same bytes, phys and size, but a demand compiles against its
             # own view's load address, which fixes the segment it is spelled,
             # named and baked in.
-            image_key = (image_crc, phys_addr, size, segment_of(load_addr))
+            image_key = (image_crc, phys_addr, size, segment_of(load_addr),
+                         producer_ranges, cross_call_allow)
             image_sources.setdefault(image_key, (*source, boundaries))
             fragment_jobs.append((key, memo_key, image_key))
 

@@ -7028,12 +7028,22 @@ int gl_renderer_init_context(SDL_Window *win) {
  * build links this renderer, and the GL test harnesses link it without
  * main.cpp. Once tripped, driver vsync stays off. */
 static _Atomic uint32_t s_present_slow_count;
+static _Atomic uint32_t s_present_normal_run;
 static _Atomic int s_present_vsync_disabled;
 uint32_t psx_present_slow_count(void) {
     return atomic_load_explicit(&s_present_slow_count, memory_order_relaxed);
 }
 uint32_t psx_present_note_slow(void) {
+    atomic_store_explicit(&s_present_normal_run, 0u, memory_order_relaxed);
     return atomic_fetch_add_explicit(&s_present_slow_count, 1u, memory_order_relaxed) + 1u;
+}
+/* Blocked swaps only count together. A display-mode change or Alt+Tab blocks
+ * one or two; without this, a few of those over a long session turned the
+ * player's VSync off. About two seconds of normal swaps starts a new count. */
+void psx_present_note_normal(void) {
+    if (!psx_present_slow_count()) return;
+    if (atomic_fetch_add_explicit(&s_present_normal_run, 1u, memory_order_relaxed) + 1u >= 120u)
+        atomic_store_explicit(&s_present_slow_count, 0u, memory_order_relaxed);
 }
 int psx_present_vsync_disabled(void) {
     return atomic_load_explicit(&s_present_vsync_disabled, memory_order_relaxed);
@@ -9957,7 +9967,8 @@ static void gl_swap_self_heal(Uint64 t0) {
     const Uint64 t1 = SDL_GetPerformanceCounter();
     const Uint64 freq = SDL_GetPerformanceFrequency();
     const Uint64 swap_ms = (t1 >= t0 && freq) ? ((t1 - t0) * 1000u) / freq : 0;
-    if (psx_present_vsync_disabled() || s_swap_interval == 0 || swap_ms <= 250) return;
+    if (psx_present_vsync_disabled() || s_swap_interval == 0) return;
+    if (swap_ms <= 250) { psx_present_note_normal(); return; }
     if (psx_present_note_slow() >= 3 && SDL_GL_SetSwapInterval(0) == 0) {
         psx_present_disable_vsync();
         fprintf(stderr, "psxrecomp: OpenGL swap blocked repeatedly; disabled driver vsync\n");

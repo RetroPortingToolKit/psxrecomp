@@ -22,9 +22,22 @@
  * sized buffers. No protocol/wire-format implication: the digest is an
  * opaque comparison value never compared across differently-built peers.
  */
+/*
+ * Little-endian ARM with the CRC32 extension (every Apple Silicon Mac) has
+ * instructions for this same polynomial: used there instead of the tables, the
+ * same values several times faster. The static-overlay gate hashes a variant's
+ * code again each time a watched page is written; in a level of Spyro the
+ * Dragon on an M1 the tables took 37 % of the emulation thread.
+ */
 #include "crc32.h"
 #include <stddef.h>
+#if defined(__ARM_FEATURE_CRC32) && !defined(__ARM_BIG_ENDIAN)
+#include <arm_acle.h>
+#include <string.h>
+#define PSX_CRC32_ARM 1
+#endif
 
+#ifndef PSX_CRC32_ARM
 static uint32_t s_table[256];
 static int      s_table_ready = 0;
 
@@ -59,6 +72,7 @@ static void crc32_init_table8(void) {
     }
     s_table8_ready = 1;
 }
+#endif
 
 /* Incremental update over a raw (un-finalized) running CRC. Start from
  * 0xFFFFFFFF, fold each chunk through crc32_update, then XOR the result with
@@ -72,6 +86,18 @@ static void crc32_init_table8(void) {
  * crc-depends-on-previous-crc chain, not from fewer loads, so there is
  * nothing to gain from a wider load here and real portability to lose. */
 uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
+#ifdef PSX_CRC32_ARM
+    while (len >= 8) {
+        uint64_t word;
+        memcpy(&word, data, 8);
+        crc = __crc32d(crc, word);
+        data += 8;
+        len -= 8;
+    }
+    while (len--)
+        crc = __crc32b(crc, *data++);
+    return crc;
+#else
     if (!s_table_ready) crc32_init_table();
     if (!s_table8_ready) crc32_init_table8();
 
@@ -88,6 +114,7 @@ uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len) {
     while (len--)
         crc = s_table[(crc ^ *data++) & 0xFFu] ^ (crc >> 8);
     return crc;
+#endif
 }
 
 uint32_t crc32_compute(const uint8_t *data, size_t len) {

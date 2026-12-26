@@ -18,7 +18,7 @@ extern "C" {
 
 /* Call once at startup (before the run loop) with the exe directory.
  * Sets the output path for overlay_captures.json.  Capture is not yet
- * active — it activates automatically on the first post-game DMA transfer. */
+ * active — it activates automatically once the game runs. */
 void overlay_capture_set_out_dir(const char *out_dir);
 
 /* Set the canonical capture manifest path directly. The runtime also keeps an

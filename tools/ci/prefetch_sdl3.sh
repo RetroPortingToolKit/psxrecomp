@@ -74,7 +74,7 @@ tar_extract() {
   arch_dir="$(cd "$(dirname "${archive}")" && pwd)"
   arch_base="$(basename "${archive}")"
   dest_posix="$(cd "${dest}" && pwd)"
-  (cd "${arch_dir}" && tar "${force[@]}" -xzf "${arch_base}" -C "${dest_posix}")
+  (cd "${arch_dir}" && tar ${force[@]+"${force[@]}"} -xzf "${arch_base}" -C "${dest_posix}")
 }
 
 emit_env() {

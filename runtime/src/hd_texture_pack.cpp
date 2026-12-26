@@ -752,6 +752,20 @@ struct HdTexturePack {
     DecodeCache decode;
 };
 
+/* Identity: FNV-1a over the sorted replacement keys (texture and palette
+ * hash), so two loads of the same pack agree wherever it lives, and a pack
+ * with other keys differs. */
+void update_identity(HdTexturePack* pack) {
+    std::vector<uint64_t> keys;
+    keys.reserve(pack->entries.size());
+    for (const auto& entry : pack->entries) keys.push_back(entry.first);
+    std::sort(keys.begin(), keys.end());
+    uint32_t h = 2166136261u;
+    for (const uint64_t key : keys)
+        for (int i = 0; i < 8; ++i) { h ^= uint8_t(key >> (8 * i)); h *= 16777619u; }
+    pack->identity = h ? h : 1u;
+}
+
 unsigned upload_index_cell(unsigned tx, unsigned ty) {
     return ty * kUploadIndexCols + tx;
 }
@@ -1008,21 +1022,45 @@ int hd_texture_pack_create(const char* explicit_root,
             pack->entries.emplace(key, std::move(record));
             pack->texture_hashes.insert(static_cast<uint32_t>(key >> 32));
         }
-        {
-            /* Identity: FNV-1a over the sorted replacement keys (texture and
-             * palette hash), so two loads of the same pack agree wherever it
-             * lives, and a pack with other keys differs. */
-            std::vector<uint64_t> keys;
-            keys.reserve(pack->entries.size());
-            for (const auto& entry : pack->entries) keys.push_back(entry.first);
-            std::sort(keys.begin(), keys.end());
-            uint32_t h = 2166136261u;
-            for (const uint64_t key : keys)
-                for (int i = 0; i < 8; ++i) { h ^= uint8_t(key >> (8 * i)); h *= 16777619u; }
-            pack->identity = h ? h : 1u;
-        }
+        update_identity(pack.get());
 
         *out_pack = pack.release();
+        return 1;
+    } catch (const std::exception& exception) {
+        write_error(error, error_capacity, exception.what());
+        return 0;
+    }
+}
+
+int hd_texture_pack_add_missing(HdTexturePack* pack, const char* other_root,
+                                char* error, size_t error_capacity) {
+    if (!pack || !other_root || !other_root[0]) {
+        write_error(error, error_capacity, "no pack or no folder to add");
+        return 0;
+    }
+    HdTexturePack* raw = nullptr;
+    if (!hd_texture_pack_create(other_root, &raw, error, error_capacity)) return 0;
+    const std::unique_ptr<HdTexturePack, void (*)(HdTexturePack*)> other(raw, hd_texture_pack_destroy);
+    try {
+        auto entries = pack->entries;
+        auto hashes = pack->texture_hashes;
+        size_t added = 0, ambiguous = 0;
+        for (const auto& item : other->entries) {
+            const EntryRecord& record = item.second;
+            if (pack->entries.count(item.first) ||
+                (record.palette_hash != HD_TEXTURE_PALETTE_INDEXED &&
+                 pack->entries.count(make_key(record.texture_hash, HD_TEXTURE_PALETTE_INDEXED))))
+                continue;
+            entries.emplace(item.first, record);
+            hashes.insert(record.texture_hash);
+            ++added;
+            ambiguous += record.ambiguous ? 1 : 0;
+        }
+        pack->entries.swap(entries);
+        pack->texture_hashes.swap(hashes);
+        pack->replacement_file_count += added;
+        pack->ambiguous_key_count += ambiguous;
+        update_identity(pack);
         return 1;
     } catch (const std::exception& exception) {
         write_error(error, error_capacity, exception.what());

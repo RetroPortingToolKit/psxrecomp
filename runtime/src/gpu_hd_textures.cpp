@@ -124,8 +124,10 @@ private:
 };
 struct Session {
     std::string root;
+    std::string fallback; /* the pack used where root has no replacement */
     HdTexturePack* beetle = nullptr;
     HashedTexturePack* hashed = nullptr;
+    size_t hashed_count = 0; /* replacements in hashed: looked up before beetle */
     bool replacements = false;
     bool native_preview = false;
     bool dump = false;
@@ -149,6 +151,7 @@ struct Lease {
     ~Lease() { hd_texture_pixels_release(&beetle); hashed_texture_pixels_release(&hashed); }
 };
 std::unique_ptr<Session> session;
+std::string fallback_root;
 uint64_t generation = 1;
 uint64_t composition_serial = 0;
 
@@ -357,8 +360,8 @@ void dump_query(const HdTextureDrawQuery& query, int semi) {
 }
 }
 
-extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
-                                          int dump, char* error, size_t capacity) {
+static int configure_pack(const char* root, int replacements,
+                          int dump, char* error, size_t capacity) {
     if (error && capacity) error[0] = 0;
     if ((!root || !root[0]) && !replacements && !dump) {
         gpu_hd_textures_shutdown(); return 1;
@@ -381,15 +384,31 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
             std::filesystem::create_directories(directory / "dumps");
         }
         if (!hashed_texture_pack_create(root, &next->hashed, error, capacity)) return 0;
-        if (!next->beetle) {
-            /* Numeric names put where hashed names go are still a pack, but a
-             * session draws one format: hashed pictures there keep theirs. */
-            HashedTexturePackInfo hashed{};
-            hashed_texture_pack_get_info(next->hashed, &hashed);
+        {
+            HashedTexturePackInfo hashed_info{};
+            hashed_texture_pack_get_info(next->hashed, &hashed_info);
+            next->hashed_count = hashed_info.replacement_count;
+            /* Numeric names put where hashed names go are still a pack. A folder
+             * with hashed pictures keeps theirs. */
             char ignored[256]{};
-            if (!hashed.replacement_count)
+            if (!next->beetle && !next->hashed_count)
                 hd_texture_pack_create(psx_path::utf8(std::filesystem::u8path(root) / "replacements").c_str(),
                                        &next->beetle, ignored, sizeof(ignored));
+        }
+        next->fallback = replacements ? fallback_root : std::string();
+        std::error_code same_error;
+        if (!next->fallback.empty() && !(next->beetle &&
+                std::filesystem::equivalent(std::filesystem::u8path(next->fallback),
+                                            std::filesystem::u8path(root), same_error))) {
+            char problem[512]{};
+            const int added = next->beetle
+                ? hd_texture_pack_add_missing(next->beetle, next->fallback.c_str(), problem, sizeof(problem))
+                : hd_texture_pack_create(next->fallback.c_str(), &next->beetle, problem, sizeof(problem));
+            if (added)
+                std::fprintf(stdout, "psxrecomp: texture pack fallback '%s'\n", next->fallback.c_str());
+            else
+                std::fprintf(stderr, "psxrecomp: texture pack fallback '%s' left out: %s\n",
+                             next->fallback.c_str(), problem);
         }
         if (next->replacements) {
             /* Replacements decoded and resident before the game draws, within
@@ -428,7 +447,8 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
                 fail(error, capacity, dump_error); return 0;
             }
         }
-        if (session && (session->replacements || session->dump) && session->root == next->root) {
+        if (session && (session->replacements || session->dump) && session->root == next->root &&
+            session->fallback == next->fallback) {
             if (!hashed_texture_pack_copy_tracking(next->hashed, session->hashed)) {
                 fail(error, capacity, "Could not preserve texture-upload tracking during reload."); return 0;
             }
@@ -459,8 +479,8 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         if (session->beetle) {
             HdTexturePackInfo beetle_info{};
             hd_texture_pack_get_info(session->beetle, &beetle_info);
-            replacements_found = beetle_info.unique_key_count;
-            ambiguous = beetle_info.ambiguous_key_count;
+            replacements_found += beetle_info.unique_key_count;
+            ambiguous += beetle_info.ambiguous_key_count;
         }
         std::fprintf(stdout, "psxrecomp: texture pack '%s': %zu replacements, %zu ambiguous, %zu ignored\n",
                      session->root.c_str(), replacements_found, ambiguous, info.ignored_count);
@@ -475,7 +495,30 @@ extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
         fail(error, capacity, exception.what()); return 0;
     }
 }
+
+extern "C" int gpu_hd_textures_configure(const char* root, int replacements,
+                                          int dump, char* error, size_t capacity) {
+    char problem[512]{};
+    if (configure_pack(root, replacements, dump, problem, sizeof(problem))) {
+        if (error && capacity) error[0] = 0;
+        return 1;
+    }
+    /* A configured pack that is refused must not take the fallback down with
+     * it. Not with dumping on, which needs the configured folder, and not over
+     * a running session, which stays as it was. */
+    if (!session && replacements && !dump && root && root[0] && !fallback_root.empty() && fallback_root != root) {
+        std::fprintf(stderr, "psxrecomp: texture pack '%s' left out: %s\n", root, problem);
+        const std::string spare = fallback_root;
+        return configure_pack(spare.c_str(), replacements, dump, error, capacity);
+    }
+    fail(error, capacity, problem);
+    return 0;
+}
+extern "C" void gpu_hd_textures_set_fallback(const char* root) {
+    fallback_root = root ? root : "";
+}
 extern "C" void gpu_hd_textures_shutdown(void) {
+    fallback_root.clear();
     gl_renderer_set_hd_texture_mode(0);
     gl_renderer_clear_hd_texture_cache();
     session.reset(); ++generation;
@@ -527,7 +570,7 @@ extern "C" void gpu_hd_textures_get_diag(GpuHdTextureDiag* out) {
     out->decoded_bytes = info.decoded_bytes;
     out->dumped_textures = info.queued_dump_count; out->pending_dump_sources = info.pending_dump_sources;
     if (session->beetle) { HdTexturePackInfo beetle_info{}; hd_texture_pack_get_info(session->beetle, &beetle_info); out->replacement_count = beetle_info.unique_key_count; }
-    else out->replacement_count = info.replacement_count;
+    out->replacement_count += info.replacement_count;
     std::string diagnostic = info.diagnostic ? info.diagnostic : "";
     if (!session->dump_error.empty()) {
         if (!diagnostic.empty()) diagnostic += "; ";
@@ -675,6 +718,90 @@ extern "C" void gpu_hd_textures_restage(void) {
     for (const auto* list : {&session->learned, &session->learned_copies})
         for (const auto& r : list->all()) readmit(r);
 }
+/* The selected pack in the shared hashed-name format. */
+static int acquire_hashed(const HdTextureDrawQuery& query, int semi, GpuHdTextureImage* image,
+                          bool allow_gl_cache, std::unique_ptr<Lease>& lease) {
+    try {
+        std::array<HashedTextureMatch,kMaxParts> matches{}; size_t count = 0;
+        if (hashed_texture_pack_match_parts(session->hashed, &query, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND || !count) return 0;
+        lease.reset(new (std::nothrow) Lease);
+        if (!lease) return 0;
+        ++session->diag.matched_draws;
+        const auto& match = matches[0];
+        if (count == 1 && match.clip_u <= query.u_first && match.clip_v <= query.v_first &&
+            match.clip_u + match.clip_width > query.u_last && match.clip_v + match.clip_height > query.v_last) {
+            /* The GPU copy outlives the decoder's smaller CPU LRU. A draw
+             * using that copy must not queue another PNG decode. */
+            if (allow_gl_cache && gl_renderer_hd_texture_cached(match.entry_id, generation,
+                    &image->width, &image->height)) {
+                image->stride = image->width * 4u;
+            } else {
+                hashed_texture_pack_request_decode(session->hashed, match.entry_id);
+                if (hashed_texture_pack_acquire_decoded(session->hashed, match.entry_id, &lease->hashed) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+                image->rgba = lease->hashed.rgba; image->width = lease->hashed.width;
+                image->height = lease->hashed.height; image->stride = lease->hashed.stride;
+            }
+            image->source_width = match.source_width; image->source_height = match.source_height;
+            image->origin_u = match.origin_u; image->origin_v = match.origin_v;
+            image->cache_key = match.entry_id;
+            image->alpha_mode = match.key.semitransparent ? 3 : 2;
+        } else {
+            std::array<uint16_t,256> palette{};
+            auto signature = composition_signature(query, matches, count, palette);
+            const uint64_t full_mask = count == 64 ? UINT64_MAX : (UINT64_C(1) << count) - 1;
+            /* An immutable, complete composition already owns all source
+             * pixels. Reuse it even after those decoded PNGs are evicted.
+             * Partial compositions still check for newly ready parts. */
+            lease->composition = find_composition(signature, full_mask);
+            if (!lease->composition) {
+                DecodedParts decoded; size_t ready = 0;
+                for (size_t i = 0; i < count; ++i) {
+                    hashed_texture_pack_request_decode(session->hashed, matches[i].entry_id);
+                    if (psx_texpreload::acquire_source(session->hashed, matches[i].entry_id,
+                                                       decoded[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
+                }
+                if (!ready) return 0;
+                lease->composition = compose(query, matches, decoded, count, std::move(signature), palette);
+            }
+            if (!lease->composition) return 0;
+            const auto& composed = *lease->composition;
+            image->rgba = composed.rgba.data(); image->width = composed.width;
+            image->height = composed.height; image->stride = composed.width * 4u;
+            image->source_width = query.u_last - query.u_first + 1;
+            image->source_height = query.v_last - query.v_first + 1;
+            image->origin_u = query.u_first; image->origin_v = query.v_first;
+            image->cache_key = composed.cache_key; image->alpha_mode = 4;
+        }
+    } catch (const std::exception&) { return 0; }
+    return 1;
+}
+/* The Beetle format: the selected pack, the fallback pack, or both merged. */
+static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* image,
+                          bool allow_gl_cache, std::unique_ptr<Lease>& lease) {
+    HdTextureMatch match{};
+    if (hd_texture_pack_match(session->beetle, &query, &match) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+    lease.reset(new (std::nothrow) Lease);
+    if (!lease) return 0;
+    ++session->diag.matched_draws;
+    image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
+    if (allow_gl_cache && gl_renderer_hd_texture_cached(image->cache_key, generation,
+            &image->width, &image->height)) {
+        image->stride = image->width * 4u;
+    } else {
+        hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
+        if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
+                match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
+        image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
+        image->height = lease->beetle.height; image->stride = lease->beetle.stride;
+    }
+    const unsigned pixels_per_word = 4u >> query.depth;
+    image->source_width = match.upload_width_words * pixels_per_word;
+    image->source_height = match.upload_height;
+    image->origin_u = query.u_first - (match.source_word_x * pixels_per_word + (query.u_first % pixels_per_word));
+    image->origin_v = query.v_first - match.source_y;
+    image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 : 1;
+    return 1;
+}
 static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                                             const int limits[4], uint32_t window,
                                             int semi, GpuHdTextureImage* image, bool allow_gl_cache) {
@@ -689,83 +816,10 @@ static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
     /* The lease is made only for a draw that matched: most textured draws
      * (world geometry) miss, thousands per frame on the render thread. */
     std::unique_ptr<Lease> lease;
-    if (session->beetle) {
-        HdTextureMatch match{};
-        if (hd_texture_pack_match(session->beetle, &query, &match) != HD_TEXTURE_LOOKUP_FOUND) return 0;
-        lease.reset(new (std::nothrow) Lease);
-        if (!lease) return 0;
-        ++session->diag.matched_draws;
-        image->cache_key = (static_cast<uint64_t>(match.entry.texture_hash) << 32) | match.entry.palette_hash;
-        if (allow_gl_cache && gl_renderer_hd_texture_cached(image->cache_key, generation,
-                &image->width, &image->height)) {
-            image->stride = image->width * 4u;
-        } else {
-            hd_texture_pack_request_decode(session->beetle, match.entry.texture_hash, match.entry.palette_hash);
-            if (hd_texture_pack_acquire_decoded(session->beetle, match.entry.texture_hash,
-                    match.entry.palette_hash, &lease->beetle) != HD_TEXTURE_LOOKUP_FOUND) return 0;
-            image->rgba = lease->beetle.rgba; image->width = lease->beetle.width;
-            image->height = lease->beetle.height; image->stride = lease->beetle.stride;
-        }
-        const unsigned pixels_per_word = 4u >> query.depth;
-        image->source_width = match.upload_width_words * pixels_per_word;
-        image->source_height = match.upload_height;
-        image->origin_u = query.u_first - (match.source_word_x * pixels_per_word + (query.u_first % pixels_per_word));
-        image->origin_v = query.v_first - match.source_y;
-        image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 : 1;
-    } else {
-        try {
-            std::array<HashedTextureMatch,kMaxParts> matches{}; size_t count = 0;
-            if (hashed_texture_pack_match_parts(session->hashed, &query, semi, matches.data(), matches.size(), &count) != HD_TEXTURE_LOOKUP_FOUND || !count) return 0;
-            lease.reset(new (std::nothrow) Lease);
-            if (!lease) return 0;
-            ++session->diag.matched_draws;
-            const auto& match = matches[0];
-            if (count == 1 && match.clip_u <= query.u_first && match.clip_v <= query.v_first &&
-                match.clip_u + match.clip_width > query.u_last && match.clip_v + match.clip_height > query.v_last) {
-                /* The GPU copy outlives the decoder's smaller CPU LRU. A draw
-                 * using that copy must not queue another PNG decode. */
-                if (allow_gl_cache && gl_renderer_hd_texture_cached(match.entry_id, generation,
-                        &image->width, &image->height)) {
-                    image->stride = image->width * 4u;
-                } else {
-                    hashed_texture_pack_request_decode(session->hashed, match.entry_id);
-                    if (hashed_texture_pack_acquire_decoded(session->hashed, match.entry_id, &lease->hashed) != HD_TEXTURE_LOOKUP_FOUND) return 0;
-                    image->rgba = lease->hashed.rgba; image->width = lease->hashed.width;
-                    image->height = lease->hashed.height; image->stride = lease->hashed.stride;
-                }
-                image->source_width = match.source_width; image->source_height = match.source_height;
-                image->origin_u = match.origin_u; image->origin_v = match.origin_v;
-                image->cache_key = match.entry_id;
-                image->alpha_mode = match.key.semitransparent ? 3 : 2;
-            } else {
-                std::array<uint16_t,256> palette{};
-                auto signature = composition_signature(query, matches, count, palette);
-                const uint64_t full_mask = count == 64 ? UINT64_MAX : (UINT64_C(1) << count) - 1;
-                /* An immutable, complete composition already owns all source
-                 * pixels. Reuse it even after those decoded PNGs are evicted.
-                 * Partial compositions still check for newly ready parts. */
-                lease->composition = find_composition(signature, full_mask);
-                if (!lease->composition) {
-                    DecodedParts decoded; size_t ready = 0;
-                    for (size_t i = 0; i < count; ++i) {
-                        hashed_texture_pack_request_decode(session->hashed, matches[i].entry_id);
-                        if (psx_texpreload::acquire_source(session->hashed, matches[i].entry_id,
-                                                           decoded[i]) == HD_TEXTURE_LOOKUP_FOUND) ++ready;
-                    }
-                    if (!ready) return 0;
-                    lease->composition = compose(query, matches, decoded, count, std::move(signature), palette);
-                }
-                if (!lease->composition) return 0;
-                const auto& composed = *lease->composition;
-                image->rgba = composed.rgba.data(); image->width = composed.width;
-                image->height = composed.height; image->stride = composed.width * 4u;
-                image->source_width = query.u_last - query.u_first + 1;
-                image->source_height = query.v_last - query.v_first + 1;
-                image->origin_u = query.u_first; image->origin_v = query.v_first;
-                image->cache_key = composed.cache_key; image->alpha_mode = 4;
-            }
-        } catch (const std::exception&) { return 0; }
-    }
+    const bool found = (session->hashed_count &&
+                        acquire_hashed(query, semi, image, allow_gl_cache, lease)) ||
+                       (session->beetle && acquire_beetle(query, image, allow_gl_cache, lease));
+    if (!found) { *image = {}; return 0; }
     image->generation = generation; image->lease = lease.release();
     ++session->diag.ready_draws;
     return 1;

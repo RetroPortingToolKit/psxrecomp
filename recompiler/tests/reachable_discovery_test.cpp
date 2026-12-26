@@ -663,9 +663,9 @@ int main() {
           !producer_gap_result.exact_reachable_pcs.count(kLoad + 0x60),
           "explicit roots in uncovered producer gaps fail closed");
 
-    // R reaches S, S calls B, and B calls earlier X. X then caps R before S,
-    // invalidating B's only source edge. Recomputing evidence oscillates, so the
-    // analyzer must fail closed to explicit R instead of retaining B forever.
+    // R reaches S, S calls B, and B calls earlier X. X then caps R before S, so
+    // S needs an entry of its own to stay reachable. Refining the partition
+    // repeats here; every piece still ends up owned, each with a live source.
     auto stale_source_image = make_exe_buffer(0x1000);
     put32(stale_source_image, text + 0x00,
           0x08000000u | (((kLoad + 0x100) >> 2) & 0x03FFFFFFu));
@@ -684,9 +684,11 @@ int main() {
     PSXRecomp::FunctionAnalyzer stale_source_analyzer(stale_source_exe);
     const auto stale_source_result =
         stale_source_analyzer.analyze_exact_entries({kLoad});
-    CHECK(starts(stale_source_result) == std::set<uint32_t>({kLoad}) &&
+    CHECK(starts(stale_source_result) ==
+              std::set<uint32_t>({kLoad, kLoad + 0x80, kLoad + 0x100,
+                                  kLoad + 0x140}) &&
           stale_source_result.absorbed_entries.empty(),
-          "cyclic stale call evidence fails closed to explicit roots");
+          "a callee between a jump and its destination keeps both owned");
 
     // beq rN,rN is unconditional: PC+8 is not reachable and a hidden JAL
     // there cannot manufacture a function or absorbed alias.

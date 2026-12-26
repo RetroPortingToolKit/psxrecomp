@@ -320,21 +320,25 @@ void overlay_capture_on_dma(uint32_t load_addr, uint32_t size,
     host_span_end(HSPAN_CAPTURE_ON_DMA, span_t0, load_addr);
 }
 
+/* Capture starts with the game: at its first DMA, or at the first autocapture
+ * tick. A session that boots into a save state may read no disc at all. */
+static int capture_activate_in_game(void)
+{
+    extern int fntrace_is_game_started(void);
+    if (!s_active && s_enabled && fntrace_is_game_started()) s_active = 1;
+    return s_active;
+}
+
 static void overlay_capture_on_dma_impl(uint32_t load_addr, uint32_t size,
                                         const uint8_t *bytes)
 {
     int i;
     OvEntry *e;
-    extern int fntrace_is_game_started(void);
 
     if (!s_enabled) return;   /* overlay cache disabled in config */
     if (size == 0) return;
 
-    /* Auto-activate on the first post-game-handoff DMA. */
-    if (!s_active) {
-        if (!fntrace_is_game_started()) return;
-        s_active = 1;
-    }
+    if (!capture_activate_in_game()) return;
 
     /* This table reconstructs only the CURRENT DMA image for the legacy CRC
      * helper. Executed historical variants live in the additive snapshot
@@ -1801,7 +1805,7 @@ void overlay_autocapture_tick(void)
         return;
     }
 
-    if (!s_autocap_enabled || !s_active || s_autocap_replay_paced) {
+    if (!s_autocap_enabled || !capture_activate_in_game() || s_autocap_replay_paced) {
         s_autocap_gate_hit = AUTOCAP_GATE_DISABLED;
         return;
     }
