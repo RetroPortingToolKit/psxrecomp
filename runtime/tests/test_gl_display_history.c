@@ -7,14 +7,15 @@
 const uint16_t *gpu_get_vram(void) { return image; }
 #include "display_history.inc"
 
+int psx_host_vblank(uint64_t *last_vblank_ns,uint64_t *period_ns){(void)last_vblank_ns;(void)period_ns;return 0;}
+int psx_presentation_grid_slot(uint64_t midpoint_ns,uint64_t native_ns,uint64_t display_interval_ns,
+    unsigned index,PsxPresentationSlot *slot){(void)midpoint_ns;(void)native_ns;(void)display_interval_ns;(void)index;(void)slot;return 0;}
 /* Same inactive frontend/HD observers as the render-thread fixture. */
 void gpu_hd_textures_begin_upload(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
 void gpu_hd_textures_track_upload(int x,int y,int w,int h,const uint16_t *p){(void)x;(void)y;(void)w;(void)h;(void)p;}
 void gpu_hd_textures_invalidate(int x,int y,int w,int h){(void)x;(void)y;(void)w;(void)h;}
 void gpu_hd_textures_begin_copy(int sx,int sy,int x,int y,int w,int h){(void)sx;(void)sy;(void)x;(void)y;(void)w;(void)h;}
 void gpu_hd_textures_end_copy(void){}
-uint64_t latency_ring_current_frame(void){return 0;}
-void latency_ring_replay_frame(uint64_t frame){(void)frame;}
 
 static uint16_t cpu_before[1024*512],expected[1024*512];
 static void ready(void *user,uint64_t version) { *(uint64_t *)user=version; }

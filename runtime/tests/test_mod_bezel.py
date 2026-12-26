@@ -29,11 +29,11 @@ assert "g_video_renderer = 1;" in MAIN
 assert "mod-owned OpenGL margin artwork" in MAIN
 # Relative artwork paths resolve against the exe directory at load time, never
 # cwd; absolute paths (the builtin resource) pass through host_resolve as-is.
-LOADER = MAIN[MAIN.index("/* Bezel artwork (Mods): load after the GL context exists. */"):]
+LOADER = MAIN[MAIN.index("static void load_bezel_artwork() {"):]
 LOADER = LOADER[: LOADER.index("gl_renderer_set_bezel(")]
 assert (
     "PSXRecompV4::host_resolve(\n"
-    "                exe_dir_from_argv(argv[0]), std::filesystem::path(g_bezel_path));"
+    "        exe_dir_from_argv(g_main_argv[0]), std::filesystem::path(g_bezel_path));"
 ) in LOADER
 assert "host_path_is_absolute(path) ? path : root / path" in HOST_PATH
 assert "std::fopen" not in LOADER
