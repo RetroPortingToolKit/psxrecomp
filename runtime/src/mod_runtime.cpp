@@ -91,6 +91,7 @@ extern "C" uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t size,
 extern "C" int psx_ws_x_margin(void);
 extern "C" void gpu_ws_tag_hud_primitive(uint32_t primitive, int edge);
 extern "C" void gpu_ws_tag_world_primitive(uint32_t primitive, int is_world);
+extern "C" void gpu_ws_tag_world_primitive_layer(uint32_t primitive, unsigned layer);
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int enabled);
 extern "C" void dirty_ram_mark_executable_range(uint32_t phys, uint32_t len);
 extern "C" int fntrace_is_game_started(void);
@@ -4521,6 +4522,9 @@ extern "C" void psx_mod_tag_radial_screen_mask_quad(uint32_t primitive, float sc
 
 extern "C" void psx_mod_tag_world_primitive(uint32_t primitive, int is_world) {
     gpu_ws_tag_world_primitive(primitive, is_world);
+}
+extern "C" void psx_mod_tag_world_primitive_layer(uint32_t primitive, unsigned layer) {
+    gpu_ws_tag_world_primitive_layer(primitive, layer);
 }
 extern "C" void psx_mod_tag_feedback_rect(uint32_t primitive) {
     gpu_ws_tag_feedback_rect(primitive);

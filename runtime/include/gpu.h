@@ -259,6 +259,13 @@ void gpu_ws_bg2d_set_host_arena(uint32_t base, uint32_t size);
 #define GPU_WS_BG2D_MIRROR_X 0x80000000u
 struct WsViewAnchor;
 int gpu_ws_bg2d_get_view(unsigned layer, struct WsViewAnchor *view);
+/* Views for sprites that ride a parallax layer. Publish the view the layer is
+ * drawn with each frame, and tag each sprite packet with its layer: the sprite
+ * then keeps its place on that layer where the wide view meets a room edge.
+ * Layer 0 is the foreground. A layer without a current view uses the
+ * foreground's. Presentation only; inert at 4:3. */
+void gpu_ws_bg2d_set_layer_view(unsigned layer, const struct WsViewAnchor *view);
+void gpu_ws_tag_world_primitive_layer(uint32_t primitive, unsigned layer);
 void gpu_ws_set_auto_ui_squash(int on);
 /* [widescreen] auto_ui_anchor = "in_place": each UI run squashes about its own
  * centre rather than an edge/centre third (default "edges"). */

@@ -536,6 +536,9 @@ int psx_mod_extend_nclip_for_quad_vertex(const struct CPUState* cpu, uint32_t ve
 /* Exclude a known world packet from screen-space backdrop stretching, even
  * if it sorts before the first shaded polygon. Zero clears a recycled tag. */
 void psx_mod_tag_world_primitive(uint32_t primitive, int is_world);
+/* A known world packet positioned on a parallax layer: it takes that layer's
+ * published view (gpu_ws_bg2d_set_layer_view) instead of the foreground's. */
+void psx_mod_tag_world_primitive_layer(uint32_t primitive, unsigned layer);
 /* A 15-bit sprite (P_TAG address) that copies a framebuffer 1:1, such as a
  * motion trail: native-wide continues it into the bands. Tag it each frame
  * after the title built it; inert at native 4:3. */
