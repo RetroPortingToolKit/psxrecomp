@@ -2174,7 +2174,7 @@ int main(int argc, char** argv) {
         PSXRecompV4::mod_runtime_end_netplay(); test_match_caps = {};
     }
     // The actual shipped replay package, real saved selections, registered
-    // plugin and plan-reset owner: default On, persisted Off, then On again.
+    // plugin and plan-reset owner: default Off, persisted On, then Off again.
     {
         const auto replay_root = root / "playable-replays";
         const auto manifest = replay_root / "packages/psx.integration.playable-replays/1.0.0/manifest.toml";
@@ -2183,7 +2183,7 @@ int main(int argc, char** argv) {
                       "mods/builtin/packages/psx.integration.playable-replays/1.0.0/manifest.toml",
                       manifest, fs::copy_options::overwrite_existing);
         std::string on_fp, on_local_fp;
-        for (int enabled : {1, 0, 0, 1}) {
+        for (int enabled : {0, 1, 1, 0}) {
             PSXRecompV4::mod_runtime_end_netplay(); test_match_caps = {};
             if (!on_fp.empty())
                 write_text(replay_root / "state.toml", std::string("format_version = 2\n[[feature]]\n") +
