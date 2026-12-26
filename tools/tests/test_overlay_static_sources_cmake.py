@@ -91,6 +91,36 @@ message(STATUS "PROBE_SOURCES=${{srcs}}")
         self.assertEqual(code, 0, out)
         self.assertNotIn('links NO static', out, 'a setup host has no game C to accelerate')
 
+    def test_job_pool_follows_memory(self):
+        (self.project / 'CMakeLists.txt').write_text(f'''
+cmake_minimum_required(VERSION 3.20)
+project(overlay_pool_probe NONE)
+include("{cmake_list(ROOT / 'runtime' / 'overlay_static_sources.cmake')}")
+foreach(case IN ITEMS "8192,16" "8192,8" "1024,4")
+    string(REPLACE "," ";" pair "${{case}}")
+    list(GET pair 0 memory)
+    list(GET pair 1 cores)
+    set(probe "probe_${{memory}}_${{cores}}")
+    add_custom_target(${{probe}})
+    psxrecomp_overlay_static_job_pool(${{probe}} MEMORY_MB ${{memory}} CORES ${{cores}})
+endforeach()
+get_property(pools GLOBAL PROPERTY JOB_POOLS)
+get_target_property(limited probe_8192_16 JOB_POOL_COMPILE)
+get_target_property(free probe_8192_8 JOB_POOL_COMPILE)
+message(STATUS "PROBE_POOLS=${{pools}}")
+message(STATUS "PROBE_LIMITED=${{limited}}")
+message(STATUS "PROBE_FREE=${{free}}")
+''')
+        result = subprocess.run([ARGS.cmake, '-S', str(self.project), '-B',
+                                 str(self.project / 'build')],
+                                capture_output=True, text=True, errors='replace')
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertEqual(self.probe(out, 'PROBE_POOLS'),
+                         'probe_8192_16_compile=8;probe_1024_4_compile=2')
+        self.assertEqual(self.probe(out, 'PROBE_LIMITED'), 'probe_8192_16_compile')
+        self.assertEqual(self.probe(out, 'PROBE_FREE'), 'free-NOTFOUND')
+
     def test_present_dispatcher_links_with_its_sorted_units(self):
         self.profile(static_output='generated/overlays_static.c')
         for name in ('overlays_static.c', 'overlays_static_0001.c', 'overlays_static_0000.c',
