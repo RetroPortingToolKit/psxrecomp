@@ -698,7 +698,7 @@ int psx_rewind_toggle(void)
         /* Rewind is off by default, so this is now the common case: say why
          * rather than leaving F8 / Select+R3 looking broken. Silent only when
          * the feature was compiled out, where there is nothing to turn on. */
-        host_osd_push("Rewind is off — enable it in Settings", 1800);
+        host_osd_push("Rewind is off. Turn it on in Settings", 1800);
         return 0;
     }
     if (psx_netplay_active()) {
