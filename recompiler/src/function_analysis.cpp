@@ -1,6 +1,7 @@
 #include "function_analysis.h"
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <queue>
 #include <set>
 #include <fmt/format.h>
@@ -618,12 +619,59 @@ struct ExactCf {
     uint32_t target = 0;
 };
 
+// Instruction addresses one walk covered: a bitmap over [lo, hi). Discovery
+// walks every root many times, and a walk through data can cover hundreds of
+// thousands of words.
+class PcSet {
+public:
+    PcSet() = default;
+    PcSet(uint32_t lo, uint32_t hi)
+        : lo_(lo), bits_(hi > lo ? ((hi - lo) / 4u + 63u) / 64u : 0u) {}
+    void insert(uint32_t pc) {
+        const uint32_t i = (pc - lo_) / 4u;
+        const uint64_t bit = uint64_t{1} << (i & 63u);
+        uint64_t& word = bits_[i >> 6];
+        if (word & bit) return;
+        word |= bit;
+        size_++;
+        last_ = std::max(last_, pc);
+    }
+    size_t count(uint32_t pc) const {
+        if (size_ == 0 || pc < lo_ || pc > last_ || (pc & 3u) != 0u) return 0;
+        const uint32_t i = (pc - lo_) / 4u;
+        return (bits_[i >> 6] >> (i & 63u)) & 1u;
+    }
+    bool empty() const { return size_ == 0; }
+    size_t size() const { return size_; }
+    uint32_t last() const { return last_; }  // meaningful when not empty
+    // Give back the part of the range no walk reached, before keeping a copy.
+    void trim() {
+        bits_.resize(size_ != 0 ? ((last_ - lo_) / 4u >> 6) + 1u : 0u);
+        bits_.shrink_to_fit();
+    }
+    void add_to(std::set<uint32_t>& out) const {
+        for (uint32_t pc = lo_; size_ != 0 && pc <= last_; pc += 4u)
+            if (count(pc)) out.insert(out.end(), pc);
+    }
+
+private:
+    uint32_t lo_ = 0;
+    uint32_t last_ = 0;
+    size_t size_ = 0;
+    std::vector<uint64_t> bits_;
+};
+
 struct ExactWalkResult {
-    std::set<uint32_t> visited;
+    PcSet visited;
     std::set<uint32_t> direct_jal_targets;
+    // The subset of direct_jal_targets reached by a linked call. Those name a
+    // function start; a branch or jump only names a place that must be
+    // enterable.
+    std::set<uint32_t> call_targets;
     // target -> reachable (source PC, was resolved jalr/jr) evidence
     std::map<uint32_t, std::set<std::pair<uint32_t, bool>>> transfer_sources;
-    std::set<uint32_t> jump_table_targets;
+    // in-function target -> the resolved JRs that select it
+    std::map<uint32_t, std::set<uint32_t>> jump_table_targets;
     uint32_t jr_ra_count = 0;
 };
 
@@ -1762,7 +1810,10 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         return cross_call_allow.count(addr) != 0;
     };
 
-    auto walk = [&](uint32_t entry, uint32_t hard_cap) {
+    // `inside` are further entries of the same function: addresses in its range
+    // that its own flow does not reach but some other function transfers to.
+    auto walk = [&](uint32_t entry, uint32_t hard_cap,
+                    const std::set<uint32_t>& inside = {}) {
         // A partition boundary is a function another shard of this region
         // already owns. It caps every walk below it exactly like a sibling
         // root would, so an island stops where the region partition does
@@ -1770,9 +1821,12 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         const auto boundary = partition_boundaries.upper_bound(entry);
         if (boundary != partition_boundaries.end() && *boundary < hard_cap)
             hard_cap = *boundary;
+        hard_cap = std::min(hard_cap, exe_.analysis_end_address());
         ExactWalkResult wr;
+        wr.visited = PcSet(entry, hard_cap);
         std::queue<uint32_t> work;
         work.push(entry);
+        auto next_inside = inside.begin();
         const int entry_producer = producer_for(entry);
 
         auto in_function = [&](uint32_t addr) {
@@ -1782,7 +1836,8 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                      producer_for(addr) == entry_producer));
         };
 
-        while (!work.empty()) {
+        while (!work.empty() || next_inside != inside.end()) {
+            if (work.empty()) work.push(*next_inside++);
             uint32_t pc = work.front();
             work.pop();
 
@@ -1834,6 +1889,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                 if (in_exe(cf.target) &&
                     callable_direct_jal_target(pc, cf.target)) {
                     wr.direct_jal_targets.insert(cf.target);
+                    wr.call_targets.insert(cf.target);
                     wr.transfer_sources[cf.target].insert(
                         std::make_pair(pc, false));
                 }
@@ -1849,6 +1905,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                         in_exe(target) &&
                         callable_direct_jal_target(pc, target)) {
                         wr.direct_jal_targets.insert(target);
+                        wr.call_targets.insert(target);
                         wr.transfer_sources[target].insert(
                             std::make_pair(pc, true));
                     }
@@ -1866,7 +1923,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                     if (exact_resolve_constant_transfer(exe_, entry, pc, jr_rs,
                                                         target)) {
                         if (in_function(target)) {
-                            wr.jump_table_targets.insert(target);
+                            wr.jump_table_targets[target].insert(pc);
                             work.push(target);
                         } else if (in_exe(target) &&
                                    callable_direct_jal_target(pc, target)) {
@@ -1899,7 +1956,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
                             if (all_owned) {
                                 for (const auto& target_pair : table.targets) {
                                     uint32_t target_pc = target_pair.second;
-                                    wr.jump_table_targets.insert(target_pc);
+                                    wr.jump_table_targets[target_pc].insert(pc);
                                     work.push(target_pc);
                                 }
                             }
@@ -1938,7 +1995,19 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     // (every target must lie inside the walk); stopping at the first
     // unreached entry keeps a forward tail call over an unrelated function
     // from orphaning its target. Absorbing only removes caps, so repeat.
-    auto absorb_split_entries = [&](std::set<uint32_t>& entries) {
+    // The uncapped walk depends on nothing but its start, and every pass of
+    // every round asks for it again.
+    std::map<uint32_t, PcSet> uncapped;
+    auto uncapped_reach = [&](uint32_t host) -> const PcSet& {
+        auto [it, added] = uncapped.try_emplace(host);
+        if (added) {
+            it->second = walk(host, exe_.analysis_end_address()).visited;
+            it->second.trim();
+        }
+        return it->second;
+    };
+    auto absorb_split_entries = [&](std::set<uint32_t>& entries,
+                                    const std::set<uint32_t>& exempt) {
         const uint32_t analysis_end = exe_.analysis_end_address();
         bool changed = true;
         while (changed) {
@@ -1949,17 +2018,17 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
             while (index < roots.size()) {
                 const uint32_t host = roots[index];
                 kept.push_back(host);
-                const ExactWalkResult reach = walk(host, analysis_end);
+                const PcSet& reach = uncapped_reach(host);
                 // A wider range can reject a jump table, so the walk capped
                 // at the successor is not always a subset: consult both.
                 const ExactWalkResult succ = index + 1 < roots.size()
                     ? walk(host, roots[index + 1]) : ExactWalkResult{};
                 auto reached = [&](uint32_t a) {
-                    return reach.visited.count(a) || succ.visited.count(a);
+                    return reach.count(a) || succ.visited.count(a);
                 };
                 size_t end = index + 1;
                 while (end < roots.size() && reached(roots[end]) &&
-                       !trusted_entries.count(roots[end]))
+                       !exempt.count(roots[end]))
                     end++;
                 while (end > index + 1) {
                     const uint32_t cap =
@@ -1981,7 +2050,147 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
             entries = std::set<uint32_t>(kept.begin(), kept.end());
         }
     };
-    if (no_split_guard) absorb_split_entries(known_entries);
+    if (no_split_guard) absorb_split_entries(known_entries, trusted_entries);
+
+    auto in_delay_slot = [&](uint32_t addr) {
+        if (addr < exe_.header.load_address + 4u) return false;
+        auto prev = exe_.read_word(addr - 4u);
+        return prev.has_value() && is_branch_or_jump(*prev);
+    };
+
+    // Root -> further entries inside that root's range (see walk). Only the
+    // accumulating closure below fills it.
+    std::map<uint32_t, std::set<uint32_t>> inside_entries;
+    const std::set<uint32_t> none_inside;
+    auto inside_of = [&](uint32_t root) -> const std::set<uint32_t>& {
+        auto it = inside_entries.find(root);
+        return it != inside_entries.end() ? it->second : none_inside;
+    };
+
+    // Ownership for images whose refinement (below) never settles. There, each
+    // round derives entries only from what the previous partition's walks
+    // reach, while every derived root caps its neighbour's walk: a root can
+    // remove the evidence for itself or for another root, which then returns,
+    // forever (#1130). Two rules make this pass settle on any input:
+    //   * evidence only accumulates, and the partition is a pure function of
+    //     it. Every repeat has found at least one new address of the image, so
+    //     the repeats end;
+    //   * only a called address cuts the function around it. A branch or jump
+    //     destination starts a function of its own where no walk passes over
+    //     it, and is otherwise hosted by the function that does (an alias).
+    //     It never caps anyone, so it cannot nominate further destinations.
+    auto close_ownership = [&]() {
+        std::set<uint32_t> calls;     // targets of linked calls
+        std::set<uint32_t> places;    // targets of escaping branches and jumps
+        std::map<uint32_t, std::set<uint32_t>> table_targets;
+        // Known destinations the final walks missed, e.g. switch cases whose
+        // table no longer resolves because a called function lies among them.
+        std::set<uint32_t> stranded;
+        std::set<uint32_t> exempt = trusted_entries;
+        if (!no_split_guard)
+            exempt.insert(explicit_entries.begin(), explicit_entries.end());
+        derived_evidence.clear();
+
+        auto place_all = [&](const std::set<uint32_t>& cutting) {
+            std::set<uint32_t> wanted = places;
+            wanted.insert(stranded.begin(), stranded.end());
+            known_entries = cutting;
+            inside_entries.clear();
+            auto place = wanted.begin();
+            // Fill [host, cap); without a host, the space below the first cut.
+            auto fill = [&](std::optional<uint32_t> host, uint32_t cap) {
+                ExactWalkResult host_walk;
+                auto rewalk = [&]() {
+                    host_walk = walk(*host, cap, inside_of(*host));
+                    for (const auto& [target, jrs] : host_walk.jump_table_targets)
+                        table_targets[target].insert(jrs.begin(), jrs.end());
+                };
+                if (host) rewalk();
+                for (; place != wanted.end() && *place < cap; ++place) {
+                    if (host == *place) continue;
+                    const bool covered = host_walk.visited.count(*place) != 0;
+                    if (covered && !stranded.count(*place)) continue;
+                    if (host_walk.visited.empty() ||
+                        *place > host_walk.visited.last()) {
+                        host = *place;
+                        known_entries.insert(*host);
+                        rewalk();
+                        continue;
+                    }
+                    // An entry in a delay slot would split the slot from its
+                    // transfer; it stays with the interpreter.
+                    if (in_delay_slot(*place) ||
+                        producer_for(*place) != producer_for(*host)) continue;
+                    inside_entries[*host].insert(*place);
+                    if (!covered) rewalk();
+                }
+            };
+            std::optional<uint32_t> cut;
+            for (uint32_t next : cutting) {
+                fill(cut, next);
+                cut = next;
+            }
+            fill(cut, exe_.analysis_end_address());
+        };
+
+        for (bool grown = true; grown;) {
+            grown = false;
+            std::set<uint32_t> cutting = explicit_entries;
+            cutting.insert(calls.begin(), calls.end());
+            absorb_split_entries(cutting, exempt);
+            // A placed function may reach the root after it. That root is then
+            // inside the placed function, so drop the cut and place again.
+            while (true) {
+                place_all(cutting);
+                std::set<uint32_t> kept = known_entries;
+                absorb_split_entries(kept, exempt);
+                const size_t before = cutting.size();
+                for (auto it = cutting.begin(); it != cutting.end();)
+                    it = kept.count(*it) ? std::next(it) : cutting.erase(it);
+                if (cutting.size() == before) break;
+            }
+
+            std::set<uint32_t> reached;
+            for (auto it = known_entries.begin(); it != known_entries.end(); ++it) {
+                const auto next = std::next(it);
+                const ExactWalkResult wr = walk(
+                    *it, next != known_entries.end() ? *next
+                                                     : exe_.analysis_end_address(),
+                    inside_of(*it));
+                wr.visited.add_to(reached);
+                for (const auto& [target, jrs] : wr.jump_table_targets)
+                    table_targets[target].insert(jrs.begin(), jrs.end());
+                for (const auto& [target, evidence] : wr.transfer_sources) {
+                    // A call into a partition boundary stays external.
+                    if (explicit_entries.count(target) ||
+                        partition_boundaries.count(target)) continue;
+                    derived_evidence[target].insert(evidence.begin(), evidence.end());
+                    auto& kind = wr.call_targets.count(target) ? calls : places;
+                    grown |= kind.insert(target).second;
+                }
+            }
+            auto strand = [&](uint32_t target) {
+                if (!reached.count(target) && !known_entries.count(target) &&
+                    !partition_boundaries.count(target))
+                    grown |= stranded.insert(target).second;
+            };
+            for (uint32_t target : explicit_entries) strand(target);
+            for (uint32_t target : calls) strand(target);
+            for (uint32_t target : places) strand(target);
+            for (const auto& [target, jrs] : table_targets) strand(target);
+        }
+
+        derived_entries = calls;
+        derived_entries.insert(places.begin(), places.end());
+        for (uint32_t target : stranded) {
+            if (explicit_entries.count(target)) continue;
+            derived_entries.insert(target);
+            auto table = table_targets.find(target);
+            if (table == table_targets.end()) continue;
+            for (uint32_t jr_pc : table->second)
+                derived_evidence[target].insert({jr_pc, true});
+        }
+    };
 
     // Discover callees in rounds against one stable entry partition. Processing
     // roots sequentially let an early caller insert a JAL target that actually
@@ -1990,17 +2199,22 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     // function and losing every case after the accidental cap. If a candidate
     // is already owned by any walk in the final partition, leave it absorbed;
     // the analyzer exports that proven host mapping for main_psx to materialize.
+    //
+    // The refinement is not monotonic, so it may repeat a state instead of
+    // settling. close_ownership() then answers. The round limit only decides
+    // when to stop waiting for a refinement that has not repeated yet; it never
+    // decides whether an answer is found. A partition that settles here is
+    // final, so images that settle never depend on the closure.
+    constexpr uint32_t kRefinementRounds = 64u;
     uint32_t discovery_round = 0;
     std::set<std::pair<std::set<uint32_t>, std::set<uint32_t>>> seen_states;
     while (true) {
         auto state = std::make_pair(known_entries, derived_entries);
-        if (++discovery_round > 64u || !seen_states.insert(state).second) {
-            fmt::print("WARNING: exact-entry ownership did not converge; "
-                       "falling back to explicit roots only\n");
-            known_entries = explicit_entries;
-            if (no_split_guard) absorb_split_entries(known_entries);
-            derived_entries.clear();
-            derived_evidence.clear();
+        if (++discovery_round > kRefinementRounds ||
+            !seen_states.insert(state).second) {
+            close_ownership();
+            fmt::print("Ownership refinement did not settle in {} rounds; "
+                       "used the accumulating closure\n", discovery_round - 1u);
             break;
         }
         const std::set<uint32_t> previous_entries = known_entries;
@@ -2040,7 +2254,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         known_entries = explicit_entries;
         known_entries.insert(derived_entries.begin(), derived_entries.end());
         if (no_split_guard) {
-            absorb_split_entries(known_entries);
+            absorb_split_entries(known_entries, trusted_entries);
         } else for (uint32_t target : derived_entries) {
             auto target_it = known_entries.find(target);
             if (target_it == known_entries.end() ||
@@ -2083,12 +2297,12 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         // stops there instead of absorbing the trailing guard word into
         // func.end_addr (which made the guard word the last block's leader).
         uint32_t hard_cap = (i + 1 < starts_vec.size()) ? starts_vec[i + 1] : exe_.analysis_end_address();
-        ExactWalkResult wr = walk(entry, hard_cap);
+        ExactWalkResult wr = walk(entry, hard_cap, inside_of(entry));
         if (wr.visited.empty()) continue;
 
         Function func;
         func.start_addr = entry;
-        func.end_addr = *wr.visited.rbegin() + 4u;
+        func.end_addr = wr.visited.last() + 4u;
         if (func.end_addr > hard_cap) func.end_addr = hard_cap;
         if (func.end_addr <= func.start_addr) func.end_addr = func.start_addr + 4u;
         func.size = func.end_addr - func.start_addr;
@@ -2107,7 +2321,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
 
         result.jr_ra_count += static_cast<int>(wr.jr_ra_count);
         result.total_instructions += static_cast<int>(wr.visited.size());
-        result.exact_reachable_pcs.insert(wr.visited.begin(), wr.visited.end());
+        wr.visited.add_to(result.exact_reachable_pcs);
         result.functions.push_back(func);
     }
 
@@ -2120,9 +2334,9 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         uint32_t host_start = starts_vec[i];
         uint32_t hard_cap = (i + 1 < starts_vec.size())
             ? starts_vec[i + 1] : exe_.analysis_end_address();
-        ExactWalkResult wr = walk(host_start, hard_cap);
+        ExactWalkResult wr = walk(host_start, hard_cap, inside_of(host_start));
         if (wr.visited.empty()) continue;
-        uint32_t host_end = *wr.visited.rbegin() + 4u;
+        uint32_t host_end = wr.visited.last() + 4u;
         Function host{};
         host.start_addr = host_start;
         host.end_addr = host_end;
@@ -2130,13 +2344,9 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     }
     std::set<uint32_t> final_reachable;
     for (const auto& item : final_walks)
-        final_reachable.insert(item.second.visited.begin(), item.second.visited.end());
+        item.second.visited.add_to(final_reachable);
     for (uint32_t target : derived_entries) {
-        if (final_starts.count(target)) continue;
-        if (target >= exe_.header.load_address + 4u) {
-            auto prev = exe_.read_word(target - 4u);
-            if (prev.has_value() && is_branch_or_jump(*prev)) continue;
-        }
+        if (final_starts.count(target) || in_delay_slot(target)) continue;
         for (const auto& [host, wr] : final_walks) {
             if (!wr.visited.count(target)) continue;
             auto evidence = derived_evidence.find(target);
@@ -2165,11 +2375,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     // a block leader. It stays with the interpreter.
     if (no_split_guard) {
         for (uint32_t target : explicit_entries) {
-            if (final_starts.count(target)) continue;
-            if (target >= exe_.header.load_address + 4u) {
-                auto prev = exe_.read_word(target - 4u);
-                if (prev.has_value() && is_branch_or_jump(*prev)) continue;
-            }
+            if (final_starts.count(target) || in_delay_slot(target)) continue;
             for (const auto& [host, wr] : final_walks) {
                 if (!wr.visited.count(target)) continue;
                 result.absorbed_entries.push_back(
