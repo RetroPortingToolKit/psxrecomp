@@ -3203,6 +3203,38 @@ static void load_host_keymap(const char *argv0) {
         host_keymap_load(nullptr);
 }
 
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_PAD_HOTKEYS)
+/* The Hotkeys actions that also run from Player 1's controller: config.ini
+ * [PadMap], unbound until the player sets one. Rewind, Save states and the two
+ * Fast-forward shortcuts keep their own controller bindings ([hotkeys]). */
+enum {
+    PSX_PAD_HOTKEY_FULLSCREEN = 0,
+    PSX_PAD_HOTKEY_VOLUME_UP,
+    PSX_PAD_HOTKEY_VOLUME_DOWN,
+    PSX_PAD_HOTKEY_DISPLAY_PERF,
+    PSX_PAD_HOTKEY_QUICK_SAVE,
+    PSX_PAD_HOTKEY_QUICK_LOAD,
+    PSX_PAD_HOTKEY_COUNT
+};
+static const char *const kPsxPadHotkeyActions[PSX_PAD_HOTKEY_COUNT + 1] = {
+    "Fullscreen", "VolumeUp", "VolumeDown", "DisplayPerf", "QuickSave", "QuickLoad", nullptr
+};
+static uint32_t s_pad_hotkeys[PSX_PAD_HOTKEY_COUNT];
+#endif
+
+static void load_pad_hotkeys(const char *argv0) {
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_PAD_HOTKEYS)
+    namespace fs = std::filesystem;
+    const fs::path config = exe_dir_from_argv(argv0) / "config.ini";
+    std::error_code ec;
+    (void)recomp_pad_hotkeys_load(
+        fs::is_regular_file(config, ec) ? config.string().c_str() : "config.ini",
+        kPsxPadHotkeyActions, s_pad_hotkeys, PSX_PAD_HOTKEY_COUNT);
+#else
+    (void)argv0;
+#endif
+}
+
 /* "<exe name>.game.toml" beside the executable, when that file exists; empty
  * otherwise. A folder that holds several programs of one set (Resident Evil 2:
  * a Leon exe and a Claire exe) gives each exe its own game config this way,
@@ -9925,6 +9957,39 @@ static void fast_forward_toggle_poll_buttons(void) {
     was_down = down;
 }
 
+static void host_fullscreen_toggle(void);
+
+/* Hotkeys-page actions bound to Player 1's controller, once per press. */
+static void pad_hotkeys_poll(void) {
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_PAD_HOTKEYS)
+    static uint32_t previous;
+    uint32_t held = 0;
+    uint16_t word;
+    uint8_t st[4], lt, rt;
+    if (p1_host_present()) {
+        for (int code = 0; code < 30; ++code)
+            if (p1_host_button_down(nullptr, code)) held |= 1u << code;
+        if (p1_host_axis_value(nullptr, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000)
+            held |= RECOMP_PAD_HOTKEY_LEFT_TRIGGER;
+        if (p1_host_axis_value(nullptr, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000)
+            held |= RECOMP_PAD_HOTKEY_RIGHT_TRIGGER;
+    }
+    const uint32_t fired = recomp_pad_hotkeys_pressed(
+        s_pad_hotkeys, PSX_PAD_HOTKEY_COUNT, held, &previous);
+    if (!fired || savestate_menu_is_open() || psx_rewind_is_open()) return;
+    /* As the in-game menu's chord: a pad held for another program is not ours. */
+    if (!host_hotkey_input_focused() && !host_pad_layer(&word, st, &lt, &rt)) return;
+    if (fired & (1u << PSX_PAD_HOTKEY_FULLSCREEN)) host_fullscreen_toggle();
+    if (fired & (1u << PSX_PAD_HOTKEY_VOLUME_UP)) host_volume_adjust(+5);
+    if (fired & (1u << PSX_PAD_HOTKEY_VOLUME_DOWN)) host_volume_adjust(-5);
+    if (fired & (1u << PSX_PAD_HOTKEY_DISPLAY_PERF)) fps_telemetry_toggle();
+    const bool save = (fired & (1u << PSX_PAD_HOTKEY_QUICK_SAVE)) != 0;
+    const bool load = (fired & (1u << PSX_PAD_HOTKEY_QUICK_LOAD)) != 0;
+    if (save && load) host_osd_push("Quick save/load bindings conflict", 2000);
+    else if (save || load) savestate_submit_slot(SAVESTATE_QUICK_SLOT, save ? 1 : 0);
+#endif
+}
+
 static void rewind_poll_nav(uint32_t now_ms) {
     const Uint8 *keys = SDL_GetKeyboardState(NULL);
     /* Without input focus the direct keys read as released, so a key latched
@@ -10643,6 +10708,23 @@ static void toggle_live_pad_mode(int s) {
                                                "Analog mode requested", 1500);
 }
 
+/* Between windowed and the CONFIGURED tri-state mode (g_fullscreen: 1
+ * borderless desktop fullscreen keeping the desktop resolution and
+ * letterboxing the image, or 2 exclusive fullscreen — a real display-mode
+ * change). Track the selected live mode: borderless deliberately leaves SDL's
+ * fullscreen bit clear. */
+static void host_fullscreen_toggle(void) {
+    if (!sdl_window) return;
+    const int target = s_window_fullscreen.mode ? 0 :
+                       (g_fullscreen ? g_fullscreen : 1);
+    if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, target) == 0) {
+        apply_present_cadence();
+        log_present_cadence();
+        host_osd_push(target ? "Fullscreen" : "Windowed", 1500);
+    } else
+        host_osd_push("Fullscreen change failed", 1500);
+}
+
 static bool drain_host_events() {
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
@@ -10811,24 +10893,12 @@ static bool drain_host_events() {
                                                 (int)mod)) {
                 host_volume_adjust(-5);
             }
-            /* Fullscreen toggle: Alt+Enter or Cmd/Ctrl+F. Toggles between
-             * windowed and the CONFIGURED tri-state mode (g_fullscreen: 1
-             * borderless desktop fullscreen keeping the desktop resolution
-             * and letterboxing the image, or 2 exclusive fullscreen — a
-             * real display-mode change). Track the selected live mode:
-             * borderless deliberately leaves SDL's fullscreen bit clear. */
+            /* Fullscreen toggle: Alt+Enter or Cmd/Ctrl+F. */
             else if (!key_repeat &&
                      host_keymap_match_event(HOST_KEYMAP_FULLSCREEN,
                                              (int)key, (int)scancode,
                                              (int)mod)) {
-                const int target = s_window_fullscreen.mode ? 0 :
-                                   (g_fullscreen ? g_fullscreen : 1);
-                if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, target) == 0) {
-                    apply_present_cadence();
-                    log_present_cadence();
-                    host_osd_push(target ? "Fullscreen" : "Windowed", 1500);
-                } else
-                    host_osd_push("Fullscreen change failed", 1500);
+                host_fullscreen_toggle();
             }
         }
     }
@@ -11641,6 +11711,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         savestate_menu_poll_toggle_buttons();
         rewind_poll_toggle_buttons();
         fast_forward_toggle_poll_buttons();
+        pad_hotkeys_poll();
         psx_rewind_note_frame();
         psx_rewind_present_tick((uint32_t)SDL_GetTicks());
         mouse_capture_sync();
@@ -11657,6 +11728,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * windowed, so scripted runs can drive them. */
         rewind_poll_toggle_buttons();
         fast_forward_toggle_poll_buttons();
+        pad_hotkeys_poll();
         psx_rewind_note_frame();
         if (psx_rewind_is_open())
             rewind_host_pause_loop();
@@ -19317,6 +19389,9 @@ namespace {
         gi->renderer_labels = kPsxRendererLabels;
         gi->num_renderers = vulkan_offered_b ? 3 : 2;
         gi->settings_bindings = 1;
+#if defined(RECOMP_LAUNCHER_HAS_PAD_HOTKEYS)
+        gi->pad_hotkey_actions = kPsxPadHotkeyActions;
+#endif
         gi->assist_binding_labels = kPsxHostShortcutLabels;
         gi->assist_binding_count = PSX_ASSIST_BIND_COUNT;
 #ifdef PSX_SPEEDRUN
@@ -20422,6 +20497,7 @@ static void host_pause_service(void) {
         psx_keybinds_init(g_ovl_argv0.c_str());
         load_input_config(g_ovl_argv0.c_str());
         load_host_keymap(g_ovl_argv0.c_str());
+        load_pad_hotkeys(g_ovl_argv0.c_str());
     }
 #if defined(RECOMP_LAUNCHER) && defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
     /* The frontend loop is not running during a game: pump the lobby here,
@@ -24997,6 +25073,7 @@ session_reboot:
      * Prefer exe-dir file; if missing, fall back to cwd config.ini so a
      * launcher edit made before config_path was wired still applies. */
     load_host_keymap(argv[0]);
+    load_pad_hotkeys(argv[0]);
 
     /* User save states: slots live under
      * <memcard>/<openbios|scph1001|scph5552|...>/ (the booted image's id,
