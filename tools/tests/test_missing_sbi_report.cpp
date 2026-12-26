@@ -9,7 +9,8 @@ int main() {
     char report[8192];
     // The listed LibCrypt serials, warning metadata only.
     const char* listed_serials[] = {"SLES-02529", "SLES-01301", "SLES-02328",
-        "SLES-12328", "SLES-22328", "SLES-03324", "SLES-03530", "SCES-02105"};
+        "SLES-12328", "SLES-22328", "SLES-03324", "SLES-03530", "SCES-02105",
+        "SLES-02966", "SLES-12966", "SLES-22966", "SLES-32966"};
     for (const char* serial : listed_serials) {
         const auto missing = PSXRecompV4::missing_sbi_warning("listed.chd", serial, false);
         assert(missing.find("Missing SBI: " + std::string(serial)) == 0);

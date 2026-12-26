@@ -34,6 +34,11 @@ KNOWN_LIBCRYPT_TRACKS = {
     "f193396e90ffa80cddd48cf5686d55d6fa6c6e84": "SLES-12965",
     "713af56bb5c6cb683411e993874a55bef4dfb8da": "SLES-22965",
     "b73a9f9334144c0435570668f024ef09a331bfa0": "SLES-32965",
+    # Final Fantasy IX (France), discs 1-4: measured on one four-disc set, not compared with Redump.
+    "38c8cc8ce9e59178382e47d8cf2bfe68c1756436": "SLES-02966",
+    "3ed3c11fd611e8791f80e2bd887297e3e1a9c111": "SLES-12966",
+    "89dd05355be805655fce5570b4f41ce25847bc27": "SLES-22966",
+    "86da0a6e0cf41f716d5656840558f55401be6e5e": "SLES-32966",
 }
 
 # Native warning metadata: the remaining LibCrypt serials.
