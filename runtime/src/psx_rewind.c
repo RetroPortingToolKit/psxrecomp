@@ -17,6 +17,7 @@
 #include "psx_netplay_rb.h"
 #include "psx_scheduler.h"
 #include "savestate.h"
+#include "sio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -198,6 +199,7 @@ static uint32_t s_panel[RW_PANEL_W * RW_PANEL_H];
 static int s_panel_dirty = 1;
 
 static int s_load_pending;
+static int s_card_wait_told;
 static uint32_t s_load_tick;
 
 static int s_left_was, s_right_was, s_acc_was, s_can_was;
@@ -681,6 +683,13 @@ void psx_rewind_poll(CPUState *cpu, uint32_t resume_pc)
          * consuming the selected tick or changing the rewind history. */
         const uint32_t pc = rewind_resolve_resume_pc(cpu, resume_pc);
         if (!psx_irq_resume_context_snapshot_safe_at(pc)) return;
+        if (sio_card_write_running()) {
+            if (!s_card_wait_told) {
+                s_card_wait_told = 1;
+                host_osd_push("Waiting for the game to finish saving", 3000);
+            }
+            return;
+        }
         uint32_t tick = s_load_tick;
         s_load_pending = 0;
         s_open = 0;
@@ -688,7 +697,8 @@ void psx_rewind_poll(CPUState *cpu, uint32_t resume_pc)
         (void)do_load(cpu, tick);
         return;
     }
-    if (s_capture_due && !s_open && !psx_netplay_active() && !s_title_blocked)
+    if (s_capture_due && !s_open && !psx_netplay_active() && !s_title_blocked &&
+        !sio_card_write_running())
         (void)do_capture(cpu, resume_pc);
 }
 
@@ -716,6 +726,7 @@ int psx_rewind_toggle(void)
         return 1;
     }
     s_open = 1;
+    s_load_pending = 0; /* the choice made now replaces one that still waits */
     s_anim_dir = 1;
     s_anim_t0 = 0u;
     /* Swallow currently-held Back/L3/A so open doesn't instantly cancel. */
@@ -755,6 +766,7 @@ int psx_rewind_accept(void)
         return 0;
     s_load_tick = s_ticks[s_sel];
     s_load_pending = 1;
+    s_card_wait_told = 0;
     s_open = 0;
     s_anim_dir = -1;
     s_anim_t0 = 0u;

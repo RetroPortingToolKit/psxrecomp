@@ -312,6 +312,12 @@ int sio_card_protocol_active(void);
 /* Card backing was replaced. In-flight transactions cannot use the new cards. */
 void sio_cards_replaced(void);
 
+/* 1 while the title writes its memory card, the pauses between the sectors of
+ * one save included. A state made or loaded then would leave a torn save.
+ * A title that writes for more than a minute without a break no longer counts,
+ * so it cannot hold up a player's request for ever. Host view, not guest state. */
+int sio_card_write_running(void);
+
 /* Post-probe handoff ring: diagnostic device state only, no guest-RAM probes. */
 typedef struct {
     uint8_t  kind;   /* 1=probe_abort 2=b7_set 3=b7_clear 4=tx 5=card_ack */
