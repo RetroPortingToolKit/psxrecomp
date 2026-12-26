@@ -11568,13 +11568,15 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * port once per guest frame so acknowledged presses reach the pads. */
     const bool capture_input_only = psx_capture_requested();
     int override = 0xFFFF;
-    int override_p2 = 0xFFFF;
+    int override_p2 = -1;
     int override_tap[PSX_MAX_PLAYERS];
     for (int slot = 0; slot < PSX_MAX_PLAYERS; slot++)
         override_tap[slot] = capture_input_only ? -1 : debug_server_get_input_override_tap(slot);
     if (capture_input_only) {
         psx_capture_input(&override, &override_p2);
-        if (override_p2 < 0) override_p2 = 0xFFFF;
+        /* No scripted port-2 input: a plugged pad rests at neutral, an empty
+         * port stays empty, as in a player's start. */
+        if (override_p2 < 0 && sio_get_pad_connected(1)) override_p2 = 0xFFFF;
     } else {
         override = debug_server_get_input_override();
         override_p2 = debug_server_get_input_override_port2();

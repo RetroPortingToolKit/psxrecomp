@@ -67,9 +67,16 @@ static void debug_server_set_fmv_quiet(int quiet){(void)quiet;}
 static void debug_server_record_display_frame(void){}
 #define PSX_HEADROOM_RECORD_FRAME() ((void)0)
 static void debug_server_history_frame(void){}
-/* No capture session: the TCP route owns the pad overrides. */
-static bool psx_capture_requested(void){return false;}
-static void psx_capture_input(int *port1,int *port2){(void)port1;(void)port2;assert(0);}
+/* Without a capture session the TCP route owns the pad overrides. With one,
+ * the input script does: no script (0), port 1 only (1) or both ports (2). */
+static int capture_script=-1,port2_connected;
+static bool psx_capture_requested(void){return capture_script>=0;}
+static void psx_capture_input(int *port1,int *port2){
+    assert(capture_script>=0);
+    if(!capture_script)return;
+    *port1=0xfff7;*port2=capture_script==2?0xbfff:-1;
+}
+static int sio_get_pad_connected(int slot){assert(slot==1);return port2_connected;}
 #ifndef PSX_NO_DEBUG_TOOLS
 static void debug_server_wait_if_paused(void){}
 static void debug_server_record_frame(void){++record_calls;++s_frame_count;}
@@ -231,7 +238,18 @@ int main(void){
 #else
     assert(record_calls==3&&watch_calls==3&&checkpoint_calls==3&&checkpoint_frame==103);
 #endif
-    puts("debug input route: P2 timing, isolation, deferred start, clearing, multitap seats and legacy P1 pass");
+    /* Unattended capture plugs nothing in: an undriven port 2 keeps its
+     * connection, because a pad that appears there on the first frame ends a
+     * power-on replay recording and shows the game a second player. */
+    for(capture_script=0;capture_script<=2;++capture_script)
+        for(port2_connected=0;port2_connected<=1;++port2_connected){
+            vblank_input_poll(&p1,&p2);
+            assert(p1==(capture_script?0xfff7:0xffff));
+            assert(p2==(capture_script==2?0xbfff:port2_connected?0xffff:-1));
+            assert(polled_tap[0]==-1&&polled_tap[7]==-1);
+        }
+    capture_script=-1;(void)sio_get_pad_connected(1);
+    puts("debug input route: P2 timing, isolation, deferred start, clearing, multitap seats, capture and legacy P1 pass");
     return 0;
 }
 '''
