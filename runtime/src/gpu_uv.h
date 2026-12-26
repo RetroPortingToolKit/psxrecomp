@@ -138,4 +138,21 @@ static inline void psx_uv_tri_center_sample(const int *xs, const int *ys,
     }
 }
 
+/* Axes (1: U, 2: V) on which a polygon's limits reach the texel its coordinates
+ * end on. No PS1 sample point gets there, so it may belong to the next tile; a
+ * filter that moves the sample point must not either. Authored us/vs, and the
+ * limits psx_uv_tri_center_sample made from them. */
+static inline int psx_uv_tri_open_ends(const int *xs, const int *ys, const int *us,
+    const int *vs, int perspective, const int lim[4]) {
+    long du = 0, dv = 0;
+    int hi_u = us[0], hi_v = vs[0];
+    for (int i = 1; i < 3; ++i) {
+        if (us[i] > hi_u) hi_u = us[i];
+        if (vs[i] > hi_v) hi_v = vs[i];
+    }
+    if (!perspective) psx_uv_tri_dirs(xs, ys, us, vs, &du, &dv);
+    return (du == 0 && lim[2] == hi_u && lim[2] > lim[0] ? 1 : 0) |
+           (dv == 0 && lim[3] == hi_v && lim[3] > lim[1] ? 2 : 0);
+}
+
 #endif /* PSXRECOMP_GPU_UV_H */
