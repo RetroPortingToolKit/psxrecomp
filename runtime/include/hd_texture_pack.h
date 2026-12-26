@@ -83,6 +83,12 @@ int hd_texture_pack_create(const char* explicit_root,
                            HdTexturePack** out_pack,
                            char* error,
                            size_t error_capacity);
+/* Add the replacements of another pack for the keys this one does not have.
+ * An indexed picture here covers every palette of its texture, so the other
+ * pack's exact pictures of that texture are left out. Call before preload and
+ * before tracking starts. Returns 1 on success; on failure pack is unchanged. */
+int hd_texture_pack_add_missing(HdTexturePack* pack, const char* other_root,
+                                char* error, size_t error_capacity);
 void hd_texture_pack_destroy(HdTexturePack* pack);
 void hd_texture_pack_get_info(const HdTexturePack* pack,
                               HdTexturePackInfo* out_info);

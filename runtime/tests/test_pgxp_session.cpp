@@ -71,6 +71,8 @@ static int g_texture = -1;
 extern "C" int psx_netplay_active(void) { return 0; }
 /* No external HD pack is configured by the PGXP session fixture. */
 extern "C" void gpu_hd_textures_shutdown(void) {}
+extern "C" void gpu_hd_textures_set_fallback(const char*) {}
+extern "C" int gpu_hd_textures_active(void) { return 0; }
 extern "C" int gpu_hd_textures_configure(const char*, int, int, char*, size_t) { return 0; }
 extern "C" int gpu_hd_textures_reload(char*, size_t) { return 0; }
 extern "C" void gpu_hd_textures_set_dump_enabled(int) {}
