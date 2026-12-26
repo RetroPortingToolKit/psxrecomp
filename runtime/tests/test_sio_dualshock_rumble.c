@@ -127,13 +127,81 @@ static void poll_with_motors(int slot, uint8_t small, uint8_t large) {
     finish_six_data_bytes(slot, 2);
 }
 
+static const uint8_t unassigned[6] = {
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
+};
+static const uint8_t standard[6] = {
+    0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF
+};
+
+/* The controller id a console port answers with; 0xFF when nothing is in. */
+static unsigned port_id(int slot) {
+    sio_write(SIO_CTRL, 0);
+    (void)xchg(slot, 0x01);
+    const unsigned id = xchg(slot, 0x42);
+    sio_write(SIO_CTRL, 0);
+    return id;
+}
+
+/* A state brings back the plugs of the day it was made; the player's own
+ * controllers stay in after a load. */
+static void host_pads_after_load(void) {
+    const uint32_t len = sio_snapshot_bytes();
+    uint8_t *alone = (uint8_t *)malloc(len), *mouse = (uint8_t *)malloc(len);
+    uint8_t small = 0, large = 0;
+    if (!alone || !mouse) exit(2);
+
+    /* Made while playing alone, with the analog mode and motors set up. */
+    sio_init();
+    sio_connect_pad(0);
+    sio_set_pad_config_capable(0, 1);
+    sio_set_pad_analog(0, 1, 0x80, 0x80, 0x80, 0x80);
+    enter_config(0);
+    set_rumble_map(0, standard, unassigned);
+    exit_config(0);
+    poll_with_motors(0, 0x01, 0x80);
+    sio_snapshot_write(alone);
+    /* Made with a mouse in port 1. */
+    sio_set_port_device(0, SIO_DEVICE_MOUSE);
+    sio_snapshot_write(mouse);
+
+    /* Two players now, pad 1 digital again. */
+    sio_set_port_device(0, SIO_DEVICE_PAD);
+    sio_reset_dualshock(0);
+    sio_connect_pad(1);
+    sio_reset_dualshock(1);
+    EXPECT("load.before.port2", 0x41, port_id(1));
+    EXPECT("load.alone", 1, sio_snapshot_read(alone, len));
+    sio_keep_host_pads();
+    EXPECT("load.port2.stays.in", 0x41, port_id(1));
+    EXPECT("load.port1.analog.as.saved", 0x73, port_id(0));
+    sio_get_pad_rumble(0, &small, &large);
+    EXPECT("load.port1.rumble.as.saved", 0x0180, small << 8 | large);
+    poll_with_motors(0, 0x01, 0x40);
+    sio_get_pad_rumble(0, &small, &large);
+    EXPECT("load.port1.motors.still.mapped", 0x0140, small << 8 | large);
+
+    /* The state's mouse gives way to the pad, plugged in just now. */
+    EXPECT("load.mouse", 1, sio_snapshot_read(mouse, len));
+    sio_keep_host_pads();
+    EXPECT("load.pad.not.mouse", 0x73, port_id(0));
+    enter_config(0);
+    set_rumble_map(0, standard, unassigned);
+    exit_config(0);
+    EXPECT("load.port2.again", 0x41, port_id(1));
+
+    /* A pad pulled out since stays out. */
+    sio_snapshot_write(alone);
+    sio_set_pad_connected(1, 0);
+    EXPECT("load.two", 1, sio_snapshot_read(alone, len));
+    sio_keep_host_pads();
+    EXPECT("load.port2.stays.out", 0xFF, port_id(1));
+
+    free(alone);
+    free(mouse);
+}
+
 int main(void) {
-    static const uint8_t unassigned[6] = {
-        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
-    };
-    static const uint8_t standard[6] = {
-        0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF
-    };
     uint8_t small = 0, large = 0;
 
     sio_init();
@@ -193,6 +261,8 @@ int main(void) {
     sio_get_pad_rumble(0, &small, &large);
     EXPECT("rumble.disconnect.small", 0x00, small);
     EXPECT("rumble.disconnect.large", 0x00, large);
+
+    host_pads_after_load();
 
     if (failures) {
         fprintf(stderr, "DualShock rumble protocol: %d failure(s)\n", failures);

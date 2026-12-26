@@ -109,7 +109,7 @@ sio.c:sio_snapshot_section_ends 038fa0f2a23aceb9
 sio.c:sio_snapshot_bytes 1b0ed8cc821ec950
 sio.c:sio_snapshot_write d3ae27a2b413a2b2
 sio.c:sio_snapshot_validate 4709a4edf0ab95b7
-sio.c:sio_snapshot_read 132b1fdfd2b1f77d
+sio.c:sio_snapshot_read 829d0c3c627ce10d
 sio.c:SIO_SNAP_MULTITAP_BYTES d3eba5c8e10f22a5
 mdec.c:mdec_snap_fixed_bytes b1a7d0f334ceeb79
 mdec.c:mdec_snapshot_bytes fb7a0a08b237305b
