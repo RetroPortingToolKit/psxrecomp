@@ -3400,6 +3400,38 @@ static int refuse_start(const char* kind, const char* title,
     return refuse_start(kind, title, sentence, s_player_message_seq);
 }
 
+/* Saves that cannot be kept in this run, said once and before the player has
+ * something to lose. The game can be played without a card, so the start goes
+ * on. A slot that is switched off is no fault. */
+static void warn_unusable_saves() {
+    std::string text;
+    for (int slot = 0; slot < 2; ++slot) {
+        const char* path = "";
+        memcard_debug_info(slot, &path, nullptr, nullptr, nullptr);
+        const char* reason = nullptr;
+        switch (memcard_slot_problem(slot)) {
+        case MEMCARD_PROBLEM_NONE: continue;
+        case MEMCARD_PROBLEM_UNREADABLE:
+            reason = "The file could not be opened. Another program may be using it. "
+                     "It has not been changed."; break;
+        case MEMCARD_PROBLEM_SIZE:
+            reason = "The file is not a complete memory card. It has not been changed."; break;
+        case MEMCARD_PROBLEM_NOT_CREATED:
+            reason = "The file could not be created. The game may not be allowed to write "
+                     "in this folder."; break;
+        case MEMCARD_PROBLEM_PATH_TOO_LONG:
+            reason = "The name of the folder is too long."; break;
+        }
+        text += "The game starts without memory card " + std::to_string(slot + 1) +
+                " and cannot save on it.\n";
+        if (path[0]) text += std::filesystem::path(path).make_preferred().string() + "\n";
+        text += std::string(reason) + "\n\n";
+    }
+    if (text.empty()) return;
+    text.resize(text.size() - 2);
+    launcher_warning("Saves are not available", text);
+}
+
 /* Game display name for picker dialogs ("Tomba!"); set after the game
  * config loads, before any interactive file resolution. */
 static std::string s_picker_game_name = "PSXRecomp";
@@ -24236,6 +24268,8 @@ session_reboot:
             { mc2.empty() ? nullptr : mc2.c_str(), !PSX_BOARD_EXTERNAL && slot2_on ? 1 : 0 },
         };
         memcard_init_slots(memcard_dir_str.c_str(), slots);
+        if (!rematch_session)
+            warn_unusable_saves();
     }
     debug_server_set_shutdown_callback(shutdown_runtime);
     debug_server_apply_request(debug_port);
