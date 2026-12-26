@@ -1,8 +1,11 @@
 # Playable replays
 
 **Mods → Playable Replays (Single Player)** saves gameplay as `.psxrpl`
-files in the game's save folder, under `replays`. It is enabled by default,
-remembers your choice, and applies on the next launch. Quit normally to finish
+files in the game's save folder, under `replays`. It is disabled by default,
+remembers your choice, and applies on the next launch. A title that wants it on
+ships its own copy of `psx.integration.playable-replays` with
+`default_enabled = true` (see
+[MOD_PACKAGES.md](MOD_PACKAGES.md); Final Fantasy VII does). Quit normally to finish
 the file. Recording observes normal controller input. In-game saves still
 write to the player's memory cards, and background compilation continues.
 
