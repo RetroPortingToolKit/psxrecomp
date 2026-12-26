@@ -42,12 +42,16 @@ What one run owns, in order (any failure ends with one line
      (tools/package_appimage.sh, fixed linuxdeploy/appimagetool pins), its
      .sha256, RELEASE_MANIFEST.json inside, then the artifact is re-opened /
      extracted and verified (`verify` below) before success is printed.
+  8. online play: a title built with netplay is started from that extracted
+     artifact, hidden, as one player of a two-player session. The package fails
+     with the program's own words unless it admits the session.
 
 Linux from Windows: --platform linux (or all) runs the Linux half inside WSL
 (default distribution) on the same checkout, from /mnt/<drive>/...
 
     package_title_release.py verify --channel C [--config ...] ARTIFACT
 re-checks a finished ZIP or AppImage by extracting it.
+--disc names the original disc for step 8 (default: the title's [game].disc).
 """
 from __future__ import annotations
 
@@ -267,6 +271,7 @@ class Config:
         self.compression = False
         # Ships without recomp-ui: declared here, or a PSX_RECOMP_UI=OFF build.
         self.external_launcher = False
+        self.netplay = False   # title declaration; a build's own CMake cache wins
         manifest = next((arg.split('=', 1)[1] for arg in self.cmake_args
                          if arg.startswith('-DPSX_TITLE_MANIFEST=')), 'title.toml')
         if (self.root / manifest).is_file():
@@ -274,6 +279,7 @@ class Config:
             title = load_title(self.root, manifest)
             self.compression = title['build'].get('compression', False)
             self.external_launcher = title['title']['launcher'] == 'external'
+            self.netplay = title['build'].get('netplay', False) is True
             if self.launcher_boxart is None:
                 cover = title['title'].get('cover')
                 if isinstance(cover, str) and cover.startswith('@BUILD@/'):
@@ -284,6 +290,10 @@ class Config:
                     self.launcher_boxart = self._file({'cover': cover}, 'cover')
         self.platform_cmake_args = {'linux': self._args(build, 'linux_cmake_args'),
                                     'windows': self._args(build, 'windows_cmake_args')}
+        for arg in self.cmake_args:
+            declared = re.fullmatch(r'-DPSX_NETPLAY(?::BOOL)?=(.*)', arg)
+            if declared:
+                self.netplay = cmake_bool(declared.group(1))
         self.regenerate = self._bool(build, 'regenerate', True)
         self.binary_identity = self._str(build, 'binary_identity', '')
         self.selective_pgo = self._bool(build, 'selective_pgo', True)
@@ -1537,7 +1547,8 @@ def package_existing(args):
     stage_payload(ctx)
     artifact = package_windows(ctx) if plat == 'windows' else package_linux(ctx)
     verify_artifact(artifact, ctx.config, args.channel, ctx.version,
-                    objdump=ctx.tc.objdump if plat == 'windows' else None, scratch=ctx.work)
+                    objdump=ctx.tc.objdump if plat == 'windows' else None, scratch=ctx.work,
+                    disc=args.disc)
     log('PACKAGED %s' % artifact)
     return 0
 
@@ -1751,6 +1762,7 @@ def write_manifest(ctx, extra):
         schema=1, product=ctx.config.name, display_name=ctx.config.display_name,
         version=ctx.version, channel=ctx.channel, public_release=ctx.channel == 'public',
         speedrun=ctx.config.speedrun,
+        netplay=cmake_bool(ctx.cache.get('PSX_NETPLAY', 'OFF')),
         platform=ctx.platform, game_id=ctx.game_id, executable=ctx.exe_name,
         source_commit=ctx.prov['source_commit'], source_dirty=ctx.prov['source_dirty'],
         dirty_paths=ctx.prov['dirty_paths'], framework_commit=ctx.prov['framework_commit'],
@@ -2016,7 +2028,60 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
     return manifest
 
 
-def verify_artifact(artifact, config, channel, version, objdump=None, scratch=None):
+def netplay_disc(config, override=None):
+    """The developer's own disc image, used only to start the packaged program."""
+    if override:
+        disc = Path(override).resolve()
+    else:
+        game = tomllib.loads(read_text(config.game_toml)).get('game', {})
+        discs = game.get('discs') or [game.get('disc')]
+        if not discs[0]:
+            fail('%s names no disc; the netplay check starts the packaged program and needs one (--disc)'
+                 % config.game_toml)
+        disc = config.game_toml.parent / discs[0]
+    if not disc.is_file():
+        fail('the netplay check starts the packaged program and needs the original disc: %s not found (--disc)'
+             % disc)
+    return disc
+
+
+def check_netplay_admission(config, manifest, plat, payload, private, disc=None, app_root=None):
+    """A package that offers online play must be able to start it. The program
+    decides; nothing here knows which profiles a title has qualified."""
+    from release import netplay_admission
+    players = [(config, manifest, Path(payload), '')]
+    for backend in config.backends:
+        if plat in backend['platforms']:
+            directory = Path(payload) / backend['destination']
+            players.append((Config(backend['config'], config.root),
+                            json.loads(read_text(directory / 'RELEASE_MANIFEST.json')), directory,
+                            ' (%s)' % backend['destination']))
+    for index, (player, info, directory, where) in enumerate(players):
+        # Packages from before this check do not record the option themselves.
+        if not info.get('netplay', player.netplay):
+            continue
+        image = netplay_disc(player, disc if index == 0 else None)
+        home = Path(private) / ('player-%d' % index)
+        home.mkdir(parents=True)
+        strip, extra = (), {}
+        if app_root:
+            prefix = player.linux['env_prefix']
+            command, cwd = [Path(app_root) / 'AppRun'], home
+            strip = (prefix + '_',)
+            extra = {'APPDIR': str(app_root), prefix + '_DATA_DIR': str(home / 'data')}
+        else:
+            command, cwd = [directory / info['executable']], directory
+        env = netplay_admission.environment(home, plat, strip=strip, extra=extra)
+        name = info['executable'] + where
+        log('Starting packaged %s hidden in netplay mode' % name)
+        try:
+            offer = netplay_admission.check(command, image, cwd=cwd, env=env)
+        except netplay_admission.NotAdmitted as refusal:
+            fail('this title offers online play, but packaged %s does not start it: %s' % (name, refusal))
+        log('Netplay admitted by packaged %s: %s' % (name, offer))
+
+
+def verify_artifact(artifact, config, channel, version, objdump=None, scratch=None, disc=None):
     """Extract into a private directory under `scratch` (default: beside the
     artifact; never the system temp drive on Windows) and check everything."""
     artifact = Path(artifact)
@@ -2030,6 +2095,7 @@ def verify_artifact(artifact, config, channel, version, objdump=None, scratch=No
     if scratch is None:
         scratch = tempfile.gettempdir() if host_platform() == 'linux' else artifact.parent
     work = Path(tempfile.mkdtemp(prefix='.psx-release-verify-', dir=str(scratch)))
+    players_home = Path(tempfile.mkdtemp(prefix='.psx-release-netplay-', dir=str(scratch)))
     try:
         if plat == 'windows':
             with zipfile.ZipFile(artifact) as archive:
@@ -2045,6 +2111,7 @@ def verify_artifact(artifact, config, channel, version, objdump=None, scratch=No
             exe = payload / manifest['executable']
             if objdump:
                 windows_imports(exe, objdump)
+            app_root = None
             layout = 'zip'
         else:
             if host_platform() != 'linux':
@@ -2072,7 +2139,10 @@ def verify_artifact(artifact, config, channel, version, objdump=None, scratch=No
             if 'not found' in missing:
                 fail('AppImage executable has unresolved libraries:\n' + missing)
             verify_payload(payload, exe, config, channel, 'linux', version)
+            app_root = root
             layout = 'appimage'
+        # Last: the program writes its own files beside the extracted payload.
+        check_netplay_admission(config, manifest, plat, payload, players_home, disc, app_root)
         log('VERIFIED %s: %s %s, %d mod packages, diagnostics %s, OpenBIOS only (%s)'
             % (artifact.name, manifest['product'], manifest['version'], len(manifest['mod_packages']),
                {True: 'on', False: 'off', None: 'n/a'}[manifest['playtest_diagnostics_default_enabled']],
@@ -2080,6 +2150,7 @@ def verify_artifact(artifact, config, channel, version, objdump=None, scratch=No
         return manifest
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(players_home, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------
@@ -2108,6 +2179,8 @@ def run_in_wsl(args, ctx):
         argv += ['--work-dir', to_wsl_path(Path(args.work_dir))]
     if args.bios:
         argv += ['--bios', to_wsl_path(Path(args.bios))]
+    if args.disc:
+        argv += ['--disc', to_wsl_path(Path(args.disc))]
     if args.allow_dirty:
         argv.append('--allow-dirty')
     if args.build_only:
@@ -2348,7 +2421,7 @@ def package_platform(ctx, args):
     artifact = package_windows(ctx) if plat == 'windows' else package_linux(ctx)
     verify_artifact(artifact, ctx.config, ctx.channel, ctx.version,
                     objdump=ctx.tc.objdump if plat == 'windows' else None,
-                    scratch=ctx.work if plat == 'windows' else None)
+                    scratch=ctx.work if plat == 'windows' else None, disc=args.disc)
     return artifact
 
 
@@ -2361,7 +2434,7 @@ def verify(args):
         candidate = Path(args.toolchain_bin) / 'objdump.exe'
         objdump = str(candidate) if candidate.is_file() else shutil.which('objdump')
     for artifact in args.artifacts:
-        verify_artifact(artifact, config, args.channel, config.version(), objdump=objdump)
+        verify_artifact(artifact, config, args.channel, config.version(), objdump=objdump, disc=args.disc)
     return 0
 
 
@@ -2397,6 +2470,8 @@ def parse_args(argv):
                        help='title release config, relative to --root')
         p.add_argument('--root', default='.', help='title repository root (default: cwd)')
         p.add_argument('--bios', help='developer input: original SCPH-1001 v2.2 image; only compiled code ships')
+        p.add_argument('--disc', help='original disc that starts the packaged program for the netplay '
+                                      'check (default: [game].disc of the title config)')
         p.add_argument('--toolchain-bin', default=r'C:\msys64\mingw64\bin',
                        help='Windows: MinGW-w64 bin with cmake/ninja/gcc/objdump')
 
