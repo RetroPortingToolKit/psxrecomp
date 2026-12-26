@@ -65,6 +65,7 @@ extern "C" uint32_t psx_mod_memory_alloc(uint32_t, uint32_t) { return 0; }
 extern "C" uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t, uint32_t) { return 0; }
 extern "C" void psx_ram_reset_size_request(void) {}
 extern "C" void gpu_hd_textures_shutdown(void) {}
+extern "C" void gpu_hd_textures_set_fallback(const char*) {}
 extern "C" int gpu_hd_textures_configure(const char*, int, int, char*, size_t) { return 1; }
 extern "C" void gpu_hd_textures_set_dump_enabled(int) {}
 extern "C" int gpu_hd_textures_active(void) { return 1; }

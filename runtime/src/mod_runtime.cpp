@@ -4291,6 +4291,23 @@ extern "C" int psx_mod_set_hd_texture_pack(const char* resource_id,
     return 1;
 }
 
+extern "C" int psx_mod_set_hd_texture_fallback(const char* path) {
+    using namespace PSXRecompV4;
+    if (!path || !path[0]) return 0;
+    char error[512] = "";
+    gpu_hd_textures_set_fallback(path);
+    const auto& plugins = state().plan.plugins;
+    const bool selected_pack = std::any_of(plugins.begin(), plugins.end(),
+        [](const ModResolution::Plugin& plugin) { return plugin.id == "psx.hd-textures"; });
+    int ok = 1;
+    if (gpu_hd_textures_active())
+        ok = gpu_hd_textures_reload(error, sizeof(error));
+    else if (!selected_pack) /* otherwise its own activation reads the fallback */
+        ok = gpu_hd_textures_configure(path, 1, 0, error, sizeof(error));
+    if (!ok) std::fprintf(stderr, "psxrecomp: HD textures: %s\n", error);
+    return ok;
+}
+
 extern "C" int psx_mod_set_hd_texture_dump(int enabled) {
     GpuHdTextureDiag info{};
     gpu_hd_textures_get_diag(&info);
