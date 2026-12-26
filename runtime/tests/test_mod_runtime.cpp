@@ -2176,7 +2176,7 @@ int main(int argc, char** argv) {
         const auto replay_root = root / "playable-replays";
         const auto manifest = replay_root / "packages/psx.integration.playable-replays/1.0.0/manifest.toml";
         fs::create_directories(manifest.parent_path());
-        fs::copy_file(fs::path(__FILE__).parent_path().parent_path().parent_path() /
+        fs::copy_file(fs::path(PSX_TEST_FRAMEWORK_ROOT) /
                       "mods/builtin/packages/psx.integration.playable-replays/1.0.0/manifest.toml",
                       manifest, fs::copy_options::overwrite_existing);
         std::string on_fp, on_local_fp;

@@ -2536,6 +2536,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         target_compile_definitions(mod_runtime_test PRIVATE RECOMP_LAUNCHER=1)
         target_include_directories(mod_runtime_test PRIVATE "${RECOMP_UI_ROOT}/src")
     endif()
+    # __FILE__ is mapped to a relative path (PsxSourcePaths.cmake).
+    # Set on the source: mod_runtime_cache_test compiles it too.
+    set_source_files_properties(tests/test_mod_runtime.cpp PROPERTIES
+        COMPILE_DEFINITIONS "PSX_TEST_FRAMEWORK_ROOT=\"${PSXRECOMP_ROOT}\"")
     target_link_libraries(mod_runtime_test PRIVATE chdr-static)
     psxrecomp_sha256_file(mod_runtime_test)
     # Match the runtime's stack allowance for the remaining disc/mod helpers.
