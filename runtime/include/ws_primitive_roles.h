@@ -11,6 +11,7 @@ typedef struct {
     uint32_t key, stamp;
     int8_t hud_edge;
     uint8_t world;
+    uint8_t view_layer; /* 0: the foreground's view; n: the view of layer n. */
 } WsPrimitiveRole;
 
 static inline WsPrimitiveRole* ws_role_write(WsPrimitiveRole* tags,
@@ -27,6 +28,7 @@ static inline WsPrimitiveRole* ws_role_write(WsPrimitiveRole* tags,
     if (tag->key != key || tag->stamp != now) {
         tag->hud_edge = 0;
         tag->world = 0;
+        tag->view_layer = 0;
     }
     tag->key = key;
     tag->stamp = now;

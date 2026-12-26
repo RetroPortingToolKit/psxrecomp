@@ -1999,6 +1999,14 @@ static struct {
     WsViewAnchor view;
 } ws_view_layers[WS_VIEW_LAYERS];
 
+/* Views published for sprites on a parallax layer (tagged with that layer). */
+static struct {
+    uint32_t frame;
+    WsViewAnchor view;
+} ws_sprite_layer_views[WS_VIEW_LAYERS];
+static uint32_t ws_sprite_layer_tag_frame = UINT32_MAX - 2u;
+static int ws_tagged_view_layer(void);
+
 static WsViewAnchor ws_bg2d_layer_view(int layer) {
     WsViewAnchor v = ws_view_current();
     if (!ws_view_enabled() || layer < 0 || layer >= WS_VIEW_LAYERS ||
@@ -2049,6 +2057,11 @@ int gpu_ws_bg2d_get_view(unsigned layer, WsViewAnchor *view) {
     *view = ws_bg2d_layer_view((int)layer);
     return ws_disp_w();
 }
+void gpu_ws_bg2d_set_layer_view(unsigned layer, const WsViewAnchor *view) {
+    if (!view || !layer || layer >= WS_VIEW_LAYERS) return;
+    ws_sprite_layer_views[layer].view = *view;
+    ws_sprite_layer_views[layer].frame = (uint32_t)s_frame_count + 1u; /* 0: never. */
+}
 void gpu_ws_bg2d_end_view_layer(unsigned layer, uint32_t packet) {
     if (!ws_view_enabled() || layer >= WS_VIEW_LAYERS) return;
     ws_view_layers[layer].end = packet & 0x1fffffffu;
@@ -2070,6 +2083,13 @@ static WsViewAnchor ws_view_packet(void) {
         return v;
     }
     if (!ws_view_enabled()) return ws_view_current();
+    /* The table is only consulted while a title is tagging layer sprites. */
+    if ((uint32_t)s_frame_count - ws_sprite_layer_tag_frame <= 2u) {
+        int layer = ws_tagged_view_layer();
+        if (layer && ws_sprite_layer_views[layer].frame &&
+            (uint32_t)s_frame_count + 1u - ws_sprite_layer_views[layer].frame <= 1u)
+            return ws_sprite_layer_views[layer].view;
+    }
     uint32_t addr = gp0_cmd_source_addr & 0x1fffffffu;
     for (unsigned i = 0; i < WS_VIEW_LAYERS; i++)
         if ((uint32_t)s_frame_count - ws_view_layers[i].frame <= 1u &&
@@ -3876,13 +3896,30 @@ void gpu_ws_tag_hud_primitive(uint32_t primitive, int edge) {
 void gpu_ws_tag_world_primitive(uint32_t primitive, int is_world) {
     WsPrimitiveRole* tag = ws_role_write(ws_primitive_roles, primitive,
                                         (uint32_t)s_frame_count);
-    if (tag) tag->world = is_world != 0;
+    if (tag) {
+        tag->world = is_world != 0;
+        tag->view_layer = 0;
+    }
 #ifndef PSX_NO_DEBUG_TOOLS
     if (tag && is_world) {
         ++ws_world_role_stats.tag_calls;
         ws_world_role_stats.last_tag_frame = (uint32_t)s_frame_count;
     }
 #endif
+}
+void gpu_ws_tag_world_primitive_layer(uint32_t primitive, unsigned layer) {
+    gpu_ws_tag_world_primitive(primitive, 1);
+    if (!layer || layer >= WS_VIEW_LAYERS) return;
+    WsPrimitiveRole* tag = ws_role_write(ws_primitive_roles, primitive,
+                                        (uint32_t)s_frame_count);
+    if (!tag) return;
+    tag->view_layer = (uint8_t)layer;
+    ws_sprite_layer_tag_frame = (uint32_t)s_frame_count;
+}
+static int ws_tagged_view_layer(void) {
+    const WsPrimitiveRole* tag = ws_role_read(ws_primitive_roles,
+        gp0_cmd_source_addr, (uint32_t)s_frame_count);
+    return tag && tag->world ? tag->view_layer : 0;
 }
 static int ws_tagged_world_primitive(void) {
     const WsPrimitiveRole* tag = ws_role_read(ws_primitive_roles,
