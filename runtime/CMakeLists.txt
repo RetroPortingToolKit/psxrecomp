@@ -509,6 +509,12 @@ if(BUILD_TESTING)
         target_compile_options(ws_world_scene_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections)
         target_link_options(ws_world_scene_test PRIVATE -flto -Wl,--gc-sections)
         add_test(NAME ws_world_scene_test COMMAND ws_world_scene_test)
+        add_executable(ws_scene_memo_test tests/test_ws_scene_memo.c
+            src/psx_video_timing.c)
+        target_include_directories(ws_scene_memo_test PRIVATE include src)
+        target_compile_options(ws_scene_memo_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections)
+        target_link_options(ws_scene_memo_test PRIVATE -flto -Wl,--gc-sections)
+        add_test(NAME ws_scene_memo_test COMMAND ws_scene_memo_test)
         add_executable(ws_backdrop_scene_test tests/test_ws_backdrop_scene.c
             src/psx_video_timing.c)
         target_include_directories(ws_backdrop_scene_test PRIVATE include src)
