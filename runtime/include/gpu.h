@@ -359,6 +359,14 @@ int  gpu_ws_netplay_local_viewport_width(void);
  * full-2D menu/title screen), so the squash is suppressed and content drawn
  * pixel-native. The present path uses the same predicate to pillarbox. */
 int  gpu_ws_present_native_43(void);
+/* Bracket work during which the guest CPU cannot run (one GP0 command, a whole
+ * linked list submitted at once): the wide / 4:3 answer is then derived once
+ * per change of its inputs instead of once per question. Pass begin's result
+ * to end; brackets nest. */
+int  gpu_ws_guest_still_begin(void);
+void gpu_ws_guest_still_end(int outer);
+/* Times the answer was derived rather than reused (diagnostics, tests). */
+uint64_t gpu_ws_scene_classifications(void);
 /* Per-side X cull-margin (screen/world units) emitted into the game's draw-
  * cull immediates by the recompiler ([widescreen.cull]); 0 unless stretching. */
 int  psx_ws_x_margin(void);

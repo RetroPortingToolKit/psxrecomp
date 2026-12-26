@@ -30,6 +30,7 @@ void psx_video_telemetry_present(int result);
  * pacing and the heartbeat use these accessors rather than racing globals. */
 uint32_t psx_present_slow_count(void);
 uint32_t psx_present_note_slow(void);
+void psx_present_note_normal(void);
 int psx_present_vsync_disabled(void);
 void psx_present_disable_vsync(void);
 /* Bounded passive read: valid=0 if a coherent composition was unavailable.

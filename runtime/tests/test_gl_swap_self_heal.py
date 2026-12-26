@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The OpenGL swap shares the SDL_Renderer present's vsync self-heal.
 
-After three swaps that block for more than 250 ms with vsync armed, the
+After three swaps close together that block for more than 250 ms with vsync armed, the
 present path turns driver vsync off for the session. The SDL_Renderer present
 in main.cpp does this; every OpenGL swap goes through gl_window_swap, which
 must do the same and keep vsync off afterwards.
@@ -62,6 +62,16 @@ int main(void) {
     assert(psx_present_slow_count() == 0 && set_calls == 0);
     now = 251; gl_swap_self_heal(0); gl_swap_self_heal(0);
     assert(psx_present_slow_count() == 2 && !psx_present_vsync_disabled());
+    /* Two blocked swaps, then normal play: a later pair starts over. */
+    now = 16;
+    for (int i = 0; i < 119; ++i) gl_swap_self_heal(0);
+    assert(psx_present_slow_count() == 2);
+    gl_swap_self_heal(0);
+    assert(psx_present_slow_count() == 0);
+    now = 251; gl_swap_self_heal(0);
+    now = 16; for (int i = 0; i < 60; ++i) gl_swap_self_heal(0);
+    now = 251; gl_swap_self_heal(0);   /* still together */
+    assert(psx_present_slow_count() == 2 && set_calls == 0);
     set_result = -1; gl_swap_self_heal(0);
     assert(set_calls == 1 && !psx_present_vsync_disabled());
     set_result = 0; gl_swap_self_heal(0);
@@ -128,6 +138,7 @@ def main() -> int:
     else:
         heal = body("static void gl_swap_self_heal(")
         for fragment in ("swap_ms <= 250", "s_swap_interval == 0", "psx_present_note_slow() >= 3",
+                         "psx_present_note_normal()",
                          "SDL_GL_SetSwapInterval(0)", "psx_present_disable_vsync();"):
             if fragment not in heal:
                 failures.append(f"self-heal is missing: {fragment}")
