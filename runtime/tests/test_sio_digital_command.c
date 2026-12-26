@@ -191,6 +191,18 @@ static void test_repeated_tap_polls(void) {
     tap_poll(0, TRUNCATED, 1, 0, 0x78);
     tap_poll(0, TRUNCATED, 0, 0, 0x78);
     tap_poll(0, SLOT_A, 0, 0, 0x78);
+
+    /* One other command (43h) truncates the next reply; the read command in
+     * that reply brings full reports back, with REQ set all the time. */
+    for (unsigned port = 0; port < ports; ++port) {
+        tap_poll(port, SLOT_A, 1, 0, 0x78);
+        tap_poll(port, FULL, 1, 0x43, 0x78);
+        tap_poll(port, TRUNCATED, 1, 0x43, 0x78);
+        tap_poll(port, TRUNCATED, 1, 0x42, 0x78);
+        tap_poll(port, FULL, 1, 0x42, 0x78);
+        tap_poll(port, FULL, 0, 0x42, 0x78);
+        tap_poll(port, SLOT_A, 0, 0, 0x78);
+    }
     sio_set_multitap(0);
 }
 
