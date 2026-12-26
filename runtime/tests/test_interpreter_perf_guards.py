@@ -135,9 +135,9 @@ def main():
     lazy_match = body(loader, "lazy_man_matches")
     if "man_delay_slots_hashed(&lm->fn)" not in lazy_match:
         raise AssertionError("legacy manifests can expose unhashed delay slots")
+    if "ov_ranges_watch(lm->fn.lo, lm->fn.len, lm->fn.n)" not in lazy_match:
+        raise AssertionError("cached manifest verdicts are not generation-watched")
     rebuild = body(loader, "rebuild_lazy_manifest_index")
-    if "overlay_watch_set_range(lo, lm->fn.len[r])" not in rebuild:
-        raise AssertionError("unloaded manifest pages are not generation-watched")
     if "manifest_ok = 1" not in rebuild:
         raise AssertionError("strictly parsed manifests are not marked usable")
     if "cache_idx_has_basename" in loader:

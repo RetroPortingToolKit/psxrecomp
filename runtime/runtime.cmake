@@ -9,6 +9,7 @@ if(NOT DEFINED PSXRECOMP_ROOT)
 endif()
 file(TO_CMAKE_PATH "${PSXRECOMP_ROOT}" PSXRECOMP_ROOT)
 
+include("${PSXRECOMP_ROOT}/cmake/PsxSourcePaths.cmake")
 include("${PSXRECOMP_ROOT}/cmake/SharedCoreIntegration.cmake")
 include("${PSXRECOMP_ROOT}/cmake/psx_board.cmake")
 

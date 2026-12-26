@@ -96,11 +96,24 @@ void overlay_flush_cycles(void) {}
 
 uint8_t *memory_get_ram_ptr(void) { return s_ram; }
 uint8_t *memory_get_scratchpad_ptr(void) { return s_scratch; }
+/* As memory.c: a page's generation moves only when a watched page is written. */
+static uint8_t s_watched[RAM_SIZE >> 12];
+static uint32_t s_page_gen[RAM_SIZE >> 12];
 uint32_t overlay_watch_pagegen_sum(uint32_t phys, uint32_t len) {
-    (void)phys; (void)len; return 0;
+    uint32_t sum = 0;
+    for (uint32_t p = phys >> 12; len && p <= (phys + len - 1u) >> 12; p++)
+        sum += s_page_gen[p];
+    return sum;
 }
 void overlay_watch_set_range(uint32_t phys, uint32_t len) {
-    (void)phys; (void)len;
+    for (uint32_t p = phys >> 12; len && p <= (phys + len - 1u) >> 12; p++)
+        s_watched[p] = 1;
+}
+static void guest_store_word(uint32_t phys, uint32_t value) {
+    memcpy(&s_ram[phys], &value, sizeof(value));
+    if (!s_watched[phys >> 12]) return;
+    s_page_gen[phys >> 12]++;
+    overlay_loader_note_code_write();
 }
 void ds_init(const char *cache_dir, const char *game_id) {
     (void)cache_dir; (void)game_id;
@@ -624,6 +637,24 @@ static int segment_run(const char *image_path, const char *phys_text) {
     return 0;
 }
 
+/* stale-verdict: another module's bytes are entered at an address where an
+ * unloaded shard also has a function, then the shard's module is loaded there.
+ * The first "no match" must not outlive the bytes it was about. */
+static int stale_verdict(void) {
+    CPUState cpu;
+    int ok = 1;
+    ok &= expect_int("registered before", overlay_loader_registered_count(), 0);
+    memset(&cpu, 0, sizeof(cpu));
+    guest_store_word(0x10000u, 0x24020001u);
+    ok &= expect_int("other module", overlay_loader_dispatch(&cpu, 0x80010000u), 0);
+    guest_store_word(0x10000u, 0);
+    ok &= expect_int("own module", overlay_loader_dispatch(&cpu, 0x80010000u), 1);
+    ok &= expect_int("own module marker", cpu.gpr[2], TEST_MARKER);
+    if (!ok) { fprintf(stderr, "loader: %s\n", overlay_loader_last_msg()); return 1; }
+    printf("PASS stale-verdict\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 5) {
         fprintf(stderr, "usage: %s <cache-root> <scenario> <first> <second>\n",
@@ -636,6 +667,10 @@ int main(int argc, char **argv) {
     memset(s_ram, 0, sizeof(s_ram));
     g_psx_last_store_pc_p = &s_host_store_pc;
     overlay_loader_init(argv[1], "PAIR-TEST", 0);
+    if (strcmp(scenario, "stale-verdict") == 0) {
+        memset(s_watched, 0, sizeof(s_watched));   /* nothing armed since init */
+        return stale_verdict();
+    }
     if (strcmp(scenario, "segment-alias") == 0) return segment_alias(first);
     /* segment-shards: argv[3] names which segments have a shard ("kseg0",
      * "kuseg", "kseg1", comma-separated, or "none"). */

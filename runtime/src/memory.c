@@ -1085,8 +1085,11 @@ void dirty_ram_reset_for_boot(void) {
     memset(text_modified_bitmap, 0, sizeof(text_modified_bitmap));
     memset(text_diverged_bitmap, 0, sizeof(text_diverged_bitmap));
     g_text_diverged_pages = 0;
-    memset(g_psx_overlay_watch_bitmap, 0, sizeof(g_psx_overlay_watch_bitmap));
-    memset(overlay_page_gen, 0, sizeof(overlay_page_gen));
+    /* The watch bits belong to compiled code that is already registered (the
+     * overlay loader starts before memory_init). Clearing them, or returning a
+     * counter to a value a cached verdict was taken at, would leave that
+     * verdict standing whatever is loaded there later. */
+    for (uint32_t pg = 0; pg < DIRTY_RAM_PAGE_COUNT; pg++) ++overlay_page_gen[pg];
     memset(g_dirty_ram_exec_page_bitmap, 0, sizeof(g_dirty_ram_exec_page_bitmap));
     memset(g_dirty_ram_exec_pc_bitmap, 0, sizeof(g_dirty_ram_exec_pc_bitmap));
     dirty_ram_dispatch_evidence_clear(0u, DIRTY_RAM_EXEC_BITMAP_WORDS);

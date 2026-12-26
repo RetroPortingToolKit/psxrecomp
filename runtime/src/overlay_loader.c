@@ -1889,11 +1889,6 @@ static void rebuild_lazy_manifest_index(void) {
             for (int r = 0; r < lm->fn.n; r++) {
                 uint32_t lo = lm->fn.lo[r] & 0x1FFFFFFFu;
                 uint32_t hi = lo + lm->fn.len[r] - 1u;
-                /* Unloaded manifests must participate in the same page
-                 * generations as registered DLL candidates. Otherwise a CPU
-                 * copy can turn INVALID bytes into a match while both the
-                 * LazyMan state and final-miss cache remain stale forever. */
-                ov_ranges_watch(&lm->fn.lo[r], &lm->fn.len[r], 1);
                 uint32_t p0 = lo >> 12, p1 = hi >> 12;
                 if (p0 >= RANGE_PAGE_COUNT) continue;
                 if (p1 >= RANGE_PAGE_COUNT) p1 = RANGE_PAGE_COUNT - 1u;
@@ -3986,6 +3981,10 @@ static int lazy_man_matches(LazyMan *lm) {
     uint32_t gen = lazy_man_gensum(&lm->fn);
     if (lm->state == ENTRY_VALID && lm->val_gen == gen) return 1;
     if (lm->state == ENTRY_INVALID && lm->val_gen == gen) return 0;
+    /* A cached verdict stands until a watched page changes, so watch the pages
+     * it is about. Arming here, not for every manifest at index time, keeps
+     * stores to pages no verdict depends on off the slow path. */
+    ov_ranges_watch(lm->fn.lo, lm->fn.len, lm->fn.n);
     uint32_t live = 0;
     const int live_ok = lazy_man_crc(&lm->fn, &live);
     lm->val_gen = gen;
