@@ -91,6 +91,7 @@ extern "C" uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t size,
 extern "C" int psx_ws_x_margin(void);
 extern "C" void gpu_ws_tag_hud_primitive(uint32_t primitive, int edge);
 extern "C" void gpu_ws_tag_world_primitive(uint32_t primitive, int is_world);
+extern "C" void gpu_ws_tag_world_primitive_layer(uint32_t primitive, unsigned layer);
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int enabled);
 extern "C" void dirty_ram_mark_executable_range(uint32_t phys, uint32_t len);
 extern "C" int fntrace_is_game_started(void);
@@ -4291,6 +4292,23 @@ extern "C" int psx_mod_set_hd_texture_pack(const char* resource_id,
     return 1;
 }
 
+extern "C" int psx_mod_set_hd_texture_fallback(const char* path) {
+    using namespace PSXRecompV4;
+    if (!path || !path[0]) return 0;
+    char error[512] = "";
+    gpu_hd_textures_set_fallback(path);
+    const auto& plugins = state().plan.plugins;
+    const bool selected_pack = std::any_of(plugins.begin(), plugins.end(),
+        [](const ModResolution::Plugin& plugin) { return plugin.id == "psx.hd-textures"; });
+    int ok = 1;
+    if (gpu_hd_textures_active())
+        ok = gpu_hd_textures_reload(error, sizeof(error));
+    else if (!selected_pack) /* otherwise its own activation reads the fallback */
+        ok = gpu_hd_textures_configure(path, 1, 0, error, sizeof(error));
+    if (!ok) std::fprintf(stderr, "psxrecomp: HD textures: %s\n", error);
+    return ok;
+}
+
 extern "C" int psx_mod_set_hd_texture_dump(int enabled) {
     GpuHdTextureDiag info{};
     gpu_hd_textures_get_diag(&info);
@@ -4521,6 +4539,9 @@ extern "C" void psx_mod_tag_radial_screen_mask_quad(uint32_t primitive, float sc
 
 extern "C" void psx_mod_tag_world_primitive(uint32_t primitive, int is_world) {
     gpu_ws_tag_world_primitive(primitive, is_world);
+}
+extern "C" void psx_mod_tag_world_primitive_layer(uint32_t primitive, unsigned layer) {
+    gpu_ws_tag_world_primitive_layer(primitive, layer);
 }
 extern "C" void psx_mod_tag_feedback_rect(uint32_t primitive) {
     gpu_ws_tag_feedback_rect(primitive);

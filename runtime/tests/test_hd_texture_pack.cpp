@@ -230,6 +230,36 @@ void test_indexed_palette_fallback() {
     hd_texture_pack_destroy(pack);
 }
 
+/* The pack in front keeps its own pictures; the other one fills the holes. */
+void test_add_missing() {
+    Fixture front, back;
+    fs::remove(front.replacements / key_name(front.wrap_hash, 0));
+    std::ostringstream wrap; wrap << std::hex << front.wrap_hash;
+    touch(front.replacements / (wrap.str() + "-index.png"));
+    touch(back.replacements / "aabbccdd-00000000.png");
+    touch(back.replacements / "aabbccdd-index.png");
+    auto* pack = open_pack(front.root); if (!pack) return;
+    const uint32_t before = hd_texture_pack_identity(pack);
+    char error[512]{};
+    check(!hd_texture_pack_add_missing(pack, (front.temp.path / "nothing").string().c_str(), error, sizeof(error)) &&
+              error[0] && hd_texture_pack_identity(pack) == before,
+          "a missing second pack is reported and changes nothing");
+    check(hd_texture_pack_add_missing(pack, back.root.string().c_str(), error, sizeof(error)) == 1, "second pack is added");
+    HdTexturePackInfo info{};
+    hd_texture_pack_get_info(pack, &info);
+    check(info.unique_key_count == 5, "only the two missing pictures are added");
+    HdTexturePackEntry entry{};
+    check(hd_texture_pack_lookup(pack, front.upload_hash, front.palette4_hash, &entry) == HD_TEXTURE_LOOKUP_FOUND &&
+              std::string(entry.replacement_path).find(front.replacements.string()) == 0,
+          "the pack in front wins for a texture that both have");
+    check(hd_texture_pack_lookup(pack, front.wrap_hash, 0, &entry) == HD_TEXTURE_LOOKUP_NONE,
+          "an indexed picture in front covers every palette of its texture");
+    check(hd_texture_pack_lookup(pack, 0xaabbccddu, 0, &entry) == HD_TEXTURE_LOOKUP_FOUND &&
+              hd_texture_pack_has_texture(pack, 0xaabbccddu) && hd_texture_pack_identity(pack) != before,
+          "a missing texture comes from the second pack");
+    hd_texture_pack_destroy(pack);
+}
+
 void test_crc_exact_little_endian() {
     const uint16_t ascii_words[] = {0x3231, 0x3433, 0x3635, 0x3837};
     check(hd_texture_crc32_words_le(ascii_words, 4) == 0x9AE0DAAFu,
@@ -763,6 +793,7 @@ int main() {
     test_crc_exact_little_endian();
     test_indexed_palette_fallback();
     Fixture fixture;
+    test_add_missing();
     test_scan_mapping(fixture);
     test_palette_match_and_invalidation(fixture);
     test_copies_carry_residency(fixture);

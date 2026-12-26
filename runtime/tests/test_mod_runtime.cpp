@@ -159,7 +159,9 @@ static int hud_calls;
 static void old_session_hud(int, int, void*) { ++hud_calls; }
 static int hd_replacements_value, hd_reload_calls;
 static std::string hd_root;
-extern "C" void gpu_hd_textures_shutdown(void) { ++hd_shutdown_calls; hd_root.clear(); }
+static std::string hd_fallback;
+extern "C" void gpu_hd_textures_set_fallback(const char* root) { hd_fallback = root ? root : ""; }
+extern "C" void gpu_hd_textures_shutdown(void) { ++hd_shutdown_calls; hd_root.clear(); hd_fallback.clear(); }
 extern "C" int gpu_hd_textures_configure(const char* root, int replacements, int dump,
                                           char*, size_t) {
     ++hd_configure_calls;
@@ -235,6 +237,7 @@ extern "C" void gpu_ws_set_shutter_open(uint32_t) {}
 extern "C" uint32_t gpu_ws_shutter_open(void) { return 65536u; }
 extern "C" void gpu_ws_set_fixed_frame(int) {}
 extern "C" void gpu_ws_tag_world_primitive(uint32_t, int) {}
+extern "C" void gpu_ws_tag_world_primitive_layer(uint32_t, unsigned) {}
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int) {}
 extern "C" int gpu_ws_configured_x_reveal(void) { return 0; }
 extern "C" void gpu_ws_set_manual_view_anchor(int, int) {}
@@ -2176,7 +2179,7 @@ int main(int argc, char** argv) {
         const auto replay_root = root / "playable-replays";
         const auto manifest = replay_root / "packages/psx.integration.playable-replays/1.0.0/manifest.toml";
         fs::create_directories(manifest.parent_path());
-        fs::copy_file(fs::path(__FILE__).parent_path().parent_path().parent_path() /
+        fs::copy_file(fs::path(PSX_TEST_FRAMEWORK_ROOT) /
                       "mods/builtin/packages/psx.integration.playable-replays/1.0.0/manifest.toml",
                       manifest, fs::copy_options::overwrite_existing);
         std::string on_fp, on_local_fp;
@@ -2449,11 +2452,18 @@ int main(int argc, char** argv) {
               "dump-only session can turn capture back on after turning it off");
         check(psx_mod_reload_hd_texture_pack() && hd_reload_calls == 1,
               "pack reload forwards to renderer");
+        check(psx_mod_set_hd_texture_fallback("made here") && hd_fallback == "made here" &&
+                  hd_reload_calls == 2 && hd_configure_calls == 1 && hd_root == expected.string(),
+              "a fallback joins the running pack and does not replace it");
         check(PSXRecompV4::mod_runtime_clear_for_netplay(&error), "HD plan clears");
         mod_runtime_activate_plugins();
         check(hd_shutdown_calls == shutdown_before + 2 && hd_configure_calls == 1,
               "disabled HD feature leaves no previous session pack active");
         check(!psx_mod_set_hd_texture_dump(1), "live dump control refuses an unconfigured session");
+        check(psx_mod_set_hd_texture_fallback("made here") && hd_configure_calls == 2 &&
+                  hd_root == "made here" && hd_replacements_value == 1 && hd_dump_value == 0,
+              "without a selected pack the fallback is the pack");
+        hd_configure_calls = 1; hd_root.clear(); hd_fallback.clear();
         const fs::path custom = hd_mods / fs::u8path(u8"chosen pack # % \u65e5\u672c");
         fs::create_directories(custom);
         write_text(hd_mods / "state.toml",

@@ -509,6 +509,12 @@ if(BUILD_TESTING)
         target_compile_options(ws_world_scene_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections)
         target_link_options(ws_world_scene_test PRIVATE -flto -Wl,--gc-sections)
         add_test(NAME ws_world_scene_test COMMAND ws_world_scene_test)
+        add_executable(ws_scene_memo_test tests/test_ws_scene_memo.c
+            src/psx_video_timing.c)
+        target_include_directories(ws_scene_memo_test PRIVATE include src)
+        target_compile_options(ws_scene_memo_test PRIVATE -O2 -flto -ffunction-sections -fdata-sections)
+        target_link_options(ws_scene_memo_test PRIVATE -flto -Wl,--gc-sections)
+        add_test(NAME ws_scene_memo_test COMMAND ws_scene_memo_test)
         add_executable(ws_backdrop_scene_test tests/test_ws_backdrop_scene.c
             src/psx_video_timing.c)
         target_include_directories(ws_backdrop_scene_test PRIVATE include src)
@@ -651,6 +657,11 @@ if(BUILD_TESTING)
         target_link_libraries(boot_state_execution_test PRIVATE ZLIB::ZLIB)
         psxrecomp_execution_profile(boot_state_execution_test PROFILE ENHANCED)
         add_test(NAME boot_state_execution_test COMMAND boot_state_execution_test)
+
+        add_executable(crc32_test tests/test_crc32.c src/crc32.c)
+        target_include_directories(crc32_test PRIVATE include)
+        target_compile_options(crc32_test PRIVATE -O2 -UNDEBUG)
+        add_test(NAME crc32_test COMMAND crc32_test)
 
         add_executable(static_match_cache_test tests/test_static_match_cache.c
             src/overlay_loader.c src/host_span_ring.c src/crc32.c)
@@ -2173,6 +2184,21 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(overlay_capture_retry_test PRIVATE ${PSX_SDL_LIBRARIES})
     add_test(NAME overlay_capture_retry_test COMMAND overlay_capture_retry_test)
 
+    # Capture also starts in a session that boots into a save state and reads no disc.
+    add_executable(overlay_capture_no_dma_test
+        tests/test_overlay_capture_no_dma.cpp
+        src/overlay_capture.c
+        src/host_span_ring.c
+        src/psx_ram_geometry.c
+        src/turbo_loads_gate.c)
+    target_include_directories(overlay_capture_no_dma_test PRIVATE
+        include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(overlay_capture_no_dma_test PRIVATE
+        SDL_MAIN_HANDLED PSX_OVERLAY_CAPTURE_TEST=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(overlay_capture_no_dma_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME overlay_capture_no_dma_test COMMAND overlay_capture_no_dma_test)
+
     # The queue of outgoing snapshots (a 2 MiB RAM copy each) stops at its cap,
     # also when the store cannot be written, and the store holds the same files
     # with the cap as without it. Unbounded, a cold start grew by many GB.
@@ -2542,6 +2568,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         target_compile_definitions(mod_runtime_test PRIVATE RECOMP_LAUNCHER=1)
         target_include_directories(mod_runtime_test PRIVATE "${RECOMP_UI_ROOT}/src")
     endif()
+    # __FILE__ is mapped to a relative path (PsxSourcePaths.cmake).
+    # Set on the source: mod_runtime_cache_test compiles it too.
+    set_source_files_properties(tests/test_mod_runtime.cpp PROPERTIES
+        COMPILE_DEFINITIONS "PSX_TEST_FRAMEWORK_ROOT=\"${PSXRECOMP_ROOT}\"")
     target_link_libraries(mod_runtime_test PRIVATE chdr-static)
     psxrecomp_sha256_file(mod_runtime_test)
     # Match the runtime's stack allowance for the remaining disc/mod helpers.

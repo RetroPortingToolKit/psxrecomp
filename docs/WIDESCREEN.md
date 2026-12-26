@@ -41,6 +41,9 @@ For the existing Capcom BG2D layout, bracket each layer's packet producer with
 layer mask permits parallax backdrops to anchor to their own map bounds;
 tile generation and ring refill use that layer's actual left/right coverage.
 Actor activation uses a constant envelope covering either edge origin.
+Sprites placed on a parallax layer must follow that layer's view, not the
+foreground's: publish it with `gpu_ws_bg2d_set_layer_view` and tag the packets
+with `psx_mod_tag_world_primitive_layer`.
 Zero configuration is inactive; 4:3 retains the original path.
 
 Tests: `ws_view_anchor_test`, `ws_view_anchor_gpu_test`, and the hidden real

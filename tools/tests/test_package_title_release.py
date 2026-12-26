@@ -988,6 +988,28 @@ class PublicModPolicyTests(unittest.TestCase):
         refresh_manifest(self.stage)
         self.verify()
 
+    def test_frozen_python_libraries_need_their_owner_and_its_licence(self):
+        from release import windows_notices as notices
+        with tempfile.TemporaryDirectory() as temp:
+            core, stage = Path(temp) / 'python', Path(temp) / 'stage'
+            (core / 'DLLs').mkdir(parents=True)
+            (stage / 'helper').mkdir(parents=True)
+            (core / 'LICENSE.txt').write_bytes(b'owner terms')
+            (core / 'python3.dll').write_bytes(b'core')
+            (core / 'DLLs/libssl-3.dll').write_bytes(b'bundled')
+            (stage / 'helper/python3.dll').write_bytes(b'core')
+            (stage / 'helper/libssl-3.dll').write_bytes(b'bundled')
+            (stage / 'helper/ucrtbase.dll').write_bytes(b'from some other program')
+            (stage / 'helper/python312.dll').write_bytes(b'same name, other bytes')
+            owned = {hashlib.sha256(b).hexdigest() for b in (b'core', b'bundled')}
+            with mock.patch.object(notices.sys, 'base_prefix', str(core)), \
+                    mock.patch.object(notices.importlib.metadata, 'distributions', return_value=[]):
+                self.assertEqual(notices.frozen_python_libraries(stage), set())
+                (stage / 'helper/Python-LICENSE.txt').write_bytes(b'other terms')
+                self.assertEqual(notices.frozen_python_libraries(stage), set())
+                (stage / 'helper/Python-LICENSE.txt').write_bytes(b'owner terms')
+                self.assertEqual(notices.frozen_python_libraries(stage), owned)
+
     def test_playtest_release_also_rejects_loading_packages(self):
         self.stage = self.fixture.root / 'stage-playtest'
         write_stage(self.stage, 'playtest')

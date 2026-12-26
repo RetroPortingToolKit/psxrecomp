@@ -1486,6 +1486,7 @@ if(BUILD_TESTING)
                 bpe_container
                 audit_playtest_diagnostics_package
                 package_title_release
+                netplay_admission
                 package_setup_host_lookup
                 collect_game_misses
                 cursor_writers
@@ -1529,6 +1530,11 @@ if(BUILD_TESTING)
             NAME compile_overlays_static_split
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/../tools/test_compile_overlays_static_split.py
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        add_test(
+            NAME compile_overlays_block_reach
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_block_reach.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         add_test(
             NAME aot_overlay_spike_coverage_report

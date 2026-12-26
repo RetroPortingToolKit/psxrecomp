@@ -278,7 +278,12 @@ static int32_t ws_scale_about(int32_t x, int32_t ax);
 static int32_t ws_disp_x(void);
 static int32_t ws_disp_w(void);
 static int32_t ws_disp_h(void);
+static uint32_t gpu_h_display_width(void);
 static void ws_clear_all_reveal_margins(void);
+
+/* Forget the remembered wide / 4:3 answer (gpu_ws_present_native_43). */
+static int ws_scene_memo_valid;
+static void ws_scene_memo_drop(void) { ws_scene_memo_valid = 0; }
 
 /* Gameplay vs full-2D screen. Character/billboard prims tag (psx_ws_sprite_tag)
  * within the last couple of frames => the actor render funnel is running =>
@@ -364,6 +369,7 @@ void gpu_ws_set_gameplay_state_gate(uint32_t addr,
     ws_gameplay_state_value_count = nvalues;
     for (int i = 0; i < nvalues; i++)
         ws_gameplay_state_values[i] = values[i];
+    ws_scene_memo_drop();
 }
 
 static int ws_gameplay_state_matches(void) {
@@ -444,6 +450,7 @@ static int ws_full_2d_mode(void) {
 static PSXModWorldScenePredicate s_ws_world_scene_predicate;
 void psx_mod_set_world_scene_predicate(PSXModWorldScenePredicate predicate) {
     s_ws_world_scene_predicate = predicate;
+    ws_scene_memo_drop();
 }
 static int ws_mod_world_scene(void) {
     return ws_mode == 2 && s_ws_world_scene_predicate && s_ws_world_scene_predicate();
@@ -532,19 +539,93 @@ static PSXModRetainedScenePredicate s_ws_retained_scene_predicate;
 static int (*s_ws_native_scene_predicate)(void);
 static WsSceneHold s_ws_scene_hold;
 static uint32_t ws_display_origin(void);
+static uint8_t split_recent_left_age, split_recent_right_age;
 
 void psx_mod_set_retained_scene_predicate(PSXModRetainedScenePredicate predicate) {
     s_ws_retained_scene_predicate = predicate;
+    ws_scene_memo_drop();
     ws_scene_hold_reset(&s_ws_scene_hold);
     ws_world_scale_reset(&ws_world_scale, (uint32_t)s_frame_count);
 }
 
 void gpu_ws_set_native_scene_predicate(int (*predicate)(void)) {
     s_ws_native_scene_predicate = predicate;
+    ws_scene_memo_drop();
 }
+
+/* The guest cannot run between begin and the matching end, so whatever a title
+ * predicate or a state gate reads from guest memory stays put. Nested brackets
+ * belong to the outermost one. */
+static uint32_t ws_guest_still, ws_guest_still_id;
+int gpu_ws_guest_still_begin(void) {
+    const int outer = (int)ws_guest_still;
+    if (!outer) { ws_guest_still = 1; ws_guest_still_id++; }
+    return outer;
+}
+void gpu_ws_guest_still_end(int outer) { ws_guest_still = outer != 0; }
+
+/* Everything the classifier reads apart from guest memory. The classifier is
+ * asked several times per primitive, and a title predicate may walk whole
+ * object pools; with the same inputs it must answer the same and leave the
+ * same history behind, so the last answer is reused until one of them moves.
+ * Values, not change notices: a checkpoint restore, a reset or a debug poke
+ * needs no hook here. */
+#define WS_SCENE_INPUTS(X) \
+    X((uint32_t)s_frame_count) X(ws_mode) X(ws_full_2d) X(ws_gte_game_mode_cfg) \
+    X(ws_gameplay_state_addr) X(ws_local_viewport_cfg) X(ws_local_viewport_native) \
+    X(split_recent_left_age) X(split_recent_right_age) \
+    X(ws_last_tag_stamp) X(ws_last_gte_stamp) X(ws_sust_ovh_stamp) \
+    X(ws_last_world3d_stamp) X(ws_world_scale.last_frame) X(ws_world_scale.sustained_frame) \
+    X(ws_scene_latch.last_frame) X(ws_scene_latch.last_activity) \
+    X(ws_scene_latch.initialized) X(ws_scene_latch.confirmed) \
+    X(ws_bdx.has_sust) X(ws_bdx.sust_short) X(ws_bdx.last_short) \
+    X(s_ws_scene_hold.valid) X(s_ws_scene_hold.native_43) \
+    X(s_ws_scene_hold.awaiting_flip) X(s_ws_scene_hold.held_origin) \
+    X(ws_display_origin()) \
+    X(s_ws_fmv_frame_cache) X(s_ws_fmv_cached)
+#define WS_SCENE_INPUT_ONE(v) + 1
+enum { WS_SCENE_INPUT_COUNT = 0 WS_SCENE_INPUTS(WS_SCENE_INPUT_ONE) };
+#undef WS_SCENE_INPUT_ONE
+static uint32_t ws_scene_memo_in[WS_SCENE_INPUT_COUNT], ws_scene_memo_still_id;
+static int ws_scene_memo_out;
+static uint64_t ws_scene_memo_runs;
+uint64_t gpu_ws_scene_classifications(void) { return ws_scene_memo_runs; }
+
+static int ws_scene_reads_guest(void) {
+    return s_ws_native_scene_predicate || s_ws_retained_scene_predicate ||
+           s_ws_world_scene_predicate || ws_gameplay_state_addr ||
+           (ws_local_viewport_cfg && ws_local_viewport_native);
+}
+static int ws_scene_memo_same(void) {
+    const uint32_t *in = ws_scene_memo_in;
+    uint32_t moved = 0;
+#define WS_SCENE_INPUT_CMP(v) moved |= *in++ ^ (uint32_t)(v);
+    WS_SCENE_INPUTS(WS_SCENE_INPUT_CMP)
+#undef WS_SCENE_INPUT_CMP
+    return !moved;
+}
+static int ws_scene_classify(void);
 
 int gpu_ws_present_native_43(void) {
     if (!ws_engaged()) return 0;
+    const int reads_guest = ws_scene_reads_guest();
+    if (ws_scene_memo_valid && ws_scene_memo_same() &&
+        (!reads_guest || (ws_guest_still && ws_scene_memo_still_id == ws_guest_still_id)))
+        return ws_scene_memo_out;
+    ws_scene_memo_out = ws_scene_classify();
+    ws_scene_memo_runs++;
+    uint32_t *in = ws_scene_memo_in;
+#define WS_SCENE_INPUT_KEEP(v) *in++ = (uint32_t)(v);
+    WS_SCENE_INPUTS(WS_SCENE_INPUT_KEEP)
+#undef WS_SCENE_INPUT_KEEP
+    ws_scene_memo_still_id = ws_guest_still_id;
+    /* An answer taken while the guest could run says nothing about a later
+     * bracket that has not asked yet. */
+    ws_scene_memo_valid = !reads_guest || ws_guest_still;
+    return ws_scene_memo_out;
+}
+
+static int ws_scene_classify(void) {
     if (s_ws_native_scene_predicate && s_ws_native_scene_predicate())
         return 1;
     int hold_enabled = ws_mode == 2 && s_ws_retained_scene_predicate != NULL;
@@ -690,10 +771,16 @@ static int ws_nw_configured_offset(void) {
     int local_offset = 0;
     if (ws_local_viewport_layout(NULL, NULL, NULL, &local_offset))
         return local_offset;
-    int64_t numr = (int64_t)3 * ws_cfg_num - (int64_t)4 * ws_cfg_den;
-    int w = (int)ws_disp_w();
-    int offset = (int)((w * numr + (int64_t)4 * ws_cfg_den) /
-                       ((int64_t)8 * ws_cfg_den));
+    /* Asked per primitive and per widened cull, for one width at a time. */
+    static int64_t for_num, for_den;
+    static int for_w = -1, offset_for_w;
+    const int w = (int)ws_disp_w();
+    if (w != for_w || for_num != ws_cfg_num || for_den != ws_cfg_den) {
+        for_w = w; for_num = ws_cfg_num; for_den = ws_cfg_den;
+        const int64_t numr = 3 * for_num - 4 * for_den;
+        offset_for_w = (int)((w * numr + 4 * for_den) / (8 * for_den));
+    }
+    const int offset = offset_for_w;
     /* Keep each camera's two margins integral and symmetric. One-pixel
      * quantization per camera follows the ordinary native-wide policy. */
     return gpu_ws_local_split_source_width() ? offset & ~1 : offset;
@@ -829,7 +916,8 @@ int gpu_ws_fixed_frame_geometry(int *reveal_src, int *total_src) {
     return 1;
 }
 static WsViewAnchor ws_view_current(void) {
-    WsViewAnchor centered = {ws_nw_offset(), ws_nw_offset(), 0, 0, 0};
+    const int offset = ws_nw_offset();
+    const WsViewAnchor centered = {offset, offset, 0, 0, 0};
     if (!ws_view_enabled()) return centered;
     /* The numeric reveal persists until replaced or disabled: its caller runs
      * once per guest frame, which can span several host frames. */
@@ -1999,6 +2087,14 @@ static struct {
     WsViewAnchor view;
 } ws_view_layers[WS_VIEW_LAYERS];
 
+/* Views published for sprites on a parallax layer (tagged with that layer). */
+static struct {
+    uint32_t frame;
+    WsViewAnchor view;
+} ws_sprite_layer_views[WS_VIEW_LAYERS];
+static uint32_t ws_sprite_layer_tag_frame = UINT32_MAX - 2u;
+static int ws_tagged_view_layer(void);
+
 static WsViewAnchor ws_bg2d_layer_view(int layer) {
     WsViewAnchor v = ws_view_current();
     if (!ws_view_enabled() || layer < 0 || layer >= WS_VIEW_LAYERS ||
@@ -2049,6 +2145,11 @@ int gpu_ws_bg2d_get_view(unsigned layer, WsViewAnchor *view) {
     *view = ws_bg2d_layer_view((int)layer);
     return ws_disp_w();
 }
+void gpu_ws_bg2d_set_layer_view(unsigned layer, const WsViewAnchor *view) {
+    if (!view || !layer || layer >= WS_VIEW_LAYERS) return;
+    ws_sprite_layer_views[layer].view = *view;
+    ws_sprite_layer_views[layer].frame = (uint32_t)s_frame_count + 1u; /* 0: never. */
+}
 void gpu_ws_bg2d_end_view_layer(unsigned layer, uint32_t packet) {
     if (!ws_view_enabled() || layer >= WS_VIEW_LAYERS) return;
     ws_view_layers[layer].end = packet & 0x1fffffffu;
@@ -2056,26 +2157,34 @@ void gpu_ws_bg2d_end_view_layer(unsigned layer, uint32_t packet) {
     ws_view_layer = -1;
 }
 static WsViewAnchor ws_view_packet(void) {
-    if (ws_view_reveal) return ws_view_current();   /* outranks BG2D packet/layer views */
+    WsViewAnchor v = ws_view_current();
+    if (ws_view_reveal) return v;   /* outranks BG2D packet/layer views */
     uint32_t packet = ws_bg2d_host_packet();
     if (packet) {
-        WsViewAnchor v = ws_view_current();
+        const int offset = ws_nw_offset();
         uint32_t metadata = psx_host_read_word(packet + 16u);
         v.shift = (psx_host_read_word(packet + 28u) & ~GPU_WS_BG2D_MIRROR_X) ==
             GPU_WS_BG2D_BANK_PACKET_MAGIC ? (int16_t)metadata : (int32_t)metadata;
         v.pad_left = (int32_t)psx_host_read_word(packet + 20u);
         v.pad_right = (int32_t)psx_host_read_word(packet + 24u);
-        v.left = ws_nw_offset() + v.shift - v.pad_left;
-        v.right = 2 * ws_nw_offset() - v.left - v.pad_left - v.pad_right;
+        v.left = offset + v.shift - v.pad_left;
+        v.right = 2 * offset - v.left - v.pad_left - v.pad_right;
         return v;
     }
-    if (!ws_view_enabled()) return ws_view_current();
+    if (!ws_view_enabled()) return v;
+    /* The table is only consulted while a title is tagging layer sprites. */
+    if ((uint32_t)s_frame_count - ws_sprite_layer_tag_frame <= 2u) {
+        int layer = ws_tagged_view_layer();
+        if (layer && ws_sprite_layer_views[layer].frame &&
+            (uint32_t)s_frame_count + 1u - ws_sprite_layer_views[layer].frame <= 1u)
+            return ws_sprite_layer_views[layer].view;
+    }
     uint32_t addr = gp0_cmd_source_addr & 0x1fffffffu;
     for (unsigned i = 0; i < WS_VIEW_LAYERS; i++)
         if ((uint32_t)s_frame_count - ws_view_layers[i].frame <= 1u &&
             addr >= ws_view_layers[i].begin && addr < ws_view_layers[i].end)
             return ws_view_layers[i].view;
-    return ws_view_current();
+    return v;
 }
 
 void gpu_ws_bg2d_configure(uint32_t layer_base, uint32_t ring_base,
@@ -3525,9 +3634,10 @@ static int32_t ws_disp_w(void) {
     int src_w = 0;
     if (ws_local_viewport_layout(NULL, &src_w, NULL, NULL))
         return (int32_t)src_w;
-    GpuDisplayInfo di;
-    gpu_get_display_info(&di);
-    return di.width ? (int32_t)di.width : 320;
+    /* gpu_get_display_info's width, without its vertical layout: this runs
+     * several times per primitive. */
+    const uint32_t w = gpu_h_display_width();
+    return w ? (int32_t)w : 320;
 }
 int gpu_ws_display_width(void) { return (int)ws_disp_w(); }
 
@@ -3876,13 +3986,30 @@ void gpu_ws_tag_hud_primitive(uint32_t primitive, int edge) {
 void gpu_ws_tag_world_primitive(uint32_t primitive, int is_world) {
     WsPrimitiveRole* tag = ws_role_write(ws_primitive_roles, primitive,
                                         (uint32_t)s_frame_count);
-    if (tag) tag->world = is_world != 0;
+    if (tag) {
+        tag->world = is_world != 0;
+        tag->view_layer = 0;
+    }
 #ifndef PSX_NO_DEBUG_TOOLS
     if (tag && is_world) {
         ++ws_world_role_stats.tag_calls;
         ws_world_role_stats.last_tag_frame = (uint32_t)s_frame_count;
     }
 #endif
+}
+void gpu_ws_tag_world_primitive_layer(uint32_t primitive, unsigned layer) {
+    gpu_ws_tag_world_primitive(primitive, 1);
+    if (!layer || layer >= WS_VIEW_LAYERS) return;
+    WsPrimitiveRole* tag = ws_role_write(ws_primitive_roles, primitive,
+                                        (uint32_t)s_frame_count);
+    if (!tag) return;
+    tag->view_layer = (uint8_t)layer;
+    ws_sprite_layer_tag_frame = (uint32_t)s_frame_count;
+}
+static int ws_tagged_view_layer(void) {
+    const WsPrimitiveRole* tag = ws_role_read(ws_primitive_roles,
+        gp0_cmd_source_addr, (uint32_t)s_frame_count);
+    return tag && tag->world ? tag->view_layer : 0;
 }
 static int ws_tagged_world_primitive(void) {
     const WsPrimitiveRole* tag = ws_role_read(ws_primitive_roles,
@@ -4462,6 +4589,7 @@ void gpu_ws_set_local_viewport_state_gate(uint32_t addr,
     ws_local_viewport_state_value_count = values ? nvalues : 0;
     for (int i = 0; i < ws_local_viewport_state_value_count; i++)
         ws_local_viewport_state_values[i] = values[i];
+    ws_scene_memo_drop();
 }
 
 static int ws_local_viewport_state_ok(void) {
@@ -5798,10 +5926,10 @@ static void raster_pixel(int32_t x, int32_t y, uint16_t color) {
 static inline int32_t draw_area_wide_x_margin(void) {
     int local_base = 0;
     if (!ws_native_wide_active()) return 0;
-    if (ws_local_viewport_draw_target(&local_base)) return (int32_t)ws_nw_offset();
-    if (ws_display_viewport_draw_target(NULL)) return (int32_t)ws_nw_offset();
-    if (!ws_is_fb_base(draw_area_left)) return 0;
-    return (int32_t)ws_nw_offset();
+    if (!ws_local_viewport_draw_target(&local_base) &&
+        !ws_display_viewport_draw_target(NULL) &&
+        !ws_is_fb_base(draw_area_left)) return 0;
+    return (int32_t)ws_nw_configured_offset();   /* active: checked above */
 }
 
 static inline void draw_area_host_x_bounds(int32_t *left, int32_t *right) {
@@ -8364,7 +8492,14 @@ uint64_t gpu_ws_census_seq(void) { return ws_census_seq; }
 /* Execute a fully-collected GP0 command */
 static void gp0_dispatch_command(uint8_t opcode);
 
+static void gp0_run_command(void);
 static void gp0_execute_command(void) {
+    const int still = gpu_ws_guest_still_begin();
+    gp0_run_command();
+    gpu_ws_guest_still_end(still);
+}
+
+static void gp0_run_command(void) {
     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
     gp0_opcode_count[opcode]++;
     gp0_ring_record(gp0_cmd_buf, gp0_words_needed);

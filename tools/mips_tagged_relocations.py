@@ -48,9 +48,12 @@ def parse(data: bytes) -> tuple[bytes, tuple[Relocation, ...]]:
 
 
 def relocate(data: bytes, load_addr: int) -> tuple[bytes, tuple[Relocation, ...]]:
-    """Apply the loader's 32-bit and halfword writes at a verified RAM base."""
+    """Apply the loader's 32-bit and halfword writes at a verified RAM base.
+
+    The window is the KSEG0 main-RAM decode window. Whether a title may place
+    an image above retail 2 MiB is the caller's check (main_ram_bytes)."""
     source, relocations = parse(data)
-    if load_addr % 4 or not 0x80000000 <= load_addr < load_addr + len(source) <= 0x80200000:
+    if load_addr % 4 or not 0x80000000 <= load_addr < load_addr + len(source) <= 0x80800000:
         raise ValueError("Relocated image must fit aligned PlayStation main RAM")
     image = bytearray(source)
     for item in relocations:

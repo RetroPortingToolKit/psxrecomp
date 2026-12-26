@@ -2182,6 +2182,128 @@ def possible_function_starts(data: bytes, load_addr: int,
     return starts
 
 
+@functools.lru_cache(maxsize=4)
+def _control_transfers(data: bytes, load_addr: int) -> dict:
+    """{pc: _classify_cf(pc, word)} for every word that is not 'normal'."""
+    words = array.array('I')
+    words.frombytes(data[:len(data) & ~3])
+    if sys.byteorder != 'little':
+        words.byteswap()
+    found = {}
+    for index, word in enumerate(words):
+        op = word >> 26
+        if 0 < op < 8 or 0x10 < op < 0x18 or (op == 0 and word & 0x3E == 8):
+            pc = load_addr + index * 4
+            transfer = _classify_cf(pc, word)
+            if transfer[0] != 'normal':
+                found[pc] = transfer
+    return found
+
+
+class _BlockReach:
+    """The addresses _walk_overlay_function visits, found block by block.
+
+    That walk steps one instruction at a time, which is slow when an image has
+    tens of thousands of possible function starts. Here a run of instructions
+    up to the next control transfer is one step. The two agree unless a delay
+    slot is also reached as an instruction of its own: the walk marks a delay
+    slot visited without following it, so its answer then depends on the
+    order. visits() returns None for that case, and for the shapes it does not
+    model; the caller then asks the walk itself.
+    """
+
+    def __init__(self, data: bytes, load_addr: int, size: int,
+                 producer_ranges=()):
+        self.data, self.load_addr, self.size = data, load_addr, size
+        self.producer_ranges = [tuple(r) for r in producer_ranges]
+        spans = sorted(self.producer_ranges)
+        self.usable = (len(data) >= size and not size & 3 and
+                       not load_addr & 3 and
+                       all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
+        if not self.usable:
+            return
+        count = size >> 2
+        self.cf = {(pc - load_addr) >> 2: transfer for pc, transfer in
+                   _control_transfers(bytes(data), load_addr).items()}
+        # The first control transfer at or after each word, or the word count.
+        self.next_cf = array.array('I', bytes(4 * (count + 1)))
+        following = self.next_cf[count] = count
+        for index in range(count - 1, -1, -1):
+            if index in self.cf:
+                following = index
+            self.next_cf[index] = following
+
+    def visits(self, entry: int, hard_cap: int, wanted):
+        """The addresses of ``wanted`` (sorted) that the walk visits."""
+        if not self.usable:
+            return None
+        base = self.load_addr
+        low, top = max(entry, base), min(hard_cap, base + self.size)
+        producer = None
+        if self.producer_ranges:
+            producer = next((r for r in self.producer_ranges
+                             if r[0] <= entry < r[1]), None)
+            if producer is None:
+                return set()
+            low, top = max(low, producer[0]), min(top, producer[1])
+        if entry & 3 or not low <= entry < top:
+            return set()
+        if top & 3:
+            return None
+        next_cf, cf = self.next_cf, self.cf
+        first, limit = (low - base) >> 2, (top - base) >> 2
+        runs = {}      # transfer that ends the run -> lowest index entered
+        delays = set()
+        work = [(entry - base) >> 2]
+        while work:
+            index = work.pop()
+            end = next_cf[index]
+            known = runs.get(end)
+            if known is not None:
+                if index < known:
+                    runs[end] = index
+                continue
+            runs[end] = index
+            if end >= limit:
+                continue
+            kind, target = cf[end]
+            if kind != 'branch_never_likely' and end + 1 < limit:
+                delays.add(end + 1)
+            if kind in ('branch', 'jal', 'jalr', 'branch_never',
+                        'branch_never_likely') and end + 2 < limit:
+                work.append(end + 2)
+            if kind in ('branch', 'j'):
+                targets = (target,)
+            elif kind == 'jr':
+                pc = base + end * 4
+                register = (_word_at(self.data, base, pc) >> 21) & 0x1F
+                target = _resolve_constant_transfer(
+                    self.data, base, entry, pc, register)
+                if (target is not None and
+                        base <= target < base + self.size and
+                        not target & 3):
+                    targets = (target,)
+                else:
+                    targets = _find_jump_table_targets(
+                        self.data, base, self.size, entry, hard_cap, pc,
+                        register, producer, [])
+            else:
+                continue
+            for target in targets:
+                if low <= target < top and not target & 3:
+                    work.append((target - base) >> 2)
+        for index in delays:
+            if runs.get(next_cf[index], limit) <= index:
+                return None
+        found = set()
+        for addr in wanted[bisect_left(wanted, low):bisect_left(wanted, top)]:
+            index = (addr - base) >> 2
+            if not addr & 3 and (index in delays or
+                                 runs.get(next_cf[index], limit) <= index):
+                found.add(addr)
+        return found
+
+
 def derive_enrichment_roots(data: bytes, load_addr: int, size: int,
                             producer_ranges=(), analysis_hi: int | None = None,
                             explicit=(), walk=None,
@@ -2218,10 +2340,21 @@ def derive_enrichment_roots(data: bytes, load_addr: int, size: int,
              possible_function_starts(data, load_addr, hi, producer_ranges))
     reached = set()
     if weak:
+        blocks = _BlockReach(data, load_addr, size, producer_ranges)
+        pending = sorted(weak)
         for host in sorted(hosts):
-            hits = walk(host, load_addr + size)['visited'] & weak
-            hits.discard(host)
-            reached |= hits
+            # A walk never goes below its entry, and an answer already known
+            # needs no second witness.
+            if not pending or pending[-1] <= host:
+                break
+            hits = blocks.visits(host, load_addr + size,
+                                 pending[bisect_left(pending, host + 1):])
+            if hits is None:
+                hits = walk(host, load_addr + size)['visited'] & weak
+                hits.discard(host)
+            if hits:
+                reached |= hits
+                pending = [a for a in pending if a not in hits]
     accepted = weak - reached
     return strong | accepted, {
         'strong': len(strong), 'weak': len(weak),
@@ -2472,8 +2605,10 @@ def _walk_overlay_function(data: bytes, load_addr: int, size: int,
 
     entry_producer = producer_for(entry)
 
+    first, last = max(lo, entry), min(hi, hard_cap)
+
     def in_function(addr: int) -> bool:
-        return (lo <= addr < hi and entry <= addr < hard_cap and
+        return (first <= addr < last and
                 (addr & 3) == 0 and
                 (not producer_ranges or
                  (entry_producer is not None and
@@ -2511,23 +2646,24 @@ def _walk_overlay_function(data: bytes, load_addr: int, size: int,
         rejected_cross_producer_calls.add(target)
         return False
 
+    transfers = _control_transfers(bytes(data), load_addr)
+    data_end = load_addr + (len(data) & ~3)
     while work:
         pc = work.popleft()
-        if pc in visited or not in_function(pc):
-            continue
-        word = _word_at(data, load_addr, pc)
-        if word is None:
+        if pc in visited or not in_function(pc) or pc >= data_end:
             continue
         visited.add(pc)
-        kind, target = _classify_cf(pc, word)
+        transfer = transfers.get(pc)
+        if transfer is None:
+            work.append(pc + 4)
+            continue
+        kind, target = transfer
+        word = _word_at(data, load_addr, pc)
         delay = pc + 4
 
         if kind in ('branch', 'j') and (word >> 26) != 0x02:
             local_branch_spans.append((min(pc, target), max(pc, target)))
-        if kind == 'normal':
-            if in_function(pc + 4):
-                work.append(pc + 4)
-        elif kind == 'branch':
+        if kind == 'branch':
             if in_function(delay):
                 visited.add(delay)
             if in_function(pc + 8):

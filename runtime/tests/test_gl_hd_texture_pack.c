@@ -927,6 +927,61 @@ int main(int argc,char** argv) {
           "Beetle replacement alpha cuts out over occupied native texels");
     check(vram[4*1024+11]==0x4210 && vram[7*1024+8]==0x03e0,
           "Beetle replacement coverage never changes native VRAM");
+    /* A fallback pack: the configured pack comes first, the fallback supplies
+     * only the textures it does not have, and is the pack of no one else. */
+    {
+        uint16_t extra_words[16]; for(int i=0;i<16;++i) extra_words[i]=(uint16_t)(0x0421*(i+1));
+        char spare_root[2304],spare_png[2400];
+        snprintf(spare_root,sizeof(spare_root),"%s/beetle-fallback",argv[1]);
+        snprintf(hashes,sizeof(hashes),"%s/Hashes.ini",spare_root);
+        hf=fopen(hashes,"wb"); if(hf) fclose(hf);
+        const uint32_t spare_keys[2]={hd_texture_crc32_words_le(source_words,16),hd_texture_crc32_words_le(extra_words,16)};
+        for(int k=0;k<2;++k) {
+            snprintf(spare_png,sizeof(spare_png),"%s/demo-texture-replacements/%x-0.png",spare_root,spare_keys[k]);
+            bf=fopen(spare_png,"wb"); check(bf!=NULL,"fallback PNG open");
+            if(bf){check(png_write_rgba(bf,beetle_rgba,16,16),"fallback PNG fixture");fclose(bf);}
+        }
+        for(int with=0;with<2;++with) {
+            gpu_hd_textures_set_fallback(with?spare_root:NULL);
+            check(gpu_hd_textures_configure(argv[1],1,0,error,sizeof(error)),"hashed session opens for the fallback check");
+            state(); gr_vram_transfer_in(512,0,4,4,source_words); wait_ready(0);
+            GpuHdTextureImage image={0};
+            check(gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&image) && image.alpha_mode==2,
+                  "the configured pack wins for a texture that both have");
+            gpu_hd_textures_release_image(&image);
+            gr_vram_transfer_in(512,0,4,4,extra_words);
+            if(with) wait_ready(0);
+            const int found=gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&image);
+            check(found==with && (!with || image.alpha_mode==1),
+                  with?"the fallback supplies a texture the configured pack lacks":"no fallback: that texture stays native");
+            gpu_hd_textures_release_image(&image);
+        }
+        gpu_hd_textures_set_fallback("no such folder");
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"a missing fallback does not stop the pack");
+        gpu_hd_textures_set_fallback(spare_root);
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"Beetle pack takes a fallback");
+        state(); gr_vram_transfer_in(512,0,4,4,extra_words); wait_ready(0);
+        gpu_hd_textures_set_fallback(NULL);
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"Beetle session without a fallback");
+        state(); gr_vram_transfer_in(512,0,4,4,extra_words);
+        GpuHdTextureImage image={0};
+        check(!gpu_hd_textures_acquire_draw(texture_page,0,0,bounds,0,0,&image),"the fallback is gone with the next configure");
+        gpu_hd_textures_release_image(&image);
+        /* A folder with two packs is refused: alone it is an error, with a
+         * fallback the fallback is loaded. A running session stays. */
+        char refused_root[2304]; snprintf(refused_root,sizeof(refused_root),"%s/two-packs",argv[1]);
+        gpu_hd_textures_set_fallback(spare_root);
+        check(!gpu_hd_textures_configure(refused_root,1,0,error,sizeof(error)) && error[0],"a refused folder does not replace a running session");
+        gpu_hd_textures_shutdown();
+        gpu_hd_textures_set_fallback(NULL);
+        check(!gpu_hd_textures_configure(refused_root,1,0,error,sizeof(error)) && error[0],"a folder with two packs is refused");
+        gpu_hd_textures_set_fallback(spare_root);
+        check(gpu_hd_textures_configure(refused_root,1,0,error,sizeof(error)) && !error[0],"a refused folder leaves the fallback");
+        state(); gr_vram_transfer_in(512,0,4,4,extra_words); wait_ready(0);
+        gpu_hd_textures_set_fallback(NULL);
+        check(gpu_hd_textures_configure(beetle_root,1,0,error,sizeof(error)),"back to the Beetle session");
+        state(); gr_vram_transfer_in(512,0,4,4,extra_words);
+    }
     /* Render thread: residency follows the recorded command stream and the
      * render thread's VRAM copy. The emulation thread writes its array and
      * records the overwrite before the first draw has been replayed; that

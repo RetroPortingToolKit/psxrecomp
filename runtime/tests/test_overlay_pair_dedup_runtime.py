@@ -178,6 +178,11 @@ def main() -> int:
         for name in ("alias-at-cap", "manifest-mismatch",
                      "provenance-mismatch", "cross-tier", "partial-first"):
             scenario(tmp, harness, full_first, full_second, partial, name)
+        cache = tmp / "cache-stale-verdict"
+        shard = publish(cache, "gcc", f"00010000_11111111{ext}", full_first,
+                        manifest([(0x80010000, 4), (0x80010004, 4)]))
+        shard.with_suffix(".resident").unlink()   # loaded on demand
+        run([str(harness), str(cache), "stale-verdict", str(shard), "-"])
     print("PASS: executable overlay whole-pair dedup behavior")
     return 0
 

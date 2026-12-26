@@ -65,6 +65,7 @@ extern "C" uint32_t psx_mod_memory_alloc(uint32_t, uint32_t) { return 0; }
 extern "C" uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t, uint32_t) { return 0; }
 extern "C" void psx_ram_reset_size_request(void) {}
 extern "C" void gpu_hd_textures_shutdown(void) {}
+extern "C" void gpu_hd_textures_set_fallback(const char*) {}
 extern "C" int gpu_hd_textures_configure(const char*, int, int, char*, size_t) { return 1; }
 extern "C" void gpu_hd_textures_set_dump_enabled(int) {}
 extern "C" int gpu_hd_textures_active(void) { return 1; }
@@ -89,6 +90,7 @@ extern "C" void gpu_ws_set_shutter_open(uint32_t) {}
 extern "C" uint32_t gpu_ws_shutter_open(void) { return 65536u; }
 extern "C" void gpu_ws_set_fixed_frame(int) {}
 extern "C" void gpu_ws_tag_world_primitive(uint32_t, int) {}
+extern "C" void gpu_ws_tag_world_primitive_layer(uint32_t, unsigned) {}
 extern "C" void gpu_ws_set_adaptive_backdrop_preload(int) {}
 extern "C" int gpu_ws_configured_x_reveal(void) { return 0; }
 extern "C" void gpu_ws_set_manual_view_anchor(int, int) {}
