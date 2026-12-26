@@ -53,9 +53,12 @@ CHD preparation and automatic protection detection for other revisions are outsi
 
 These European discs carry LibCrypt protection and get a warning when no SBI
 is loaded: CTR SCES-02105; Final Fantasy IX SLES-02965, SLES-12965, SLES-22965
-and SLES-32965; Soul Reaver SLES-01301; Galerians SLES-02328, SLES-12328 and
+and SLES-32965, and its French discs SLES-02966, SLES-12966, SLES-22966 and
+SLES-32966; Soul Reaver SLES-01301; Galerians SLES-02328, SLES-12328 and
 SLES-22328; Asterix SLES-03324; Lucky Luke SLES-03530. The serials come from
-the matching Redump entries. The list qualifies no CHD, pressing or SBI hash.
+the matching Redump entries, except the French Final Fantasy IX ones, read with
+their track hashes on one four-disc set. The list qualifies no CHD, pressing or
+SBI hash.
 RE3 SLES-02529 also enters the warning list through its existing required-SBI
 record. The generator combines these serials with the measured-track registry;
 it adds no track or SBI hashes and leaves Python's measured-track checks intact.
