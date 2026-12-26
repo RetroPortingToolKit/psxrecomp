@@ -54,6 +54,7 @@ static void refused(uint32_t bios, uint32_t entry, const char *want)
     ram[0x100] = 0x55;
     assert(!boot_state_load_buffer_impl(work, image_len, bios, entry, &cpu, NULL, 1, 1));
     assert(cpu.pc == 0xdeadbeefu && ram[0x100] == 0x55 && device_restores == restores);
+    assert(!boot_state_load_unfinished());
 }
 
 static void save(CPUState *cpu)

@@ -1365,11 +1365,15 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
          * (dispatchability depends on the restored RAM). Hold the pre-load
          * machine so that refusal puts it back: a failed load never leaves a
          * half-applied or foreign machine running on this host stack.
-         * (boot_state_load_* itself refuses before mutating anything.) */
+         * (boot_state_load_* itself refuses before mutating anything, and
+         * then nothing is put back.) */
         uint8_t* rollback = NULL;
         size_t rollback_len = 0;
+        uint8_t* rollback_hd = NULL;
+        size_t rollback_hd_len = 0;
         const int have_rollback = boot_state_save_buffer_raw(
             cpu, s_bios_checksum, s_entry_pc, &rollback, &rollback_len);
+        (void)gpu_hd_textures_residency_save(&rollback_hd, &rollback_hd_len);
         path[0] = '\0';
 #if defined(PSX_HAS_RECOMP_NET)
         savestate_load_trace("before_apply", load_trace_generation, slot,
@@ -1449,14 +1453,18 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
         }
         /* A post-apply resume-PC refusal has not notified observers. Restore
          * the original machine silently, without splitting its input stream. */
-        if (!loaded && have_rollback)
+        if (!loaded && have_rollback && boot_state_load_unfinished()) {
             (void)boot_state_load_buffer_quiet(rollback, rollback_len,
                                               s_bios_checksum, s_entry_pc, cpu);
+            if (rollback_hd)
+                (void)gpu_hd_textures_residency_load(rollback_hd, rollback_hd_len);
+        }
 #if defined(PSX_HAS_RECOMP_NET)
         if (loaded)
             savestate_load_trace("after_restore", load_trace_generation, slot,
                                  load_trace_source, cpu);
 #endif
+        free(rollback_hd);
         free(rollback);
         if (!loaded) {
             if (s_anchor_wait_load) {
