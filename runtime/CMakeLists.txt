@@ -658,6 +658,11 @@ if(BUILD_TESTING)
         psxrecomp_execution_profile(boot_state_execution_test PROFILE ENHANCED)
         add_test(NAME boot_state_execution_test COMMAND boot_state_execution_test)
 
+        add_executable(crc32_test tests/test_crc32.c src/crc32.c)
+        target_include_directories(crc32_test PRIVATE include)
+        target_compile_options(crc32_test PRIVATE -O2 -UNDEBUG)
+        add_test(NAME crc32_test COMMAND crc32_test)
+
         add_executable(static_match_cache_test tests/test_static_match_cache.c
             src/overlay_loader.c src/host_span_ring.c src/crc32.c)
         target_include_directories(static_match_cache_test PRIVATE include)
