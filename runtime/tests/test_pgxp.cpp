@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 static int g_failures = 0;
@@ -28,6 +29,9 @@ static int32_t  g_fb_x16 = 0, g_fb_y16 = 0;
 static int      g_fb_valid = 0;
 static uint32_t g_fb_probe_lookups = 0;
 static uint32_t g_fb_render_lookups = 0;
+
+/* memory.c; read only by the mod vertex recorder, which this test never calls. */
+extern "C" uint32_t psx_host_read_word(uint32_t) { std::abort(); }
 
 extern "C" int gte_geometry_correction_lookup(uint32_t packed,
                                               int32_t *x16, int32_t *y16) {
