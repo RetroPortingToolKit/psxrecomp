@@ -3755,6 +3755,9 @@ def namespace_generated_static(src: str, namespace: str,
         return f'{namespace}_alias_body_{addr:08X}'
 
     src = re.sub(r'\bpsx_alias_body_([0-9A-Fa-f]{8})\b', rename_alias, src)
+    # The dashes in the recompiler's comments make Python hold the whole text
+    # two bytes per character, and every image's text is held to the end.
+    src = src.replace('\u2014', '-')
     symbols = {va: f'{namespace}_func_{va:08X}' for va in func_set}
     return src, symbols
 
@@ -4968,6 +4971,70 @@ def static_partition_boundaries(parts) -> dict:
             variant['addr'] & PHYS_MASK for variant in part['variants'])
     return {image_crc: tuple(sorted(addrs))
             for image_crc, addrs in entries.items()}
+
+
+_MIPS_SPECIAL = frozenset((*range(0x00, 0x05), 0x06, 0x07, 0x08, 0x09, 0x0C, 0x0D,
+                           *range(0x10, 0x14), *range(0x18, 0x1C),
+                           *range(0x20, 0x28), 0x2A, 0x2B)) - {0x01}
+_MIPS_PRIMARY = frozenset((*range(0x00, 0x10), 0x10, 0x12, *range(0x20, 0x27),
+                           *range(0x28, 0x2C), 0x2E, 0x32, 0x3A))
+
+
+def _next_words(word: int, index: int, base: int):
+    """Indices that can run after the word at `index`, its delay slot skipped.
+
+    None when no R3000 instruction (or none the native lowering supports) has
+    this encoding. A return, and a jump out of the image, end the path; a call
+    is expected to come back."""
+    op = word >> 26
+    if op not in _MIPS_PRIMARY or _mips_control_kind(word) < 0:
+        return None
+    if op == 0x00:
+        funct = word & 0x3F
+        if funct not in _MIPS_SPECIAL:
+            return None
+        return () if funct == 0x08 else (index + (2 if funct == 0x09 else 1),)
+    if op == 0x02:
+        return ((((word & 0x03FFFFFF) << 2) - base) >> 2,)
+    if op == 0x03:
+        return (index + 2,)
+    if op == 0x01 or 0x04 <= op <= 0x07:
+        rs, rt = (word >> 21) & 31, (word >> 16) & 31
+        target = index + 1 + (((word & 0xFFFF) ^ 0x8000) - 0x8000)
+        always = (op == 0x04 and rs == rt or op == 0x06 and rs == 0 or
+                  op == 0x01 and rs == 0 and rt & 1)
+        links = op == 0x01 and rt & 0x10
+        return (target,) if always and not links else (target, index + 2)
+    return (index + 1,)
+
+
+def data_words(data: bytes, load_addr: int, end: int) -> bytearray:
+    """Flag every word of data[:end] from which execution cannot stay in code.
+
+    Some path from a flagged word meets an encoding that is no instruction, or
+    runs off the end of the image without a return or a jump out. No compiled
+    function starts there: read as code, such a word is the start of a "function"
+    that takes in all the data behind it, and its guard then covers bytes that
+    the game writes. One backward pass serves every entry of the image."""
+    count, base = end // 4, load_addr & PHYS_MASK
+    flags, before, pending = bytearray(count), {}, []
+    for index, word in enumerate(struct.unpack_from(f'<{count}I', data)):
+        following = _next_words(word, index, base)
+        jump = word >> 26 == 0x02
+        for target in following or ():
+            if 0 <= target < count:
+                before.setdefault(target, []).append(index)
+            elif not jump:
+                following = None
+        if following is None:
+            flags[index] = 1
+            pending.append(index)
+    while pending:
+        for index in before.get(pending.pop(), ()):
+            if not flags[index]:
+                flags[index] = 1
+                pending.append(index)
+    return flags
 
 
 _STATIC_IMAGE_SOURCES: dict = {}
@@ -7913,6 +7980,60 @@ def _write_if_changed(path: str, text: str) -> bool:
     return True
 
 
+# A region part above this many characters becomes several translation units,
+# because the C compiler's memory follows the size of a unit: 3.1 GB for an 83 MB
+# overlay in one process, about 400 MB for a unit of this size (Apple clang,
+# arm64, -O3). Ninja compiles as many units at once as there are cores, so their
+# sum counts; overlay_static_sources.cmake holds it.
+STATIC_UNIT_CHARS = 8 << 20
+_STATIC_ENTRY_RE = re.compile(r'^void (\w+)\(CPUState\* ?cpu\)\n\{', re.M)
+_STATIC_NAME_RE = re.compile(r'\bov_\w+')
+_STATIC_LOCAL_RE = re.compile(r'^static\b', re.M)
+_STATIC_COND_RE = re.compile(r'^[ \t]*#[ \t]*(if|endif)', re.M)
+
+
+def split_static_source(src: str, limit: int | None = None) -> list:
+    """Cut one region part between functions, into sources of about `limit`.
+
+    A part is a head (includes, declarations, small static helpers) followed by
+    functions with external linkage. Every piece gets the head, plus a prototype
+    for each function it names that the head does not declare. A part of any
+    other shape is returned whole. The scans keep no copy or list of matches:
+    a part is tens of MB and names functions a million times."""
+    limit = limit or STATIC_UNIT_CHARS
+    if len(src) <= limit:
+        return [src]
+    entries = [(entry.start(), entry.group(1))
+               for entry in _STATIC_ENTRY_RE.finditer(src)]
+    if len(entries) < 2:
+        return [src]
+    first = entries[0][0]
+    if _STATIC_LOCAL_RE.search(src, first):
+        return [src]                    # file-local data shared by functions
+    cuts = [first]
+    for (start, _name), (end, _next) in zip(entries, entries[1:] + [(len(src), '')]):
+        if end - cuts[-1] > limit and start > cuts[-1]:
+            cuts.append(start)
+    spans = list(zip(cuts, cuts[1:] + [len(src)]))
+    for lo, hi in spans:
+        depth = 0
+        for line in _STATIC_COND_RE.finditer(src, lo, hi):
+            depth += 1 if line.group(1) == 'if' else -1
+        if depth:
+            return [src]                # a conditional spans a cut
+    defined = {name for _start, name in entries}
+    head = src[:first]
+    declared = set(re.findall(r'^void (\w+)\(CPUState\* ?cpu\);', head, re.M))
+    pieces = []
+    for lo, hi in spans:
+        known = declared | {name for start, name in entries if lo <= start < hi}
+        named = {name.group() for name in _STATIC_NAME_RE.finditer(src, lo, hi)}
+        pieces.append(head + ''.join(f'void {name}(CPUState* cpu);\n'
+                                     for name in sorted((named & defined) - known))
+                      + src[lo:hi])
+    return pieces
+
+
 def write_static_outputs(static_out: str, parts: list, variants: list,
                          dispatch_src: str, single_file: bool = False) -> list:
     """Emit the static overlay C.
@@ -7924,6 +8045,7 @@ def write_static_outputs(static_out: str, parts: list, variants: list,
     The build then parallelizes across parts, and because unchanged parts are
     not rewritten, only overlays whose code changed recompile. Stale parts from
     a previous, larger run are deleted so a glob never links a leftover.
+    A very large part is cut into several units (split_static_source).
 
     single_file: the pre-split behaviour, everything in `static_out`.
 
@@ -7960,14 +8082,24 @@ def write_static_outputs(static_out: str, parts: list, variants: list,
             frag_units[key][1].append(part)
         else:
             units.append([part['namespace'], [part]])
+
+    def sources():
+        # One unit in memory at a time: a game's parts add up to hundreds of MB.
+        for label, unit_parts in units:
+            if label.endswith('_fragments'):
+                yield label, ''.join(part['src'] for part in unit_parts)
+                continue
+            for number, piece in enumerate(split_static_source(unit_parts[0]['src'])):
+                yield label + (f' piece {number}' if number else ''), piece
+
     written = []
-    for index, (label, unit_parts) in enumerate(units):
+    for index, (label, source) in enumerate(sources()):
         path = os.path.join(d, f'{stem}_{index:04d}.c')
         # No part COUNT in the header: adding or dropping an overlay must leave
         # every unchanged unit byte-identical (and therefore not rebuilt).
         text = (STATIC_HEADER +
                 f'/* Static overlay translation unit {index}: {label} */\n' +
-                ''.join(part['src'] for part in unit_parts))
+                source)
         _write_if_changed(path, text)
         written.append(path)
     keep = set(written)
@@ -9621,6 +9753,8 @@ def main():
         fragment_jobs = []      # (demand key, memo key, image key)
         image_sources = {}      # image key -> source tuple + partition boundaries
         fragment_memo_skipped = 0
+        fragment_data = 0
+        data_flags = {}
         for key in unresolved:
             source = static_entry_sources.get(key)
             if source is None:
@@ -9628,6 +9762,18 @@ def main():
             entry, image_crc = key
             (data, load_addr, size, phys_addr, guard_bytes, producer_ranges,
              cross_call_allow) = source
+            # An entry that is data in this image would become a fragment that
+            # takes in everything behind it: leave it to the interpreter.
+            flags_key = (image_crc, phys_addr, size, guard_bytes)
+            if flags_key not in data_flags:
+                data_flags[flags_key] = data_words(
+                    data, load_addr, min(size, len(data)) - guard_bytes)
+            word = ((entry & PHYS_MASK) - (load_addr & PHYS_MASK)) // 4
+            if ((entry & 0x1FFFFFFF) not in forced_phys and
+                    0 <= word < len(data_flags[flags_key]) and
+                    data_flags[flags_key][word]):
+                fragment_data += 1
+                continue
             boundaries = boundaries_by_image.get(image_crc, ())
             memo_key = _interior_fail_key(
                 phys_addr, entry, data, load_addr, size, producer_ranges,
@@ -9647,6 +9793,9 @@ def main():
             image_sources.setdefault(image_key, (*source, boundaries))
             fragment_jobs.append((key, memo_key, image_key))
 
+        if fragment_data:
+            print(f'Static fragments not built, data in their image: {fragment_data}')
+            stats.add_skip(fragment_data)
         # Fragments are independent recompiler subprocesses; run them on the
         # same pool as the regions. Results are merged in demand order and a
         # result whose entry an earlier-merged part already serves for the

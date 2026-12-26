@@ -58,6 +58,32 @@ class StaticSplitTests(unittest.TestCase):
         self.assertIn('#include "psx_runtime.h"', p0)
         self.assertNotIn('ov_b_func', p0)
 
+    def test_a_large_part_is_cut_between_functions(self):
+        names = [f'ov_a_func_801000{n:02X}' for n in range(0, 40, 4)]
+        head = '#include "psx_runtime.h"\n' + f'void {names[0]}(CPUState* cpu);\n'
+        bodies = [f'void {name}(CPUState* cpu)\n{{\n    #ifdef X\n    x();\n#endif\n'
+                  f'    {names[0]}(cpu); {names[-1]}(cpu);\n}}\n' for name in names]
+        src = head + ''.join(bodies)
+        pieces = compile_overlays.split_static_source(src, limit=3 * len(bodies[0]))
+        self.assertEqual(len(pieces), 4)
+        joined = ''
+        for piece in pieces:
+            self.assertTrue(piece.startswith(head))
+            first = piece.index('(CPUState* cpu)\n{')
+            start = piece.rindex('\n', 0, first) + 1
+            own = f'void {names[-1]}(CPUState* cpu)\n{{' in piece
+            self.assertEqual(piece[len(head):start], '' if own else f'void {names[-1]}(CPUState* cpu);\n')
+            joined += piece[start:]
+        self.assertEqual(head + joined, src, 'no function lost, changed or moved')
+
+    def test_a_part_that_cannot_be_cut_stays_whole(self):
+        function = 'void {}(CPUState* cpu)\n{{\n}}\n'
+        a, b = function.format('ov_a_func_80100000'), function.format('ov_a_func_80100004')
+        for src in (a, a + 'static int shared;\n' + b, '#if 1\n' + a + '#if 1\n' + b + '#endif\n#endif\n'):
+            with self.subTest(src=src):
+                self.assertEqual(compile_overlays.split_static_source(src, limit=8), [src])
+        self.assertEqual(compile_overlays.split_static_source(a + b), [a + b], 'small parts are not cut')
+
     def test_unchanged_part_keeps_mtime_and_stale_parts_are_removed(self):
         parts = [part('ov_a', 'int a;', ['ov_a_func_80100000']),
                  part('ov_b', 'int b;', ['ov_b_func_80100004']),
