@@ -187,7 +187,11 @@ No step warns and then continues.
      and copy the notices of the statically compiled code they contain, plus
      the asset notices; Windows adds its MSYS2/SDK runtime notices under
      `licenses/windows`, Linux its statically linked SDL licence under
-     `licenses/linux`.
+     `licenses/linux`. Every shared library file a Linux package ships (a
+     frozen helper's, a bundled Python's, those linuxdeploy copies) is matched
+     to the installed package or wheel it came from; `shared-libraries.tsv`
+     and `deployed-libraries.tsv` there name it and its licence text. A
+     library without both is an error.
    - the title's files
    - `START_HERE.txt` with `@VERSION@` filled in. A template without the
      token is an error. A Linux package uses `[linux] start_here`, or else

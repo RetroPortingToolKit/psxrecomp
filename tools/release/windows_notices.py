@@ -308,26 +308,30 @@ def verified_windows_libraries(stage: Path, search_dirs):
 
 
 def _python_licence_texts(files, locate):
-    texts = set()
+    """Licence files among ``files``: hash -> installed path."""
+    texts = {}
     for entry in files:
         name = Path(entry).name.lower()
         if not name.startswith(('license', 'licence', 'copying')):
             continue
         path = Path(locate(entry))
         if path.is_file() and not path.is_symlink():
-            texts.add(digest(path))
+            texts.setdefault(digest(path), path)
     return texts
 
 
-def python_library_owners():
-    """Native runtime hashes of this Python, each with its owner's licence texts.
+# Native library names a wheel may carry on Windows and Linux (libz.so.1.3).
+_NATIVE_LIBRARY = re.compile(r'\.(pyd|dll|so(\.[0-9]+)*)$', re.IGNORECASE)
+
+
+def python_library_records():
+    """Native libraries of this Python: (hash, package, version, licence texts).
 
     Wheel extensions must match their cryptographic RECORD entry. Core modules,
     and the libraries installed with them, must come from the Python
     installation itself, whose licence text also covers OpenSSL, libffi and the
     Microsoft runtime. Neither names nor file types exempt a payload.
     """
-    owners = {}
     prefix = Path(sys.prefix).resolve()
     for distribution in importlib.metadata.distributions():
         files = distribution.files or ()
@@ -335,7 +339,7 @@ def python_library_owners():
         if not texts:
             continue
         for entry in files:
-            if Path(entry).suffix.lower() not in ('.pyd', '.dll', '.so'):
+            if not _NATIVE_LIBRARY.search(Path(entry).name):
                 continue
             record = entry.hash
             if not record or record.mode not in ('sha256', 'sha384', 'sha512'):
@@ -346,7 +350,7 @@ def python_library_owners():
             with path.open('rb') as stream:
                 actual = hashlib.file_digest(stream, record.mode).digest()
             if base64.urlsafe_b64encode(actual).decode().rstrip('=') == record.value:
-                owners.setdefault(digest(path), set()).update(texts)
+                yield digest(path), distribution.metadata['Name'], distribution.version, texts
     core = Path(sys.base_prefix)
     texts = _python_licence_texts(('LICENSE', 'LICENSE.txt'), core.joinpath)
     if texts:
@@ -354,7 +358,14 @@ def python_library_owners():
                       *core.glob('vcruntime140*.dll'), *(core / 'DLLs').glob('*.pyd'), *(core / 'DLLs').glob('*.dll')]
         for path in candidates:
             if path.is_file() and not path.is_symlink():
-                owners.setdefault(digest(path), set()).update(texts)
+                yield digest(path), 'CPython', sys.version.split()[0], texts
+
+
+def python_library_owners():
+    """Native runtime hashes of this Python, each with its owner's licence texts."""
+    owners = {}
+    for library, _, _, texts in python_library_records():
+        owners.setdefault(library, set()).update(texts)
     return owners
 
 

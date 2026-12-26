@@ -1884,13 +1884,16 @@ def package_linux(ctx):
     linux = ctx.config.linux
     if not linux:
         fail('%s has no [linux] table (AppRun, desktop file, icon, payload_dir)' % ctx.config.path)
-    from release.linux_notices import collect_linux_notices
-    from release.psx_notices import collect_assets
+    from release.linux_notices import collect_linux_notices, sdl_licence, sdl_version
+    from release.psx_notices import collect_assets, collect_vendor_toolchain
+    from release_stage import TOOLCHAIN_PINS
+    vendor = collect_vendor_toolchain(ctx.stage, ctx.dl_cache, TOOLCHAIN_PINS['linux'])
     sdl_backends = {ctx.exe_name: ctx.cache.get('PSX_SDL_BACKEND')}
     for child in getattr(ctx, 'backend_contexts', []):
         relative = (child.stage / child.exe_name).relative_to(ctx.stage).as_posix()
         sdl_backends[relative] = child.cache.get('PSX_SDL_BACKEND')
-    collect_linux_notices(ctx.stage, ctx.runtime_build, ctx.cache, sdl_backends=sdl_backends)
+    collect_linux_notices(ctx.stage, ctx.runtime_build, ctx.cache, sdl_backends=sdl_backends,
+                          vendor_hashes=vendor, built_libraries=getattr(ctx, 'built_libraries', {}))
     collect_assets(ctx.stage, ctx.root / 'packaging/release/asset-notices.json',
                    launcher_cover=ctx.config.launcher_boxart, title_name=ctx.config.display_name,
                    launcher_covers=[(child.config.launcher_boxart, child.config.display_name)
@@ -1949,6 +1952,10 @@ def package_linux(ctx):
                '--output', artifact, '--jobs', ctx.jobs]
     if linux['prune_libs']:
         command.append('--prune-unreferenced-libs')
+    sdl_text = sdl_licence(ctx.runtime_build, ctx.cache)
+    sdl_number = sdl_version(ctx.runtime_build, ctx.cache)
+    if sdl_text is not None and sdl_number:
+        command += ['--sdl-licence', sdl_text, '--sdl-version', sdl_number]
     run(command, 'AppImage assembly', env=env)
     write_sha256(artifact)
     return artifact
@@ -1957,7 +1964,8 @@ def package_linux(ctx):
 # --------------------------------------------------------------------------
 # Verification of a finished artifact (also the `verify` subcommand)
 # --------------------------------------------------------------------------
-def verify_payload(payload, exe_path, config, channel, plat, version):
+def verify_payload(payload, exe_path, config, channel, plat, version, appdir=None):
+    """`appdir` is the whole extracted AppImage; its usr/lib is checked too."""
     payload = Path(payload)
     manifest_path = payload / 'RELEASE_MANIFEST.json'
     if not manifest_path.is_file():
@@ -1987,6 +1995,11 @@ def verify_payload(payload, exe_path, config, channel, plat, version):
         problems.append('START_HERE.txt: ' + linux_guide_problem(start))
     if plat == 'linux' and not (payload / 'licenses/linux/static-libraries.tsv').is_file():
         problems.append('licenses/linux notices are missing')
+    if appdir is not None:
+        from release.shared_libraries import unlisted_libraries
+        problems += ['shipped shared library without its licence text: %s'
+                     % library.relative_to(appdir).as_posix()
+                     for library in unlisted_libraries(Path(appdir), payload)]
     staged = staged_mod_ids(payload)
     check_public_mod_packages(payload, [*staged, *manifest.get('mod_packages', [])])
     if staged != manifest.get('mod_packages'):
@@ -2138,7 +2151,7 @@ def verify_artifact(artifact, config, channel, version, objdump=None, scratch=No
             missing = run(['env', '-u', 'LD_LIBRARY_PATH', 'ldd', exe], 'ldd', capture=True)
             if 'not found' in missing:
                 fail('AppImage executable has unresolved libraries:\n' + missing)
-            verify_payload(payload, exe, config, channel, 'linux', version)
+            verify_payload(payload, exe, config, channel, 'linux', version, appdir=root)
             app_root = root
             layout = 'appimage'
         # Last: the program writes its own files beside the extracted payload.

@@ -7090,6 +7090,13 @@ static int pad_type_boot(const PlayerInput& p, int mode) {
 
 /* Boot/hotplug type for slot s: a registered title pad transform names the
  * type it presents before its first frame; otherwise the device/mode type. */
+/* Present a type with nothing touched. NeGcon pressures rest at 0, not centre. */
+static void set_released_pad_type(int s, int type) {
+    PsxNetPad pad;
+    psx_netplay_released_pad(&pad, (uint8_t)type);
+    sio_set_pad_type(s, type, pad.lx, pad.ly, pad.rx, pad.ry);
+}
+
 static int pad_type_boot_for_slot(int s, const PlayerInput& p, int mode) {
     const int initial = mod_pad_transform_initial_type((uint32_t)s);
     return initial >= 0 ? initial : pad_type_boot(p, mode);
@@ -7231,8 +7238,7 @@ static void refresh_player_devices(void) {
         const int boot_type = pad_type_boot_for_slot(s, p, boot_mode);
         if (boot_type == SIO_PAD_DUALSHOCK || boot_type == SIO_PAD_JOGCON)
             sio_set_pad_config_capable(s, 1);
-        const uint8_t released = boot_type == SIO_PAD_NEGCON ? 0 : 0x80;
-        sio_set_pad_type(s, boot_type, 0x80, released, released, released);
+        set_released_pad_type(s, boot_type);
     }
 }
 
@@ -11136,7 +11142,7 @@ static void replay_settings_apply_text(const char *text, char *differs, size_t c
         else if (key == "p1_analog" || key == "p2_analog") {
             /* A type change resets the pad's config latch: apply only a change. */
             const int slot = key[1] - '1';
-            if (sio_get_pad_analog(slot) != v) sio_set_pad_type(slot, v, 0x80, 0x80, 0x80, 0x80);
+            if (sio_get_pad_analog(slot) != v) set_released_pad_type(slot, v);
         }
         else if (key == "mods") ok = value == replay_mods_fingerprint();
         else if (key == "cd_game_speed") cdrom_set_game_speed(v);
@@ -24046,7 +24052,7 @@ session_reboot:
             const bool dev_p1 = (dev_any_input_enabled() && s == 0);
             const int mode = assert_sio_pad_profile(s, dev_p1);
             if (live_pad_mode(s)) sio_reset_dualshock(s);
-            else sio_set_pad_type(s, pad_type_boot_for_slot(s,g_players[s],mode), 0x80, 0x80, 0x80, 0x80);
+            else set_released_pad_type(s, pad_type_boot_for_slot(s,g_players[s],mode));
         }
     }
     /* SPU float-shadow gate must be set before spu_init() (which runs

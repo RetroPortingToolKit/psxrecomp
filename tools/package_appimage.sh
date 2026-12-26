@@ -6,9 +6,12 @@
 # Usage: package_appimage.sh --payload DIR --exe-name NAME --payload-name NAME
 #   --app-run FILE --desktop-file FILE.desktop --icon FILE.png --output FILE.AppImage
 #   [--framework DIR] [--tool-cache DIR] [--jobs N] [--prune-unreferenced-libs]
+#   [--sdl-licence FILE --sdl-version VERSION]
 # --prune-unreferenced-libs drops usr/lib entries the executable does not load
 # (keeps a host file picker's LD_LIBRARY_PATH clean). Every run fails if the
-# deployed executable has an unresolved library.
+# deployed executable has an unresolved library, or if a library copied into
+# usr/lib has no known licence text. --sdl-licence and --sdl-version describe an
+# SDL that was built from source instead of installed from a distribution package.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FRAMEWORK="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -16,6 +19,8 @@ PAYLOAD=""; EXE_NAME=""; PAYLOAD_NAME=""; APP_RUN=""; DESKTOP=""; ICON=""; OUTPU
 TOOLS="${XDG_CACHE_HOME:-${HOME:?}/.cache}/recomp-appimage-tools"
 JOBS=2
 PRUNE_LIBS=0
+SDL_LICENCE=""
+SDL_VERSION=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --payload) PAYLOAD="${2:?}"; shift 2;;
@@ -29,7 +34,9 @@ while [[ $# -gt 0 ]]; do
     --tool-cache) TOOLS="${2:?}"; shift 2;;
     --jobs) JOBS="${2:?}"; shift 2;;
     --prune-unreferenced-libs) PRUNE_LIBS=1; shift;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0;;
+    --sdl-licence) SDL_LICENCE="${2:?}"; shift 2;;
+    --sdl-version) SDL_VERSION="${2:?}"; shift 2;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0;;
     *) echo "unknown argument: $1" >&2; exit 2;;
   esac
 done
@@ -125,6 +132,10 @@ fi
 if env -u LD_LIBRARY_PATH ldd "$APPDIR/usr/bin/$EXE_NAME" | grep 'not found'; then
   echo "unresolved libraries in the deployed executable" >&2; exit 1
 fi
+# Name the package and ship the licence text of every library left in usr/lib.
+"$PY" "$SCRIPT_DIR/release/shared_libraries.py" --appdir "$APPDIR" \
+  --payload-name "$PAYLOAD_NAME" ${SDL_LICENCE:+--sdl-licence "$SDL_LICENCE"} \
+  ${SDL_VERSION:+--sdl-version "$SDL_VERSION"}
 # Deployment may rewrite RPATH. The original sidecar supplies the contract,
 # while the helper verifies its embedded identity and hashes the FINAL ELF;
 # a prior payload binary_sha256 is never accepted as the final-byte receipt.

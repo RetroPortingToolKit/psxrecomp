@@ -2208,11 +2208,7 @@ static void np_prime_after_hard_resync(void)
      * first D play frames continue what the player is already pressing. Each
      * peer only primes its own slot — lockstep stays valid. Tip latency for
      * *changes* remains D; we just avoid a post-load dead zone of released pads. */
-    memset(&pad, 0, sizeof(pad));
-    pad.buttons = 0xFFFFu;
-    pad.lx = pad.ly = pad.rx = pad.ry = 0x80u;
-    pad.analog = 1;
-    pad.connected = 1;
+    psx_netplay_released_pad(&pad, SIO_PAD_DUALSHOCK);
     if (g_np.staged_valid)
         pad = g_np.staged;
     pad.connected = 1;
@@ -2419,11 +2415,7 @@ static void encode_pad(const PsxNetPad *pad, RNetInputSample *out, rnet_u32 tick
 
 static void decode_pad(const RNetInputSample *in, PsxNetPad *pad)
 {
-    memset(pad, 0, sizeof(*pad));
-    pad->buttons = 0xFFFFu;
-    pad->lx = pad->ly = pad->rx = pad->ry = 0x80u;
-    pad->analog = 1;
-    pad->connected = 1;
+    psx_netplay_released_pad(pad, SIO_PAD_DUALSHOCK);
     if (!in || !in->valid || in->size < PSX_NETPLAY_PAD_BYTES) return;
     pad->buttons = (uint16_t)in->bytes[0] | ((uint16_t)in->bytes[1] << 8);
     pad->lx = in->bytes[2];
@@ -2811,11 +2803,7 @@ static void host_sample_local(rnet_u32 tick, RNetInputSample *out, void *ctx)
 {
     NetplayState *st = (NetplayState *)ctx;
     PsxNetPad pad;
-    memset(&pad, 0, sizeof(pad));
-    pad.buttons = 0xFFFFu;
-    pad.lx = pad.ly = pad.rx = pad.ry = 0x80u;
-    pad.analog = 1;
-    pad.connected = 1;
+    psx_netplay_released_pad(&pad, SIO_PAD_DUALSHOCK);
     if (st->staged_valid) pad = st->staged;
     pad.connected = 1;
     encode_pad(&pad, out, tick);
@@ -2940,68 +2928,6 @@ static int np_digital_new_press(const RNetInputContractFrame *pub,
     return newly_pressed != 0;
 }
 
-/* After promoting a digital release at `release_tick`, rewrite predicted hist
- * rows release_tick+1..end to the released pad. Hold-last invent ahead of the
- * release tip left `pub` still held → ghost second-release episodes (soak:
- * RIGHT release@1607 then another `pub=ffdf wire=ffff` @1634).
- *
- * §34: TipHold stalls sim at tip while coalesce promotes release at tip+N —
- * end must reach tip+runway, not only sim (sim <= release_tick was a no-op).
- * §63: outside TipHold, also scrub sim..sim+P so gap1 invent poison past the
- * current tip cannot re-hold Start/dpad before wire catches up (soak: sio
- * Start↓@5861 then invent Start↓@5868 while auth was release). */
-static void np_scrub_ahead_predicted(int slot, rnet_u32 release_tick,
-                                     const RNetRbFrame *released)
-{
-    rnet_u32 sim;
-    rnet_u32 end;
-    rnet_u32 t;
-    unsigned n = 0;
-    if (!released || !g_np.session)
-        return;
-    sim = rnet_session_sim_tick(g_np.session);
-    end = sim;
-    if (psx_netplay_rb_tip_holding()) {
-        uint32_t tip = psx_netplay_rb_episode_target();
-        uint32_t runway = psx_netplay_rb_tip_runway();
-        uint32_t tip_end = tip + runway;
-        if (tip_end > end)
-            end = tip_end;
-    } else {
-        /* Pred depth default matches sched P=9; scrub invent rows Live will
-         * admit before the next remote burst. */
-        rnet_u32 ahead = sim + 9u;
-        if (ahead > end)
-            end = ahead;
-    }
-    if (end <= release_tick)
-        return;
-    for (t = release_tick + 1u; t <= end; ++t) {
-        RNetRbFrame row;
-        RNetRbFrame scrub;
-        if (!netplay_ih_get(&g_np.ih, slot, t, &row))
-            continue;
-        if (!row.is_predicted)
-            continue;
-        if (netplay_ih_pad_payload_equal(&row, released))
-            continue;
-        scrub = *released;
-        scrub.tick = t;
-        scrub.is_predicted = 0u;
-        scrub.is_valid = 1u;
-        if (netplay_ih_promote(&g_np.ih, slot, &scrub))
-            n++;
-    }
-    if (n) {
-        fprintf(stderr,
-                "psxrecomp: rb scrub-ahead release slot=%d from=%u end=%u "
-                "sim=%u n=%u btn=%04x\n",
-                slot, (unsigned)release_tick, (unsigned)end, (unsigned)sim, n,
-                (unsigned)released->buttons);
-        fflush(stderr);
-    }
-}
-
 /* TipHold Live is stalled at invent-cap while digital is held — predicted hist
  * rows past tip may not exist yet, so ordinary reconcile never sees the
  * release. Peek wire tip+1..tip+runway; on the first pad delta vs tip hist,
@@ -3060,21 +2986,6 @@ static void np_tip_hold_coalesce_ahead(void)
             decode_pad(&sample, &pad);
             netplay_ih_pad_to_frame(&pad, t, 0, &wire_frame);
             (void)netplay_ih_promote(&g_np.ih, slot, &wire_frame);
-        }
-        {
-            RNetInputSample sample;
-            PsxNetPad pad;
-            RNetRbFrame edge_frame;
-            RNetInputContractFrame tip_c, edge_c;
-            rnet_u32 wire = np_sched_wire_for_sim(edge);
-            if (rnet_session_peek_remote_input(g_np.session, slot, wire, &sample)) {
-                decode_pad(&sample, &pad);
-                netplay_ih_pad_to_frame(&pad, edge, 0, &edge_frame);
-                netplay_ih_frame_to_contract(&tip_row, &tip_c);
-                netplay_ih_frame_to_contract(&edge_frame, &edge_c);
-                if (np_digital_release_only(&tip_c, &edge_c))
-                    np_scrub_ahead_predicted(slot, edge, &edge_frame);
-            }
         }
         {
             static uint32_t s_last_log_tip, s_last_log_edge;
@@ -3262,16 +3173,15 @@ static void np_rollback_reconcile_wire(void)
 
             /* §46: digital mispredict whose FRAME_COMMIT digests already
              * matched through t — both peers agree the guest state after
-             * this tick. Repair hist (and scrub sticky hold-last ahead on
-             * release) without opening an episode. Distinct from the old
+             * this tick. Repair hist without opening an episode. Later
+             * predicted ticks ran with their own rows and stay predicted, so
+             * the real rows still check them. Distinct from the old
              * ungated menu soft-promote that forked RAM: HC fail-closed
              * means a real state-affecting press still rewinds. */
             if (buttons_differ && !rest_differ && completed &&
                 np_hc_silent_promote_enabled() &&
                 netplay_hc_confirm_through(&g_np.hc, t)) {
                 (void)netplay_ih_promote(&g_np.ih, slot, &wire_frame);
-                if (np_digital_release_only(&pub_c, &wire_c))
-                    np_scrub_ahead_predicted(slot, t, &wire_frame);
                 if (n_hc_silent == 0) {
                     first_hc_t = t;
                     first_hc_slot = slot;
@@ -3322,7 +3232,6 @@ static void np_rollback_reconcile_wire(void)
                  * menu releases open a real episode unless §46 HC-silent. */
                 if (!rest_differ && fmv_defer && np_digital_release_only(&pub_c, &wire_c)) {
                     (void)netplay_ih_promote(&g_np.ih, slot, &wire_frame);
-                    np_scrub_ahead_predicted(slot, t, &wire_frame);
                     if (n_soft_release == 0) {
                         first_no_resim_t = t;
                         first_no_resim_slot = slot;
@@ -3339,7 +3248,6 @@ static void np_rollback_reconcile_wire(void)
                     np_digital_release_only(&pub_c, &wire_c) &&
                     psx_netplay_rb_fmv_unlock_grace_active()) {
                     (void)netplay_ih_promote(&g_np.ih, slot, &wire_frame);
-                    np_scrub_ahead_predicted(slot, t, &wire_frame);
                     if (n_soft_release == 0) {
                         first_no_resim_t = t;
                         first_no_resim_slot = slot;
@@ -3382,8 +3290,6 @@ static void np_rollback_reconcile_wire(void)
                          * peer SEAL_ROWS land. Skipping promote left invent-idle
                          * pads sealed/published across the skip press tick. */
                         (void)netplay_ih_promote(&g_np.ih, slot, &wire_frame);
-                        if (np_digital_release_only(&pub_c, &wire_c))
-                            np_scrub_ahead_predicted(slot, t, &wire_frame);
                         if (psx_netplay_rb_begin_rewind(t, slot)) {
                             g_np.needs_advance = 0;
                             n_episode_open++;
@@ -3397,8 +3303,6 @@ static void np_rollback_reconcile_wire(void)
                 }
             } else if (pads_differ) {
                 (void)netplay_ih_promote(&g_np.ih, slot, &wire_frame);
-                if (np_digital_release_only(&pub_c, &wire_c))
-                    np_scrub_ahead_predicted(slot, t, &wire_frame);
                 n_contract_promote++;
             } else {
                 (void)netplay_ih_promote(&g_np.ih, slot, &wire_frame);
@@ -3632,11 +3536,7 @@ static int np_try_admit_rollback(void)
                 netplay_ih_pad_to_frame(&g_np.staged, sim, 0, &row);
                 (void)netplay_ih_put(&g_np.ih, slot, &row);
             } else {
-                memset(&pad, 0, sizeof(pad));
-                pad.buttons = 0xFFFFu;
-                pad.lx = pad.ly = pad.rx = pad.ry = 0x80u;
-                pad.analog = 0; /* MotK digital default; never invent DualShock */
-                pad.connected = 1;
+                psx_netplay_released_pad(&pad, SIO_PAD_DIGITAL); /* never invent DualShock */
                 netplay_ih_pad_to_frame(&pad, sim, 0, &row);
                 (void)netplay_ih_put(&g_np.ih, slot, &row);
             }
@@ -3658,13 +3558,13 @@ static int np_try_admit_rollback(void)
                                         &invent_reason))
                 return 0;
 
-            /* MotK digital: hold-last. Idle invent re-mismatched every held
+            /* Hold the last confirmed row. Idle invent re-mismatched every held
              * D-pad tick after commit → episode storm / char-select freeze.
              * Menu release soft-promote is off (see reconcile) so sticky Up
-             * cannot skip a needed resim. Seal gap-fill stays idle. */
+             * cannot skip a needed resim. Seal gap-fill predicts the same way. */
             (void)invent_reason;
             any_invent = 1;
-            (void)netplay_ih_invent_hold_last(&g_np.ih, slot, sim, &row);
+            (void)netplay_ih_invent(&g_np.ih, slot, sim, &row);
             if (np_pad_diag_enabled() && row.is_valid) {
                 uint16_t prev = g_inv_pad_have[slot] ? g_inv_pad_prev[slot] : 0xFFFFu;
                 if (slot >= 0 && slot < PSX_MAX_PLAYERS) {
@@ -5553,11 +5453,7 @@ static int np_try_admit_load_barrier_unconfirmed(void)
                 netplay_ih_pad_to_frame(&g_np.staged, sim, 0, &row);
                 (void)netplay_ih_put(&g_np.ih, slot, &row);
             } else {
-                memset(&pad, 0, sizeof(pad));
-                pad.buttons = 0xFFFFu;
-                pad.lx = pad.ly = pad.rx = pad.ry = 0x80u;
-                pad.analog = 0;
-                pad.connected = 1;
+                psx_netplay_released_pad(&pad, SIO_PAD_DIGITAL);
                 netplay_ih_pad_to_frame(&pad, sim, 0, &row);
                 (void)netplay_ih_put(&g_np.ih, slot, &row);
             }
@@ -5569,7 +5465,7 @@ static int np_try_admit_load_barrier_unconfirmed(void)
             (void)netplay_ih_put(&g_np.ih, slot, &row);
         } else {
             /* Never stall — peer may already be frozen in LOAD_READY. */
-            (void)netplay_ih_invent_hold_last(&g_np.ih, slot, sim, &row);
+            (void)netplay_ih_invent(&g_np.ih, slot, sim, &row);
         }
     }
 

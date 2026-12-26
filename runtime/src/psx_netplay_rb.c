@@ -3095,19 +3095,30 @@ static void host_prefresh_seal_range(int slot, uint32_t lo, uint32_t hi)
 
 static uint8_t host_get_input_row(void *ctx, int32_t slot, uint32_t tick, RNetRbFrame *out)
 {
+    RNetRbFrame seen;
+    int have;
     (void)ctx;
     if (!g_b.ih || !out)
         return 0;
-    /* Prefer delay-ring (auth) over hist — invent-idle may have poisoned hist
-     * while Live was invent-cap stalled during tip-hold. */
+    /* Prefer delay-ring (auth) over hist, which may lack or only predict the
+     * tick while Live was invent-cap stalled during tip-hold. */
     if (host_promote_from_session((int)slot, tick, out))
         return 1u;
-    if (netplay_ih_get(g_b.ih, (int)slot, tick, out))
+    have = netplay_ih_get(g_b.ih, (int)slot, tick, &seen);
+    if (have && !seen.is_predicted) {
+        *out = seen;
         return 1u;
-    /* Seal path requires is_valid=1 rows or the peer never completes SealInputs
-     * (apply_peer_seal_rows ignores invalid). MotK: idle invent fills gaps —
-     * hold-last reintroduced sticky D-pad into Replay seals. */
-    return netplay_ih_invent_idle(g_b.ih, (int)slot, tick, out) ? 1u : 0u;
+    }
+    /* A span ends past the newest input, and the peer needs a valid row for
+     * every tick of it. The last of these rows is what Live holds after the
+     * commit, so an idle fill opened the next rewind for as long as the player
+     * held anything. An already executed prediction stays in the history: the
+     * real row is compared with what ran, not with this newer guess. */
+    if (!netplay_ih_predict(g_b.ih, (int)slot, tick, out))
+        return 0;
+    if (!have)
+        (void)netplay_ih_put(g_b.ih, (int)slot, out);
+    return 1u;
 }
 
 static uint8_t host_hash_confirm_promote(void *ctx)
@@ -4302,6 +4313,32 @@ static uint32_t remote_wire_hole_end_after(uint32_t demote, uint32_t live_sim)
     return hole_end;
 }
 
+/* Last epoch refused because this peer had already committed it. Kept apart
+ * from g_last_commit_epoch, which moves on while the NACK is retransmitted. */
+static uint32_t g_follow_nack_committed_epoch = 0xffffffffu;
+typedef struct {
+    int recovery, load_valid, reopen, slot, transfer;
+    uint32_t mismatch, target, load;
+} JointHold;
+static JointHold joint_hold_save(void)
+{
+    const JointHold h = { g_joint_recovery, g_joint_load_valid, g_joint_reopen,
+                          g_joint_slot, g_joint_transfer, g_joint_mismatch,
+                          g_joint_target, g_joint_load };
+    return h;
+}
+static void joint_hold_restore(const JointHold *h)
+{
+    g_joint_recovery = h->recovery;
+    g_joint_load_valid = h->load_valid;
+    g_joint_reopen = h->reopen;
+    g_joint_slot = h->slot;
+    g_joint_transfer = h->transfer;
+    g_joint_mismatch = h->mismatch;
+    g_joint_target = h->target;
+    g_joint_load = h->load;
+}
+
 /* MotK convention: SYNC op=NACK = follower cannot open episode (missing load
  * snap / past frontier / zombie load). Initiator aborts SealInputs instead of
  * hanging. target field carries this follower's frontier (recomputed every
@@ -4314,7 +4351,15 @@ static void send_follow_nack(uint32_t epoch, uint32_t mismatch, uint32_t load,
     rnet_u8 flags = 0u;
     /* The initiator aborts the epoch this answers; it must stay dead here. */
     netplay_rb_begin_seen_note(&g_begin_seen, epoch, RB_EPOCH_SLOT_MASK, 1);
+    if (epoch == g_last_commit_epoch)
+        g_follow_nack_committed_epoch = epoch;
     if (joint_recovery_enabled()) {
+        /* A BEGIN retransmitted after both POSTs matched is answered with the
+         * same offer, but nothing is owed here. A hold for that finished
+         * epoch made the next abort skip the Live rewind its peer performed,
+         * and the two waited for each other until the match ended. */
+        const int committed = epoch == g_follow_nack_committed_epoch;
+        const JointHold owed = joint_hold_save();
         joint_recovery_hold(mismatch, target, slot);
         mismatch = g_joint_mismatch;
         g_joint_load_valid = joint_offer_below(load, g_joint_mismatch, &g_joint_load);
@@ -4332,7 +4377,9 @@ static void send_follow_nack(uint32_t epoch, uint32_t mismatch, uint32_t load,
                                       : PSX_RB_SYNC_FLAG_NO_RETAINED_LOAD;
             frontier = g_joint_load_valid ? g_joint_load : 0u;
         }
-        if (g_joint_load_valid)
+        if (committed)
+            joint_hold_restore(&owed);
+        else if (g_joint_load_valid)
             pin_baseline_from_ring(g_joint_load);
     }
     (void)target; /* episode target is not useful to the initiator; send frontier */
@@ -6790,6 +6837,7 @@ static void rb_start(int clear_guest_resume)
     g_stash_begin_valid = 0;
     g_stash_begin_logged = 0;
     g_last_commit_epoch = 0xffffffffu;
+    g_follow_nack_committed_epoch = 0xffffffffu;
     netplay_rb_begin_seen_reset(&g_begin_seen);
     g_peer_commit_epoch = 0xffffffffu;
     g_peer_commit_tick = 0;
@@ -6958,6 +7006,7 @@ static void rb_shutdown(int clear_guest_resume)
     g_last_begin_rexmit_ms = 0;
     g_begin_rexmit_logged = 0;
     g_last_commit_epoch = 0xffffffffu;
+    g_follow_nack_committed_epoch = 0xffffffffu;
     netplay_rb_begin_seen_reset(&g_begin_seen);
     g_peer_commit_epoch = 0xffffffffu;
     g_peer_commit_tick = 0;
@@ -7187,10 +7236,13 @@ static int try_apply_pending_load(CPUState *cpu_in)
             return 0;
         /* Prefer pin when it matches the load tick: live realign and §76
          * tip-hold flush (sealed tip at tip-hold entry — ring may still be
-         * invent-poisoned). §97 MEDIA-KF always prefers the sealed pin. */
+         * invent-poisoned). §97 MEDIA-KF always prefers the sealed pin.
+         * A tick the ring has dropped is still offered to the peer from the
+         * pin (joint_retained_load), so an agreed load must accept it too. */
         if (g_pin_valid && g_pin_tick == loaded_tick && g_pin_data &&
             g_pin_size &&
-            (live_realign || g_tip_extend_rereplay || g_media_kf_episode)) {
+            (live_realign || g_tip_extend_rereplay || g_media_kf_episode ||
+             !netplay_snap_ring_has(g_snaps, loaded_tick))) {
             loaded = boot_state_load_buffer(g_pin_data, g_pin_size,
                                             *g_b.bios_checksum, *g_b.entry_pc,
                                             cpu_in);

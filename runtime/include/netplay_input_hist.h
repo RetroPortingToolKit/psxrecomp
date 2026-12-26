@@ -21,12 +21,9 @@ extern "C" {
 #define NETPLAY_INPUT_HIST_MAX_SLOTS RNET_INPUT_HIST_MAX_SLOTS
 typedef RNetInputHist NetplayInputHist;
 
-#define netplay_ih_reset             rnet_ih_reset
 #define netplay_ih_frame_to_contract rnet_ih_frame_to_contract
 #define netplay_ih_put               rnet_ih_put
 #define netplay_ih_get               rnet_ih_get
-#define netplay_ih_invent_hold_last  rnet_ih_invent_hold_last
-#define netplay_ih_invent_idle       rnet_ih_invent_idle
 #define netplay_ih_promote           rnet_ih_promote
 
 /* The portable stick contract deliberately omits controller type and RX/RY.
@@ -57,6 +54,16 @@ static inline RNetInputContractDecision netplay_ih_pad_correction_decide(
     return rnet_input_contract_stick_replace_decide(&pub_c, &wire_c,
                                                    completed, params, gates);
 }
+
+/* rnet_ih_reset, with a released PSX pad as every seat's neutral row. */
+void netplay_ih_reset(NetplayInputHist *h, int slot_count);
+
+/* The one prediction for a tick whose real row has not arrived: the seat's
+ * last confirmed row, or its neutral row when there is none. Live, the load
+ * barrier and a rewind's sealed span all use it. It returns a predicted row and
+ * writes nothing; _invent also stores it, for a tick about to be executed. */
+int netplay_ih_predict(const NetplayInputHist *h, int slot, uint32_t tick, RNetRbFrame *out);
+int netplay_ih_invent(NetplayInputHist *h, int slot, uint32_t tick, RNetRbFrame *out);
 
 /* PsxNetPad ↔ RNetRbFrame: both sticks, controller type and NeGcon pressures. */
 void netplay_ih_pad_to_frame(const PsxNetPad *pad, uint32_t tick, uint8_t predicted,
