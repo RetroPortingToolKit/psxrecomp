@@ -9,6 +9,7 @@
 #include "gpu_hd_textures.h"
 #include "host_keymap.h"
 #include "host_osd.h"
+#include "input_replay.h"
 #include "interrupts.h"
 #include "mdec.h"
 #include "mod_snapshot.h"
@@ -17,6 +18,7 @@
 #include "psx_netplay_rb.h"
 #include "psx_scheduler.h"
 #include "savestate.h"
+#include "sio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -653,6 +655,7 @@ static int do_load(CPUState *cpu, uint32_t tick)
     psx_cycles_resync_after_restore(cpu);
     interrupts_resync_after_restore();
     cdrom_accelerate_after_savestate();
+    if (!psx_netplay_active() && !g_input_replay_on) sio_keep_host_pads();
     psx_frontend_on_savestate_loaded();
     /* The frontend's VRAM restage clears draw tracking. Restore only after
      * it finishes; the existing API validates both pack and restored VRAM. */

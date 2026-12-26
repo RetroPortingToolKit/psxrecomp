@@ -12,6 +12,8 @@
  *     mounted, when the state is refused after the mount, or when its header
  *     is not this build's;
  *   - netplay, and a recorded input replay, see only the mounted disc;
+ *   - a player's own load keeps the controllers that are plugged in; a load
+ *     for netplay or a replay takes the ones of the state;
  *   - only a player's own load takes a state from another build, and the slot
  *     check gives the same answer;
  *   - the BIOS folder is named after the booted image, and its old states
@@ -126,6 +128,8 @@ void cdrom_disc_restore_end(int keep) {
     if (keep) s_mounted = s_mount_disc;
 }
 void cdrom_accelerate_after_savestate(void) {}
+static int s_pads_kept;
+void sio_keep_host_pads(void) { s_pads_kept++; }
 
 /* ---- stub machine and frontend ------------------------------------------- */
 
@@ -288,6 +292,30 @@ static void disc_change_then_relaunch(CPUState* cpu) {
     /* What is saved next is named for the disc now in the drive. */
     CHECK(savestate_slot_path(2, path, sizeof(path)) && strstr(path, "_disc2_slot02.pst"));
     unplant(2, 2);
+}
+
+static void host_side_of_a_load(CPUState* cpu) {
+    const uint8_t* blob = (const uint8_t*)kExternalState;
+    plant(0, 3, T_NEW);
+    launch(1, 1);
+    s_pads_kept = 0;
+    CHECK(load(cpu, 3) && s_pads_kept == 1);
+    s_load_result = 0;
+    CHECK(!load(cpu, 3) && s_pads_kept == 1);
+    s_load_result = 1;
+    g_input_replay_on = 1;
+    CHECK(load(cpu, 3) && s_pads_kept == 1);
+    g_input_replay_on = 0;
+    cpu->pc = 0x80010000u;
+    CHECK(savestate_request_load_protocol(3));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(cpu->pc == RESUME_PC && s_pads_kept == 1);
+    CHECK(load(cpu, 3) && s_pads_kept == 2);
+    cpu->pc = 0x80010000u;
+    CHECK(savestate_request_load_blob_protocol(blob, sizeof(kExternalState) - 1));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(cpu->pc == RESUME_PC && s_pads_kept == 2);
+    unplant(0, 3);
 }
 
 static void nonidentity_program_tokens(CPUState* cpu) {
@@ -556,6 +584,7 @@ int main(int argc, char** argv) {
 
     disc_change_then_relaunch(&cpu);
     own_disc_wins(&cpu);
+    host_side_of_a_load(&cpu);
     nonidentity_program_tokens(&cpu);
     newest_other_disc();
     refusals_keep_the_disc(&cpu);

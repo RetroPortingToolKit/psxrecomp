@@ -24,6 +24,7 @@
 #include "psx_rewind.h"
 #include "psx_savestate_menu.h"
 #include "psx_scheduler.h"
+#include "sio.h"
 #if defined(PSX_HAS_RECOMP_NET)
 #include "netplay_state_digest.h"
 #endif
@@ -1481,6 +1482,8 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
              * Init, seeks) so the picture does not freeze for ~1s after the
              * restored frame presents. */
             cdrom_accelerate_after_savestate();
+            /* The player's own load of a slot keeps the player's controllers. */
+            if (path[0] && load_any_build()) sio_keep_host_pads();
             /* Netplay post-load barrier observes this before the longjmp. */
             s_load_completed = 1;
             if (s_anchor_wait_load) {
