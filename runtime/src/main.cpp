@@ -12709,7 +12709,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * SwapBuffers blocks ~1.5 s per present, dragging the whole
      * emulation to ~0.7 fps for minutes (freeze dump 1781045865:
      * 8/8 main-thread samples inside wglSwapBuffers). If presents
-     * block pathologically several times in a row, drop driver vsync
+     * block pathologically several times together, drop driver vsync
      * for the rest of the session; wall-clock pacing takes over. */
     {
         latency_ring_mark(LAT_SWAP_BEGIN);
@@ -12720,7 +12720,9 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         netplay_note_present();
         const Uint64 freq = SDL_GetPerformanceFrequency();
         const Uint64 present_ms = (t1 >= t0 && freq) ? ((t1 - t0) * 1000u) / freq : 0;
-        if (!psx_present_vsync_disabled() && present_ms > 250) {
+        if (!psx_present_vsync_disabled() && present_ms <= 250) {
+            psx_present_note_normal();
+        } else if (!psx_present_vsync_disabled()) {
             if (psx_present_note_slow() >= 3 &&
                 SDL_RenderSetVSync(sdl_renderer, 0) == 0) {
                 psx_present_disable_vsync();
