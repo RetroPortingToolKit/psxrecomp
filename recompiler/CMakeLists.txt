@@ -1965,6 +1965,14 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
     endforeach()
 endif()
 
+# The shared file writer without the rest of recomp-persistence-core: the
+# command line tools need no zlib.
+add_library(psx_atomic_file STATIC
+  "${RECOMP_SHARED_CORE_ROOT}/recomp-persistence-core/src/atomic_file.c")
+target_include_directories(psx_atomic_file PUBLIC
+  "${RECOMP_SHARED_CORE_ROOT}/recomp-persistence-core/include")
+target_compile_features(psx_atomic_file PRIVATE c_std_11)
+
 # Every target compiling the compatibility facade resolves into the shared decoder.
 get_property(_shared_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _shared_targets)
@@ -1974,6 +1982,9 @@ foreach(_target IN LISTS _shared_targets)
   endif()
   if("${_sources}" MATCHES "(iso_reader|cue_sheet)[.]cpp")
     target_link_libraries(${_target} PRIVATE recomp-image-core::core)
+  endif()
+  if("${_sources}" MATCHES "config_loader[.]cpp")
+    target_link_libraries(${_target} PRIVATE psx_atomic_file)
   endif()
 endforeach()
 

@@ -178,6 +178,9 @@ fixture=fixture.replace('#include "../src/', '#include "'+(root/'runtime/src').a
 a.work.mkdir(parents=True,exist_ok=True);cpp=a.work/'composition.cpp';cpp.write_text(fixture,encoding='utf-8');exe=a.work/'composition.exe'
 command=[a.compiler,'-std=c++17','-O0','-UNDEBUG','-DRECOMP_LAUNCHER','-DFMT_HEADER_ONLY=1','-DPSX_PLAYER_SETTINGS_REAL_HOST=1']
 command+=['-I'+str(root/part) for part in ('runtime/include','recompiler/src','recompiler/include','recompiler/lib/fmt/include','recompiler/lib/toml11')]
+persistence=root/'external/shared-cores/recomp-persistence-core';writer=a.work/'atomic_file.o'
+subprocess.run([a.compiler,'-x','c','-std=c11','-I'+str(persistence/'include'),'-c',str(persistence/'src/atomic_file.c'),'-o',str(writer)],check=True)
+command+=['-I'+str(persistence/'include'),str(writer)]
 command+=['-I'+str(a.ui/'src'),str(cpp),str(root/'recompiler/src/config_loader.cpp'),str(root/'recompiler/src/ps1_exe_parser.cpp'),str(root/'runtime/src/host_enhancements.c'),'-o',str(exe)]
 result=subprocess.run(command,text=True,encoding='utf-8',errors='replace')
 if result.returncode:raise SystemExit(result.returncode)

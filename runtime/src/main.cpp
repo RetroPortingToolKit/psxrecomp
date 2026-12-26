@@ -62,6 +62,7 @@ static bool s_replay_terminal_boundary;
 #include "psx_sha256.h"
 #include "psx_openxr.h"
 #include "atomic_file_write.h"
+#include "psx_player_file.h"
 #include "openxr_ready_state.h"
 #include "psx_rewind.h"
 #include "psx_savestate_menu.h"
@@ -3333,6 +3334,8 @@ static void keep_stored_card_paths(const char* argv0,
     save.has_memcard1_path = stored.has_memcard1_path;
     save.memcard2_path = anchor_card_path(argv0, stored.memcard2_path);
     save.has_memcard2_path = stored.has_memcard2_path;
+    /* Places that could not be read are not "none": nothing may be saved. */
+    if (stored.not_loaded()) save.unreadable = true;
 }
 
 static std::filesystem::path read_cached_path(const char* argv0, const char* filename) {
@@ -3349,12 +3352,12 @@ static std::filesystem::path read_cached_path(const char* argv0, const char* fil
 
 static void write_cached_path(const char* argv0, const char* filename,
                               const std::filesystem::path& path) {
-    std::ofstream f(sidecar_cfg_path(argv0, filename), std::ios::trunc);
     // Relative inside the game folder so a moved portable folder still works;
     // read_cached_path anchors relative paths on the exe directory.
-    if (f.is_open())
-        f << PSXRecompV4::host_path_forward_slashes(
-                 PSXRecompV4::relative_to_folder(path, exe_dir_from_argv(argv0))) << "\n";
+    (void)psx::write_player_file(
+        sidecar_cfg_path(argv0, filename),
+        PSXRecompV4::host_path_forward_slashes(
+            PSXRecompV4::relative_to_folder(path, exe_dir_from_argv(argv0))) + "\n");
 }
 
 /* Nobody is at the screen: never block on a modal dialog or a file picker. */
@@ -3377,6 +3380,14 @@ static void launcher_warning(const char* title, const std::string& msg) {
     // macOS and Linux users with a silent exit (v0.4.0 macOS report, 2026-09-15).
     if (!frontend_unattended()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, title, msg.c_str(), NULL);
 }
+
+#if defined(RECOMP_LAUNCHER)
+static void warn_settings_not_saved() {
+    launcher_warning("Settings not saved",
+        "settings.toml could not be written, so your changes count for this run only. "
+        "The file keeps what it held.");
+}
+#endif
 
 static void launcher_info(const char* title, const std::string& msg) {
     std::fprintf(stderr, "%s: %s\n", title, msg.c_str());
@@ -6748,19 +6759,15 @@ static void load_input_config(const char* argv0) {
 
     namespace fs = std::filesystem;
     fs::path config_path = exe_dir_from_argv(argv0) / "input.ini";
-    std::error_code ec;
-    if (!fs::exists(config_path, ec)) {
-        std::ofstream out(config_path, std::ios::binary);
-        if (out) out << default_input_ini_text();
+    std::string text;
+    const psx::PlayerFile file = psx::read_player_file(config_path, text);
+    if (file == psx::PlayerFile::Missing)
+        (void)psx::write_player_file(config_path, default_input_ini_text());
+    if (file != psx::PlayerFile::Read) {
         psx_keybinds_init(argv0);
         return;
     }
-
-    std::ifstream in(config_path);
-    if (!in) {
-        psx_keybinds_init(argv0);
-        return;
-    }
+    std::istringstream in(text);
 
     bool controller_enabled = true;
     std::string section;
@@ -19930,7 +19937,7 @@ void ovl_look_posted_reset(void) {
     if (ovl_look_saves()) {
         try {
             us = PSXRecompV4::load_user_settings(g_overlay_settings_path);
-            have = !us.parse_error;
+            have = !us.not_loaded();
         } catch (...) {
         }
     }
@@ -21868,6 +21875,9 @@ int main(int argc, char** argv) {
     std::string settings_bios_storage;  /* must outlive resolve_bios_for_runtime */
     std::string netplay_player_name;     /* [netplay] player_name from settings.toml */
     bool has_netplay_player_name = false;
+#if defined(RECOMP_LAUNCHER)
+    bool settings_not_loaded = false;    /* settings.toml is there, but was not read */
+#endif
     {
         std::filesystem::path settings_path =
             exe_dir_from_argv(argv[0]) / "settings.toml";
@@ -21918,9 +21928,13 @@ int main(int argc, char** argv) {
             std::error_code rn_ec;
             std::filesystem::path bad = settings_path;
             bad += ".bad";
-            std::filesystem::remove(bad, rn_ec);
-            rn_ec.clear();
+            /* An earlier broken file may be the one with the player's choices. */
+            for (int n = 2; std::filesystem::exists(bad, rn_ec); ++n) {
+                bad = settings_path;
+                bad += ".bad" + std::to_string(n);
+            }
             std::filesystem::rename(settings_path, bad, rn_ec);
+            us.parse_error = (bool)rn_ec;
             launcher_warning("Settings file ignored",
                 "settings.toml has a TOML syntax error, so ALL settings in it were "
                 "ignored this run (renderer, BIOS/disc paths, everything).\n\n" +
@@ -21929,6 +21943,14 @@ int main(int argc, char** argv) {
                 "\n\nFix the syntax error and restore the file, or set your options "
                 "again from the launcher (a fresh settings.toml will be written).");
         }
+        if (us.unreadable)
+            launcher_warning("Settings not loaded",
+                "settings.toml is there but could not be opened, so this run uses the "
+                "game's own settings. The file was not changed:\n" + settings_path.string() +
+                "\n\nClose the program that is using it, then start the game again.");
+#if defined(RECOMP_LAUNCHER)
+        settings_not_loaded = us.not_loaded();
+#endif
         if (us.has_skip_launcher)  skip_launcher_setting = us.skip_launcher;
         /* A start that skips the launcher by this setting alone is scripted
          * too: a refusal must not open a box there. */
@@ -22511,6 +22533,8 @@ int main(int argc, char** argv) {
             const bool bios_choice_supported =
                 psx_bios_has_selectable() != 0 || psx_bios_registry_count == 0;
             PSXRecompV4::UserSettings seed;
+            /* These are then the title's values, not the player's. */
+            seed.unreadable = settings_not_loaded;
             /* Netplay session BIOS is match-only; never overwrite seed/bios.cfg. */
             std::filesystem::path match_session_bios_path;
             bool match_session_bios_set = false;
@@ -23160,8 +23184,9 @@ int main(int argc, char** argv) {
                     if (cli_memcard_dir)
                         keep_stored_card_paths(argv[0], save, PSXRecompV4::load_user_settings(
                             exe_dir_from_argv(argv[0]) / "settings.toml"));
-                    (void)PSXRecompV4::save_user_settings(
-                        exe_dir_from_argv(argv[0]) / "settings.toml", save);
+                    if (!PSXRecompV4::save_user_settings(
+                            exe_dir_from_argv(argv[0]) / "settings.toml", save))
+                        warn_settings_not_saved();
                 }
                 std::fprintf(stdout, "psxrecomp: launcher closed; exiting.\n");
                 /* Not a refusal, but it ends before the first frame like one;
@@ -23324,8 +23349,9 @@ int main(int argc, char** argv) {
                     if (cli_memcard_dir)
                         keep_stored_card_paths(argv[0], save, PSXRecompV4::load_user_settings(
                             exe_dir_from_argv(argv[0]) / "settings.toml"));
-                    (void)PSXRecompV4::save_user_settings(
-                        exe_dir_from_argv(argv[0]) / "settings.toml", save);
+                    if (!PSXRecompV4::save_user_settings(
+                            exe_dir_from_argv(argv[0]) / "settings.toml", save))
+                        warn_settings_not_saved();
                 }
             }
         }
@@ -25987,7 +26013,8 @@ soft_return_lobby:
                     us.has_bios_path = false;
                     write_cached_path(argv[0], "bios.cfg", {});
                 }
-                (void)PSXRecompV4::save_user_settings(settings_path, us);
+                if (!PSXRecompV4::save_user_settings(settings_path, us))
+                    warn_settings_not_saved();
             }
             g_video_renderer = ls.renderer;
             /* The internal resolution, screen model, scanlines, filtering,
