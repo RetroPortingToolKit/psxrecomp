@@ -401,7 +401,7 @@ void host_osd_push(const char *msg, int duration_ms) {
 #else
     if (!msg || !msg[0]) return;
     if (duration_ms <= 0) duration_ms = OSD_DEFAULT_MS;
-    snprintf(s_msg, sizeof(s_msg), "%s", msg);
+    host_osd_ascii(s_msg, sizeof(s_msg), msg);
     s_expire_ms = SDL_GetTicks() + (Uint32)duration_ms;
     s_active = 1;
     s_needs_clear = 0;
@@ -433,7 +433,7 @@ void host_osd_set_status(const char *msg) {
         s_status_dirty = 1;
         return;
     }
-    snprintf(s_status_msg, sizeof(s_status_msg), "%s", msg);
+    host_osd_ascii(s_status_msg, sizeof(s_status_msg), msg);
     s_status_active = 1;
     s_status_dirty = 1;
     s_needs_clear = 0;
