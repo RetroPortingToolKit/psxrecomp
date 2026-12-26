@@ -85,7 +85,7 @@ int psx_stderr_async_start(void) {
         s_orig_fd = s_read_fd = -1;
         return 0;
     }
-    if (SA_DUP2(fds[1], 2) != 0) {
+    if (SA_DUP2(fds[1], 2) < 0) {
         /* Could not redirect: close the write end so the reader ends, keep stderr as it was. */
         SA_CLOSE(fds[1]);
 #ifdef _WIN32
