@@ -139,9 +139,12 @@ int main(void) {
         assert(a_value==42 && b_value==71 && observers==before_observers+1);
         /* Final dispatch checks run against restored guest and host state.
          * A refused load and its silent rollback do not split diagnostics. */
+        assert(!boot_state_load_unfinished());
         assert(!boot_state_load_buffer_checked(saved,len,123,0x801b0000,&cpu,refuse_restored_pc));
+        assert(boot_state_load_unfinished());
         assert(observers==before_observers+1);
         assert(boot_state_load_buffer_quiet(saved,len,123,0x801b0000,&cpu));
+        assert(!boot_state_load_unfinished());
         assert(observers==before_observers+1);
         assert(boot_state_load_buffer_checked(saved,len,123,0x801b0000,&cpu,accept_restored_pc));
         assert(observers==before_observers+2);

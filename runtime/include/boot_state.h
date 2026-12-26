@@ -223,7 +223,8 @@ int  boot_state_load_buffer(const uint8_t* file, size_t file_len,
 /* Transactional frontend loads: judge the resume PC using restored RAM before
  * notifying successful-load observers. If accept refuses, the machine has
  * been applied; the caller MUST restore its pre-load rollback image quietly.
- * Structural/integrity refusals still leave the machine untouched. */
+ * Structural/integrity refusals leave the machine untouched, so there is
+ * nothing to restore then: boot_state_load_unfinished() tells the two apart. */
 typedef int (*BootStateResumeAccept)(uint32_t pc);
 int boot_state_load_buffer_checked(const uint8_t* file, size_t file_len,
                                    uint32_t bios_checksum, uint32_t entry_pc,
@@ -235,6 +236,9 @@ int boot_state_load_checked(const char* path, uint32_t bios_checksum,
 int boot_state_load_buffer_quiet(const uint8_t* file, size_t file_len,
                                  uint32_t bios_checksum, uint32_t entry_pc,
                                  CPUState* cpu);
+/* 1 when a refused load has changed the machine and no load has completed
+ * since. */
+int boot_state_load_unfinished(void);
 
 /* Header-only integrity check (no section inflate/apply). Returns 1 if this
  * build can load the image; 0 and fills reason (when non-NULL) on reject. */

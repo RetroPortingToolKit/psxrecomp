@@ -11,7 +11,7 @@
 
 static CPUState machine;
 static int function_entry_active, provider_ready = 1, capture_fails;
-static int capture_calls, load_attempts, quiet_rollbacks, observations;
+static int capture_calls, load_attempts, quiet_rollbacks, observations, unfinished;
 static int frontend_restores, cycle_restores, gpu_present_resets, cd_restores, resumes;
 static uint32_t hd_live;
 static size_t hd_blob_size = 8;
@@ -70,14 +70,17 @@ static int restore_image(const uint8_t *data,size_t len,CPUState *cpu) {
 int boot_state_load_buffer_checked(const uint8_t *data,size_t len,uint32_t bios,
                                    uint32_t entry,CPUState *cpu,BootStateResumeAccept accept) {
     assert(bios==123 && entry==0x801b0000u); ++load_attempts;
-    if(!restore_image(data,len,cpu) || (accept && !accept(cpu->pc)))return 0;
+    if(!restore_image(data,len,cpu))return 0;
+    unfinished=accept && !accept(cpu->pc);
+    if(unfinished)return 0;
     ++observations; return 1;
 }
 int boot_state_load_buffer_quiet(const uint8_t *data,size_t len,uint32_t bios,
                                  uint32_t entry,CPUState *cpu) {
-    assert(bios==123 && entry==0x801b0000u); ++quiet_rollbacks;
+    assert(bios==123 && entry==0x801b0000u); ++quiet_rollbacks; unfinished=0;
     return restore_image(data,len,cpu);
 }
+int boot_state_load_unfinished(void) { return unfinished; }
 
 static void capture(uint32_t tick,uint32_t value) {
     machine.pc=0x80025070u; machine.gpr[4]=value;
@@ -134,11 +137,16 @@ int main(void) {
     assert(s_count==1 && s_frame==10 && rbe_snap_ring_has(s_ring,10));
     assert(hd_live==303 && s_hd_bytes==8); /* rejected target preserves live provenance */
     assert(frontend_restores==1 && cycle_restores==1 && gpu_present_resets==1 && cd_restores==1);
+    /* A target refused before it applies leaves nothing to undo. */
+    assert(rbe_snap_ring_store(s_ring,10,malloc(4),4));
+    choose_first(); psx_rewind_poll(&machine,machine.pc);
+    assert(machine.pc==0x80025074u && machine.gpr[4]==303);
+    assert(load_attempts==3 && quiet_rollbacks==1 && observations==1 && resumes==1);
     /* Failure to obtain rollback refuses before the target ever applies. */
     machine.gpr[4]=404; choose_first(); capture_fails=1;
     psx_rewind_poll(&machine,machine.pc);
     assert(machine.pc==0x80025074u && machine.gpr[4]==404);
-    assert(load_attempts==2 && quiet_rollbacks==1 && observations==1 && resumes==1);
+    assert(load_attempts==3 && quiet_rollbacks==1 && observations==1 && resumes==1);
     assert(s_count==1 && s_frame==10 && rbe_snap_ring_has(s_ring,10));
     capture_fails=0;
     /* Replacement at the same tick, normal depth eviction and branching all
