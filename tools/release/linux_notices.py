@@ -1,20 +1,21 @@
 """Notices for the third-party code a Linux AppImage payload carries.
 
 The Windows collector attributes MinGW DLLs and the static CRT to MSYS2
-packages. A Linux runtime links glibc, libstdc++, libgcc_s, libGL and zlib
-dynamically from the host, so those need no copy; what it carries is the same
-statically compiled third-party source the Windows executable does (Dear ImGui,
-stb, tinyfiledialogs, font8x8, ...), found by the same reviewed catalog
-(licenses/static/SOURCES.json), plus SDL when it is linked statically.
+packages. A Linux runtime carries the same statically compiled third-party
+source the Windows executable does (Dear ImGui, stb, tinyfiledialogs, font8x8,
+...), found by the same reviewed catalog (licenses/static/SOURCES.json), plus
+SDL when it is linked statically. Libraries the payload ships as files, such as
+those of a frozen Python helper, are attributed to the package they came from
+(shared_libraries.py). glibc, libstdc++, libGL and zlib used from the host need
+no copy.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import re
 import shutil
-import struct
 
+from .shared_libraries import collect_shared_libraries, read_elf
 from .windows_notices import (STATIC_LIBRARIES, digest, static_library_evidence,
                               static_third_party)
 
@@ -25,28 +26,6 @@ _NEEDED_SONAMES = {
     'winpthreads': (), 'libstdc++': ('libstdc++.',), 'libgomp': ('libgomp.',),
     'libquadmath': ('libquadmath.',), 'libatomic': ('libatomic.',),
 }
-
-
-def elf_needed(data):
-    """DT_NEEDED sonames of an ELF64 little-endian image."""
-    if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
-        return []
-    shoff = struct.unpack_from('<Q', data, 0x28)[0]
-    shentsize, shnum = struct.unpack_from('<HH', data, 0x3A)
-    sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
-    needed = []
-    for _, kind, _, _, offset, size, link, _, _, entsize in sections:
-        if kind != 6 or not entsize:   # SHT_DYNAMIC
-            continue
-        strings = sections[link][4]
-        for index in range(size // entsize):
-            tag, value = struct.unpack_from('<qQ', data, offset + index * entsize)
-            if tag == 0:
-                break
-            if tag == 1:   # DT_NEEDED
-                start = strings + value
-                needed.append(data[start:data.index(b'\0', start)].decode('latin-1'))
-    return needed
 
 
 def sdl_licence(build_dir, cache):
@@ -70,17 +49,33 @@ def sdl_licence(build_dir, cache):
     return None
 
 
-def collect_linux_notices(stage: Path, build_dir: Path, cache: dict, *, sdl_backends=None):
+def sdl_version(build_dir, cache):
+    """The version of the SDL the runtime build linked, from its CMake package."""
+    deps = Path(cache.get('FETCHCONTENT_BASE_DIR') or Path(build_dir) / '_deps')
+    for major in ('3', '2'):
+        prefix = cache.get(f'SDL{major}_DIR')
+        for folder in (Path(prefix) if prefix else None, deps / f'sdl{major}-build'):
+            for name in (f'SDL{major}ConfigVersion.cmake', f'sdl{major}-config-version.cmake'):
+                if folder is not None and (folder / name).is_file():
+                    found = re.search(r'^set\(PACKAGE_VERSION "([^"]+)"\)',
+                                      (folder / name).read_text(encoding='utf-8'), re.MULTILINE)
+                    if found:
+                        return found[1]
+    return None
+
+
+def collect_linux_notices(stage: Path, build_dir: Path, cache: dict, *, sdl_backends=None,
+                          vendor_hashes=(), built_libraries=None):
     """Copy every required notice into licenses/linux; fail on unattributed code."""
-    attributed = set()
     output = stage / 'licenses/linux'
+    attributed, shipped = collect_shared_libraries(stage, vendor_hashes=vendor_hashes,
+                                                   built_libraries=built_libraries)
     detected = static_library_evidence(stage, attributed, sdl_backends, formats=('elf',))
     needed_by = {}
     for binary in stage.rglob('*'):
-        if binary.is_file() and not binary.is_symlink():
-            with binary.open('rb') as stream:
-                if stream.read(4) == b'\x7fELF':
-                    needed_by[binary.relative_to(stage).as_posix()] = elf_needed(binary.read_bytes())
+        image = read_elf(binary)
+        if image is not None:
+            needed_by[binary.relative_to(stage).as_posix()] = image.needed
     staged, evidence_rows = {}, []
     for library, label, _, _, _ in STATIC_LIBRARIES:
         for binary, found in detected.get(library, []):
@@ -119,10 +114,12 @@ def collect_linux_notices(stage: Path, build_dir: Path, cache: dict, *, sdl_back
     (output / 'static-libraries.tsv').write_text(
         'binary\tlibrary\tarchive_or_source\tpackage\tversion\tevidence_or_notice\n' +
         '\n'.join(sorted(evidence_rows)) + ('\n' if evidence_rows else ''), encoding='utf-8')
-    hosts = sorted({name for names in needed_by.values() for name in names})
+    hosts = sorted({name for names in needed_by.values() for name in names} - shipped)
     (output / 'README.txt').write_text(
         'Notices for third-party code compiled into the binaries of this AppImage, found by the\n'
         'reviewed catalog in static-SOURCES.json; static-libraries.tsv names the binary and the\n'
-        'evidence for each. These host libraries are loaded from the system, not shipped:\n'
+        'evidence for each. shared-libraries.tsv names the package and licence text of each\n'
+        'library shipped as a file in the payload, deployed-libraries.tsv those in usr/lib.\n'
+        'These libraries are loaded by name; those not listed there come from the system:\n'
         + ''.join('  ' + name + '\n' for name in hosts), encoding='utf-8')
     return sorted(str(path) for path in staged)
