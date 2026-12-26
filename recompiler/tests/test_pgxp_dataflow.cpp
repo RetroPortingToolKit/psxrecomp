@@ -183,6 +183,30 @@ int main() {
     CHECK(summaries.at(0x100).stored&PgxpMemoryRoot); // no-GTE LW/SW is NOT plain
     caller.blocks[0].instructions[1].word=0x0c000080;
     CHECK(pgxp_operation_summaries({caller,callee}).at(0).opaque);
+    // A chain listed callers first: each round brings the last function's roots
+    // one call nearer to the first, through a loop in every function.
+    std::vector<PgxpOperationFunction> chain;
+    for(uint32_t n=0;n<20;++n) {
+        const uint32_t at=0x1000u*(n+1u);
+        const uint32_t word=n<19?0x0c000000u|((at+0x1000u)>>2):i(43,4,8);
+        PgxpOperationFunction f;f.address=at;
+        f.blocks={{at,{{at,word}},{at,at+0x10u}},{at+0x10u,{{at+0x10u,0x03e00008}},{},true}};
+        chain.push_back(f);
+    }
+    summaries=pgxp_operation_summaries(chain);
+    CHECK(summaries.at(0x1000).stored==(UINT64_C(1)<<8) && !summaries.at(0x1000).opaque);
+    chain.back().opaque=true; // and so does a function nobody can describe
+    summaries=pgxp_operation_summaries(chain);
+    CHECK(summaries.at(0x1000).opaque && summaries.at(0x13000).opaque);
+    // Thousands of opaque aliases of one large body must cost nothing: walking
+    // it for each of them took minutes on a real program.
+    auto body=std::make_shared<std::vector<PgxpFlowBlock>>();
+    for(uint32_t n=0;n<5000;++n)
+        body->push_back({0x100000u+n*8u,{{0x100000u+n*8u,i(9,8,8,1)}},{0x100000u+(n+1u)%5000u*8u}});
+    std::vector<PgxpOperationFunction> aliases(5000);
+    for(uint32_t n=0;n<5000;++n){aliases[n].address=0x100000u+n*8u;aliases[n].opaque=true;aliases[n].shared_blocks=body;}
+    summaries=pgxp_operation_summaries(aliases);
+    CHECK(summaries.size()==5000 && summaries.at(0x100008).opaque);
     // Incoming affine receipts cannot survive a CFG edge that publishes an
     // equal-bit replacement of their old canonical source. Keep this compiler
     // analysis check in its normal C++ target, outside runtime no-unwind tests.
