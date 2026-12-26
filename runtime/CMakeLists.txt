@@ -2371,6 +2371,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_include_directories(bios_hle_plan_test PRIVATE include)
     add_test(NAME bios_hle_plan_test COMMAND bios_hle_plan_test)
 
+    # OpenBIOS writes through a NULL memset/memcpy that the retail kernel
+    # refuses, over its own exception vector. Drives the real
+    # g_psx_bios_hle_hook pointer.
+    add_executable(bios_libc_null_guard_test
+        tests/test_bios_libc_null_guard.c
+        src/bios_hle.c)
+    target_include_directories(bios_libc_null_guard_test PRIVATE include)
+    # Keeps psx_cpu_charge an external call, so the test can stand in for the
+    # cycle machinery.
+    target_compile_definitions(bios_libc_null_guard_test PRIVATE PSX_OVERLAY_DLL_BUILD)
+    add_test(NAME bios_libc_null_guard_test COMMAND bios_libc_null_guard_test)
+
     # Every func_override failure mode is silent at runtime: a registration
     # that is never consulted, a package override that survives clear-mods
     # (a netplay divergence), a residency guard that corrupts instead of

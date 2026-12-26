@@ -39,6 +39,7 @@
 #include "psx_cycles.h"
 
 #include <stddef.h>
+#include <string.h>
 
 /* fntrace.c — game-entry handoff latch (drives the boot turbo window). */
 extern int fntrace_is_game_started(void);
@@ -52,6 +53,7 @@ int (*g_psx_bios_hle_hook)(struct CPUState* cpu, uint32_t phys) = NULL;
 static int s_call_hle_on     = 0;   /* service kernel calls in HLE */
 static int s_boot_skip_on    = 0;   /* one-shot shell intercept */
 static int s_shell_skipped   = 0;   /* boot skip already fired */
+static int s_null_guard_on   = 0;   /* refuse retail-refused libc writes */
 
 /* Per-image anchors come from the LINKED recompiled BIOS itself
  * (psx_bios_image, emitted into <stem>_dispatch.c from the BIOS profile's
@@ -285,6 +287,42 @@ static int hle_service_b0(CPUState* cpu, uint32_t fn)
     }
 }
 
+/* ── retail's refusals in the libc writers ───────────────────────────────── */
+
+/* The retail kernel's A0 copy and fill routines do nothing when the guarded
+ * pointer is NULL or the length is negative (PSX-SPX, "BIOS Memory
+ * Fill/Copy/Compare"). OpenBIOS's ones write anyway, from address 0 upward:
+ * over the exception vector and the kernel. A game that relies on the retail
+ * refusal then loses its interrupts and stops (measured: a sound-buffer
+ * memset(NULL, 0, 0x85E00) at start-up). Return 1 iff the call is one the
+ * retail kernel refuses; a call it would perform stays LLE, byte and cycle. */
+static int hle_refused_libc_write(CPUState* cpu, uint32_t fn)
+{
+    uint32_t guarded, len, v0;
+    switch (fn) {
+    case 0x27u: /* bcopy(src, dst, len): retail tests src and returns it */
+    case 0x2Au: /* memcpy(dst, src, len) */
+    case 0x2Cu: /* memmove(dst, src, len) */
+        guarded = cpu->gpr[4]; len = cpu->gpr[6]; v0 = guarded; break;
+    case 0x28u: /* bzero(dst, len) */
+        guarded = cpu->gpr[4]; len = cpu->gpr[5];
+        v0 = (len == 0u || len > 0x7FFFFFFFu) ? 0u : guarded; break;
+    case 0x2Bu: /* memset(dst, byte, len) */
+        guarded = cpu->gpr[4]; len = cpu->gpr[6];
+        v0 = (len == 0u || len > 0x7FFFFFFFu) ? 0u : guarded; break;
+    default:
+        return 0;
+    }
+    if (guarded != 0u && len <= 0x7FFFFFFFu) return 0;
+    /* A guest that installed its own routine owns its behavior: only the
+     * kernel's ROM routine is stood in for. */
+    if ((cpu->read_word(0xA0000200u + fn * 4u) & 0x1FF80000u) != 0x1FC00000u)
+        return 0;
+    cpu->gpr[2] = v0;
+    psx_cpu_charge(24u); /* vector stub, table jump, the two tests */
+    return 1;
+}
+
 /* ── boot shell-skip ─────────────────────────────────────────────────────── */
 
 static int hle_boot_shell_skip(CPUState* cpu)
@@ -317,8 +355,13 @@ static int bios_hle_dispatch(struct CPUState* cpu, uint32_t phys)
                    handled ? PSX_HLE_ROUTE_HLE : PSX_HLE_ROUTE_LLE);
         return handled;
     }
+    if (phys == 0xA0u && s_null_guard_on &&
+        hle_refused_libc_write(cpu, cpu->gpr[9])) {
+        hle_record(0xA0u, cpu->gpr[9], cpu, cpu->gpr[2], PSX_HLE_ROUTE_HLE);
+        return 1;
+    }
     if (phys == 0xA0u || phys == 0xC0u) {
-        /* No A0/C0 services implemented in v1 — observe + fall through. */
+        /* No other A0/C0 services in v1 — observe + fall through. */
         hle_record(phys, cpu->gpr[9], cpu, 0u, PSX_HLE_ROUTE_LLE);
         return 0;
     }
@@ -355,8 +398,13 @@ void psx_bios_hle_configure(int call_hle, int boot_skip)
      * shell-skip latch must arm again or peers run the interactive shell and
      * appear hung after netplay lockstep. */
     s_shell_skipped = 0;
+    /* Not an option: a property of the image. Retail refuses these calls
+     * itself, so only OpenBIOS needs it. */
+    s_null_guard_on = psx_bios_image.image_id != NULL &&
+                      strcmp(psx_bios_image.image_id, "OPENBIOS") == 0;
     g_psx_bios_hle_hook =
-        (s_call_hle_on || s_boot_skip_on) ? &bios_hle_dispatch : NULL;
+        (s_call_hle_on || s_boot_skip_on || s_null_guard_on)
+            ? &bios_hle_dispatch : NULL;
 }
 
 int psx_bios_hle_enabled(void)           { return s_call_hle_on; }
