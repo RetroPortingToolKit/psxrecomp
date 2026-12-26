@@ -48,7 +48,8 @@ def main():
         if include: flags+=['-I',include]
     sources=[('probe',args.fixture.resolve() if args.fixture else fw/'runtime/tests/test_gl_texture_filter.c'),
              ('sw',fw/'runtime/src/gpu_sw_renderer.c'),
-             ('rp',fw/'runtime/src/render_pass_plan.c')]
+             ('rp',fw/'runtime/src/render_pass_plan.c'),
+             ('crc',fw/'runtime/src/crc32.c')]
     if (fw/'runtime/src/psx_openxr.c').exists():
         sources.append(('xr',fw/'runtime/src/psx_openxr.c'))
     if (fw/'runtime/src/render_thread.c').exists():

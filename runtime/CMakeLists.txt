@@ -1504,7 +1504,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     # VRAM residency, portable tracking state, and bounded asynchronous decode.
     add_executable(hd_texture_pack_test
         tests/test_hd_texture_pack.cpp
-        src/hd_texture_pack.cpp)
+        src/hd_texture_pack.cpp
+        src/crc32.c)
     target_include_directories(hd_texture_pack_test PRIVATE include)
     find_package(Threads REQUIRED)
     target_link_libraries(hd_texture_pack_test PRIVATE psx_texture_preload Threads::Threads)
@@ -1530,7 +1531,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(texture_preload_test
         tests/test_texture_preload.cpp
         src/hd_texture_pack.cpp
-        src/hashed_texture_pack.cpp)
+        src/hashed_texture_pack.cpp
+        src/crc32.c)
     target_link_libraries(texture_preload_test PRIVATE
         psx_texture_preload psx_texture_image_decode Threads::Threads)
     add_test(NAME texture_preload_test COMMAND texture_preload_test)
