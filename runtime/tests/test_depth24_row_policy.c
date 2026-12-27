@@ -2,24 +2,27 @@
 #undef NDEBUG
 #endif
 
-/* Executable regression for the depth24 per-row movie upload record.
+/* Executable regression for the depth24 per-row upload record.
  *
  * A 24-bit present reads whatever VRAM holds under the display area. When a
- * movie starts, rows it has not uploaded yet still hold an earlier scene, and
- * a present showed them as a stale border around the movie. gpu.c now keeps
- * one flag per physical VRAM row: the rising edge of MDEC activity clears the
- * flags, each completed CPU-to-VRAM upload in 24-bit mode while MDEC is active
- * sets them, and gpu_depth24_present_row blacks out rows whose flag is clear.
- * With MDEC idle (a 24-bit still image) every row presents as before.
+ * movie follows an earlier scene, rows it has not uploaded yet still hold that
+ * scene, and a present showed them as a stale border around the movie. gpu.c
+ * keeps one flag per physical VRAM row: each completed CPU-to-VRAM upload in
+ * 24-bit mode sets it, a depth change clears all of them, and
+ * gpu_depth24_present_row blacks out rows whose flag is clear while MDEC is
+ * active. With MDEC idle every row presents. MDEC activity never clears the
+ * flags: a game that plays a small animation over a 24-bit still wakes MDEC
+ * after a rest, and the still must stay.
  *
  * Drives the real gpu.c with synthetic VRAM (every byte 0x12, so a decoded
  * pixel is 0xFF121212) and a scripted MDEC activity flag. Checks: a still
  * image stays visible; movie rows not uploaded present black; uploaded rows
- * keep their RGB bytes; a still-to-movie edge drops the old record; uploads
- * wrap at physical row 512; a 24-bit depth change drops the record; the
- * first upload counts even before any present saw MDEC start; a current GPU
- * snapshot preserves valid and invalid rows despite different live coverage;
- * guest VRAM is never changed. The wire data fits the private checkpoint.
+ * keep their RGB bytes; a decoder rest keeps the record; uploads wrap at
+ * physical row 512; a 24-bit depth change drops the record; an upload made
+ * before MDEC starts counts; a current GPU snapshot preserves valid and
+ * invalid rows despite different live coverage; a still survives a rest, small
+ * strips and a snapshot restore; guest VRAM is never changed. The wire data
+ * fits the private checkpoint.
  */
 #include <assert.h>
 #include <stdint.h>
@@ -75,7 +78,7 @@ int main(void) {
     test_streaming = 0;
     check(0, GRAY, "MDEC idle again");
     test_streaming = 1;
-    check(20, BLACK, "still-to-movie edge drops the old record");
+    check(20, GRAY, "a decoder rest keeps the rows already uploaded");
     upload(20, 1);
     check(0, BLACK, "row 0 not uploaded");
     check(20, GRAY, "steady movie keeps the new upload");
@@ -116,6 +119,31 @@ int main(void) {
 
     test_streaming = 0;
     check(21, GRAY, "MDEC idle shows every row");
+
+    /* A still in 24-bit, a rest, then the small strips of an animation on it. */
+    gp1_display_mode(0);
+    gp1_display_mode(0x10);
+    upload(0, 240);
+    test_streaming = 1;
+    upload(10, 16);
+    test_streaming = 0;
+    check(100, GRAY, "still after the first strips");
+    test_streaming = 1;
+    upload(40, 16);
+    check(0, GRAY, "still keeps its first row when the decoder wakes");
+    check(100, GRAY, "still keeps a row no strip touched");
+    check(239, GRAY, "still keeps its last row");
+    check(240, BLACK, "a row nothing uploaded stays black while MDEC runs");
+
+    snapshot_size = gpu_snapshot_bytes();
+    gpu_snapshot_write(snapshot);
+    gp1_display_mode(0);
+    gp1_display_mode(0x10);
+    check(100, BLACK, "depth change drops the still before restore");
+    assert(gpu_snapshot_read(snapshot, snapshot_size));
+    gpu_depth24_on_savestate_loaded();
+    check(100, GRAY, "restored still stays while the strips run");
+    check(240, BLACK, "restored record keeps an unuploaded row black");
     if (vram[20u * 1024u] != 0x1212) {
         printf("FAIL: guest VRAM changed\n");
         failures++;

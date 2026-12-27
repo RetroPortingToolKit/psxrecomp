@@ -2007,8 +2007,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME depth24_present_hold_exec_test COMMAND depth24_present_hold_exec_test)
 
-    # Depth24 movie row record: rows the current movie has not uploaded since
-    # MDEC activity began present black; stills, depth changes and save-state
+    # Depth24 row record: rows not uploaded since the switch to 24-bit present
+    # black while MDEC is active; stills, depth changes and save-state
     # loads behave as documented in the test header.
     add_executable(depth24_row_policy_test
         tests/test_depth24_row_policy.c

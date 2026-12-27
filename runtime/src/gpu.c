@@ -4326,24 +4326,17 @@ static int      s_d24_present_hold = 0; /* vblanks to skip Swap after GP1(07h) *
  * rollback load, so replay != live). */
 static int      s_d24_present_skip = 0;
 static uint32_t s_d24_prev_disp_h = 0;  /* last GP1(07h) band height */
-/* Rows the current 24-bit movie has uploaded. A movie session starts on the
- * rising edge of MDEC activity; rows it has not written yet hold whatever an
- * earlier scene left in VRAM and present black instead. Presentation only:
+/* Rows uploaded since the display entered 24-bit mode. A 24-bit movie that
+ * follows an earlier scene has not written some rows yet: they still hold that
+ * scene's bytes and present black while MDEC is active. Rows of a 24-bit still
+ * count too: a small animation over it wakes MDEC again after a rest and must
+ * not black out the picture around it, so the record is cleared only on a
+ * depth change and a GPU reset, never by MDEC activity. Presentation only:
  * guest VRAM and raw scanout are untouched. Current snapshots retain the row
  * record so restoring a movie preserves both its pixels and its black bars. */
 static uint8_t s_d24_rows[PSX_GPU_VRAM_HEIGHT];
-static int s_d24_streaming;
 static void depth24_reset_rows(void) {
     memset(s_d24_rows, 0, sizeof(s_d24_rows));
-    s_d24_streaming = 0;
-}
-
-static int depth24_update_stream(void) {
-    int active = mdec_recently_active(10);
-    if (active && !s_d24_streaming)
-        memset(s_d24_rows, 0, sizeof(s_d24_rows));
-    s_d24_streaming = active;
-    return active;
 }
 
 static void depth24_note_upload(uint32_t x, uint32_t w);
@@ -4356,9 +4349,7 @@ static void gp0_commit_cpu_to_vram(void) {
                      ((vram_write_x + col) & 1023u)];
     gr_vram_upload_commit(vram_write_x, vram_write_y,
                           vram_write_w, vram_write_h, vram_write_pixels);
-    /* Check the activity edge before marking, so the first upload of a
-     * movie survives even when no present has seen MDEC start yet. */
-    if (gpu_display_is_depth24() && depth24_update_stream())
+    if (gpu_display_is_depth24())
         for (uint32_t row = 0; row < vram_write_h; row++)
             s_d24_rows[(vram_write_y + row) & PSX_GPU_VRAM_Y_MASK] = 1;
     depth24_note_upload(vram_write_x, vram_write_w);
@@ -5253,7 +5244,7 @@ void gpu_depth24_on_savestate_loaded(void) {
      * Upload span / prev_h were restored from the GPU snap. */
     s_d24_present_hold = 0;
     s_d24_present_skip = 0;
-    /* Row coverage and its stream latch were restored with the GPU snapshot.
+    /* Row coverage was restored with the GPU snapshot.
      * Clearing them here would black out already-restored movie pixels. */
 }
 
@@ -5371,7 +5362,7 @@ uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* di, uint32_t x, uint32_t y
 void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out,
                              uint32_t count) {
     uint32_t vy = (di->display_y + y) & PSX_GPU_VRAM_Y_MASK;
-    if (depth24_update_stream() && !s_d24_rows[vy]) {
+    if (!s_d24_rows[vy] && mdec_recently_active(10)) {
         for (uint32_t x = 0; x < count; x++) out[x] = 0xFF000000u;
         return;
     }
@@ -9313,7 +9304,7 @@ static int gpu_snap_emit(PstW *w) {
     WU(s_d24_upload_x1); WI(s_d24_present_hold | 0x200 | (s_d24_present_skip ? 0x100 : 0));
     WU(s_d24_prev_disp_h);
     WU(gpuread_data_last);
-    WU(s_d24_streaming);
+    WU(0); /* reserved: keeps the wire layout */
     /* Pack the presentation row record to keep private checkpoints bounded. */
     for (unsigned first = 0; first < PSX_GPU_VRAM_HEIGHT; first += 32u) {
         uint32_t rows = 0;
@@ -9362,8 +9353,7 @@ static int gpu_snap_parse(PstR *r) {
         ? (s_d24_present_hold & 0x100) != 0
         : (s_d24_present_hold & 0x100) || (s_d24_present_hold & 0xFF) > 0;
     s_d24_present_hold &= 0xFF;
-    RU(s_d24_streaming);
-    s_d24_streaming = s_d24_streaming != 0;
+    RU(u); /* reserved */
     for (unsigned first = 0; first < PSX_GPU_VRAM_HEIGHT; first += 32u) {
         uint32_t rows;
         RU(rows);
