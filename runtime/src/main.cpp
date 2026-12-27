@@ -1734,7 +1734,6 @@ static constexpr double PSX_FRAME_PERIOD_MS = 1000.0 / 59.94;
 static constexpr double PSX_FRAME_PERIOD_MS =
     1000.0 * PSX_VBLANK_CYCLES_NTSC / (double)PSX_BOARD_CPU_HZ;
 #endif
-static constexpr double PSX_PAL_FRAME_HZ = (double)PSX_BOARD_CPU_HZ / PSX_VBLANK_CYCLES_PAL;
 static double        g_guest_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static double        g_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static int           g_host_refresh_display_idx = -2;
@@ -4352,8 +4351,8 @@ static void refresh_host_display_cadence(int force_log, int force_probe) {
 static uint32_t g_video_timing_generation_seen = 0;
 
 static double guest_video_standard_hz(void) {
-    if (psx_video_timing_is_pal()) return PSX_PAL_FRAME_HZ;
-    /* The interlaced period is half a scanline shorter. */
+    /* The live period: an interlaced field differs from a progressive frame. */
+    if (psx_video_timing_is_pal()) return (double)PSX_BOARD_CPU_HZ / g_psx_vblank_cycles;
     return 1000.0 / PSX_FRAME_PERIOD_MS * PSX_VBLANK_CYCLES_NTSC / g_psx_vblank_cycles;
 }
 
