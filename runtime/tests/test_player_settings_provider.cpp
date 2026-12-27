@@ -186,6 +186,7 @@ int main() {
     assert(!again.parse_error && again.has_volume && again.volume==37);
     assert(again.extra_player_settings==prefs.extra_player_settings && again.adaptive_view);
     std::ifstream input(path); std::string text((std::istreambuf_iterator<char>(input)),{});
+    input.close();   // Windows does not replace a file that is open
     const auto audio_table=text.find("[audio]");
     assert(audio_table!=std::string::npos && text.find("[audio]",audio_table+1)==std::string::npos);
     // The actual game.toml parser keeps the renderer enum identities too.
