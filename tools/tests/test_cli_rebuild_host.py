@@ -6,6 +6,7 @@ works on hosts without lutimes (Windows CPython).
 """
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import time
@@ -256,6 +257,69 @@ class PgoTrainAudioTest(unittest.TestCase):
         env = self.train_env(mute_host_audio=False, hide_video=False)
         self.assertNotIn('SDL_AUDIO_DRIVER', env)
         self.assertNotIn('SDL_AUDIODRIVER', env)
+
+
+
+class MovedBuildDirTest(unittest.TestCase):
+    """A game folder that was moved or copied after its setup."""
+
+    PLAYER = ('saves/card1.mcd', 'settings.toml', 'mods/state.toml', 'mods/texture-packs/pack/a.png',
+              'mods/own/cmake_install.cmake', 'Game')
+    STATE = ('CMakeCache.txt', 'build.ninja', '.ninja_log', 'cmake_install.cmake', 'CMakeFiles/a.o',
+             'sub/cmake_install.cmake', 'sub/CMakeFiles/b.o', '_deps/x-subbuild/CMakeCache.txt')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.old = Path(tmp.name) / 'old'
+        self.new = Path(tmp.name) / 'new'
+        self.build = self.old / 'build-release'
+        for rel in self.PLAYER + self.STATE:
+            path = self.build / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(rel)
+        self.cache(self.build, self.old)
+        sub = self.build / '_deps/x-subbuild'
+        self.cache(sub, sub)
+
+    @staticmethod
+    def cache(folder, home):
+        (folder / 'CMakeCache.txt').write_text(
+            f'CMAKE_CACHEFILE_DIR:INTERNAL={folder.as_posix()}\n'
+            f'CMAKE_HOME_DIRECTORY:INTERNAL={home.as_posix()}\n')
+
+    def configure(self, root):
+        done = mock.Mock(returncode=0, stdout='', stderr='')
+        with mock.patch.object(cli, '_which_tool', lambda name: name if name == 'cmake' else None), \
+                mock.patch.object(cli, 'resolve_embedded_toolchain_bin', lambda root: None), \
+                mock.patch.object(cli.subprocess, 'run', return_value=done):
+            cli._cmake_configure(root, root / 'build-release', pgo='', extra=[], progress=mock.Mock())
+
+    def left(self, root, names):
+        return [rel for rel in names if (root / 'build-release' / rel).exists()]
+
+    def test_same_place_keeps_the_build(self):
+        self.configure(self.old)
+        self.assertEqual(self.left(self.old, self.STATE), list(self.STATE))
+
+    def test_moved_folder_loses_the_cmake_state_only(self):
+        self.old.rename(self.new)
+        self.configure(self.new)
+        self.assertEqual(self.left(self.new, self.STATE), [])
+        self.assertEqual(self.left(self.new, self.PLAYER), list(self.PLAYER))
+
+    def test_copy_beside_the_original(self):
+        shutil.copytree(self.old, self.new)
+        self.configure(self.new)
+        self.assertEqual(self.left(self.new, self.STATE), [])
+        self.assertEqual(self.left(self.old, self.STATE), list(self.STATE))
+
+    def test_pruned_setup_still_shows_the_move(self):
+        # A finished setup removes the main cache; the dependencies keep theirs.
+        (self.build / 'CMakeCache.txt').unlink()
+        self.assertFalse(cli._build_dir_was_moved(self.build, self.old))
+        self.old.rename(self.new)
+        self.assertTrue(cli._build_dir_was_moved(self.new / 'build-release', self.new))
 
 
 if __name__ == '__main__':
