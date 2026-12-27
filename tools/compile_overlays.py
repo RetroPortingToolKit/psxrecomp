@@ -6751,6 +6751,24 @@ def _compile_dll_direct(c_path: str, out_dll: str, include_dirs: list[str],
     return True
 
 
+def _first_load_before_publication(staged: str) -> None:
+    """macOS checks a new library the first time any process loads it: 144 ms
+    measured for a tiny one, up to 620 ms for shards, on an M4. Off Windows the
+    game loads a shard on its emulation thread, where that wait can empty the
+    sound buffer. Load it here first, under its staged name: the check is then
+    done when the file takes its final name."""
+    if sys.platform != 'darwin':
+        return
+    import _ctypes
+    import ctypes
+    try:
+        library = ctypes.CDLL(staged)
+    except OSError:
+        return  # the validation after publication reports a broken shard
+    handle, library._handle = library._handle, 0
+    _ctypes.dlclose(handle)
+
+
 def compile_dll(c_path: str, out_dll: str, include_dirs: list[str],
                 gcc: str = 'gcc', flavor: int = 0,
                 compiler: str = 'gcc', tcc: str = 'tcc',
@@ -6812,6 +6830,7 @@ def compile_dll(c_path: str, out_dll: str, include_dirs: list[str],
         if not os.path.isfile(staged) or os.path.getsize(staged) == 0:
             print('  COMPILE ERROR: compiler reported success but emitted no DLL')
             return False
+        _first_load_before_publication(staged)
         if func_ids is None:
             os.replace(staged, final_out)
             if publication_result is not None:
