@@ -29,6 +29,7 @@ n_toml="" n_cmake="" n_setup=""
 
 if [[ -f "${ROOT}/game.toml" ]]; then
   n_toml="$(toml_get prepare_disc boot_exe || true)"
+  n_toml="${n_toml##*/}"   # a disc directory is not part of the output name
   if [[ -z "${n_toml}" ]]; then
     exe="$(toml_get game exe || true)"
     n_toml="${exe##*/}"

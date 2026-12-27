@@ -301,15 +301,15 @@ def read_file(read_user, data: bytes, extent: int, size: int) -> bytes:
 
 
 def parse_system_cnf(cnf: bytes) -> str:
+    """Disc path of the BOOT executable, `/` between a directory and the file."""
     text = cnf.decode("ascii", "replace")
     m = re.search(r"BOOT\s*=\s*cdrom:\\?([^;\s]+)", text, re.I)
     if not m:
         m = re.search(r"BOOT\s*=\s*([^;\s]+)", text, re.I)
     if not m:
         raise SystemExit("SYSTEM.CNF has no BOOT= line")
-    token = m.group(1).strip()
-    token = token.split("\\")[-1].split("/")[-1]
-    return token
+    token = m.group(1).strip().replace("\\", "/")
+    return "/".join(part for part in token.split("/") if part)
 
 
 def normalize_serial(boot_exe: str) -> tuple[str, str]:
@@ -430,14 +430,30 @@ def probe(cue_path: Path, *, identity_only: bool = False) -> DiscProbe:
         extent, fsize = entries["SYSTEM.CNF"]
         cnf = read_file(read_user, data, extent, fsize)
         boot_token = parse_system_cnf(cnf)
-    serial, boot_exe = normalize_serial(boot_token)
+    # A disc may keep its boot file in a directory (TEKKEN3\\SCES_012.37).
+    *boot_dirs, boot_base = boot_token.split("/")
+    serial, boot_exe = normalize_serial(boot_base)
 
-    disc_boot = boot_token
-    if disc_boot not in entries:
-        if boot_exe in entries:
+    directory = entries
+    prefix = ""
+    for part in boot_dirs:
+        name = part if part in directory else next(
+            (k for k in directory if k.upper() == part.upper()), None)
+        if name is None:
+            raise SystemExit(
+                f"boot directory {part!r} not on disc "
+                f"(found {sorted(directory)[:24]})"
+            )
+        directory = parse_root_entries(
+            read_file(read_user, data, *directory[name]))
+        prefix += name + "/"
+
+    disc_boot = boot_base
+    if disc_boot not in directory:
+        if boot_exe in directory:
             disc_boot = boot_exe
         else:
-            upper = {k.upper(): k for k in entries}
+            upper = {k.upper(): k for k in directory}
             if disc_boot.upper() in upper:
                 disc_boot = upper[disc_boot.upper()]
             elif boot_exe.upper() in upper:
@@ -445,10 +461,11 @@ def probe(cue_path: Path, *, identity_only: bool = False) -> DiscProbe:
             else:
                 raise SystemExit(
                     f"boot EXE {boot_token!r} not on disc "
-                    f"(found {sorted(entries)[:24]})"
+                    f"(found {sorted(directory)[:24]})"
                 )
 
-    bext, bsize = entries[disc_boot]
+    bext, bsize = directory[disc_boot]
+    disc_boot = prefix + disc_boot
     exe = read_file(read_user, data, bext, bsize)
     if exe[:8] != b"PS-X EXE":
         raise SystemExit(f"{disc_boot} is not a PS-X EXE")
@@ -459,9 +476,12 @@ def probe(cue_path: Path, *, identity_only: bool = False) -> DiscProbe:
     s_addr = struct.unpack_from("<I", exe, 0x30)[0]
     seeds = scan_jal_seeds(exe)
 
+    # boot_name is the disc path (what prepare_disc extracts); names made from
+    # it use the file name alone.
     boot_name = disc_boot
+    base_name = boot_name.rsplit("/", 1)[-1]
     if not serial:
-        serial, _ = normalize_serial(boot_name)
+        serial, _ = normalize_serial(base_name)
 
     display = display_name_from_cue(cue_path, vol)
     notes.append(
@@ -489,8 +509,8 @@ def probe(cue_path: Path, *, identity_only: bool = False) -> DiscProbe:
         data_track_crc32=crc32,
         boot_exe=boot_name,
         serial=serial,
-        serial_exe=boot_name if "_" in boot_name else (
-            f"{serial[:4]}_{serial[5:8]}.{serial[8:10]}" if serial else boot_name
+        serial_exe=base_name if "_" in base_name else (
+            f"{serial[:4]}_{serial[5:8]}.{serial[8:10]}" if serial else base_name
         ),
         volume_id=vol,
         display_name=display,
@@ -796,6 +816,7 @@ def main() -> int:
         dest_dir = Path(args.write_boot_exe).expanduser()
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / p.boot_exe
+        dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(p.boot_exe_bytes)
         print(f"  wrote boot EXE {dest} ({len(p.boot_exe_bytes)} bytes)", file=sys.stderr)
 
