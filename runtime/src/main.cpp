@@ -11504,7 +11504,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         }
     }
     if (psx_capture_vblank()) {
-        /* Capture range finished (--capture-to / --exit-at-frame). */
+        /* Capture range finished (--capture-to / --exit-at-frame). The guest
+         * just completed a frame, so a running recording keeps all of them. */
+        if (replay_session_state() == REPLAY_RECORDING) {
+            replay_session_checkpoint_at_boundary();
+            replay_frontend_shutdown();
+        }
         replay_exit(0, "capture-complete");
     }
     /* The guest just finished the previous input frame. A clean quit during
