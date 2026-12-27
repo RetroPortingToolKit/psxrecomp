@@ -288,9 +288,9 @@ class MovedBuildDirTest(unittest.TestCase):
             f'CMAKE_CACHEFILE_DIR:INTERNAL={folder.as_posix()}\n'
             f'CMAKE_HOME_DIRECTORY:INTERNAL={home.as_posix()}\n')
 
-    def configure(self, root):
+    def configure(self, root, tools=('cmake',)):
         done = mock.Mock(returncode=0, stdout='', stderr='')
-        with mock.patch.object(cli, '_which_tool', lambda name: name if name == 'cmake' else None), \
+        with mock.patch.object(cli, '_which_tool', lambda name: name if name in tools else None), \
                 mock.patch.object(cli, 'resolve_embedded_toolchain_bin', lambda root: None), \
                 mock.patch.object(cli.subprocess, 'run', return_value=done):
             cli._cmake_configure(root, root / 'build-release', pgo='', extra=[], progress=mock.Mock())
@@ -313,6 +313,15 @@ class MovedBuildDirTest(unittest.TestCase):
         self.configure(self.new)
         self.assertEqual(self.left(self.new, self.STATE), [])
         self.assertEqual(self.left(self.old, self.STATE), list(self.STATE))
+
+    def test_other_generator_keeps_what_the_player_has(self):
+        # An interrupted build left a cache made without Ninja; Ninja is there now.
+        with open(self.build / 'CMakeCache.txt', 'a') as cache:
+            cache.write('CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n')
+        self.configure(self.old, tools=('cmake', 'ninja'))
+        self.assertEqual(self.left(self.old, self.STATE), [])
+        for rel in self.PLAYER:
+            self.assertEqual((self.build / rel).read_text(), rel)
 
     def test_pruned_setup_still_shows_the_move(self):
         # A finished setup removes the main cache; the dependencies keep theirs.

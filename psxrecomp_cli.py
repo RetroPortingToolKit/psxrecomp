@@ -1771,14 +1771,14 @@ def _cmake_configure(
 
     # Prefer Ninja + pack clang when the portable toolchain is on PATH.
     # On Windows, a prior failed configure often leaves CMakeCache stuck on
-    # "NMake Makefiles" with no compiler — wipe that and force Ninja.
+    # "NMake Makefiles" with no compiler — drop CMake's files (never the
+    # directory: the player's saves are in it) and force Ninja.
     gen: list[str] = []
     if ninja is not None:
         cached_gen = _read_cmake_cache_generator(cache_file)
         if cached_gen and cached_gen != "Ninja":
             progress.log(f'Replacing cmake generator "{cached_gen}" with Ninja…')
-            shutil.rmtree(build_dir, ignore_errors=True)
-            build_dir.mkdir(parents=True, exist_ok=True)
+            _drop_cmake_state(build_dir)
         gen = ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
     elif sys.platform == "win32":
         progress.log(
