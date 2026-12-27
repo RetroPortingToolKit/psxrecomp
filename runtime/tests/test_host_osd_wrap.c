@@ -1,4 +1,4 @@
-/* Line breaking of the host toast (host_osd_wrap.h). */
+/* Characters and line breaking of the host toast (host_osd_wrap.h). */
 #include "host_osd_wrap.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +62,19 @@ int main(void) {
     /* Runs of spaces do not make empty lines or leading blanks. */
     CHECK(wrap("  spaced    out   text that goes past the width of one line   ") == 2 && L[0][0] == 's' && L[1][0] != ' ',
           "spaces collapse: [%s] [%s]", L[0], L[1]);
+
+    /* Text beyond ASCII: look-alikes, or one '?' a character. */
+    char a[32];
+    host_osd_ascii(a, sizeof a, "Off \xE2\x80\x94 on\nit\xE2\x80\x99s \xE2\x80\x9Cok\xE2\x80\x9D\xE2\x80\xA6 2\xC3\x97");
+    CHECK(!strcmp(a, "Off - on\nit's \"ok\"... 2x"), "look-alikes: [%s]", a);
+    host_osd_ascii(a, sizeof a, "a\xC3\xA9" "b\xE3\x81\x82" "c\xF0\x9F\x8E\xAE" "d");
+    CHECK(!strcmp(a, "a?b?c?d"), "one mark a character: [%s]", a);
+    host_osd_ascii(a, sizeof a, "x\x80y\xE2\x80");
+    CHECK(!strcmp(a, "x?y?"), "broken text ends safely: [%s]", a);
+    host_osd_ascii(a, 6, "abc\xE2\x80\xA6");
+    CHECK(!strcmp(a, "abc"), "never a cut or overlong copy: [%s]", a);
+    host_osd_ascii(a, sizeof a, NULL);
+    CHECK(!a[0], "no text");
 
     if (failures) { fprintf(stderr, "%d of %d checks failed\n", failures, checks); return 1; }
     printf("PASS: host toast wrapping, %d checks\n", checks);

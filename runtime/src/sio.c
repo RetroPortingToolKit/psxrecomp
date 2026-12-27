@@ -199,6 +199,11 @@ static int8_t pad_type_req[PSX_MAX_PLAYERS] = {
  * or a native peripheral. sio_init keeps the selected host device; snapshots
  * restore its guest-visible unread motion, buttons, payload and device kind. */
 static PSX_BSS uint8_t pad_device_kind[PSX_MAX_PLAYERS];
+/* The host's plugs just before the latest snapshot read (sio_keep_host_pads). */
+static uint8_t host_pad_connected;
+static uint8_t host_pad_kind[PSX_MAX_PLAYERS];
+static uint8_t host_pad_type[PSX_MAX_PLAYERS];
+static uint8_t host_pad_analog_device[PSX_MAX_PLAYERS];
 /* PS1 Mouse (PSX-SPX "Controllers - Mouse"): motion not yet read, per axis
  * (X right-positive, Y down-positive), and the buttons (bit0 left, bit1
  * right; 1 = pressed). */
@@ -608,6 +613,29 @@ void sio_cards_replaced(void) {
     for (int slot = 0; slot < 2; ++slot)
         if (mc_slots[slot].state != MC_IDLE)
             mc_slots[slot].cmd |= MC_CARD_REPLACED;
+}
+
+/* A save is many sectors with pauses between them: up to 1.4 s measured
+ * between a directory entry and the file. Writing all 15 blocks takes under
+ * 40 s. In guest cycles; a load that changes the clock ends the run. */
+#define CARD_WRITE_PAUSE_CYCLES (2ull * 33868800ull)
+#define CARD_WRITE_LIMIT_CYCLES (60ull * 33868800ull)
+static uint64_t card_write_first, card_write_last;
+static int card_write_seen;
+
+static void card_write_note(int sector) {
+    if (sector == MEMCARD_TEST_SECTOR) return;
+    const uint64_t now = psx_get_cycle_count();
+    if (!card_write_seen || now - card_write_last >= CARD_WRITE_PAUSE_CYCLES)
+        card_write_first = now;
+    card_write_last = now;
+    card_write_seen = 1;
+}
+
+int sio_card_write_running(void) {
+    const uint64_t now = psx_get_cycle_count();
+    return card_write_seen && now - card_write_last < CARD_WRITE_PAUSE_CYCLES &&
+           now - card_write_first < CARD_WRITE_LIMIT_CYCLES;
 }
 
 #if SIO_MODEL_CYCLE_PACED
@@ -1043,6 +1071,7 @@ void sio_init(void) {
         mc_slots[i].flag = 0x08;
     }
     active_device = DEV_NONE;
+    card_write_seen = 0;
     sio_irq_pending = 0;
     sio_irq_countdown = 0;
     sio_ack_visible_reads = 0;
@@ -1495,6 +1524,23 @@ void sio_set_port_device(int slot, int kind) {
     memset(pad_rumble_map[slot], 0xFF, sizeof(pad_rumble_map[slot]));
     pad_rumble_small[slot] = 0;
     pad_rumble_large[slot] = 0;
+}
+
+void sio_keep_host_pads(void) {
+    for (int s = 0; s < PSX_MAX_PLAYERS; ++s) {
+        const int plugged = (host_pad_connected >> s) & 1;
+        if (pad_device_kind[s] == host_pad_kind[s] && sio_get_pad_connected(s) == plugged)
+            continue;
+        sio_set_pad_connected(s, 0);   /* the state's plug leaves with its motors */
+        sio_set_port_device(s, host_pad_kind[s]);
+        pad_commit_type(s, host_pad_type[s]);
+        pad_analog_device[s] = host_pad_analog_device[s];
+        pad_in_config[s] = 0;
+        pad_type_req[s] = -1;
+        analog_mode_locked[s] = 0;
+        memset(pad_rumble_map[s], 0xFF, sizeof(pad_rumble_map[s]));
+        sio_set_pad_connected(s, plugged);
+    }
 }
 
 int sio_get_port_device(int slot) {
@@ -2314,6 +2360,7 @@ static void mc_process_byte(uint8_t tx_byte) {
 
         if (tx_byte == expected && mc_sector < MEMCARD_SECTORS && !(mc_cmd & MC_CARD_REPLACED)) {
             if (memcard_write_sector(mc_slot, mc_sector, mc_data) == 0) {
+                card_write_note(mc_sector);
 #if PSX_RECORD_GUEST_LATENCY
                 const char *path = NULL;
                 memcard_debug_info(mc_slot, &path, NULL, NULL, NULL);
@@ -3804,6 +3851,11 @@ int sio_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!sio_snapshot_validate(p, len))
         return 0;
+    host_pad_connected = pad_connected;
+    memcpy(host_pad_kind, pad_device_kind, sizeof(host_pad_kind));
+    memcpy(host_pad_type, pad_analog, sizeof(host_pad_type));
+    memcpy(host_pad_analog_device, pad_analog_device, sizeof(host_pad_analog_device));
+    card_write_seen = 0;   /* at a time that may come again */
     pst_r_init(&r, p, len);
     return sio_snap_parse(&r);
 }

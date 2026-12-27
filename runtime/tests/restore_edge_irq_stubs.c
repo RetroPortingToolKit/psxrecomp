@@ -19,6 +19,7 @@ uint32_t i_stat = 0;
 uint32_t i_mask = 0;
 uint32_t g_psx_ram_size = 0x200000u;
 uint32_t g_psx_vblank_cycles = 564480u;
+uint32_t g_debug_last_load_pc;   /* ramread's published load PC */
 
 uint64_t psx_get_cycle_count(void) { return psx_cycle_count; }
 void psx_advance_cycles_slow(uint32_t cycles) { psx_cycle_count += cycles; }
@@ -29,6 +30,8 @@ uint32_t psx_read_word(uint32_t addr)
     memcpy(&v, &g_test_ram[addr & 0x1FFFFCu], 4);
     return v;
 }
+/* The host-side read (memory.c): the same RAM, without the guest-load trace. */
+uint32_t psx_host_read_word(uint32_t addr) { return psx_read_word(addr); }
 void psx_host_write_word(uint32_t addr, uint32_t value)
 {
     memcpy(&g_test_ram[addr & 0x1FFFFCu], &value, 4);

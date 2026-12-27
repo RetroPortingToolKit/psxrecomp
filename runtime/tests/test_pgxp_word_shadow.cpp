@@ -4,12 +4,15 @@
 #include "cpu_state.h"
 #include "../../recompiler/src/pgxp_demand_regions.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <stdexcept>
 
 extern "C" int gte_geometry_correction_lookup(uint32_t,int32_t*,int32_t*) {return 0;}
 extern "C" int gte_geometry_correction_lookup_probe(uint32_t,int32_t*,int32_t*) {return 0;}
+/* memory.c; read only by the mod vertex recorder, which this test never calls. */
+extern "C" uint32_t psx_host_read_word(uint32_t) { std::abort(); }
 static uint32_t gpu_bytes = 0;
 extern "C" int psx_mod_gpu_dma_memory_contains(uint32_t address, uint32_t bytes) {
     return psx_mod_gpu_dma_aperture_offset_for(address, bytes, gpu_bytes, nullptr);

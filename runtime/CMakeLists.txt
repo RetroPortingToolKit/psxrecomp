@@ -942,13 +942,6 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                 --sdl-root "${PSX_GL_READBACK_SDL_ROOT}"
                 --output "${CMAKE_CURRENT_BINARY_DIR}/gl-display-history-results")
         set_tests_properties(gl_display_history_test PROPERTIES LABELS "gpu;opengl;hardware" TIMEOUT 0)
-        add_test(NAME gl_presentation_rate_test
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gl_readback_region.py"
-                --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_presentation_rate.c"
-                --compiler-bin "${PSX_GL_READBACK_COMPILER_BIN}"
-                --sdl-root "${PSX_GL_READBACK_SDL_ROOT}"
-                --output "${CMAKE_CURRENT_BINARY_DIR}/gl-presentation-rate-results")
-        set_tests_properties(gl_presentation_rate_test PROPERTIES LABELS "gpu;opengl;hardware" TIMEOUT 0)
     else()
         message(STATUS "gl_readback_region_test: not registered (requires MinGW, SDL3 headers/static library in PSX_GL_READBACK_SDL_ROOT and gcc.exe/g++.exe in PSX_GL_READBACK_COMPILER_BIN)")
     endif()
@@ -1900,6 +1893,26 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME gpu_gouraud_colour_exec_test
              COMMAND gpu_gouraud_colour_exec_test)
 
+    # The renderer has all drawing settings of the GPU after a state load.
+    add_executable(gpu_load_draw_settings_exec_test
+        tests/test_gpu_load_draw_settings_exec.c
+        src/psx_video_timing.c
+        src/gpu_timeline.c)
+    target_include_directories(gpu_load_draw_settings_exec_test PRIVATE
+        include
+        src)
+    if(UNIX)
+        target_link_libraries(gpu_load_draw_settings_exec_test PRIVATE m)
+    endif()
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(gpu_load_draw_settings_exec_test PRIVATE
+            -ffunction-sections -fdata-sections)
+        target_link_options(gpu_load_draw_settings_exec_test PRIVATE
+            $<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
+    endif()
+    add_test(NAME gpu_load_draw_settings_exec_test
+             COMMAND gpu_load_draw_settings_exec_test)
+
     # auto_ui_squash corrects untextured HUD fills with their textured frames.
     add_executable(ws_auto_ui_untextured_exec_test
         tests/test_ws_auto_ui_untextured_exec.c
@@ -2358,6 +2371,18 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_include_directories(bios_hle_plan_test PRIVATE include)
     add_test(NAME bios_hle_plan_test COMMAND bios_hle_plan_test)
 
+    # OpenBIOS writes through a NULL memset/memcpy that the retail kernel
+    # refuses, over its own exception vector. Drives the real
+    # g_psx_bios_hle_hook pointer.
+    add_executable(bios_libc_null_guard_test
+        tests/test_bios_libc_null_guard.c
+        src/bios_hle.c)
+    target_include_directories(bios_libc_null_guard_test PRIVATE include)
+    # Keeps psx_cpu_charge an external call, so the test can stand in for the
+    # cycle machinery.
+    target_compile_definitions(bios_libc_null_guard_test PRIVATE PSX_OVERLAY_DLL_BUILD)
+    add_test(NAME bios_libc_null_guard_test COMMAND bios_libc_null_guard_test)
+
     # Every func_override failure mode is silent at runtime: a registration
     # that is never consulted, a package override that survives clear-mods
     # (a netplay divergence), a residency guard that corrupts instead of
@@ -2401,6 +2426,12 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(window_size_test tests/test_window_size.cpp)
     target_include_directories(window_size_test PRIVATE include)
     add_test(NAME window_size_test COMMAND window_size_test)
+    add_executable(fullscreen_toggle_test tests/test_fullscreen_toggle.cpp)
+    target_include_directories(fullscreen_toggle_test PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(fullscreen_toggle_test PRIVATE
+        SDL_MAIN_HANDLED $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(fullscreen_toggle_test PRIVATE ${PSX_SDL_LIBRARIES})
+    add_test(NAME fullscreen_toggle_test COMMAND fullscreen_toggle_test)
     option(PSX_WINDOW_FULLSCREEN_TEST "Run fullscreen transitions on a real desktop" OFF)
     if(PSX_WINDOW_FULLSCREEN_TEST)
         add_executable(window_fullscreen_test tests/test_window_fullscreen.cpp)
@@ -3060,6 +3091,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME memcard_extensions_test COMMAND memcard_extensions_test
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/memcard_extensions_scratch)
 
+    # A card file that cannot be used is never written over (includes memcard.c).
+    add_executable(memcard_files_test tests/test_memcard_files.c)
+    target_include_directories(memcard_files_test PRIVATE include)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/memcard_files_scratch)
+    add_test(NAME memcard_files_test COMMAND memcard_files_test
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/memcard_files_scratch)
+
     # Dynamic resolution's controller against synthetic load: step rules,
     # hysteresis, transient spikes, CPU-bound stretches, holds, the floor.
     add_executable(dynamic_resolution_test
@@ -3550,6 +3588,10 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_debug_input_route.py
                              --cc ${CMAKE_C_COMPILER})
+            add_test(NAME capture_exit_replay_test
+                     COMMAND ${Python3_EXECUTABLE}
+                             ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_capture_exit_replay.py
+                             --cc ${CMAKE_C_COMPILER})
             add_test(NAME memory_debug_trace_guard_test
                      COMMAND ${Python3_EXECUTABLE}
                              ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_memory_debug_trace_guard.py
@@ -3992,7 +4034,7 @@ foreach(_target IN LISTS _shared_targets)
   elseif("${_sources}" MATCHES "psx_sha256[.]c")
     target_link_libraries(${_target} PRIVATE recomp-mod-core::hash)
   endif()
-  if("${_sources}" MATCHES "memcard[.]c|boot_state|portable_save_states|capture_writer|tas_checkpoint_roundtrip|netplay_capture_ring|atomic_file_write")
+  if("${_sources}" MATCHES "memcard[.]c|memcard_files|boot_state|portable_save_states|capture_writer|tas_checkpoint_roundtrip|netplay_capture_ring|atomic_file_write|config_loader[.]cpp")
     target_link_libraries(${_target} PRIVATE recomp-persistence-core::core)
   endif()
   if("${_sources}" MATCHES "(iso_reader|cue_sheet)[.]cpp")

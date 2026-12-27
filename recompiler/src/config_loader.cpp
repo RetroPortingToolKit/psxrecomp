@@ -19,6 +19,7 @@
 #include "bios_rom_alias.h"
 #include "../../runtime/include/internal_resolution.h"
 #include "../../runtime/include/fast_forward.h"
+#include "../../runtime/include/psx_player_file.h"
 #include "host_path.h"
 #include "fmt/format.h"
 #include "ps1_exe_parser.h"
@@ -3441,14 +3442,32 @@ static std::string player_key(int slot, const char* name) {
     return "p" + std::to_string(slot + 1) + "_" + name;
 }
 
+/* A TOML basic string. */
+static std::string quoted(const std::string& text) {
+    std::string out = "\"";
+    for (const unsigned char c : text) {
+        if (c < 0x20 || c == 0x7F) {
+            out += fmt::format("\\u{:04X}", c);
+        } else {
+            if (c == '"' || c == '\\') out += '\\';
+            out += static_cast<char>(c);
+        }
+    }
+    return out + '"';
+}
+
 UserSettings load_user_settings(const fs::path& path) {
     UserSettings s;
-    std::error_code ec;
-    if (path.empty() || !fs::exists(path, ec)) return s;
+    if (path.empty()) return s;
+    std::string text;
+    const psx::PlayerFile file = psx::read_player_file(path, text);
+    s.unreadable = file == psx::PlayerFile::Unreadable;
+    if (file != psx::PlayerFile::Read) return s;
 
     toml::value doc;
     try {
-        doc = toml::parse(path.string());
+        std::istringstream in(text);
+        doc = toml::parse(in, "settings.toml");
     } catch (const std::exception&) {
         // Malformed file: fall back to all-defaults rather than refuse to boot,
         // but tell the caller so the user hears about it (and so the file can
@@ -3865,13 +3884,12 @@ void set_user_settings_install_root(const fs::path& root) {
 }
 
 bool save_user_settings(const fs::path& path, const UserSettings& s) {
+    if (s.not_loaded()) return false;
     std::error_code ec;
     if (!path.parent_path().empty())
         fs::create_directories(path.parent_path(), ec);  // best-effort
 
-    std::ofstream f(path, std::ios::trunc);
-    if (!f.is_open()) return false;
-
+    std::ostringstream f;
     // Windows paths use forward slashes so separators need no TOML escaping.
     auto fwd = [](const fs::path& p) {
         return host_path_forward_slashes(p);
@@ -3890,7 +3908,9 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
                                       g_user_settings_install_root));
     };
 
-    f << "# psxrecomp user settings - written by the launcher. Safe to hand-edit.\n";
+    f << "# psxrecomp user settings. The game and its launcher write this file anew when a\n"
+         "# setting changes. Edit it while both are closed; your own comments and keys\n"
+         "# they do not know are not kept.\n";
     f << "# Overrides the bundled game.toml; the command line overrides this file.\n";
     // From format 2 on the launcher writes only what it has a control for, or
     // what the player wrote here. `bios_hle` and `fast_boot` under [video] are
@@ -3914,7 +3934,7 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
             if (item==s.extra_player_settings.end() || !player_setting_valid(spec,item->second)) continue;
             f << spec.key << " = ";
             if (spec.kind==PlayerSettingKind::Text || spec.kind==PlayerSettingKind::Choice ||
-                spec.kind==PlayerSettingKind::ResolutionFloor) f << std::quoted(item->second);
+                spec.kind==PlayerSettingKind::ResolutionFloor) f << quoted(item->second);
             else if (spec.kind==PlayerSettingKind::Integer)
                 f << static_cast<long long>(std::strtod(item->second.c_str(),nullptr));
             else if (spec.kind==PlayerSettingKind::Number) {
@@ -3964,7 +3984,7 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
     if (s.has_frame_interpolation_fps)
         f << "frame_interpolation_fps = " << s.frame_interpolation_fps << "\n";
     if (!s.base_aspect.empty())
-        f << "base_aspect       = " << std::quoted(s.base_aspect) << "\n";
+        f << "base_aspect       = " << quoted(s.base_aspect) << "\n";
     if (s.has_aspect_ratio)
         f << "aspect_ratio      = \"" << s.aspect_num << ":" << s.aspect_den << "\"\n";
     if (s.has_adaptive_view)
@@ -4001,16 +4021,16 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
         (s.has_netplay_lobby_url && !s.netplay_lobby_url.empty())) {
         f << "\n[netplay]\n";
         if (s.has_netplay_player_name && !s.netplay_player_name.empty())
-            f << "player_name = \"" << s.netplay_player_name << "\"\n";
+            f << "player_name = " << quoted(s.netplay_player_name) << "\n";
         if (s.has_netplay_lobby_url && !s.netplay_lobby_url.empty())
-            f << "lobby_url = \"" << s.netplay_lobby_url << "\"\n";
+            f << "lobby_url = " << quoted(s.netplay_lobby_url) << "\n";
     }
     if (s.has_bios_path)
-        f << "\n[bios]\npath = \"" << rel(s.bios_path) << "\"\n";
+        f << "\n[bios]\npath = " << quoted(rel(s.bios_path)) << "\n";
     if (s.has_disc_path || s.has_disc_index) {
         f << "\n[disc]\n";
         if (s.has_disc_path)
-            f << "path = \"" << rel(s.disc_path) << "\"\n";
+            f << "path = " << quoted(rel(s.disc_path)) << "\n";
         /* Only meaningful for a multi-disc title; harmless (and informative)
          * for a single-disc one, where it is always 1. */
         if (s.has_disc_index)
@@ -4020,11 +4040,11 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
         s.has_memcard1_enabled || s.has_memcard2_enabled) {
         f << "\n[memcard]\n";
         if (s.has_memcard_dir)
-            f << "dir     = \"" << rel_card(s.memcard_dir) << "\"\n";
+            f << "dir     = " << quoted(rel_card(s.memcard_dir)) << "\n";
         if (s.has_memcard1_path)
-            f << "card1   = \"" << rel_card(s.memcard1_path) << "\"\n";
+            f << "card1   = " << quoted(rel_card(s.memcard1_path)) << "\n";
         if (s.has_memcard2_path)
-            f << "card2   = \"" << rel_card(s.memcard2_path) << "\"\n";
+            f << "card2   = " << quoted(rel_card(s.memcard2_path)) << "\n";
         if (s.has_memcard1_enabled)
             f << "enable1 = " << (s.memcard1_enabled ? "true" : "false") << "\n";
         if (s.has_memcard2_enabled)
@@ -4044,7 +4064,7 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
             write_extra("controller",false);
             for (int i = 0; i < UserSettings::kMaxControllerPlayers; ++i) {
                 if (s.has_p_device[i])
-                    f << player_key(i, "device") << " = \"" << s.p_device[i] << "\"\n";
+                    f << player_key(i, "device") << " = " << quoted(s.p_device[i]) << "\n";
                 if (s.has_p_mode[i])
                     f << player_key(i, "mode") << "   = \""
                       << pad_mode_to_string(s.p_mode[i]) << "\"\n";
@@ -4074,20 +4094,20 @@ bool save_user_settings(const fs::path& path, const UserSettings& s) {
 
     if (s.has_language) {
         f << "\n[localization]\n";
-        f << "language = \"" << s.language << "\"\n";
+        f << "language = " << quoted(s.language) << "\n";
     }
     if (s.has_parappa_timing_mode || s.has_parappa_timing_extra_early ||
         s.has_parappa_timing_extra_late) {
         f << "\n[parappa_timing]\n";
         if (s.has_parappa_timing_mode)
-            f << "mode = \"" << s.parappa_timing_mode << "\"\n";
+            f << "mode = " << quoted(s.parappa_timing_mode) << "\n";
         if (s.has_parappa_timing_extra_early)
             f << "extra_early = " << s.parappa_timing_extra_early << "\n";
         if (s.has_parappa_timing_extra_late)
             f << "extra_late = " << s.parappa_timing_extra_late << "\n";
     }
 
-    return f.good();
+    return psx::write_player_file(path, f.str());
 }
 
 bool upsert_game_toml_controller_bool(const std::filesystem::path& path,

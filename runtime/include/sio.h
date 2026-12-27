@@ -260,6 +260,11 @@ void sio_set_guncon_state(int slot,uint16_t buttons,uint16_t x,uint16_t y);
 #define SIO_MOUSE_ACCUM_MAX 1024
 void sio_set_port_device(int slot, int kind);
 int sio_get_port_device(int slot);
+/* After a player's own state load or rewind step: the state brings back which
+ * pads were plugged in when it was made. Each port where that differs from
+ * what the host had in before the load gets the host's plug back, as a pad
+ * plugged in just now. A port that agrees keeps all the state says. */
+void sio_keep_host_pads(void);
 /* Relative counts: +X right, +Y down. Each poll drains at most one signed byte
  * per axis; accumulated excess carries, bounded to +/-1024 counts. */
 void sio_mouse_add_motion(int slot, int dx, int dy);
@@ -311,6 +316,12 @@ int sio_card_protocol_active(void);
 
 /* Card backing was replaced. In-flight transactions cannot use the new cards. */
 void sio_cards_replaced(void);
+
+/* 1 while the title writes its memory card, the pauses between the sectors of
+ * one save included. A state made or loaded then would leave a torn save.
+ * A title that writes for more than a minute without a break no longer counts,
+ * so it cannot hold up a player's request for ever. Host view, not guest state. */
+int sio_card_write_running(void);
 
 /* Post-probe handoff ring: diagnostic device state only, no guest-RAM probes. */
 typedef struct {

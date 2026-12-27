@@ -81,6 +81,8 @@ static uint32_t cpu_projection_read(uint32_t address) {
     if (address==0x80019004u) return g_test_quad_vertex[1];
     return g_test_cpu_projection_word;
 }
+/* The host-side read (memory.c) the mod entry points verify memory with. */
+extern "C" uint32_t psx_host_read_word(uint32_t address) { return cpu_projection_read(address); }
 extern "C" int gpu_ws_projective_clipping_supported(void) { return g_test_projective_supported; }
 extern "C" int gpu_ws_precise_nclip_enabled(void) {
     return g_test_precise_nclip_enabled;

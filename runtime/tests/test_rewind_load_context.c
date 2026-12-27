@@ -11,17 +11,20 @@
 
 static CPUState machine;
 static int function_entry_active, provider_ready = 1, capture_fails;
-static int capture_calls, load_attempts, quiet_rollbacks, observations;
-static int frontend_restores, cycle_restores, gpu_present_resets, cd_restores, resumes;
+static int capture_calls, load_attempts, quiet_rollbacks, observations, unfinished;
+static int frontend_restores, cycle_restores, gpu_present_resets, cd_restores, resumes, pads_kept;
 static uint32_t hd_live;
+static int card_writing;
 static size_t hd_blob_size = 8;
 static jmp_buf resumed;
 int g_cosim_dirty_pump_site, g_call_unit_depth, g_psx_dispatch_depth;
 uint32_t g_dirty_safe_resume_pc;
 int g_ls_suppress_record;
+int g_input_replay_on;
 
 int psx_mod_function_entry_active(void) { return function_entry_active; }
 int psx_mod_snapshot_ready(void) { return provider_ready; }
+int sio_card_write_running(void) { return card_writing; }
 int psx_netplay_active(void) { return 0; }
 int psx_hle_scheduler_enabled(void) { return 1; }
 int psx_is_dispatchable(uint32_t pc) { return pc == 0x80025070u || pc == 0x80025074u; }
@@ -36,6 +39,7 @@ uint32_t gpu_display_pixel_argb(const GpuDisplayInfo *out,uint32_t x,uint32_t y)
 void host_osd_push(const char *text,int ms) { (void)text; (void)ms; }
 void psx_cycles_resync_after_restore(CPUState *cpu) { assert(cpu==&machine); ++cycle_restores; }
 void cdrom_accelerate_after_savestate(void) { ++cd_restores; }
+void sio_keep_host_pads(void) { ++pads_kept; }
 void psx_frontend_on_savestate_loaded(void) { ++frontend_restores; hd_live=0; }
 int gpu_hd_textures_residency_save(uint8_t **data,size_t *size) {
     *data=malloc(hd_blob_size); assert(*data); *size=hd_blob_size;
@@ -70,14 +74,17 @@ static int restore_image(const uint8_t *data,size_t len,CPUState *cpu) {
 int boot_state_load_buffer_checked(const uint8_t *data,size_t len,uint32_t bios,
                                    uint32_t entry,CPUState *cpu,BootStateResumeAccept accept) {
     assert(bios==123 && entry==0x801b0000u); ++load_attempts;
-    if(!restore_image(data,len,cpu) || (accept && !accept(cpu->pc)))return 0;
+    if(!restore_image(data,len,cpu))return 0;
+    unfinished=accept && !accept(cpu->pc);
+    if(unfinished)return 0;
     ++observations; return 1;
 }
 int boot_state_load_buffer_quiet(const uint8_t *data,size_t len,uint32_t bios,
                                  uint32_t entry,CPUState *cpu) {
-    assert(bios==123 && entry==0x801b0000u); ++quiet_rollbacks;
+    assert(bios==123 && entry==0x801b0000u); ++quiet_rollbacks; unfinished=0;
     return restore_image(data,len,cpu);
 }
+int boot_state_load_unfinished(void) { return unfinished; }
 
 static void capture(uint32_t tick,uint32_t value) {
     machine.pc=0x80025070u; machine.gpr[4]=value;
@@ -115,12 +122,15 @@ int main(void) {
     assert_deferred(); g_cosim_dirty_pump_site=0; g_dirty_safe_resume_pc=0;
     /* Title-specific projection readiness remains an independent condition. */
     provider_ready=0; assert_deferred(); provider_ready=1;
+    /* The title's own memory card write finishes first. */
+    card_writing=1; assert_deferred(); card_writing=0;
     if(setjmp(resumed)==0) {
         psx_rewind_poll(&machine,machine.pc); assert(0);
     }
     assert(!s_load_pending && machine.pc==0x80025070u && machine.gpr[4]==101);
     assert(load_attempts==1 && capture_calls==3 && !quiet_rollbacks && observations==1 && resumes==1);
     assert(frontend_restores==1 && cycle_restores==1 && gpu_present_resets==1 && cd_restores==1);
+    assert(pads_kept==1);
     assert(s_frame==10 && s_count==1 && !rbe_snap_ring_has(s_ring,20));
     assert(hd_live==101 && s_hd_bytes==8); /* restore after frontend invalidation */
 
@@ -134,13 +144,23 @@ int main(void) {
     assert(s_count==1 && s_frame==10 && rbe_snap_ring_has(s_ring,10));
     assert(hd_live==303 && s_hd_bytes==8); /* rejected target preserves live provenance */
     assert(frontend_restores==1 && cycle_restores==1 && gpu_present_resets==1 && cd_restores==1);
+    /* A target refused before it applies leaves nothing to undo. */
+    assert(rbe_snap_ring_store(s_ring,10,malloc(4),4));
+    choose_first(); psx_rewind_poll(&machine,machine.pc);
+    assert(machine.pc==0x80025074u && machine.gpr[4]==303);
+    assert(load_attempts==3 && quiet_rollbacks==1 && observations==1 && resumes==1);
     /* Failure to obtain rollback refuses before the target ever applies. */
     machine.gpr[4]=404; choose_first(); capture_fails=1;
     psx_rewind_poll(&machine,machine.pc);
     assert(machine.pc==0x80025074u && machine.gpr[4]==404);
-    assert(load_attempts==2 && quiet_rollbacks==1 && observations==1 && resumes==1);
+    assert(load_attempts==3 && quiet_rollbacks==1 && observations==1 && resumes==1);
     assert(s_count==1 && s_frame==10 && rbe_snap_ring_has(s_ring,10));
     capture_fails=0;
+    /* No step is taken inside a card write; it follows right after it. */
+    card_writing=1; s_capture_due=1; psx_rewind_poll(&machine,machine.pc);
+    assert(s_capture_due && s_count==1); card_writing=0;
+    /* Opened again while a step waits: the panel's own answer counts. */
+    choose_first(); assert(psx_rewind_toggle() && !s_load_pending && psx_rewind_cancel());
     /* Replacement at the same tick, normal depth eviction and branching all
      * retain one owner for each small residency allocation. */
     capture(10,505); assert(s_count==1 && s_hd_bytes==8);

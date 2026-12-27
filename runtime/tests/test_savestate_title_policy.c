@@ -11,6 +11,10 @@ static char refusal_reason[128];
 static int snapshot_ready = 1;
 static int context_safe = 1;
 int psx_mod_snapshot_ready(void) { return snapshot_ready; }
+int sio_card_write_running(void) { return 0; }
+void psx_frontend_on_savestate_waiting(int load, int slot, const char* reason) {
+    (void)load; (void)slot; (void)reason; assert(0);
+}
 void psx_frontend_on_savestate_refused(int load, int slot, const char* reason) {
     (void)load; (void)slot;
     ++refusals;
@@ -39,6 +43,7 @@ int psx_irq_resume_context_snapshot_site(void) { return 0; }
 void interrupts_resync_after_restore(void) { assert(0); }
 void psx_cycles_resync_after_restore(struct CPUState* cpu) { (void)cpu; assert(0); }
 void cdrom_accelerate_after_savestate(void) { assert(0); }
+void sio_keep_host_pads(void) { assert(0); }
 int cdrom_disc_restore_begin(int disc) { (void)disc; assert(0); return 0; }
 void cdrom_disc_restore_end(int keep) { (void)keep; assert(0); }
 uint32_t psx_rewind_discard_history(void) { assert(0); return 0; }
@@ -73,6 +78,7 @@ int boot_state_load_buffer_quiet(const uint8_t* data, size_t size, uint32_t bios
                                  uint32_t entry, CPUState* cpu) {
     (void)data; (void)size; (void)bios; (void)entry; (void)cpu; assert(0); return 0;
 }
+int boot_state_load_unfinished(void) { assert(0); return 0; }
 int boot_state_save_buffer(const CPUState* cpu, uint32_t bios, uint32_t entry,
                            uint8_t** data, size_t* size) {
     (void)cpu; (void)bios; (void)entry; (void)data; (void)size; assert(0); return 0;

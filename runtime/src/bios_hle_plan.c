@@ -35,3 +35,9 @@ PsxBiosHlePlan psx_bios_hle_plan(PsxBiosHleRequest req)
 
     return p;
 }
+
+int psx_bios_player_wants_intro(int fast_boot_chosen, int fast_boot,
+                                int keep_intro_chosen)
+{
+    return fast_boot_chosen && !fast_boot && !keep_intro_chosen;
+}

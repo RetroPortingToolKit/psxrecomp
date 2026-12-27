@@ -639,6 +639,10 @@ controller    = "digital"       # "digital" or "dualshock"
 memcard_dir   = "."             # memcard files location, relative to project root
 ```
 
+A memory card is created only when its file does not exist. A card file that
+cannot be opened or is smaller than a card is never written: the slot stays
+empty, and the player is told its name and the reason at the start.
+
 ### Opt-in warm CD routes
 
 Per-game read acceleration is disabled unless the game explicitly declares

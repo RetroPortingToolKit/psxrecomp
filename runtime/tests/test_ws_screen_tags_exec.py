@@ -50,7 +50,7 @@ static int psx_mod_gpu_dma_memory_contains(uint32_t address, uint32_t bytes) {
     (void)bytes;
     return 0;
 }
-static uint32_t psx_read_word(uint32_t address) {
+static uint32_t psx_host_read_word(uint32_t address) {
     uint32_t phys = address & 0x1fffffffu;
     assert(!(phys & 3) && phys < sizeof(ram));
     reads++;

@@ -61,8 +61,22 @@ static void wrapping(void) {
     CHECK(lim[1]==10 && lim[3]==20,"other axis retains authored bounds");
 }
 
+static void open_ends(void) {
+    const int x[3]={0,32,0}, y[3]={0,0,32}, u[3]={64,80,64}, v[3]={64,64,80};
+    int cu[3]={64,80,64}, cv[3]={64,64,80}, lim[4];
+    psx_uv_tri_center_sample(x,y,cu,cv,1,lim);
+    CHECK(psx_uv_tri_open_ends(x,y,u,v,1,lim)==3,"perspective: the limits hold both end texels");
+    psx_uv_tri_center_sample(x,y,cu,cv,0,lim);
+    CHECK(psx_uv_tri_open_ends(x,y,u,v,0,lim)==0,"affine: the limits stop before them");
+    /* Nothing changes across: that axis has one texel, no end. */
+    const int one[3]={70,70,70};
+    int one_u[3]={70,70,70}, down[3]={64,64,80};
+    psx_uv_tri_center_sample(x,y,one_u,down,1,lim);
+    CHECK(psx_uv_tri_open_ends(x,y,one,v,1,lim)==2,"one column of texels has no open end");
+}
+
 int main(void) {
-    doorway();sprites();wrapping();
+    doorway();sprites();wrapping();open_ends();
     if(failures)return 1;
     puts("ALL PASS");return 0;
 }

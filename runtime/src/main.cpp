@@ -62,6 +62,7 @@ static bool s_replay_terminal_boundary;
 #include "psx_sha256.h"
 #include "psx_openxr.h"
 #include "atomic_file_write.h"
+#include "psx_player_file.h"
 #include "openxr_ready_state.h"
 #include "psx_rewind.h"
 #include "psx_savestate_menu.h"
@@ -1200,6 +1201,12 @@ extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) 
 }
 
 extern "C" void psx_frontend_on_savestate_refused(int is_load, int slot,
+                                                  const char *reason) {
+    (void)is_load; (void)slot;
+    host_osd_push(reason, 3000);
+}
+
+extern "C" void psx_frontend_on_savestate_waiting(int is_load, int slot,
                                                   const char *reason) {
     (void)is_load; (void)slot;
     host_osd_push(reason, 3000);
@@ -3333,6 +3340,8 @@ static void keep_stored_card_paths(const char* argv0,
     save.has_memcard1_path = stored.has_memcard1_path;
     save.memcard2_path = anchor_card_path(argv0, stored.memcard2_path);
     save.has_memcard2_path = stored.has_memcard2_path;
+    /* Places that could not be read are not "none": nothing may be saved. */
+    if (stored.not_loaded()) save.unreadable = true;
 }
 
 static std::filesystem::path read_cached_path(const char* argv0, const char* filename) {
@@ -3349,12 +3358,12 @@ static std::filesystem::path read_cached_path(const char* argv0, const char* fil
 
 static void write_cached_path(const char* argv0, const char* filename,
                               const std::filesystem::path& path) {
-    std::ofstream f(sidecar_cfg_path(argv0, filename), std::ios::trunc);
     // Relative inside the game folder so a moved portable folder still works;
     // read_cached_path anchors relative paths on the exe directory.
-    if (f.is_open())
-        f << PSXRecompV4::host_path_forward_slashes(
-                 PSXRecompV4::relative_to_folder(path, exe_dir_from_argv(argv0))) << "\n";
+    (void)psx::write_player_file(
+        sidecar_cfg_path(argv0, filename),
+        PSXRecompV4::host_path_forward_slashes(
+            PSXRecompV4::relative_to_folder(path, exe_dir_from_argv(argv0))) + "\n");
 }
 
 /* Nobody is at the screen: never block on a modal dialog or a file picker. */
@@ -3377,6 +3386,14 @@ static void launcher_warning(const char* title, const std::string& msg) {
     // macOS and Linux users with a silent exit (v0.4.0 macOS report, 2026-09-15).
     if (!frontend_unattended()) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, title, msg.c_str(), NULL);
 }
+
+#if defined(RECOMP_LAUNCHER)
+static void warn_settings_not_saved() {
+    launcher_warning("Settings not saved",
+        "settings.toml could not be written, so your changes count for this run only. "
+        "The file keeps what it held.");
+}
+#endif
 
 static void launcher_info(const char* title, const std::string& msg) {
     std::fprintf(stderr, "%s: %s\n", title, msg.c_str());
@@ -3430,6 +3447,38 @@ static int refuse_start(const char* kind, const char* title,
 static int refuse_start(const char* kind, const char* title,
                         const std::string& sentence) {
     return refuse_start(kind, title, sentence, s_player_message_seq);
+}
+
+/* Saves that cannot be kept in this run, said once and before the player has
+ * something to lose. The game can be played without a card, so the start goes
+ * on. A slot that is switched off is no fault. */
+static void warn_unusable_saves() {
+    std::string text;
+    for (int slot = 0; slot < 2; ++slot) {
+        const char* path = "";
+        memcard_debug_info(slot, &path, nullptr, nullptr, nullptr);
+        const char* reason = nullptr;
+        switch (memcard_slot_problem(slot)) {
+        case MEMCARD_PROBLEM_NONE: continue;
+        case MEMCARD_PROBLEM_UNREADABLE:
+            reason = "The file could not be opened. Another program may be using it. "
+                     "It has not been changed."; break;
+        case MEMCARD_PROBLEM_SIZE:
+            reason = "The file is not a complete memory card. It has not been changed."; break;
+        case MEMCARD_PROBLEM_NOT_CREATED:
+            reason = "The file could not be created. The game may not be allowed to write "
+                     "in this folder."; break;
+        case MEMCARD_PROBLEM_PATH_TOO_LONG:
+            reason = "The name of the folder is too long."; break;
+        }
+        text += "The game starts without memory card " + std::to_string(slot + 1) +
+                " and cannot save on it.\n";
+        if (path[0]) text += std::filesystem::path(path).make_preferred().string() + "\n";
+        text += std::string(reason) + "\n\n";
+    }
+    if (text.empty()) return;
+    text.resize(text.size() - 2);
+    launcher_warning("Saves are not available", text);
 }
 
 /* Game display name for picker dialogs ("Tomba!"); set after the game
@@ -6748,19 +6797,15 @@ static void load_input_config(const char* argv0) {
 
     namespace fs = std::filesystem;
     fs::path config_path = exe_dir_from_argv(argv0) / "input.ini";
-    std::error_code ec;
-    if (!fs::exists(config_path, ec)) {
-        std::ofstream out(config_path, std::ios::binary);
-        if (out) out << default_input_ini_text();
+    std::string text;
+    const psx::PlayerFile file = psx::read_player_file(config_path, text);
+    if (file == psx::PlayerFile::Missing)
+        (void)psx::write_player_file(config_path, default_input_ini_text());
+    if (file != psx::PlayerFile::Read) {
         psx_keybinds_init(argv0);
         return;
     }
-
-    std::ifstream in(config_path);
-    if (!in) {
-        psx_keybinds_init(argv0);
-        return;
-    }
+    std::istringstream in(text);
 
     bool controller_enabled = true;
     std::string section;
@@ -7275,7 +7320,7 @@ static void set_player_device(PlayerInput& p, const std::string& dev, int mode) 
 static bool controller_source_pressed_h(SDL_GameController* h, const ControllerSource& source,
                                         int deadzone_raw) {
     if (!h) return false;
-    const int dz = deadzone_raw > 0 ? deadzone_raw : controller_deadzone;
+    const int dz = psx_stick_deadzone(deadzone_raw, controller_deadzone);
 
     uint32_t binding = 0;
     if (source.kind == ControllerSource::Kind::Button && (unsigned)source.id < 32) {
@@ -7366,7 +7411,7 @@ static uint16_t controller_pad_buttons(const ControllerMap& map,
 static void axes_to_pad_pair(int16_t vx, int16_t vy, uint8_t* obx, uint8_t* oby,
                              int deadzone_raw) {
     psx_stick_to_dualshock(vx, vy,
-                           deadzone_raw > 0 ? deadzone_raw : controller_deadzone,
+                           psx_stick_deadzone(deadzone_raw, controller_deadzone),
                            controller_anti_deadzone, obx, oby);
 }
 
@@ -7483,7 +7528,7 @@ static bool controller_stick_active(SDL_GameController* handle, int deadzone) {
         SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTX);
     const double ly =
         SDL_GameControllerGetAxis(handle, SDL_CONTROLLER_AXIS_LEFTY);
-    const double dz = (double)(deadzone > 0 ? deadzone : controller_deadzone);
+    const double dz = (double)psx_stick_deadzone(deadzone, controller_deadzone);
     return std::sqrt(lx * lx + ly * ly) > dz;
 }
 static bool controller_mapped_dpad_active(const PlayerInput& p,
@@ -10714,15 +10759,14 @@ static void toggle_live_pad_mode(int s) {
                                                "Analog mode requested", 1500);
 }
 
-/* Between windowed and the CONFIGURED tri-state mode (g_fullscreen: 1
+/* Between windowed and the last fullscreen mode (1, also when there was none:
  * borderless desktop fullscreen keeping the desktop resolution and
  * letterboxing the image, or 2 exclusive fullscreen — a real display-mode
  * change). Track the selected live mode: borderless deliberately leaves SDL's
  * fullscreen bit clear. */
 static void host_fullscreen_toggle(void) {
     if (!sdl_window) return;
-    const int target = s_window_fullscreen.mode ? 0 :
-                       (g_fullscreen ? g_fullscreen : 1);
+    const int target = psx_window_fullscreen_toggled(s_window_fullscreen);
     if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, target) == 0) {
         apply_present_cadence();
         log_present_cadence();
@@ -11460,7 +11504,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         }
     }
     if (psx_capture_vblank()) {
-        /* Capture range finished (--capture-to / --exit-at-frame). */
+        /* Capture range finished (--capture-to / --exit-at-frame). The guest
+         * just completed a frame, so a running recording keeps all of them. */
+        if (replay_session_state() == REPLAY_RECORDING) {
+            replay_session_checkpoint_at_boundary();
+            replay_frontend_shutdown();
+        }
         replay_exit(0, "capture-complete");
     }
     /* The guest just finished the previous input frame. A clean quit during
@@ -11524,13 +11573,15 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * port once per guest frame so acknowledged presses reach the pads. */
     const bool capture_input_only = psx_capture_requested();
     int override = 0xFFFF;
-    int override_p2 = 0xFFFF;
+    int override_p2 = -1;
     int override_tap[PSX_MAX_PLAYERS];
     for (int slot = 0; slot < PSX_MAX_PLAYERS; slot++)
         override_tap[slot] = capture_input_only ? -1 : debug_server_get_input_override_tap(slot);
     if (capture_input_only) {
         psx_capture_input(&override, &override_p2);
-        if (override_p2 < 0) override_p2 = 0xFFFF;
+        /* No scripted port-2 input: a plugged pad rests at neutral, an empty
+         * port stays empty, as in a player's start. */
+        if (override_p2 < 0 && sio_get_pad_connected(1)) override_p2 = 0xFFFF;
     } else {
         override = debug_server_get_input_override();
         override_p2 = debug_server_get_input_override_port2();
@@ -13117,6 +13168,7 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
     }
     if ((m & PSX_VIDEO_LIVE_FULLSCREEN) &&
         psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, next->fullscreen) == 0) {
+        g_fullscreen = next->fullscreen;
         apply_present_cadence();
         log_present_cadence();
     }
@@ -19936,7 +19988,7 @@ void ovl_look_posted_reset(void) {
     if (ovl_look_saves()) {
         try {
             us = PSXRecompV4::load_user_settings(g_overlay_settings_path);
-            have = !us.parse_error;
+            have = !us.not_loaded();
         } catch (...) {
         }
     }
@@ -20502,6 +20554,7 @@ static void host_pause_service(void) {
     if (g_ovl_reload_binds.exchange(0)) {
         psx_keybinds_init(g_ovl_argv0.c_str());
         load_input_config(g_ovl_argv0.c_str());
+        controller_deadzone = g_players[0].deadzone;   /* not input.ini's, as at the start */
         load_host_keymap(g_ovl_argv0.c_str());
         load_pad_hotkeys(g_ovl_argv0.c_str());
     }
@@ -21109,6 +21162,7 @@ int main(int argc, char** argv) {
      * has no control for either, so it writes them back only then. */
     bool       settings_chose_fast_boot = false;
     bool       settings_chose_bios_hle  = false;
+    bool       player_wants_intro = false;  /* psx_bios_player_wants_intro */
 
     /* Overlay cache init is deferred until after the launcher window so ABI
      * preflight / resident DLL loads do not delay first paint. */
@@ -21874,6 +21928,9 @@ int main(int argc, char** argv) {
     std::string settings_bios_storage;  /* must outlive resolve_bios_for_runtime */
     std::string netplay_player_name;     /* [netplay] player_name from settings.toml */
     bool has_netplay_player_name = false;
+#if defined(RECOMP_LAUNCHER)
+    bool settings_not_loaded = false;    /* settings.toml is there, but was not read */
+#endif
     {
         std::filesystem::path settings_path =
             exe_dir_from_argv(argv[0]) / "settings.toml";
@@ -21924,9 +21981,13 @@ int main(int argc, char** argv) {
             std::error_code rn_ec;
             std::filesystem::path bad = settings_path;
             bad += ".bad";
-            std::filesystem::remove(bad, rn_ec);
-            rn_ec.clear();
+            /* An earlier broken file may be the one with the player's choices. */
+            for (int n = 2; std::filesystem::exists(bad, rn_ec); ++n) {
+                bad = settings_path;
+                bad += ".bad" + std::to_string(n);
+            }
             std::filesystem::rename(settings_path, bad, rn_ec);
+            us.parse_error = (bool)rn_ec;
             launcher_warning("Settings file ignored",
                 "settings.toml has a TOML syntax error, so ALL settings in it were "
                 "ignored this run (renderer, BIOS/disc paths, everything).\n\n" +
@@ -21935,6 +21996,14 @@ int main(int argc, char** argv) {
                 "\n\nFix the syntax error and restore the file, or set your options "
                 "again from the launcher (a fresh settings.toml will be written).");
         }
+        if (us.unreadable)
+            launcher_warning("Settings not loaded",
+                "settings.toml is there but could not be opened, so this run uses the "
+                "game's own settings. The file was not changed:\n" + settings_path.string() +
+                "\n\nClose the program that is using it, then start the game again.");
+#if defined(RECOMP_LAUNCHER)
+        settings_not_loaded = us.not_loaded();
+#endif
         if (us.has_skip_launcher)  skip_launcher_setting = us.skip_launcher;
         /* A start that skips the launcher by this setting alone is scripted
          * too: a refusal must not open a box there. */
@@ -22006,6 +22075,9 @@ int main(int argc, char** argv) {
         if (us.has_bios_hle)       bios_hle  = us.bios_hle;
         settings_chose_fast_boot = us.has_fast_boot;
         settings_chose_bios_hle  = us.has_bios_hle;
+        player_wants_intro = psx_bios_player_wants_intro(
+            us.has_fast_boot, us.fast_boot,
+            (int)us.extra_player_settings.count("runtime.bios_hle_keep_intro"));
         if (us.has_fullscreen)     g_fullscreen      = us.fullscreen;
         select_base_aspect(us.base_aspect.c_str());
         if (us.has_aspect_ratio) {
@@ -22517,6 +22589,8 @@ int main(int argc, char** argv) {
             const bool bios_choice_supported =
                 psx_bios_has_selectable() != 0 || psx_bios_registry_count == 0;
             PSXRecompV4::UserSettings seed;
+            /* These are then the title's values, not the player's. */
+            seed.unreadable = settings_not_loaded;
             /* Netplay session BIOS is match-only; never overwrite seed/bios.cfg. */
             std::filesystem::path match_session_bios_path;
             bool match_session_bios_set = false;
@@ -23166,8 +23240,9 @@ int main(int argc, char** argv) {
                     if (cli_memcard_dir)
                         keep_stored_card_paths(argv[0], save, PSXRecompV4::load_user_settings(
                             exe_dir_from_argv(argv[0]) / "settings.toml"));
-                    (void)PSXRecompV4::save_user_settings(
-                        exe_dir_from_argv(argv[0]) / "settings.toml", save);
+                    if (!PSXRecompV4::save_user_settings(
+                            exe_dir_from_argv(argv[0]) / "settings.toml", save))
+                        warn_settings_not_saved();
                 }
                 std::fprintf(stdout, "psxrecomp: launcher closed; exiting.\n");
                 /* Not a refusal, but it ends before the first frame like one;
@@ -23252,6 +23327,9 @@ int main(int argc, char** argv) {
                     turbo_loads_offered && seed.turbo_loads ? 1 : 0;
                 fast_boot = seed.fast_boot;
                 bios_hle  = seed.bios_hle;
+                player_wants_intro = psx_bios_player_wants_intro(
+                    seed.has_fast_boot, seed.fast_boot,
+                    (int)seed.extra_player_settings.count("runtime.bios_hle_keep_intro"));
                 g_fullscreen      = seed.fullscreen;
                 g_frame_interpolation = 0; /* retired legacy presentation */
                 g_frame_interpolation_fps = seed.frame_interpolation_fps;
@@ -23330,8 +23408,9 @@ int main(int argc, char** argv) {
                     if (cli_memcard_dir)
                         keep_stored_card_paths(argv[0], save, PSXRecompV4::load_user_settings(
                             exe_dir_from_argv(argv[0]) / "settings.toml"));
-                    (void)PSXRecompV4::save_user_settings(
-                        exe_dir_from_argv(argv[0]) / "settings.toml", save);
+                    if (!PSXRecompV4::save_user_settings(
+                            exe_dir_from_argv(argv[0]) / "settings.toml", save))
+                        warn_settings_not_saved();
                 }
             }
         }
@@ -24320,6 +24399,8 @@ session_reboot:
             { mc2.empty() ? nullptr : mc2.c_str(), !PSX_BOARD_EXTERNAL && slot2_on ? 1 : 0 },
         };
         memcard_init_slots(memcard_dir_str.c_str(), slots);
+        if (!rematch_session)
+            warn_unusable_saves();
     }
     debug_server_set_shutdown_callback(shutdown_runtime);
     debug_server_apply_request(debug_port);
@@ -25012,6 +25093,7 @@ session_reboot:
          * peers). */
         NetplayBootMode boot = { bios_hle ? 1 : 0, bios_hle_keep_intro ? 1 : 0,
                                  fast_boot ? 1 : 0 };
+        if (player_wants_intro) boot.keep_intro = 1;
         if (net_cfg.enabled) {
             const NetplayBootMode game = { game_bios_hle ? 1 : 0,
                                            game_bios_hle_keep_intro ? 1 : 0,
@@ -25993,7 +26075,8 @@ soft_return_lobby:
                     us.has_bios_path = false;
                     write_cached_path(argv[0], "bios.cfg", {});
                 }
-                (void)PSXRecompV4::save_user_settings(settings_path, us);
+                if (!PSXRecompV4::save_user_settings(settings_path, us))
+                    warn_settings_not_saved();
             }
             g_video_renderer = ls.renderer;
             /* The internal resolution, screen model, scanlines, filtering,

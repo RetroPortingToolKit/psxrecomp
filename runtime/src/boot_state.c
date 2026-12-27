@@ -1665,6 +1665,9 @@ int boot_state_check_buffer_any_build(const uint8_t* file, size_t file_len,
     return !why[0];
 }
 
+static int s_load_unfinished;
+int boot_state_load_unfinished(void) { return s_load_unfinished; }
+
 static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
                             uint32_t bios_checksum, uint32_t entry_pc,
                             CPUState* cpu, BootStateResumeAccept accept,
@@ -1806,6 +1809,7 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
      * are exactly the preconditions apply_section can fail on, so this pass
      * does not fail on well-framed input; the check below stays as the
      * backstop. test_boot_state_load_atomic pins both passes. */
+    if (ok) s_load_unfinished = 1;
     for (uint32_t i = 0; ok && i < n_sections; i++) {
         const double t_sec = boot_state_mono_ms();
         if (sections[i].tag == BS_SEC_MOD_HOST) continue;
@@ -1839,6 +1843,7 @@ static int boot_state_load_buffer_impl(const uint8_t* file, size_t file_len,
         fprintf(stderr, "boot_state: reject restored resume pc=0x%08X\n", cpu->pc);
         return 0;
     }
+    s_load_unfinished = 0;
     if (notify_loaded)
         psx_mod_snapshot_notify_loaded(file, (uint32_t)file_len);
 

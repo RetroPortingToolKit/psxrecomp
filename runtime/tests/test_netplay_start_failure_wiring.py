@@ -25,16 +25,35 @@ starts = [m.start() for m in re.finditer(r"psx_netplay_start\(&net_cfg\)", MAIN)
 assert len(starts) == 1, "main.cpp must start a netplay session in exactly one place"
 after = MAIN[starts[0] : starts[0] + 900]
 
-# A failed start asks for the sentence, stops a command-line start with code 1,
+# The session starts only in a build whose host profile was admitted. Either
+# failure asks for its own sentence, stops a command-line start with code 1,
 # and takes a launcher match back to the room with the sentence kept for the
 # status line.
-failed = after.index("if (nrc != 0) {")
-block = after[failed : after.index("} else {", failed)]
-assert "netplay_start_failure(nrc, net_cfg)" in block, "the failure is not explained"
-assert re.search(r"if \(!g_netplay_from_lobby\)\s*return 1;", block), "a command-line start must stop with exit code 1"
-ends = block.index('netplay_soft_exit("netplay_start_failed");')
-assert block.index("return 1;") < ends, "a command-line start must stop before the return to the room"
-assert "g_netplay_exit_reason_text = why;" in block[ends:], (
+assert re.match(r"psx_netplay_start\(&net_cfg\)\s*:\s*-7\s*;\s*if\s*\(nrc\)\s*\{", after), (
+    "the block after the start must handle every failure: a refused host profile and a failed start"
+)
+assert re.search(r"const int nrc\s*=\s*host_ok\s*\?\s*$", MAIN[starts[0] - 60 : starts[0]]), (
+    "a session must not start without an admitted host profile"
+)
+ending = re.search(r"\}\s*else\b", after)
+assert ending, "the failure block has no successful branch"
+block = after[: ending.start()]
+assert re.search(r"host_ok\s*\?\s*netplay_start_failure\(nrc,\s*net_cfg\)\s*:\s*host_error\.c_str\(\)", block), (
+    "the failure is not explained"
+)
+# The kept copy holds the whole sentence.
+kept = re.search(r"static char host_reason\[(\d+)\];", block)
+cap = re.search(r"#define NETPLAY_START_FAILURE_CAP (\d+)",
+                (ROOT / "runtime" / "include" / "netplay_exit_reason.h").read_text(encoding="utf-8"))
+assert kept and cap and int(kept.group(1)) >= int(cap.group(1)), "the kept sentence can be cut short"
+assert re.search(r'fprintf\(stderr,\s*"psxrecomp: netplay refused: %s\\n",\s*host_reason\)', block), (
+    "a command-line start must print the sentence"
+)
+stops = re.search(r"if\s*\(!g_netplay_from_lobby\)\s*return 1;", block)
+assert stops, "a command-line start must stop with exit code 1"
+ends = re.search(r'netplay_soft_exit\("netplay_host_profile_start_failed"\);', block)
+assert ends and stops.start() < ends.start(), "a command-line start must stop before the return to the room"
+assert re.search(r"g_netplay_exit_reason_text\s*=\s*host_reason;", block[ends.end():]), (
     "the sentence must be kept for the launcher's status line after the soft exit"
 )
 assert "psx_lobby_set_last_error(g_netplay_exit_reason_text);" in MAIN, "the soft return no longer shows the reason"

@@ -9,6 +9,7 @@
 #include "gpu_hd_textures.h"
 #include "host_keymap.h"
 #include "host_osd.h"
+#include "input_replay.h"
 #include "interrupts.h"
 #include "mdec.h"
 #include "mod_snapshot.h"
@@ -17,6 +18,7 @@
 #include "psx_netplay_rb.h"
 #include "psx_scheduler.h"
 #include "savestate.h"
+#include "sio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -198,6 +200,7 @@ static uint32_t s_panel[RW_PANEL_W * RW_PANEL_H];
 static int s_panel_dirty = 1;
 
 static int s_load_pending;
+static int s_card_wait_told;
 static uint32_t s_load_tick;
 
 static int s_left_was, s_right_was, s_acc_was, s_can_was;
@@ -638,7 +641,7 @@ static int do_load(CPUState *cpu, uint32_t tick)
     (void)gpu_hd_textures_residency_save(&rollback_hd, &rollback_hd_size);
     loaded = boot_state_load_buffer_checked(data, size, s_bios, s_entry, cpu,
                                             resume_pc_ok);
-    if (!loaded) {
+    if (!loaded && boot_state_load_unfinished()) {
         (void)boot_state_load_buffer_quiet(rollback, rollback_size, s_bios, s_entry, cpu);
         if (rollback_hd)
             (void)gpu_hd_textures_residency_load(rollback_hd, rollback_hd_size);
@@ -653,6 +656,7 @@ static int do_load(CPUState *cpu, uint32_t tick)
     psx_cycles_resync_after_restore(cpu);
     interrupts_resync_after_restore();
     cdrom_accelerate_after_savestate();
+    if (!psx_netplay_active() && !g_input_replay_on) sio_keep_host_pads();
     psx_frontend_on_savestate_loaded();
     /* The frontend's VRAM restage clears draw tracking. Restore only after
      * it finishes; the existing API validates both pack and restored VRAM. */
@@ -681,6 +685,13 @@ void psx_rewind_poll(CPUState *cpu, uint32_t resume_pc)
          * consuming the selected tick or changing the rewind history. */
         const uint32_t pc = rewind_resolve_resume_pc(cpu, resume_pc);
         if (!psx_irq_resume_context_snapshot_safe_at(pc)) return;
+        if (sio_card_write_running()) {
+            if (!s_card_wait_told) {
+                s_card_wait_told = 1;
+                host_osd_push("Waiting for the game to finish saving", 3000);
+            }
+            return;
+        }
         uint32_t tick = s_load_tick;
         s_load_pending = 0;
         s_open = 0;
@@ -688,7 +699,8 @@ void psx_rewind_poll(CPUState *cpu, uint32_t resume_pc)
         (void)do_load(cpu, tick);
         return;
     }
-    if (s_capture_due && !s_open && !psx_netplay_active() && !s_title_blocked)
+    if (s_capture_due && !s_open && !psx_netplay_active() && !s_title_blocked &&
+        !sio_card_write_running())
         (void)do_capture(cpu, resume_pc);
 }
 
@@ -698,7 +710,7 @@ int psx_rewind_toggle(void)
         /* Rewind is off by default, so this is now the common case: say why
          * rather than leaving F8 / Select+R3 looking broken. Silent only when
          * the feature was compiled out, where there is nothing to turn on. */
-        host_osd_push("Rewind is off — enable it in Settings", 1800);
+        host_osd_push("Rewind is off. Turn it on in Settings", 1800);
         return 0;
     }
     if (psx_netplay_active()) {
@@ -716,6 +728,7 @@ int psx_rewind_toggle(void)
         return 1;
     }
     s_open = 1;
+    s_load_pending = 0; /* the choice made now replaces one that still waits */
     s_anim_dir = 1;
     s_anim_t0 = 0u;
     /* Swallow currently-held Back/L3/A so open doesn't instantly cancel. */
@@ -755,6 +768,7 @@ int psx_rewind_accept(void)
         return 0;
     s_load_tick = s_ticks[s_sel];
     s_load_pending = 1;
+    s_card_wait_told = 0;
     s_open = 0;
     s_anim_dir = -1;
     s_anim_t0 = 0u;

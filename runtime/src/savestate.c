@@ -24,6 +24,7 @@
 #include "psx_rewind.h"
 #include "psx_savestate_menu.h"
 #include "psx_scheduler.h"
+#include "sio.h"
 #if defined(PSX_HAS_RECOMP_NET)
 #include "netplay_state_digest.h"
 #endif
@@ -84,6 +85,7 @@ static int      s_status_last_load = 0;
 static int      s_status_last_slot = -1;
 static int      s_save_failed = 0;
 static uint32_t s_last_save_pc = 0;
+static int      s_card_wait_told;      /* the player knows why the request waits */
 static int      s_save_defer_slot = -1;
 static double   s_save_defer_t0 = 0.0;
 static uint8_t *s_load_blob = NULL;   /* optional in-memory .pst for netplay */
@@ -962,6 +964,7 @@ static int request_save_inner(int slot) {
     s_last_save_pc = 0; /* block netplay transfer until this write stamps a PC */
     s_save_defer_slot = -1;
     s_save_pending = slot;
+    s_card_wait_told = 0;
     s_status_polls = 0;
     s_status_wait = "boundary";
     g_psx_savestate_pending = 1;
@@ -991,6 +994,7 @@ static int request_load_inner(int slot) {
     s_load_completed = 0;
     s_load_any_build = 0;
     s_load_pending = slot;
+    s_card_wait_told = 0;
     s_status_polls = 0;
     s_status_wait = "boundary";
     g_psx_savestate_pending = 1;
@@ -1107,10 +1111,12 @@ int savestate_take_anchor(uint8_t** data, size_t* size, uint8_t* cards, uint32_t
     return result;
 }
 
+static int status_pending(void) { return g_psx_savestate_pending || savestate_pending(); }
+
 void savestate_get_status(PSXSavestateStatus* out) {
     if (!out) return;
     out->generation = s_status_generation;
-    out->pending = g_psx_savestate_pending;
+    out->pending = status_pending();
     out->last_ok = s_status_last_ok;
     out->last_load = s_status_last_load;
     out->last_slot = s_status_last_slot;
@@ -1122,9 +1128,9 @@ void savestate_status_json(char* buf, size_t cap) {
              "\"generation\":%u,\"pending\":%d,\"last_ok\":%d,"
              "\"last_op\":\"%s\",\"last_slot\":%d,"
              "\"polls\":%u,\"wait\":\"%s\"",
-             (unsigned)s_status_generation, g_psx_savestate_pending,
+             (unsigned)s_status_generation, status_pending(),
              s_status_last_ok, s_status_last_load ? "load" : "save",
-             s_status_last_slot, s_status_polls, g_psx_savestate_pending ? s_status_wait : "");
+             s_status_last_slot, s_status_polls, status_pending() ? s_status_wait : "");
 }
 
 int savestate_take_load_completed(void) {
@@ -1184,6 +1190,13 @@ static void savestate_poll_checkpoint(CPUState* cpu, uint32_t resume_pc) {
     fn(&snap, s_bios_checksum, s_entry_pc);
 }
 
+/* A player's own save or load is staged. Netplay, recordings and replay
+ * anchors keep their exact moment. */
+static int player_request_pending(void) {
+    if (psx_netplay_active() || g_input_replay_on || s_anchor_pending || s_load_blob) return 0;
+    return savestate_pending();
+}
+
 void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
     if (s_save_pending < 0 && s_load_pending < 0 && !s_checkpoint_fn)
         return;   /* hot path: nothing staged */
@@ -1205,6 +1218,23 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
     s_status_wait = "resume_pc";
 
     if (s_checkpoint_fn && cpu) savestate_poll_checkpoint(cpu, resume_pc);
+
+    if (player_request_pending()) {
+        const int writing = sio_card_write_running();
+        /* The wait takes seconds: the regular polls end it, not every block
+         * edge, which made the game run three times slower. */
+        g_psx_savestate_pending = !writing || s_checkpoint_fn;
+        if (writing) {
+            s_status_wait = "card_write";
+            if (!s_card_wait_told) {
+                s_card_wait_told = 1;
+                psx_frontend_on_savestate_waiting(s_save_pending < 0,
+                    s_save_pending < 0 ? s_load_pending : s_save_pending,
+                    "Waiting for the game to finish saving");
+            }
+            return;
+        }
+    }
 
     if (s_save_pending >= 0) {
         int slot = s_save_pending;
@@ -1365,11 +1395,15 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
          * (dispatchability depends on the restored RAM). Hold the pre-load
          * machine so that refusal puts it back: a failed load never leaves a
          * half-applied or foreign machine running on this host stack.
-         * (boot_state_load_* itself refuses before mutating anything.) */
+         * (boot_state_load_* itself refuses before mutating anything, and
+         * then nothing is put back.) */
         uint8_t* rollback = NULL;
         size_t rollback_len = 0;
+        uint8_t* rollback_hd = NULL;
+        size_t rollback_hd_len = 0;
         const int have_rollback = boot_state_save_buffer_raw(
             cpu, s_bios_checksum, s_entry_pc, &rollback, &rollback_len);
+        (void)gpu_hd_textures_residency_save(&rollback_hd, &rollback_hd_len);
         path[0] = '\0';
 #if defined(PSX_HAS_RECOMP_NET)
         savestate_load_trace("before_apply", load_trace_generation, slot,
@@ -1449,14 +1483,18 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
         }
         /* A post-apply resume-PC refusal has not notified observers. Restore
          * the original machine silently, without splitting its input stream. */
-        if (!loaded && have_rollback)
+        if (!loaded && have_rollback && boot_state_load_unfinished()) {
             (void)boot_state_load_buffer_quiet(rollback, rollback_len,
                                               s_bios_checksum, s_entry_pc, cpu);
+            if (rollback_hd)
+                (void)gpu_hd_textures_residency_load(rollback_hd, rollback_hd_len);
+        }
 #if defined(PSX_HAS_RECOMP_NET)
         if (loaded)
             savestate_load_trace("after_restore", load_trace_generation, slot,
                                  load_trace_source, cpu);
 #endif
+        free(rollback_hd);
         free(rollback);
         if (!loaded) {
             if (s_anchor_wait_load) {
@@ -1481,6 +1519,8 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
              * Init, seeks) so the picture does not freeze for ~1s after the
              * restored frame presents. */
             cdrom_accelerate_after_savestate();
+            /* The player's own load of a slot keeps the player's controllers. */
+            if (path[0] && load_any_build()) sio_keep_host_pads();
             /* Netplay post-load barrier observes this before the longjmp. */
             s_load_completed = 1;
             if (s_anchor_wait_load) {

@@ -158,7 +158,7 @@ The root-level authoring keys and defaults are:
 | `DumpC16Textures` | `false` | Include direct-color texture captures. |
 | `ReducePaletteRange` | `true` | Emit the used palette-index range, with the pinned prefix-hash convention. |
 | `ConvertCopiesToWrites` | `false` | Refresh bounded existing destination-source tracking after copies. |
-| `MaxVRAMWriteSplits` | `0` | Bound partial-overwrite source splitting; zero disables it. |
+| `MaxVRAMWriteSplits` | `0` | How many partial overwrites an upload survives, split around each one. At zero the first one drops the upload. |
 | `MaxVRAMWriteCoalesceWidth`, `MaxVRAMWriteCoalesceHeight` | `0` | Bound incoming uploads eligible for adjacent coalescing. |
 | `DumpTextureWidthThreshold`, `DumpTextureHeightThreshold` | `16` | Minimum finalized texture dimensions in texels. |
 | `DumpVRAMWriteForceAlphaChannel` | `true` | Recognized upstream background-write option; that separate dump mode is unsupported. |
@@ -167,6 +167,13 @@ The root-level authoring keys and defaults are:
 | `MaxHashCacheEntries` | `256` | Rectangle-hash cache entries, capped at 4096. |
 | `MaxHashCacheVRAMUsageMB` | `64` | Source-snapshot budget in MiB, capped at 64. |
 | `MaxReplacementCacheVRAMUsage` | `64` | Decoded replacement budget in MiB, capped at 64. |
+
+A game that rewrites a corner of a texture page while it plays (an animated
+texture, a palette) needs `MaxVRAMWriteSplits`: at zero, every other texture of
+that upload is drawn original from the first such write until the game uploads
+the page again. In three boss arenas of Crash Bandicoot 3, 36 to 84 % of the
+textured draws were replaced with `0` and 99 % with `1024`. That cost 20 to
+40 MB of memory and no measurable frame time.
 
 Use these keys at the root, not inside `Options:`. General YAML structures are
 unsupported. Existing full-range replacement filenames remain valid even when

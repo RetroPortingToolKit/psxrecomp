@@ -10,10 +10,13 @@
  *   - the mounted disc's own state wins over another disc's;
  *   - the load is refused, and disc 1 stays mounted, when disc 2 cannot be
  *     mounted, when the state is refused after the mount, or when its header
- *     is not this build's;
+ *     is not this build's. Only a load that changed the machine is undone;
  *   - netplay, and a recorded input replay, see only the mounted disc;
+ *   - a player's own load keeps the controllers that are plugged in; a load
+ *     for netplay or a replay takes the ones of the state;
  *   - only a player's own load takes a state from another build, and the slot
  *     check gives the same answer;
+ *   - a player's save or load waits while the game writes its memory card;
  *   - the BIOS folder is named after the booted image, and its old states
  *     move out of scph1001/ once (PS1B-291).
  *
@@ -49,6 +52,8 @@ static char s_loaded_path[700];
 static int  s_load_result = 1;
 static int  s_header_ok = 1;
 static int  s_rollbacks;
+static int  s_refuse_late, s_unfinished; /* refused once the state was applied */
+static int  s_hd_live, s_hd_restores;
 static const char kExternalState[] = "external state";
 static int  s_saves;
 
@@ -59,7 +64,8 @@ int boot_state_load_checked(const char* path, uint32_t bios, uint32_t entry,
                             CPUState* cpu, BootStateResumeAccept accept) {
     (void)bios; (void)entry; (void)accept;
     snprintf(s_loaded_path, sizeof(s_loaded_path), "%s", path);
-    if (s_load_result) cpu->pc = RESUME_PC;
+    if (s_load_result || s_refuse_late) cpu->pc = RESUME_PC;
+    if (s_refuse_late) { s_unfinished = 1; s_hd_live = 0; return 0; }
     return s_load_result;
 }
 int boot_state_load_buffer_checked(const uint8_t* data, size_t size, uint32_t bios,
@@ -71,10 +77,13 @@ int boot_state_load_buffer_checked(const uint8_t* data, size_t size, uint32_t bi
 }
 int boot_state_load_buffer_quiet(const uint8_t* data, size_t size, uint32_t bios,
                                  uint32_t entry, CPUState* cpu) {
-    (void)data; (void)size; (void)bios; (void)entry; (void)cpu;
+    (void)data; (void)size; (void)bios; (void)entry;
     s_rollbacks++;
+    s_unfinished = 0;
+    cpu->pc = 0x80010000u;
     return 1;
 }
+int boot_state_load_unfinished(void) { return s_unfinished; }
 int boot_state_save_buffer_raw(const CPUState* cpu, uint32_t bios, uint32_t entry,
                                uint8_t** data, size_t* size) {
     (void)cpu; (void)bios; (void)entry;
@@ -126,6 +135,8 @@ void cdrom_disc_restore_end(int keep) {
     if (keep) s_mounted = s_mount_disc;
 }
 void cdrom_accelerate_after_savestate(void) {}
+static int s_pads_kept;
+void sio_keep_host_pads(void) { s_pads_kept++; }
 
 /* ---- stub machine and frontend ------------------------------------------- */
 
@@ -168,12 +179,25 @@ void psx_frontend_on_savestate_refused(int load, int slot, const char* reason) {
     (void)load; (void)slot;
     snprintf(s_refusal, sizeof(s_refusal), "%s", reason ? reason : "");
 }
+static int s_card_writing, s_waiting_notes;
+int sio_card_write_running(void) { return s_card_writing; }
+void psx_frontend_on_savestate_waiting(int load, int slot, const char* reason) {
+    (void)load; (void)slot;
+    if (reason && reason[0]) s_waiting_notes++;
+}
 void gpu_get_display_info(GpuDisplayInfo* out) { memset(out, 0, sizeof(*out)); out->disabled = 1; }
 uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* di, uint32_t x, uint32_t y) {
     (void)di; (void)x; (void)y; return 0;
 }
-int gpu_hd_textures_residency_save(uint8_t** data, size_t* size) { (void)data; (void)size; return 0; }
-int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) { (void)data; (void)size; return 0; }
+int gpu_hd_textures_residency_save(uint8_t** data, size_t* size) {
+    if (!s_hd_live) return 0;
+    *data = (uint8_t*)malloc(1);
+    *size = 1;
+    return *data != NULL;
+}
+int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) {
+    (void)data; (void)size; s_hd_live = 1; s_hd_restores++; return 1;
+}
 
 /* ---- helpers --------------------------------------------------------------- */
 
@@ -290,6 +314,30 @@ static void disc_change_then_relaunch(CPUState* cpu) {
     unplant(2, 2);
 }
 
+static void host_side_of_a_load(CPUState* cpu) {
+    const uint8_t* blob = (const uint8_t*)kExternalState;
+    plant(0, 3, T_NEW);
+    launch(1, 1);
+    s_pads_kept = 0;
+    CHECK(load(cpu, 3) && s_pads_kept == 1);
+    s_load_result = 0;
+    CHECK(!load(cpu, 3) && s_pads_kept == 1);
+    s_load_result = 1;
+    g_input_replay_on = 1;
+    CHECK(load(cpu, 3) && s_pads_kept == 1);
+    g_input_replay_on = 0;
+    cpu->pc = 0x80010000u;
+    CHECK(savestate_request_load_protocol(3));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(cpu->pc == RESUME_PC && s_pads_kept == 1);
+    CHECK(load(cpu, 3) && s_pads_kept == 2);
+    cpu->pc = 0x80010000u;
+    CHECK(savestate_request_load_blob_protocol(blob, sizeof(kExternalState) - 1));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(cpu->pc == RESUME_PC && s_pads_kept == 2);
+    unplant(0, 3);
+}
+
 static void nonidentity_program_tokens(CPUState* cpu) {
     const int tokens[2]={2,4};
     plant(4,7,T_NEW);
@@ -305,7 +353,7 @@ static void nonidentity_program_tokens(CPUState* cpu) {
     s_load_result=0;
     CHECK(!load(cpu,7));
     CHECK(s_mounted==1 && s_mount_disc==2 && savestate_disc_scope()==2);
-    CHECK(s_rollbacks==1 && s_rewind_discards==0);
+    CHECK(s_rollbacks==0 && s_rewind_discards==0);
     unplant(4,7);
 }
 
@@ -342,7 +390,7 @@ static void refusals_keep_the_disc(CPUState* cpu) {
     CHECK(!load(cpu, 6));
     CHECK(s_mounted == 1 && savestate_disc_scope() == 1 && s_end_calls == 0);
     CHECK(strstr(s_refusal, "needs disc 2") != NULL);
-    CHECK(s_rollbacks == 1 && s_rewind_discards == 0);
+    CHECK(s_rollbacks == 0 && s_rewind_discards == 0);
 
     /* Disc 2 mounts, then the state is refused: disc 1 goes back. */
     launch(1, 2);
@@ -350,7 +398,17 @@ static void refusals_keep_the_disc(CPUState* cpu) {
     CHECK(!load(cpu, 6));
     CHECK(s_begin_calls == 1 && s_end_calls == 1 && s_mounted == 1);
     CHECK(savestate_disc_scope() == 1 && s_rewind_discards == 0);
-    CHECK(s_notify_failed == 1 && s_rollbacks == 1);
+    CHECK(s_notify_failed == 1 && s_rollbacks == 0);
+
+    /* Refused once it is applied: the machine and its replacement pictures
+     * go back to what they were. */
+    launch(1, 2);
+    s_refuse_late = s_hd_live = 1;
+    s_hd_restores = 0;
+    CHECK(!load(cpu, 6));
+    CHECK(s_rollbacks == 1 && cpu->pc == 0x80010000u && s_mounted == 1);
+    CHECK(s_hd_live && s_hd_restores == 1);
+    s_refuse_late = s_hd_live = 0;
 
     /* Not a state of this build: nothing is mounted, and the player is told. */
     launch(1, 2);
@@ -471,6 +529,57 @@ static void state_from_another_build(CPUState* cpu) {
     CHECK(s_saves == 2 && savestate_mono_ms() - start >= 499.0);
 }
 
+static int s_checkpoints;
+static void take_checkpoint(const CPUState* snap, uint32_t bios, uint32_t entry) {
+    (void)snap; (void)bios; (void)entry;
+    s_checkpoints++;
+}
+
+/* A state between two sectors of the game's own save would tear that save. */
+static void card_write_finishes_first(CPUState* cpu) {
+    char json[256];
+    launch(1, 1);
+    plant(0, 9, T_NEW);
+    s_saves = s_waiting_notes = 0;
+    s_card_writing = 1;
+    CHECK(!load(cpu, 9) && savestate_pending() && !s_loaded_path[0]);
+    savestate_status_json(json, sizeof(json));
+    CHECK(strstr(json, "\"wait\":\"card_write\"") != NULL);
+    CHECK(strstr(json, "\"pending\":1") != NULL && !g_psx_savestate_pending);  /* the game keeps its speed */
+    CHECK(savestate_request_save(1));
+    savestate_poll(cpu, cpu->pc);
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 0 && s_save_pending == 1 && s_load_pending == 9);
+    CHECK(s_waiting_notes == 2);               /* once for each request */
+    CHECK(!g_psx_savestate_pending);
+    s_card_writing = 0;
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 1 && s_loaded_path[0] && cpu->pc == RESUME_PC && !savestate_pending());
+
+    /* Netplay, recordings, anchors and checkpoints keep their exact moment. */
+    s_card_writing = 1;
+    s_netplay = 1;
+    s_saves = 0;
+    CHECK(savestate_request_save_protocol(1));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 1);
+    s_netplay = 0;
+    g_input_replay_on = 1;
+    CHECK(load(cpu, 9));
+    g_input_replay_on = 0;
+    CHECK(savestate_request_load_blob_quiet(kExternalState, sizeof(kExternalState) - 1));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(!savestate_pending() && savestate_take_load_completed());
+    s_checkpoints = 0;
+    CHECK(savestate_request_save(1) && savestate_request_checkpoint(take_checkpoint));
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_checkpoints == 1 && s_saves == 1 && savestate_pending());
+    s_card_writing = 0;
+    savestate_poll(cpu, cpu->pc);
+    CHECK(s_saves == 2 && !savestate_pending());
+    unplant(0, 9);
+}
+
 /* PS1B-291: the BIOS folder is named after the booted image, and that image's
  * older build snapshots stay untouched in the old folder. */
 static void plant_header(const char* path, uint32_t cksum) {
@@ -556,6 +665,7 @@ int main(int argc, char** argv) {
 
     disc_change_then_relaunch(&cpu);
     own_disc_wins(&cpu);
+    host_side_of_a_load(&cpu);
     nonidentity_program_tokens(&cpu);
     newest_other_disc();
     refusals_keep_the_disc(&cpu);
@@ -563,6 +673,7 @@ int main(int argc, char** argv) {
     single_disc_unchanged();
     file_load_preserves_slot(&cpu);
     state_from_another_build(&cpu);
+    card_write_finishes_first(&cpu);
     bios_folder_named_after_image();
 
     if (s_fails) {

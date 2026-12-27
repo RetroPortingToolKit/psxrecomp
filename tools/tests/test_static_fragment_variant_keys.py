@@ -106,5 +106,39 @@ class StaticFragmentVariantKeyTests(unittest.TestCase):
         self.assertIn((0x801F6C90, crc), result["entry_sources"])
 
 
+class DataWordsTests(unittest.TestCase):
+    """An entry that is data must not become a fragment holding the whole tail."""
+    BASE = 0x80100000
+    JR_RA, NOP, ADDIU = 0x03E00008, 0x00000000, 0x24420001
+    NOT_CODE = 0xFFFFFFFF
+
+    def flags(self, *words, end=None):
+        data = b"".join(word.to_bytes(4, "little") for word in words)
+        return list(compile_overlays.data_words(data, self.BASE, len(data) if end is None else end))
+
+    def test_code_followed_by_data(self):
+        code = [self.ADDIU, self.JR_RA, self.NOP]
+        self.assertEqual(self.flags(*code, self.ADDIU, self.NOP, self.ADDIU), [0, 0, 1, 1, 1, 1],
+                         "the function is kept; what runs off the end of the image is data")
+        self.assertEqual(self.flags(*code, self.ADDIU, self.NOT_CODE, *code), [0, 0, 1, 1, 1, 0, 0, 1])
+
+    def test_branches_follow_both_paths(self):
+        beq_over = 0x10430002           # beq v0, v1, two words on
+        self.assertEqual(self.flags(beq_over, self.NOP, self.JR_RA, self.JR_RA, self.NOP)[0], 0)
+        self.assertEqual(self.flags(beq_over, self.NOP, self.NOT_CODE, self.JR_RA, self.NOP)[0], 1)
+        always_over = 0x10000002        # b, two words on
+        self.assertEqual(self.flags(always_over, self.NOP, self.NOT_CODE, self.JR_RA, self.NOP)[0], 0)
+
+    def test_loops_calls_and_jumps(self):
+        self.assertEqual(self.flags(0x1000FFFF, self.NOP)[0], 0, "a loop that never ends is code")
+        self.assertEqual(self.flags(0x0C100000, self.NOP, self.JR_RA, self.NOP)[0], 0, "a call comes back")
+        self.assertEqual(self.flags(0x0C100000, self.NOP, self.NOT_CODE)[0], 1)
+        self.assertEqual(self.flags(0x08000010, self.NOP)[0], 0, "a jump out of the image ends the path")
+        self.assertEqual(self.flags(0x08040002, self.NOP, self.NOT_CODE)[0], 1, "a jump inside is followed")
+
+    def test_only_the_given_bytes_count(self):
+        self.assertEqual(self.flags(self.ADDIU, self.JR_RA, self.NOP, end=4), [1])
+
+
 if __name__ == "__main__":
     unittest.main()
