@@ -68,6 +68,7 @@ static bool s_replay_terminal_boundary;
 #include "psx_savestate_menu.h"
 #include "host_osd.h"
 #include "psx_capture.h"
+#include "psx_remix.h"
 #include "local_mouse_sdl.h"
 #include "pad_external_input.h"
 #include "host_keymap.h"
@@ -4856,6 +4857,7 @@ static void shutdown_runtime(void) {
         std::fprintf(stderr, "psxrecomp: board native saves could not be written; prior files preserved\n");
 #endif
     psx_capture_finish();
+    psx_remix_shutdown();
     if (s_replay_terminal_boundary)
         replay_session_checkpoint_at_boundary();
     replay_frontend_shutdown();   /* puts the player's settings and cards back */
@@ -11385,6 +11387,7 @@ static void replay_live_p1(int override, uint16_t *buttons, uint8_t sticks[4]) {
 
 static void replay_exit(int status, const char *origin) {
     psx_capture_finish();
+    psx_remix_shutdown();
     if (!status && psx_capture_failed()) {
         status = 2;
         origin = "capture-output-failed";
@@ -12452,11 +12455,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * do NOT flush_cpu_uploads (MDEC already wrote the CPU mirror; forcing
          * FBO uploads every frame cut MotK intro from ~50 to ~30 FPS). */
 #ifndef PSX_SDL_NO_RENDER
+        const bool remix_active = psx_remix_is_active();
         /* Netplay local viewport without native-wide columns (squash or 4:3):
          * present this peer's half straight from the high-resolution FBO.
          * The CPU crop below reads the 1x canonical frame, which throws away
          * internal resolution and smears the proportion-corrected HUD. */
-        if (g_gl_active && g_gl_fbo_present && game_view) {
+        if (g_gl_active && g_gl_fbo_present && !remix_active && game_view) {
             gl_renderer_present_vram((int)(di.display_x + gv_x),
                                      (int)(di.display_y + gv_y),
                                      (int)gv_w, (int)gv_h,
@@ -12464,7 +12468,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             netplay_note_present();
             return ep;
         }
-        if (g_gl_active && g_gl_fbo_present && !di.depth24 &&
+        if (g_gl_active && g_gl_fbo_present && !remix_active && !di.depth24 &&
             local_viewport_crop && !local_viewport_wide) {
             const int half = (int)w / 2;
             const int half_x = (int)di.display_x +
@@ -12476,7 +12480,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         }
         if (wide_present && !local_viewport_wide)
             shutter_open = gpu_ws_shutter_open();
-        if (g_gl_active && g_gl_fbo_present && !di.depth24 &&
+        if (g_gl_active && g_gl_fbo_present && !remix_active && !di.depth24 &&
             (!local_viewport_crop || local_viewport_wide) && !game_view) {
             if (!wide_present || psx_presentation_gpu_wide_display_rate_requested()) {
                 /* The guest deadline this frame was paced to: the render
@@ -12560,7 +12564,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * VRAM image (deterministic blit, no readback), mirroring the GL path;
          * 24-bit (FMV) frames go through the CPU present (Phase 3). The Vulkan
          * window has no SDL_Renderer, so we must never fall through below. */
-        if (g_vk_active && !local_viewport_crop) {
+        if (g_vk_active && !remix_active && !local_viewport_crop) {
             if (di.depth24) {
                 /* 24-bit (FMV): packed RGB lives in the CPU mirror — do NOT
                  * sync_cpu (FBO readback clobbers RGB888). Batch per-scanline
@@ -12595,7 +12599,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * showed a magnified top-left slice. */
         if (netplay_cpu_auth_gpu() && !netplay_gl_dual_quality())
             active_scale = 1;
-        else if (g_gl_active)
+        else if (g_gl_active || psx_remix_is_active())
             active_scale = 1;
         else
             active_scale = (g_video_scale > 1 && !di.depth24) ? g_video_scale : 1;
@@ -12691,7 +12695,25 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         src_w = (int)gv_w * active_scale;
         src_h = (int)gv_h * active_scale;
     }
-    if (g_gl_active) {
+    const uint32_t *present_pixels = sdl_pixel_buf;
+    if (psx_remix_is_active() && !depth24_frame && src_w > 0 && src_h > 0) {
+        GpuDisplayInfo rdi;
+        gpu_get_display_info(&rdi);
+        int rw = 0, rh = 0;
+        const uint32_t *remixed = psx_remix_present(
+            sdl_pixel_buf, src_w, src_h,
+            (int)rdi.display_x, (int)rdi.display_y, &rw, &rh);
+        if (remixed && rw > 0 && rh > 0) {
+            present_pixels = remixed;
+            src_w = rw;
+            src_h = rh;
+        }
+    }
+    if (g_vk_active) {
+        vk_renderer_present_cpu(present_pixels, src_w, src_h,
+                                g_video_aa ? 1 : 0, pin_43 ? 1 : 0);
+        netplay_note_present();
+    } else if (g_gl_active) {
         /* OpenGL present: upload the active display rect and draw a full-screen
          * quad. Either SwapWindow vsync OR the wall-clock pacer owns timing,
          * never both. 24-bit (FMV) frames pin to native 4:3. */
@@ -12708,7 +12730,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         gl_renderer_note_present_depth24(depth24_frame ? 1 : 0);
         if (shutter_open < WS_SHUTTER_OPEN_FULL && !pin_43 && !game_view_applied)
             gl_renderer_set_cpu_wide_shutter(shutter_open, ws_nw_extra() / 2, (int)present_w);
-        gl_renderer_present(sdl_pixel_buf, src_w, src_h,
+        gl_renderer_present(present_pixels, src_w, src_h,
                             g_video_aa ? 1 : 0,
                             pin_43 ? 1 : 0, 0 /* full width */,
                             psx_cycle_count, s_frame_count, s_fmv_timeline_epoch,
@@ -12724,11 +12746,11 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     if (ensure_sdl_present_texture(std::max(1, src_w), std::max(1, src_h)) != 0)
         return ep;
     SDL_Rect src = { 0, 0, src_w, src_h };
-    SDL_UpdateTexture(sdl_texture, &src, sdl_pixel_buf,
+    SDL_UpdateTexture(sdl_texture, &src, present_pixels,
                       (int)(src_w * sizeof(uint32_t)));
 #ifndef PSX_NO_DEBUG_TOOLS
     /* Presented-image ring (software/CPU present): the frame being shown. */
-    present_image_ring_push_argb((uint32_t)s_frame_count, sdl_pixel_buf,
+    present_image_ring_push_argb((uint32_t)s_frame_count, present_pixels,
                                  (int)src_w, (int)src_h, (int)src_w);
 #endif
     {
@@ -24653,6 +24675,17 @@ session_reboot:
                         "cannot start.\n\nSDL_CreateWindow: ") + SDL_GetError());
     }
     psx_apply_window_icon(sdl_window, argv[0]);
+    psx_remix_init(game_id.empty() ? (game_name.empty() ? "psx" : game_name.c_str()) : game_id.c_str(),
+                   window_title.c_str());
+    psx_remix_set_netplay_active(psx_netplay_active() != 0);
+    if (psx_remix_is_active() && g_video_renderer != 0) {
+        /* Keep canonical 1x CPU rasterization authoritative so the 3D remix
+         * plugin receives exact native pixels + GP0 draw metadata and handles
+         * GPU upscaling + lighting cleanly without GL/VK FBO readback gaps. */
+        g_video_renderer = 0;
+        g_video_scale = 1;
+        gr_set_scale(1);
+    }
     s_capture_load_pending = false;
     if (!psx_capture_load_state_path()) {
         psx_capture_begin();

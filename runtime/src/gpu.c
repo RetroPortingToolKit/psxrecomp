@@ -11,6 +11,7 @@
  */
 
 #include "gpu.h"
+#include "psx_remix.h"
 #include "psx_diagnostics_policy.h"
 #if PSX_RECORD_GUEST_LATENCY
 #include "latency_ring.h"
@@ -8501,6 +8502,14 @@ static void gp0_execute_command(void) {
 
 static void gp0_run_command(void) {
     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
+    if (psx_remix_is_active()) {
+        psx_remix_note_gp0(opcode, gp0_cmd_buf, gp0_words_needed,
+                           draw_offset_x, draw_offset_y,
+                           draw_area_left, draw_area_top,
+                           draw_area_right, draw_area_bottom,
+                           texpage_x, texpage_y, texpage_colors,
+                           semi_transparency, gp0_cmd_source_addr);
+    }
     gp0_opcode_count[opcode]++;
     gp0_ring_record(gp0_cmd_buf, gp0_words_needed);
     extern void ws_bg_phase_note(uint32_t op);
