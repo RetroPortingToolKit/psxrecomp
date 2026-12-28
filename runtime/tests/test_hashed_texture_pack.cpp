@@ -714,6 +714,94 @@ void copied_pack_ownership(const fs::path& root) {
 }
 } // namespace
 
+/* The shortcut of invalidate() never skips a needed one: two packs take the same random uploads, copies, fills, drawings and
+ * lookups, also across the VRAM edges; one walks every list at each write. Their tracked state and their answers stay equal. */
+void shortcut_equals_full_walk(const fs::path& root, const char* options, unsigned seed) {
+    uint64_t state = seed * 0x9E3779B97F4A7C15ull + 1;
+    const auto any = [&](unsigned n) { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return unsigned(state % n); };
+    std::vector<uint16_t> vram(1024*512);
+    struct Blob { unsigned w, h; uint8_t depth; std::vector<uint16_t> data; };
+    std::vector<Blob> blobs = {{4,16,0,words(64)},{8,8,1,words(64)},{16,16,2,words(256)},{63,32,1,words(63*32)},{2,2,2,words(4)}};
+    for (unsigned i = 0; i < 16; ++i) vram[400*1024+512+i] = static_cast<uint16_t>(0x0421*i+1);
+    fs::create_directories(root); config(root, options);
+    for (const Blob& b : blobs) {
+        HashedTextureKey key{}; key.depth = b.depth; key.source_width_words = uint16_t(b.w); key.source_height = uint16_t(b.h);
+        key.width = uint16_t(b.w * (b.depth == 0 ? 4 : b.depth == 1 ? 2 : 1)); key.height = uint16_t(b.h);
+        std::vector<uint16_t> alone(1024*512); place(alone,0,0,b.w,b.data);
+        key.source_hash = hashed_texture_hash_rect(alone.data(),alone.size(),0,0,key.source_width_words,key.source_height);
+        if (b.depth < 2) { const unsigned n = b.depth == 0 ? 16 : 256; key.palette_hash = hashed_texture_hash_words_le(vram.data()+400*1024+512,n); key.palette_max = uint8_t(n-1); }
+        png(root/"replacements"/filename(key), key.width, key.height);
+    }
+    auto fast = create(root), full = create(root);
+    hashed_texture_pack_set_full_walk(full.get(),1);
+    unsigned found = 0, skipped = 0, steps = 0;
+    struct Placed { unsigned x, y; uint8_t depth; unsigned w, h; }; std::vector<Placed> placed;
+    for (unsigned step = 0; step < 6000 && !failures; ++step, ++steps) {
+        const unsigned op = any(100);
+        /* a place: textures right of the frame buffers, sometimes anywhere, sometimes over an edge */
+        const auto place_x = [&]() { return any(8) ? 384 + 16*any(40) : any(1024); };
+        const auto place_y = [&]() { return any(8) ? 16*any(32) : any(512); };
+        if (op < 22) {
+            const Blob& b = blobs[any(unsigned(blobs.size()))];
+            const unsigned x = place_x(), y = place_y();
+            for (size_t i = 0; i < b.data.size(); ++i) vram[((y+i/b.w)%512)*1024+(x+i%b.w)%1024] = b.data[i];
+            placed.push_back({x,y,b.depth,b.w,b.h}); if (placed.size() > 6) placed.erase(placed.begin());
+            for (HashedTexturePack* p : {fast.get(), full.get()})
+                hashed_texture_pack_track_upload(p,uint16_t(x),uint16_t(y),uint16_t(b.w),uint16_t(b.h),vram.data(),vram.size());
+        } else if (op < 52) {                       /* a fill or a drawing: the frame buffer most of the time */
+            unsigned x, y, w = 1 + any(64), h = 1 + any(64);
+            if (any(4)) { x = any(360); y = any(470); } else { x = any(1024); y = any(512); }
+            if (!any(40)) { w = 1 + any(1024); h = 1 + any(512); }
+            if (!any(200)) w = 1025;
+            const uint64_t before = hashed_texture_pack_revision(full.get());
+            for (HashedTexturePack* p : {fast.get(), full.get()}) hashed_texture_pack_invalidate(p,uint16_t(x),uint16_t(y),uint16_t(w),uint16_t(h));
+            skipped += hashed_texture_pack_revision(full.get()) == before;
+        } else if (op < 60) {
+            const unsigned sx = place_x(), sy = place_y(), dx = any(3) ? place_x() : any(360), dy = place_y(), w = 1 + any(48), h = 1 + any(48);
+            int begun[2] = {0,0}; size_t n = 0;
+            for (HashedTexturePack* p : {fast.get(), full.get()}) begun[n++] = hashed_texture_pack_begin_copy(p,uint16_t(sx),uint16_t(sy),uint16_t(dx),uint16_t(dy),uint16_t(w),uint16_t(h),vram.data(),vram.size());
+            check(begun[0] == begun[1],"shortcut: copy begins the same");
+            std::vector<uint16_t> moved; moved.reserve(size_t(w)*h);
+            for (unsigned r = 0; r < h; ++r) for (unsigned c = 0; c < w; ++c) moved.push_back(vram[((sy+r)%512)*1024+(sx+c)%1024]);
+            for (unsigned r = 0; r < h; ++r) for (unsigned c = 0; c < w; ++c) vram[((dy+r)%512)*1024+(dx+c)%1024] = moved[size_t(r)*w+c];
+            if (begun[0]) for (HashedTexturePack* p : {fast.get(), full.get()}) hashed_texture_pack_end_copy(p,vram.data(),vram.size());
+        } else if (op < 99) {
+            uint8_t depth = uint8_t(any(3));
+            uint16_t page_x = uint16_t(64*any(16)), page_y = uint16_t(256*any(2));
+            unsigned u = 4*any(30), v = any(200);
+            if (!placed.empty() && any(4)) {        /* most lookups: inside something uploaded lately */
+                const Placed& at = placed[any(unsigned(placed.size()))];
+                const unsigned texels = at.depth == 0 ? 4 : at.depth == 1 ? 2 : 1;
+                depth = at.depth; page_x = uint16_t(at.x/64*64); page_y = uint16_t(at.y/256*256);
+                u = std::min((at.x-page_x)*texels + any(at.w*texels), 240u); v = std::min(at.y-page_y + any(at.h), 200u);
+            }
+            auto q = query(vram,page_x,page_y,depth,uint8_t(u),uint8_t(u+any(depth == 2 ? 2 : 8)),uint8_t(v),uint8_t(v+any(6)),
+                           uint16_t(any(8) ? 512 : 16*any(64)),uint16_t(any(8) ? 400 : any(512)));
+            std::array<HashedTextureMatch,64> a{}, b{}; size_t na = 0, nb = 0;
+            const int semi = int(any(2));
+            const int ra = hashed_texture_pack_match_parts(fast.get(),&q,semi,a.data(),a.size(),&na);
+            const int rb = hashed_texture_pack_match_parts(full.get(),&q,semi,b.data(),b.size(),&nb);
+            bool same = ra == rb && na == nb;
+            for (size_t i = 0; same && i < na; ++i) same = a[i].entry_id == b[i].entry_id && a[i].origin_u == b[i].origin_u &&
+                a[i].origin_v == b[i].origin_v && a[i].clip_u == b[i].clip_u && a[i].clip_v == b[i].clip_v &&
+                a[i].clip_width == b[i].clip_width && a[i].clip_height == b[i].clip_height;
+            check(same,"shortcut: the same live pictures answer a lookup");
+            found += na != 0;
+            if (!any(4)) { char error[512]{};
+                for (HashedTexturePack* p : {fast.get(), full.get()}) hashed_texture_pack_dump_draw(p,&q,semi,error,sizeof(error)); }
+        } else if (!any(4)) {
+            for (HashedTexturePack* p : {fast.get(), full.get()}) hashed_texture_pack_reset_tracking(p);
+        } else {                                    /* a reload keeps the tracking in a new pack */
+            for (Pack* p : {&fast, &full}) { auto next = create(root); hashed_texture_pack_copy_tracking(next.get(),p->get()); *p = std::move(next); }
+            hashed_texture_pack_set_full_walk(full.get(),1);
+        }
+        check(hashed_texture_pack_tracking_digest(fast.get()) == hashed_texture_pack_tracking_digest(full.get()),
+              "shortcut: the tracked state equals the full walk's");
+        if (failures) std::fprintf(stderr,"shortcut: seed %u step %u op %u\n",seed,step,op);
+    }
+    std::printf("shortcut seed %u: %u steps, %u lookups found a picture, %u writes hit nothing\n",seed,steps,found,skipped);
+    check(found > 20 && skipped > 100,"shortcut: the random run exercises matches and misses");
+}
 int main(int argc, char** argv) {
     const fs::path root = fs::temp_directory_path()/fs::u8path("psx-hashed-texture-\xCE\xA9-"+
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -724,6 +812,10 @@ int main(int argc, char** argv) {
         immutable_palettes_and_pages(root/"snapshots"); split_coalesce_copy_parts(root/"lifecycle"); copied_pack_ownership(root/"ownership");
         resident_checkpoint(root/"resident"); preload(root/"preload"); preload_pool();
         release_while_another_source_splits(root/"release-split");
+        for (unsigned seed = 1; seed <= 4; ++seed) {
+            shortcut_equals_full_walk(root/("shortcut-"+std::to_string(seed)), "MaxVRAMWriteSplits: 4\n", seed);
+            shortcut_equals_full_walk(root/("shortcut-pages-"+std::to_string(seed)), "DumpTexturePages: true\nConvertCopiesToWrites: true\nDumpC16Textures: true\n", seed);
+        }
         /* Every artifact is created beneath this fresh, explicitly named test
          * root. No user-provided paths participate in recursive cleanup. */
         if (argc > 1 && !std::strcmp(argv[1],"--keep-artifacts")) std::printf("ARTIFACT_ROOT: %s\n",psx_path::utf8(root).c_str());

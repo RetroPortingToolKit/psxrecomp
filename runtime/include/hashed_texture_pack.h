@@ -124,6 +124,11 @@ void hashed_texture_pack_invalidate(HashedTexturePack* pack,
                                   uint16_t x, uint16_t y,
                                   uint16_t width_words, uint16_t height);
 void hashed_texture_pack_reset_tracking(HashedTexturePack* pack);
+/* Tests only. invalidate() leaves at once when the written cells hold nothing
+ * tracked; full_walk makes it look through every list instead, and the digest
+ * of all that is tracked must come out the same either way. */
+void hashed_texture_pack_set_full_walk(HashedTexturePack* pack, int full_walk);
+uint64_t hashed_texture_pack_tracking_digest(const HashedTexturePack* pack);
 /* Same-session reload only: clone immutable sources and owned observations
  * while the caller keeps native VRAM unchanged. Lookup/image caches remain
  * independent; only same-root filename deduplication history is shared.
