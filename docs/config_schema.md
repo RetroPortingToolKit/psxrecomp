@@ -68,6 +68,12 @@ copying every track, and reads the disc from the path it was given. Do not set i
 in a title whose `game.disc` relies on the copy in `out_dir`. ISO, CHD and
 2448-byte dumps are still converted into `out_dir`.
 
+`prepare_disc.known_boot_sha256` (optional list) holds SHA-256 digests of the
+boot program, the file named by `boot_exe` (required with it). A disc whose
+track digests are not in `known_md5` / `known_sha1` is still accepted when its
+boot program is listed: another pressing with the same game program. Such a disc
+does not count as a digest match for `aot_static`.
+
 `[prepare_disc]` digests identify the main track only. See
 [disc companions](DISC_COMPANIONS.md) for the separate SBI input gate,
 exact revision coverage, and preparation receipts. No SBI configuration key

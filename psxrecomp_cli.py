@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -922,6 +922,31 @@ def ensure_chd_reader(
     return lib
 
 
+def _accept_other_pressing(
+    identity: dict[str, Any],
+    prep: dict[str, Any],
+    boot_sha256: Callable[[str], str],
+    progress: ProgressReporter,
+) -> tuple[bool, str]:
+    """Unknown digests: accept the disc if its boot program is a listed one.
+
+    Returns (accepted, text to add to the refusal)."""
+    known = [str(x).lower() for x in (prep.get("known_boot_sha256") or [])]
+    if not known:
+        return False, ""
+    boot = str(prep.get("boot_exe") or "")
+    digest = boot_sha256(boot) if boot else ""
+    if not digest or digest not in known:
+        return False, f"; boot program {boot or '(no boot_exe)'} sha256={digest or 'unreadable'}"
+    identity["verified"] = True
+    identity["other_pressing"] = True
+    progress.log(
+        f"Another pressing with the same game program: {boot} is listed in "
+        "prepare_disc.known_boot_sha256"
+    )
+    return True, ""
+
+
 def _verify_chd(
     disc: Path,
     prep: dict[str, Any],
@@ -970,12 +995,25 @@ def _verify_chd(
     if skip_hash:
         return identity
     if layout is None:
+        def boot_sha256(boot: str) -> str:
+            import prepare_disc
+            try:
+                with psx_chd.ChdDisc(disc, psx_chd.LibChdr(lib_path)) as chd:
+                    data = chd.read_track(chd.tracks[0])
+            except psx_chd.ChdError:
+                return ""
+            return prepare_disc.boot_program_sha256(data, boot)
+
+        accepted, boot_note = _accept_other_pressing(identity, prep, boot_sha256, progress)
+        if accepted:
+            return identity
         first = chd_digests.first_track
         whole = chd_digests.disc
         raise DiscVerifyError(
             f"CHD track digests not in prepare_disc.known_* "
             f"(track 1: size={first.size} md5={first.md5} sha1={first.sha1}; "
             f"whole disc: size={whole.size} md5={whole.md5} sha1={whole.sha1})"
+            f"{boot_note}"
         )
     identity["verified"] = True
     return identity
@@ -1027,9 +1065,16 @@ def verify_disc_path(
     if not ok and sizes and size in sizes and not md5s and not sha1s:
         ok = True
     if not ok:
+        def boot_sha256(boot: str) -> str:
+            import prepare_disc
+            return prepare_disc.boot_program_sha256_of(path, boot)
+
+        accepted, boot_note = _accept_other_pressing(identity, prep, boot_sha256, progress)
+        if accepted:
+            return identity
         raise DiscVerifyError(
             f"disc digests not in prepare_disc.known_* "
-            f"(size={size} md5={md5} sha1={sha1})"
+            f"(size={size} md5={md5} sha1={sha1}){boot_note}"
         )
     identity["verified"] = True
     return identity
@@ -1412,6 +1457,8 @@ def disc_matched_known_digests(
     digests at all; that is "nothing to check", not "this is the known disc"."""
     if identity is None or not identity.get("verified") or getattr(args, "skip_hash_check", False):
         return False
+    if identity.get("other_pressing"):
+        return False  # same program, but its data track is not the catalogued one
     return bool(prep.get("known_md5") or prep.get("known_sha1") or prep.get("known_sizes"))
 
 
