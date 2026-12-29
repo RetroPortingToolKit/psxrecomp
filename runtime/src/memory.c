@@ -407,17 +407,17 @@ static int kbless_on(void) {
  * instructions with its card stub sitting in the profile's declared slot.
  * The body is verified in segments that skip them instead: CLEAN now means
  * every byte OUTSIDE every declared range still matches the ROM source, which
- * is exactly the claim the native code depends on. The patched words
- * themselves still execute on the dirty-RAM interpreter (Rule 18), entered
- * through the emitted patch-range hook.
+ * is exactly the claim the native code depends on. The emitted patch-range hook
+ * dispatches the live words separately, using a native implementation for
+ * recognized installs and interpreting anything else.
  *
  * Snapshotted on the same latch as the window constants. The decision itself
  * lives in kernel_patch_ranges.c so it can be unit-tested without the
  * runtime's globals. */
 /* Does a declared patch range END at this RAM address? The emitter registered
  * that PC as a continuation key, so the dirty-RAM interpreter hands straight-
- * line flow back to static dispatch there and only the patched words
- * interpret (dirty_ram_interp.c). */
+ * line flow back to static dispatch there and unknown installs
+ * need only interpret the patched words (dirty_ram_interp.c). */
 int psx_kernel_patch_range_ends_at(uint32_t phys) {
     return psx_kernel_patch_ends_at(s_kb_pr, s_kb_pr_n, phys);
 }

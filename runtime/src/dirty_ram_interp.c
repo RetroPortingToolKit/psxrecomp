@@ -3530,6 +3530,10 @@ int psx_native_tail_prepare(CPUState *cpu, uint32_t target,
 }
 #endif
 
+#if defined(PSX_NATIVE_CPU_SPANS) && PSX_NATIVE_CPU_SPANS
+#include "native_kernel_install.inc"
+#endif
+
 static int dirty_ram_dispatch_inner(CPUState* cpu, uint32_t addr, uint32_t stop_addr) {
     /* phys = CODE identity (segment-stripped PC: compiled-body and overlay
      * lookups, per-PC telemetry). ram_phys = BYTE identity (the live-geometry
@@ -3638,6 +3642,12 @@ static int dirty_ram_dispatch_inner(CPUState* cpu, uint32_t addr, uint32_t stop_
             return 1;
         }
     }
+#if defined(PSX_NATIVE_CPU_SPANS) && PSX_NATIVE_CPU_SPANS
+    if (!forced && native_kernel_install(cpu, addr, stop_addr)) {
+        if (_ovfp) overlay_fp_log(addr, _in_regs, cpu, 1);
+        return 1;
+    }
+#endif
 /* Every exit retires any deferred load writeback: once we hand control back to
  * compiled code (or the dispatch loop) nothing downstream knows a register
  * write is still owed, and the pipeline would have drained by then anyway. */
