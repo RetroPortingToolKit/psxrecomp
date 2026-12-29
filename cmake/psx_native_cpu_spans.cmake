@@ -30,6 +30,7 @@ function(psxrecomp_native_cpu_spans target)
         HLE_SOURCES "${_directory}/native.c"
         LLE_SOURCES "${_directory}/reference.c"
         CONTRACT_FILES "${PSXRECOMP_ROOT}/runtime/include/psx_native_span.h"
+                       "${PSXRECOMP_ROOT}/runtime/src/native_kernel_install.inc"
                        "${PSXRECOMP_ROOT}/runtime/include/psx_instr_cost.h"
                        "${PSXRECOMP_ROOT}/recompiler/src/code_generator.cpp"
                        "${PSXRECOMP_ROOT}/recompiler/src/full_function_emitter.cpp")

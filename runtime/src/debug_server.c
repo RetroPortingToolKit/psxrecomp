@@ -9251,14 +9251,21 @@ static void handle_kernel_bless(int id, const char *json)
     (void)json;
     uint64_t s[8];
     psx_kernel_bless_stats(s);
+    uint64_t saves = 0, calls = 0;
+#if defined(PSX_NATIVE_CPU_SPANS) && PSX_NATIVE_CPU_SPANS
+    extern uint64_t psx_native_exception_saves, psx_native_card_calls;
+    saves = psx_native_exception_saves;
+    calls = psx_native_card_calls;
+#endif
     send_fmt("{\"id\":%d,\"ok\":true,\"entries\":%llu,\"clean\":%llu,"
              "\"mismatch\":%llu,\"native_hits\":%llu,\"verifies\":%llu,"
              "\"invalidations\":%llu,\"patch_ranges\":%llu,"
-             "\"patch_skips\":%llu}",
+             "\"patch_skips\":%llu,\"native_exception_saves\":%llu,\"native_card_calls\":%llu}",
              id, (unsigned long long)s[0], (unsigned long long)s[1],
              (unsigned long long)s[2], (unsigned long long)s[3],
              (unsigned long long)s[4], (unsigned long long)s[5],
-             (unsigned long long)s[6], (unsigned long long)s[7]);
+             (unsigned long long)s[6], (unsigned long long)s[7],
+             (unsigned long long)saves, (unsigned long long)calls);
 }
 
 static void handle_ws_margin(int id, const char *json)
