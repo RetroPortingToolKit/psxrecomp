@@ -16,6 +16,7 @@ Requires network. Prefer Pillow when installed; otherwise decodes common
 from __future__ import annotations
 
 import argparse
+import hashlib
 import struct
 import sys
 import urllib.error
@@ -110,13 +111,15 @@ def http_get(url: str, timeout: float = 60.0) -> bytes:
         return data
 
 
-def try_fetch(names: list[str]) -> tuple[bytes, str, str]:
+def try_fetch(names: list[str], sha256: str = "") -> tuple[bytes, str, str]:
     last_err: Exception | None = None
     for name in names:
         for base in (LIBRETRO_HOST, GITHUB_RAW):
             url = url_for(base, name)
             try:
                 data = http_get(url)
+                if sha256 and hashlib.sha256(data).hexdigest() != sha256:
+                    raise RuntimeError("cover does not match the declared SHA-256")
                 return data, url, name
             except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, RuntimeError) as e:
                 last_err = e
@@ -249,16 +252,23 @@ def fetch_to_paths(
     display_name: str = "",
     extra_names: list[str] | None = None,
     png_path: Path | None = None,
+    sha256: str = "",
 ) -> tuple[Path, Path, str]:
     """Fetch libretro Named_Boxarts PNG, write PNG + TGA + BOXART_SOURCE.txt."""
     names = candidate_names(cue_stem, display_name, *(extra_names or []))
     if not names:
         raise ValueError("pass cue_stem and/or display_name")
-    png, url, matched = try_fetch(names)
     tga_path = Path(tga_path)
     png_path = Path(png_path) if png_path else tga_path.with_suffix(".png")
     png_path.parent.mkdir(parents=True, exist_ok=True)
-    png_path.write_bytes(png)
+    # A pre-populated build tree can supply the same verified input offline.
+    cached = png_path.read_bytes() if sha256 and png_path.is_file() else None
+    if cached and hashlib.sha256(cached).hexdigest() == sha256:
+        png, matched = cached, names[0]
+        url = url_for(GITHUB_RAW, matched)
+    else:
+        png, url, matched = try_fetch(names, sha256)
+        png_path.write_bytes(png)
     try:
         w, h, rgba = png_to_rgba(png)
         write_tga_bgra(tga_path, w, h, rgba)
@@ -283,6 +293,7 @@ def main() -> int:
         default="launcher_assets/img/boxart.tga",
         help="output TGA path (default: launcher_assets/img/boxart.tga)",
     )
+    ap.add_argument("--sha256", default="", help="require this cover digest and reuse a matching PNG output")
     ap.add_argument("--cue-stem", default="", help="cue filename or stem hint")
     ap.add_argument("--display-name", default="", help="game display name hint")
     ap.add_argument("--name", action="append", default=[], help="extra libretro name candidate")
@@ -313,6 +324,7 @@ def main() -> int:
             display_name=args.display_name,
             extra_names=list(args.name),
             png_path=png_out,
+            sha256=args.sha256,
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(str(exc) or "boxart fetch failed", file=sys.stderr)
