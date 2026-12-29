@@ -37,12 +37,9 @@ typedef struct {
  * Two consumers, one table:
  *   - memory.c's bless verifier compares a body in segments that SKIP these
  *     ranges, so a body with a live patch inside it can still run native.
- *   - dirty_ram_interp.c surfaces back to static dispatch when straight-line
- *     interpretation reaches a range's `hi`, which the emitter registered as a
- *     continuation key. Only the patched words themselves interpret.
- *
- * This is not HLE: the guest's patched instructions still execute as written,
- * on the dirty-RAM interpreter. Only the code AROUND them changes backend. */
+ *   - dirty_ram_interp.c checks the live instructions at the slot. Known
+ *     native forms use the declared continuation. Other forms execute on
+ *     the interpreter until they reach the continuation or redirect flow. */
 typedef struct {
     uint32_t lo;       /* RAM extent of the patched words [lo, hi) */
     uint32_t hi;       /* exclusive; also the native resume key */

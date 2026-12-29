@@ -7,9 +7,28 @@
 
 uint64_t psx_native_exception_saves, psx_native_card_calls;
 
+/* The surrounding dispatch frame restores both observer flags on return.
+ * Publish before the nested call, since the handler can exit via RFE. */
+static void enter_native_install(uint32_t words) {
+    g_dirty_interp_active = 0;
+    g_exec_phase = 3;
+    ++g_dirty_ram_native_handoffs;
+#ifdef PSX_EXECUTION_COUNTS
+    psx_native_instruction_count_add(words);
+#else
+    (void)words;
+#endif
+}
+
+static int native_install_ram_address(uint32_t addr) {
+    const uint32_t segment = addr >> 29;
+    return segment == 0 || segment == 4 || segment == 5;
+}
+
 static int native_kernel_install(CPUState *cpu, uint32_t addr, uint32_t stop) {
     const uint32_t phys = addr & 0x1fffffffu;
-    if (phys >= DIRTY_RAM_KERNEL_WINDOW_END || addr >= 0xc0000000u ||
+    if (phys >= DIRTY_RAM_KERNEL_WINDOW_END || !native_install_ram_address(addr) ||
+        g_ds_recording || g_psx_render_pass_active || g_dma_exec_depth ||
         s_ld_pend_armed || g_precise_mode || g_ls_replay_active || g_ls_mode)
         return 0;
     const PsxKernelPatchRange *slot = NULL;
@@ -40,13 +59,14 @@ static int native_kernel_install(CPUState *cpu, uint32_t addr, uint32_t stop) {
             return 0;
         const uint32_t thread = fetch_word(0x108u);
         const uint32_t pointer = thread & 0x1fffffffu;
-        if ((thread & 3u) || thread >= 0xc0000000u || pointer >= psx_ram_live_bytes())
+        if ((thread & 3u) || !native_install_ram_address(thread) || pointer >= psx_ram_live_bytes())
             return 0;
         const uint32_t tcb = fetch_word(pointer);
         const uint32_t base = tcb & 0x1fffffffu;
-        if ((tcb & 3u) || tcb >= 0xc0000000u || base < 0x100u ||
+        if ((tcb & 3u) || !native_install_ram_address(tcb) || base < 0x100u ||
             base > psx_ram_live_bytes() - 0x88u ||
             (base + 0x88u > phys && base < slot->hi)) return 0;
+        enter_native_install(12u);
         ++psx_native_exception_saves;
         psx_cpu_charge(16u);
         cpu->gpr[26] = 0x100u;
@@ -75,8 +95,9 @@ static int native_kernel_install(CPUState *cpu, uint32_t addr, uint32_t stop) {
             fetch_word(phys + 8u) != 0x0040f809u || fetch_word(phys + 12u)) return 0;
         const uint32_t imm = (uint32_t)(int32_t)(int16_t)lo;
         const uint32_t target = (hi << 16) + imm;
-        if (!target || (target & 3u) || target >= DIRTY_RAM_KERNEL_WINDOW_END ||
+        if (!target || (target >= phys && target < slot->hi) || (target & 3u) || target >= DIRTY_RAM_KERNEL_WINDOW_END ||
             !psx_kernel_bless_dispatchable(target)) return 0;
+        enter_native_install(4u);
         ++psx_native_card_calls;
         psx_cpu_charge(4u);
         cpu->gpr[2] = hi << 16;
@@ -88,9 +109,5 @@ static int native_kernel_install(CPUState *cpu, uint32_t addr, uint32_t stop) {
         if (!dispatch_nonlocal_call(cpu, target, addr + size, &next))
             cpu->pc = next;
     } else return 0;
-#ifdef PSX_EXECUTION_COUNTS
-    psx_native_instruction_count_add(size / 4u);
-#endif
-    ++g_dirty_ram_native_handoffs;
     return 1;
 }
