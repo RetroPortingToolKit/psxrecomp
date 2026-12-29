@@ -1,0 +1,23 @@
+format_version = 11
+id = "psx.presentation.frame-interpolation"
+version = "1.0.0"
+name = "Frame interpolation"
+author = "psxrecomp"
+description = "Smooth movement between game frames without changing game speed."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "frame-interpolation"
+name = "Frame interpolation"
+description = "Smooth camera and sprite movement on OpenGL. Works best on high refresh displays. May add one frame of delay. Pauses during movies and online play."
+group = "Visual"
+default_enabled = false
+
+[[plugin]]
+feature = "frame-interpolation"
+id = "psx.scanout-motion"
+netplay = "host_only"
