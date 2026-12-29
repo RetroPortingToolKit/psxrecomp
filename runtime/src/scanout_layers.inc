@@ -33,7 +33,8 @@ static void layer_release(void) {
 // Only translate whole, axis-aligned pairs. Animated artwork that no
 // longer matches its source cell keeps the new pose. Coordinates are
 // relative to the draw area to account for flipped framebuffer pages.
-static int layer_quad(const float *v, int *x, int *y, uint64_t *signature) {
+static int layer_quad(const float *v, int *x, int *y, int *right, int *bottom,
+                      uint64_t *signature) {
     float l=v[0], r=l, t=v[1], b=t;
     for (int i=1;i<6;i++) {
         const float *p=v+i*TEXV;
@@ -59,17 +60,39 @@ static int layer_quad(const float *v, int *x, int *y, uint64_t *signature) {
     key=(key^(unsigned)(r-l))*1099511628211ull;
     key=(key^(unsigned)(b-t))*1099511628211ull;
     *x=(int)l-s_area_x1; *y=(int)t-s_area_y1;
+    *right=(int)r-s_area_x1; *bottom=(int)b-s_area_y1;
     *signature=key^(key>>32);
     return 1;
 }
 
+// An animated pose can reuse an atlas cell for a different body part.
+// Moving its pieces independently makes the new artwork overlap itself.
+// Group adjacent pieces of the same palette, including regular tiles.
+// A scrolling strip can gain a new tile at its edge. Use a majority
+// vote with cancellation so a few missing matches don't split it.
+typedef struct {
+    int start, l, t, r, b, dx, dy, votes;
+} MotionPose;
+
+static void layer_move_pose(MotionLayer *next, float *v, int end, const MotionPose *pose) {
+    const int pieces=(end-pose->start)/6;
+    if (!(pose->dx || pose->dy) || pose->votes*4 < pieces*3) return;
+    for (int k=pose->start;k<end;k++) {
+        v[k*TEXV]+=pose->dx*.5f;
+        v[k*TEXV+1]+=pose->dy*.5f;
+    }
+    next->moved+=pieces;
+}
+
 static void layer_match(MotionLayer *next, MotionLayer *prev, float *v, int n) {
     next->triangles+=n/3;
+    MotionPose pose={0};
+    int end=0;
     for (int i=0;i+6<=n;i+=3) {
         float *q=v+i*TEXV;
-        int x,y;
+        int x,y,r,b;
         uint64_t key;
-        if (!layer_quad(q,&x,&y,&key)) continue;
+        if (!layer_quad(q,&x,&y,&r,&b,&key)) continue;
         if (next->count>=MOTION_QUADS) { next->failed=1; return; }
         const int bucket=(int)(key&(MOTION_BUCKETS-1));
         MotionQuad *entry=&next->quad[next->count++];
@@ -85,18 +108,28 @@ static void layer_match(MotionLayer *next, MotionLayer *prev, float *v, int n) {
             else if (d==best && (u!=dx || w!=dy)) unique=0;
             if (!d) break;
         }
-        if (unique && count<=128) {
-            next->matches++;
-            if (dx || dy) {
-                next->moved++;
-                for (int k=0;k<6;k++) {
-                    q[k*TEXV]+=dx*.5f;
-                    q[k*TEXV+1]+=dy*.5f;
-                }
+        int matched=unique && count<=128;
+        next->matches+=matched;
+        const float *first=v+pose.start*TEXV;
+        const int connected=end && end==i && q[10]==first[10] && q[11]==first[11] &&
+            x<pose.r+(r-x) && r>pose.l-(r-x) && y<pose.b+(b-y) && b>pose.t-(b-y);
+        if (!connected) {
+            layer_move_pose(next,v,end,&pose);
+            pose=(MotionPose){i,x,y,r,b,dx,dy,matched};
+        } else {
+            if (matched) {
+                if (!pose.votes) { pose.dx=dx; pose.dy=dy; }
+                pose.votes+=(pose.dx==dx && pose.dy==dy) ? 1 : -1;
             }
+            if (x<pose.l) pose.l=x;
+            if (r>pose.r) pose.r=r;
+            if (y<pose.t) pose.t=y;
+            if (b>pose.b) pose.b=b;
         }
+        end=i+6;
         i+=3;
     }
+    layer_move_pose(next,v,end,&pose);
 }
 
 // A GP0 fill is a clear, separate from the sprite/triangle batches.

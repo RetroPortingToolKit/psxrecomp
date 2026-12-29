@@ -27,8 +27,10 @@ can pause when the drawing cadence changes or the renderer falls behind.
   It pairs textured rectangles by shape, texture coordinates, texture
   page and palette, then translates matched pairs in a private target
   while the original resources are bound. It tracks which page the game
-  is displaying separately from the page being drawn. A new pose uses
-  the new artwork. Ambiguous planar pairs can retain the native picture.
+  is displaying separately from the page being drawn. Nearby pieces
+  drawn together with one palette move as a group. When there is no
+  clear agreement on their motion, they stay at the new pose's original
+  position. Ambiguous planar pairs can retain the native picture.
 - Other scenes use a multiscale search over the two original images.
   The renderer checks neighboring estimates, protects stationary artwork
   and selects a single pose for each output sample. Repeated patterns,
@@ -42,6 +44,12 @@ A catalog with an `.enhancement.geometry-interpolation` package keeps
 that provider and its preferences. The shared package is omitted until
 the title retires its provider. Known object and camera identities can
 give a title more information than is available in the finished pictures.
+
+After a title retires its geometry package, the player keeps an explicit
+shared selection, including Off. Otherwise a single retired provider's
+saved choice carries over. For the old `frame-rate` option, 60 meant
+native speed and maps to Off. Higher targets use automatic scheduling.
+The old selection remains available to earlier versions.
 
 ## Retired settings
 
