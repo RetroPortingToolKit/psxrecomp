@@ -2575,17 +2575,33 @@ static void exec_command(uint8_t cmd) {
              * music seek, so it never issued ReadS to start the track. */
             lba = msf_to_lba(read_min, read_sec, read_sect);
         }
-        if (subq_replacements_active) update_last_valid_subq((uint32_t)lba);
-        if (subq_replacements_active && last_valid_subq_available) {
-            for (int i = 1; i <= 5; ++i) response_push(last_valid_subq[i]);
-            for (int i = 7; i <= 9; ++i) response_push(last_valid_subq[i]);
+        const uint8_t* q = NULL;
+        uint8_t disc_q[12];
+        if (subq_replacements_active) {
+            update_last_valid_subq((uint32_t)lba);
+            if (last_valid_subq_available) q = last_valid_subq;
+        } else if (!cdda_playing && lba >= 0) {
+            /* The disc's own Q at the pickup: track, index 0 in a pregap with
+             * the time counting down to index 1. Tomb Raider II seeks in front
+             * of a music track and polls for that track and index 0. Not the
+             * iso_cdda_* view: a mod's playlist has its own timeline there,
+             * which overlaps the data LBAs. */
+            int valid = 0;
+            if (iso_read_subq(iso_handle, (uint32_t)lba, disc_q, sizeof(disc_q), &valid) && valid)
+                q = disc_q;
+        }
+        if (q) {
+            for (int i = 1; i <= 5; ++i) response_push(q[i]);
+            for (int i = 7; i <= 9; ++i) response_push(q[i]);
         } else {
             int rm, rs, rf;
             int am, as, af;
-            lba_to_msf(lba - track_lba, 0, &rm, &rs, &rf);
+            int rel = lba - track_lba;
+            const int pregap = cdda_playing && rel < 0;   /* as deliver_cdda_report */
+            lba_to_msf(pregap ? -rel : rel, 0, &rm, &rs, &rf);
             lba_to_msf(lba, 150, &am, &as, &af);
             response_push(bin_to_bcd(track));
-            response_push(0x01);
+            response_push(pregap ? 0x00 : 0x01);
             response_push(bin_to_bcd(rm));
             response_push(bin_to_bcd(rs));
             response_push(bin_to_bcd(rf));
