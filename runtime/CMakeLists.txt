@@ -2663,6 +2663,72 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         endif()
     endif()
     add_test(NAME netplay_view_mods_test COMMAND netplay_view_mods_test)
+
+    # Optional Visual Remix adapter (cmake/psx_visual_remix.cmake,
+    # docs/VISUAL_REMIX.md). Each test compiles the adapter against one core.
+    if(PSX_ENABLE_VISUAL_REMIX)
+        function(psx_visual_remix_test target source core)
+            add_executable(${target} tests/${source} src/psx_remix.c ${ARGN})
+            target_include_directories(${target} PRIVATE include)
+            target_compile_features(${target} PRIVATE cxx_std_17)
+            target_compile_definitions(${target} PRIVATE PSX_ENABLE_VISUAL_REMIX=1
+                "RRMX_TEST_EXAMPLES_DIR=\"${PSX_REMIX_API_ROOT}/examples\"")
+            target_link_libraries(${target} PRIVATE ${core})
+        endfunction()
+        # The capture test brings its own recording core.
+        psx_visual_remix_test(visual_remix_capture_test test_visual_remix_capture.cpp
+            recomp-remix-api::headers)
+        add_test(NAME visual_remix_capture_test COMMAND visual_remix_capture_test)
+        psx_visual_remix_test(visual_remix_stub_test test_visual_remix_adapter.cpp
+            recomp-remix-api::stub)
+        target_compile_definitions(visual_remix_stub_test PRIVATE RRMX_TEST_CORE=0
+            "RRMX_TEST_CORE_NAME=\"stub\"")
+        add_test(NAME visual_remix_stub_test COMMAND visual_remix_stub_test)
+        psx_visual_remix_test(visual_remix_sample_test test_visual_remix_adapter.cpp
+            recomp-remix-api::sample_core)
+        target_compile_definitions(visual_remix_sample_test PRIVATE RRMX_TEST_CORE=1
+            "RRMX_TEST_CORE_NAME=\"sample\"")
+        add_test(NAME visual_remix_sample_test COMMAND visual_remix_sample_test)
+        if(RECOMP_REMIX_CORE_DIR)
+            psx_visual_remix_test(visual_remix_core_test test_visual_remix_adapter.cpp
+                recomp-remix-core::core)
+            target_compile_definitions(visual_remix_core_test PRIVATE RRMX_TEST_CORE=2
+                "RRMX_TEST_CORE_NAME=\"core\"")
+            add_test(NAME visual_remix_core_test COMMAND visual_remix_core_test)
+        endif()
+        # End to end through the real mod runtime: package on disk, the
+        # player's switch, commit, activation. The second build has no
+        # adapter and must refuse the same enabled package.
+        set(_remix_mod_runtime
+            src/mod_immediate.c src/func_override.c src/host_overlay.c
+            src/iso_reader_c.cpp src/host_span_ring.c
+            src/mod_runtime.cpp src/mod_function_replacements.c
+            src/mod_netplay.c src/mod_packages.cpp src/mod_media.cpp
+            src/disc_path.cpp src/cue_sheet.cpp src/iso_reader.cpp
+            src/crc32.c src/psx_sha256.c)
+        psx_visual_remix_test(visual_remix_mods_test test_visual_remix_mods.cpp
+            recomp-remix-api::sample_core
+            src/mod_builtin_visual_remix.c ${_remix_mod_runtime})
+        add_executable(visual_remix_mods_absent_test tests/test_visual_remix_mods.cpp
+            ${_remix_mod_runtime})
+        target_compile_definitions(visual_remix_mods_absent_test PRIVATE
+            PSX_REMIX_TEST_ABSENT=1
+            "RRMX_TEST_EXAMPLES_DIR=\"${PSX_REMIX_API_ROOT}/examples\"")
+        foreach(_remix_test visual_remix_mods_test visual_remix_mods_absent_test)
+            target_include_directories(${_remix_test} PRIVATE
+                include ../recompiler/include ../recompiler/lib/toml11)
+            target_link_libraries(${_remix_test} PRIVATE chdr-static)
+            psxrecomp_sha256_file(${_remix_test})
+            if(WIN32)
+                if(MSVC)
+                    target_link_options(${_remix_test} PRIVATE /STACK:16777216)
+                else()
+                    target_link_options(${_remix_test} PRIVATE -Wl,--stack,16777216)
+                endif()
+            endif()
+            add_test(NAME ${_remix_test} COMMAND ${_remix_test})
+        endforeach()
+    endif()
     get_target_property(mod_runtime_sources mod_runtime_test SOURCES)
     add_executable(mod_runtime_cache_test ${mod_runtime_sources})
     target_include_directories(mod_runtime_cache_test PRIVATE

@@ -95,6 +95,9 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "ws_shutter.h"
 #include "draw_distance.h"
 #include "mod_immediate.h"
+#ifdef PSX_ENABLE_VISUAL_REMIX
+#include "psx_remix.h"
+#endif
 #include "display_scanout.h"
 #include "pgxp.h"
 #include "pgxp_deprecation.hpp"
@@ -4921,6 +4924,10 @@ static void teardown_game_session_keep_lobby(void) {
         gl_renderer_shutdown();
         g_gl_active = false;
     }
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* Nothing presents any more: drop the remix before the present buffers. */
+    psx_remix_shutdown();
+#endif
     if (sdl_texture) { SDL_DestroyTexture(sdl_texture); sdl_texture = nullptr; }
     sdl_texture_width = sdl_texture_height = 0;
     if (sdl_renderer) { SDL_DestroyRenderer(sdl_renderer); sdl_renderer = nullptr; }
@@ -12725,11 +12732,25 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         return ep;
     if (!sdl_renderer || !sdl_texture)
         return ep;
-    if (ensure_sdl_present_texture(std::max(1, src_w), std::max(1, src_h)) != 0)
-        return ep;
     SDL_Rect src = { 0, 0, src_w, src_h };
-    SDL_UpdateTexture(sdl_texture, &src, sdl_pixel_buf,
-                      (int)(src_w * sizeof(uint32_t)));
+    const uint32_t* present_pixels = sdl_pixel_buf;
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* An enabled remix package works on the finished picture and may return
+     * a larger one. One null check when no package is enabled. */
+    if (psx_remix_active() && src_w > 0 && src_h > 0) {
+        int remix_w = 0, remix_h = 0;
+        if (const uint32_t* remixed = psx_remix_process(
+                sdl_pixel_buf, (size_t)src_w, src_w, src_h, 0, &remix_w, &remix_h)) {
+            present_pixels = remixed;
+            src.w = remix_w;
+            src.h = remix_h;
+        }
+    }
+#endif
+    if (ensure_sdl_present_texture(std::max(1, src.w), std::max(1, src.h)) != 0)
+        return ep;
+    SDL_UpdateTexture(sdl_texture, &src, present_pixels,
+                      (int)(src.w * sizeof(uint32_t)));
 #ifndef PSX_NO_DEBUG_TOOLS
     /* Presented-image ring (software/CPU present): the frame being shown. */
     present_image_ring_push_argb((uint32_t)s_frame_count, sdl_pixel_buf,
@@ -12746,13 +12767,17 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
      * show that as a thin white strip; Wayland may not). Pad one black row
      * so any residual linear fringe is black, matching the letterbox. */
     const int tex_scale = netplay_cpu_auth_gpu() ? 1 : g_video_scale;
-    const int tex_h = (int)PSX_DISPLAY_PRESENT_MAX_HEIGHT * tex_scale;
-    if (src_w > 0 && src_h > 0 && src_h < tex_h) {
+    int tex_h = (int)PSX_DISPLAY_PRESENT_MAX_HEIGHT * tex_scale;
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* A remixed picture is padded inside the texture that holds it. */
+    if (present_pixels != sdl_pixel_buf) tex_h = sdl_texture_height;
+#endif
+    if (src.w > 0 && src.h > 0 && src.h < tex_h) {
         static std::vector<uint32_t> black_pad;
-        black_pad.assign((size_t)src_w, 0xFF000000u);
-        SDL_Rect pad = { 0, src_h, src_w, 1 };
+        black_pad.assign((size_t)src.w, 0xFF000000u);
+        SDL_Rect pad = { 0, src.h, src.w, 1 };
         SDL_UpdateTexture(sdl_texture, &pad, black_pad.data(),
-                          (int)(src_w * sizeof(uint32_t)));
+                          (int)(src.w * sizeof(uint32_t)));
     }
 
     /* FMV (24-bit) frames are authored 4:3 with no GTE squash to compensate
@@ -23560,6 +23585,10 @@ int main(int argc, char** argv) {
         g_picture = netplay ? kOriginalAspect : g_preferred_base;
         g_vertical_trim = 0;
         g_trim_in_widescreen = false;
+#ifdef PSX_ENABLE_VISUAL_REMIX
+        /* Drop the last session's remix. One is never active in a match. */
+        psx_remix_begin_session(netplay ? 1 : 0);
+#endif
         mod_runtime_activate_plugins();
 #ifdef PSX_SPEEDRUN
         if (!psx_mod_feature_active(PSX_RUN_ID, "recording") || netplay) {
@@ -25596,6 +25625,11 @@ session_reboot:
 
     shutdown_runtime();
     if (g_gl_active) gl_renderer_shutdown();
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* Nothing presents any more: drop the remix before the present buffers.
+     * The std::exit paths leave it to the process, as they do the renderer. */
+    psx_remix_shutdown();
+#endif
     SDL_DestroyTexture(sdl_texture);   /* NULL-safe in GL mode */
     SDL_DestroyRenderer(sdl_renderer); /* NULL-safe in GL mode */
     SDL_DestroyWindow(sdl_window);

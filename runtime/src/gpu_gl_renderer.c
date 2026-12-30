@@ -109,6 +109,12 @@
 #include "present_thread.h"
 #include "host_deadline.h"
 #include "host_vblank.h"
+#ifdef PSX_ENABLE_VISUAL_REMIX
+#include "psx_remix.h"   /* optional Visual Remix adapter (gl_remix.inc) */
+#define GL_REMIX_ACTIVE() psx_remix_active()
+#else
+#define GL_REMIX_ACTIVE() 0
+#endif
 
 #ifdef PSX_NO_DEBUG_TOOLS
 #define PRESENT_DIAGNOSTICS 0
@@ -1519,6 +1525,9 @@ static float s_bloom = 0.0f;           /* [video] bloom strength (gl_postfx.inc)
 static int   s_bcls_on = 0;            /* draws keep the "may glow" mask (a chain reads it) */
 static int  postfx_active(void);
 static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int lh);
+#ifdef PSX_ENABLE_VISUAL_REMIX
+static void gl_remix_present(int lx, int ly, int lw, int lh);
+#endif
 static void local_pair_present_shared(int *lx, int *ly, int *lw, int *lh);
 static void pres_record(int path, int dx, int dy, int w, int h,
                         int lx, int ly, int lw, int lh) {
@@ -1526,6 +1535,12 @@ static void pres_record(int path, int dx, int dy, int w, int h,
     SDL_GL_GetDrawableSize(s_win, &drawable_w, &drawable_h);
     psx_video_telemetry_compose(PSX_VIDEO_OPENGL, s_out_scale, w, h,
                                drawable_w, drawable_h, lw, lh);
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* An enabled remix package works on the composed game image first
+     * (gl_remix.inc). One null check when no package is enabled. */
+    if (path != GL_PRES_BLANK && path != GL_PRES_STEREO && psx_remix_active())
+        gl_remix_present(lx, ly, lw, lh);
+#endif
     /* The composed game image, before hold-last capture and the OSD: the
      * post-effect chains (bloom, [video] post_shader, AA; gl_postfx.inc). */
     if ((path == GL_PRES_VRAM || path == GL_PRES_WIDE || path == GL_PRES_INTERP || path==GL_PRES_GEOMETRY) && postfx_active())
@@ -4101,6 +4116,9 @@ static int bcls_passes(int semi, int b3d) {
     } while (0)
 
 #include "gl_postfx.inc"
+#ifdef PSX_ENABLE_VISUAL_REMIX
+#include "gl_remix.inc"
+#endif
 
 /* tb_mask / check are the batch's set-mask and the mask-check state it was
  * drawn under; track_stencil lets the canonical pass record deferred stencil
@@ -7167,6 +7185,9 @@ void gl_renderer_shutdown(void) {
     s_hold_th = 0;
     post_aa_release();
     postfx_release();
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    gl_remix_release();
+#endif
 }
 
 /* CPU-readout present (24-bit FMV frames and the PSX_GL_FORCE_CPU_PRESENT
@@ -10820,7 +10841,8 @@ static float present_alloc_extent(int units, int scale) {
 }
 
 static int presentation_display_unobstructed(void) {
-    return !postfx_active() && !psx_host_ui_capture_active() &&
+    /* A remix works on each composed image, like a post-effect chain. */
+    return !postfx_active() && !GL_REMIX_ACTIVE() && !psx_host_ui_capture_active() &&
         !ov_needs_present() && !s_rth_ov.px[0] && !s_rth_ov.px[1] &&
         !s_rth_ov.px[2] && !s_rth_ov.px[3];
 }
