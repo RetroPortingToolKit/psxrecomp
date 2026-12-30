@@ -565,6 +565,7 @@ static GeometryTiming s_geometry_replay_timing;
  * clock) recorded with the present, and when the native image was handed to
  * the display (gl_present_swap). */
 static uint64_t s_present_deadline_record, s_present_deadline_replay, s_native_shown_ns;
+static uint64_t s_motion_due;
 static _Atomic uint32_t s_native_hold_us;
 void gl_renderer_set_present_deadline(uint64_t deadline_ns) {
     s_present_deadline_record = deadline_ns;
@@ -4533,6 +4534,8 @@ static void hiw_flush_tail(void) {
     s_hq_vn = 0;
 }
 
+static void layer_background(int,int,float,float,float);
+static void layer_batch(const float *, int, int, int, int, int, int);
 static void flush_tex_batch_impl(void) {
     if (s_tb_n == 0) return;
     wide_stencil_ready();   /* before any of this batch's GL state */
@@ -4586,6 +4589,7 @@ static void flush_tex_batch_impl(void) {
         wide_target_end(s_tex_uXoff, s_tex_uXhalf);
         gl_perf_mirror_end();
     }
+    layer_batch(s_tb,nverts,1,semi,s_tb_mask,s_tb_gate,dmode);
     hr_end();
     if (--s_cw_flush_depth == 0) s_cw_flush_ms += cw_ms() - cw_t0;
 }
@@ -4719,6 +4723,7 @@ static void flush_flat_batch_impl(void) {
         wide_target_end(s_geo_uXoff, s_geo_uXhalf);
         gl_perf_mirror_end();
     }
+    layer_batch(s_fb,nverts,0,semi,mask,s_fb_gate,dmode || nl || fmode!=GL_TRIANGLES);
     hr_end();
 }
 
@@ -5530,6 +5535,7 @@ static void gpu_fill(int x,int y,int w,int h,uint16_t c) {
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_hr_fbo);
     glViewport(0, 0, VRAM_W * s_hr_scale, VRAM_H * s_hr_scale);
     glEnable(GL_SCISSOR_TEST);
+    if (w1>=s_last_dw && h1>=s_last_dh) layer_background(y,h1,r,g,b);
     fill_segment(x, y, w1, h1, r, g, b);
     if (w2)       fill_segment(0, y, w2, h1, r, g, b);
     if (h2)       fill_segment(x, 0, w1, h2, r, g, b);
@@ -7101,9 +7107,13 @@ static void pass_resources_release(void);
 
 static void present_image_ring_gl_forget(void);
 static void fmv_hd_release(void);
+static void motion_release(void);
+static void layer_release(void);
 void gl_renderer_shutdown(void) {
     gl_renderer_render_thread_stop();   /* drains; the context comes back to this thread */
     presentation_gpu_shutdown();
+    motion_release();
+    layer_release();
     fmv_hd_release();
     psx_host_set_hud_draw_cb(NULL, NULL);
     /* After the worker has stopped (it presents, and captures, on its own
@@ -7396,6 +7406,7 @@ void gl_renderer_sync_cpu(void) {
 
 void gl_renderer_invalidate_present(void) {
     GL_RT_SYNC("invalidate_present");
+    gl_renderer_invalidate_display_rate();
     stereo_invalidate();
     for (int i = 0; i < PRES_ROWS; i++) s_present_dirty[i] = ~0ull;
     s_last_present_path = -1;
@@ -7778,6 +7789,7 @@ static void glb_wide_clear(int base_x, int y, int h, uint16_t color) {
     glViewport(0, 0, g_wide_w * s_out_scale, H);
     glEnable(GL_SCISSOR_TEST);
     glScissor(0, y0, g_wide_w * s_out_scale, y1 - y0);
+    layer_background(y,h,r,g,b);
     glClearColor(r, g, b, a);
     glClearStencil((color >> 15) & 1);   /* stencil mirrors bit15, like the color alpha */
     glStencilMask(0xFF);
@@ -8333,13 +8345,35 @@ void gl_renderer_set_interpolation(int enabled,double host_hz,double target_hz,
     (void)enabled;(void)host_hz;(void)target_hz;(void)source_hz;(void)blend_mode;
 }
 void gl_renderer_set_interpolation_blend(int mode) {(void)mode;}
-void gl_renderer_set_interpolation_suspended(int suspended) {(void)suspended;}
+static _Atomic int s_motion_quads,s_motion_triangles,s_motion_matches,s_motion_moved,s_motion_layers;
+static _Atomic int s_motion_enabled, s_motion_suspended;
+static _Atomic uint64_t s_motion_sources, s_motion_repeats, s_motion_generated, s_motion_fields;
+void gl_renderer_set_scanout_motion(int enabled) {
+    atomic_store(&s_motion_layers, 0);
+    atomic_store(&s_motion_fields, 0);
+    atomic_store(&s_motion_sources, 0);
+    atomic_store(&s_motion_repeats, 0);
+    atomic_store(&s_motion_generated, 0);
+    atomic_store(&s_motion_enabled, enabled != 0);
+    atomic_store(&s_motion_suspended, 0);
+    gl_renderer_invalidate_display_rate();
+}
+int gl_renderer_scanout_motion(void) {
+    return atomic_load(&s_motion_enabled) && !atomic_load(&s_motion_suspended) &&
+        !psx_presentation_gpu_display_rate_requested();
+}
+void gl_renderer_set_interpolation_suspended(int suspended) {
+    if (atomic_load(&s_motion_suspended) != (suspended != 0)) {
+        atomic_store(&s_motion_suspended, suspended != 0);
+        if (atomic_load(&s_motion_enabled)) gl_renderer_invalidate_display_rate();
+    }
+}
 void gl_renderer_set_interpolation_source(int source) {(void)source;}
 void gl_renderer_interpolation_source_diag(int *source,uint32_t *period,
                                          uint64_t *captures,uint64_t *duplicates) {
     if(source)*source=0;if(period)*period=0;if(captures)*captures=0;if(duplicates)*duplicates=0;
 }
-int gl_renderer_interpolation_owns_cadence(void) {return 0;}
+int gl_renderer_interpolation_owns_cadence(void) {return gl_renderer_scanout_motion();}
 void gl_renderer_interpolation_diag(int *enabled,int *suspended,int *history,
                                   double *host_hz,double *target_hz,uint64_t *swaps) {
     if(enabled)*enabled=0;if(suspended)*suspended=0;if(history)*history=0;
@@ -10225,6 +10259,10 @@ static void gl_present_swap(void) {
         }
         s_present_deadline_replay = 0;    /* one native image per present */
     }
+    if (s_motion_due) {
+        at = s_motion_due;
+        s_motion_due = 0;
+    }
     gl_present_swap_at(at, 0);
 }
 
@@ -10242,6 +10280,15 @@ int gl_renderer_present_thread_json(char *out, size_t cap) {
         st.present_max_ns / 1e6, st.queued_high, (unsigned long long)st.skipped, atomic_load(&s_native_hold_us),
         (unsigned long long)atomic_load(&s_display_rate_armed),
         (unsigned long long)atomic_load(&s_display_rate_submitted));
+    if (atomic_load(&s_motion_enabled) && n > 0 && (size_t)n < cap)
+        n += snprintf(out + n, cap - (size_t)n,
+            ",\"scanout_motion\":{\"fields\":%llu,\"sources\":%llu,\"repeats\":%llu,\"generated\":%llu,\"quads\":%d,\"triangles\":%d,\"matched\":%d,\"moved\":%d,\"layers\":%d}",
+            (unsigned long long)atomic_load(&s_motion_fields),
+            (unsigned long long)atomic_load(&s_motion_sources),
+            (unsigned long long)atomic_load(&s_motion_repeats),
+            (unsigned long long)atomic_load(&s_motion_generated),
+            atomic_load(&s_motion_quads),atomic_load(&s_motion_triangles),atomic_load(&s_motion_matches),
+            atomic_load(&s_motion_moved),atomic_load(&s_motion_layers));
     if (n > 0 && (size_t)n < cap) n += presentation_drop_json(out + n, cap - (size_t)n);
     if (n > 0 && (size_t)n + 1 < cap) { out[n++] = '}'; out[n] = 0; }
     return n;
@@ -10249,7 +10296,8 @@ int gl_renderer_present_thread_json(char *out, size_t cap) {
 static void gl_swap_now(int generated);
 
 
-static void gl_swap_with_osd(void) {
+static void gl_swap_with_osd_kind(int generated) {
+    if (generated) atomic_fetch_add(&s_motion_generated,1);
     PSTAGE(3);
     openxr_present_native(); /* Copy guest content before host-only overlays. */
     s_native_surface_pending=0; /* Hold-last/resim cannot reuse a native source. */
@@ -10350,7 +10398,7 @@ static void gl_swap_with_osd(void) {
             if (ww == b_w && wh == b_h && (b_px[b_i] = (uint8_t *)malloc((size_t)ww * wh * 3))) {
                 glPixelStorei(GL_PACK_ALIGNMENT, 1);
                 glReadPixels(0, 0, ww, wh, GL_RGB, GL_UNSIGNED_BYTE, b_px[b_i]);
-                b_kind[b_i] = 0 ? 'g' : 'r';
+                b_kind[b_i] = generated ? 'g' : 'r';
                 b_flip[b_i] = 0;
                 b_i++;
             } else {
@@ -10382,13 +10430,13 @@ static void gl_swap_with_osd(void) {
             if (b_w > 0 && b_h > 0 && (b_px[0] = (uint8_t *)malloc((size_t)b_w * b_h * 3))) {
                 glPixelStorei(GL_PACK_ALIGNMENT, 1);
                 glReadPixels(0, 0, b_w, b_h, GL_RGB, GL_UNSIGNED_BYTE, b_px[0]);
-                b_kind[0] = 0 ? 'g' : 'r';
+                b_kind[0] = generated ? 'g' : 'r';
                 b_flip[0] = 0;
                 b_i = 1;
             } else {
                 present_shot_done(0);
             }
-        } else if (!burst && (!gen_only || 0) &&
+        } else if (!burst && (!gen_only || generated) &&
             present_shot_take(shot_path, (int)sizeof(shot_path))) {
             int ww = 0, wh = 0;
             int wrote = 0;
@@ -10441,7 +10489,11 @@ static void gl_swap_with_osd(void) {
             }
         }
     }
-    gl_swap_now(0);
+    gl_swap_now(generated);
+}
+
+static void gl_swap_with_osd(void) {
+    gl_swap_with_osd_kind(0);
 }
 
 /* The swap itself (and its accounting). */
@@ -10802,6 +10854,9 @@ static void speedrun_present(int flip, int ww, int wh) {
 }
 #endif
 
+#include "scanout_layers.inc"
+#include "scanout_motion.inc"
+
 static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
                               int force_4_3) {
     /* The crop a pass applies (transaction_begin), taken on the emulation
@@ -10909,7 +10964,8 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
                       s_last_dw == w && s_last_dh == h, ww, wh);
 #endif
     latency_ring_mark(LAT_SWAP_BEGIN);
-    gl_swap_with_osd();
+    motion_present(GL_PRES_VRAM, native_repeated && gl_renderer_scanout_motion() &&
+                   !present_dirty_test(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1), ww, wh, linear, disp_x, disp_y, w,h);
     latency_ring_mark(LAT_SWAP_END);
     s_probe_swap++;
     gl_perf_present_exit(0);
@@ -11106,7 +11162,10 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
                       (uint32_t)disp_x | ((uint32_t)disp_y << 16));
     hold_capture_drawable();
     latency_ring_mark(LAT_SWAP_BEGIN);
-    gl_swap_with_osd();
+    motion_present(GL_PRES_WIDE, gl_renderer_scanout_motion() && s_last_present_path == GL_PRES_WIDE &&
+                   s_last_dx == disp_x && s_last_dy == disp_y &&
+                   s_last_dw == g_wide_w && s_last_dh == disp_h && s_last_wide_shutter == shutter &&
+                   !present_dirty_test(0, disp_y, VRAM_W - 1, disp_y + disp_h - 1), ww, wh, linear, disp_x, disp_y, g_wide_w,disp_h);
     latency_ring_mark(LAT_SWAP_END);
     s_probe_swap++;
     gl_perf_present_exit(1);

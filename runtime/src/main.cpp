@@ -12374,14 +12374,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * locked: we squash IFF we stretch. depth24 always classifies as FMV
          * even if the ws layer is not engaged yet (4:3 titles). */
         fmv_frame = di.depth24 || !g_ws_engaged || gpu_ws_present_native_43() != 0;
-        /* MDEC movies are already decoded at their authored cadence and are
-         * CPU/upload heavy. High-refresh crossfades only contend with decoding
-         * and can starve audio, so present native-4:3/MDEC phases directly.
-         * The classification catches the transition frame before the first
-         * decode; the activity stamp also covers authentic 4:3 configurations. */
+        /* The widescreen classification also includes ordinary 4:3
+         * gameplay. For scanout motion use the decoder and display mode
+         * directly. Never compare alternating high-resolution fields. */
         if (g_gl_active)
             gl_renderer_set_interpolation_suspended(
-                fmv_frame || mdec_recently_active(2));
+                mdec_recently_active(2) || di.disabled || di.depth24 || di.height > 288);
         const bool game_view =
             netplay_game_local_view(di, &gv_x, &gv_y, &gv_w, &gv_h);
         const int local_viewport_slot =
@@ -12478,7 +12476,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             shutter_open = gpu_ws_shutter_open();
         if (g_gl_active && g_gl_fbo_present && !di.depth24 &&
             (!local_viewport_crop || local_viewport_wide) && !game_view) {
-            if (!wide_present || psx_presentation_gpu_wide_display_rate_requested()) {
+            const bool scanout_motion = gl_renderer_scanout_motion();
+            if (!wide_present || scanout_motion || psx_presentation_gpu_wide_display_rate_requested()) {
                 /* The guest deadline this frame was paced to: the render
                  * thread shows the native image on that schedule
                  * (gl_present_swap), not whenever its replay finishes. */
@@ -12506,22 +12505,27 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                     ? (double)target_fps : g_host_refresh_hz;
                 /* Nominal 60 Hz keeps an NTSC 59.94 Hz title's native images;
                  * that rounding difference must not create rare extra slots. */
-                if ((display_rate || psx_presentation_gpu_display_rate_requested()) &&
+                if ((scanout_motion || display_rate || psx_presentation_gpu_display_rate_requested()) &&
                     g_render_thread && g_present_thread && !manual_turbo_active &&
-                    !turbo_load_paced && !fmv_frame && !psx_netplay_active() &&
+                    !turbo_load_paced && (scanout_motion || !fmv_frame) && !psx_netplay_active() &&
                     !psx_selfcheck_resim_active() && present_should_wall_pace() &&
                     g_frame_period_ms > 0.0 && std::isfinite(presentation_hz) &&
-                    presentation_hz > 1000.0 / g_frame_period_ms + 0.5) {
+                    (scanout_motion || presentation_hz > 1000.0 / g_frame_period_ms + 0.5)) {
                     const uint64_t counter = SDL_GetPerformanceCounter();
                     const uint64_t frequency = SDL_GetPerformanceFrequency();
                     const uint64_t next = s_frame_pacer.next_deadline;
                     const auto period_ns = (uint64_t)(g_frame_period_ms * 1e6);
-                    if (frequency && next > counter) {
-                        const auto remaining = (uint64_t)((double)(next - counter) * 1e9 / frequency);
-                        const uint64_t now = rt_now_ns();
-                        if (remaining <= period_ns && now >= period_ns)
-                            gl_renderer_set_display_rate_timing(now + remaining - period_ns,
-                                now + remaining, (uint64_t)(1e9 / presentation_hz));
+                    const uint64_t now = rt_now_ns();
+                    const uint64_t remaining = frequency && next > counter
+                        ? (uint64_t)((double)(next - counter) * 1e9 / frequency) : 0;
+                    if (remaining && remaining <= period_ns && now >= period_ns) {
+                        gl_renderer_set_display_rate_timing(now + remaining - period_ns,
+                            now + remaining, presentation_hz > 0.0
+                                ? (uint64_t)(1e9 / presentation_hz) : period_ns);
+                    } else if (scanout_motion) {
+                        /* A late field still identifies an original or repeat.
+                         * Only use existing repeat slots. No extra swaps. */
+                        gl_renderer_set_display_rate_timing(now, now + period_ns, period_ns);
                     }
                 }
             }
@@ -24012,6 +24016,12 @@ session_reboot:
     g_render_thread_pref = g_render_thread;
     g_present_thread_pref = g_present_thread;
     g_frame_generation_pref = g_frame_generation;
+    /* Session-only requirements of the presentation mod. Preserve the
+     * player's thread preferences for the next session with it off. */
+    if (gl_renderer_scanout_motion() && !psx_capture_requested()) {
+        g_render_thread = 1;
+        g_present_thread = 1;
+    }
     if (const char* e = std::getenv("PSX_RENDER_THREAD"))
         g_render_thread = (*e && *e != '0') ? 1 : 0;
     if (const char* e = std::getenv("PSX_PRESENT_THREAD"))

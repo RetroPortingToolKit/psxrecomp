@@ -44,17 +44,14 @@ void gl_renderer_set_swap_interval(int interval);
 int gl_renderer_get_swap_interval(void); /* Actual driver interval, -2 if unavailable. */
 void gl_renderer_swap_timing_json(char *out, int cap); /* Opt-in CPU completion gaps. */
 
-/* Presentation-only temporal blending. High-refresh sub-presents blend the two
- * most recent stable display images on the owning render thread/context; this
- * does not generate motion vectors or true intermediate object positions. */
+/* Completed scanout interpolation, controlled by the shared presentation mod. */
+void gl_renderer_set_scanout_motion(int enabled);
+int gl_renderer_scanout_motion(void);
+void gl_renderer_set_interpolation_suspended(int suspended);
+/* Retired blend API retained for source compatibility only. */
 void gl_renderer_set_interpolation(int enabled, double host_hz, double target_hz,
                                    double source_hz, int blend_mode);
-void gl_renderer_set_interpolation_suspended(int suspended);
-/* Change only the blend mode (0 linear, 1 change-adaptive, 2 hold), keeping
- * the history and schedule; takes effect at the next present. */
 void gl_renderer_set_interpolation_blend(int blend_mode);
-/* Blend source: 0 = every guest VBlank is a source frame (default),
- * 1 = only real display flips are (psx_mod_set_frame_interpolation_source). */
 void gl_renderer_set_interpolation_source(int source);
 void gl_renderer_interpolation_source_diag(int *source, uint32_t *flip_period,
                                            uint64_t *captures,

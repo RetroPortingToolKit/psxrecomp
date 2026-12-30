@@ -622,6 +622,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/mod_internal_resolution.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_bezel.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_fps.c
+    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_interpolation.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_ram.c
     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_hd_textures.c
     ${PSXRECOMP_ROOT}/runtime/src/host_enhancements.c
@@ -1478,6 +1479,15 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
     if(EXISTS "${_builtin_root}")
         _psxrt_package_ids("${_builtin_root}" _available_builtins)
     endif()
+    # Keep one provider in the player catalog. A title still shipping
+    # its own geometry provider retains its settings and implementation
+    # until it removes that package after comparison with shared motion.
+    foreach(_id IN LISTS _game_ids)
+        if(_id MATCHES "[.]enhancement[.]geometry-interpolation$")
+            list(APPEND _excluded_builtins psx.presentation.frame-interpolation)
+            break()
+        endif()
+    endforeach()
     set(_allowlist "")
     if(DEFINED PSX_BUILTIN_MOD_ALLOWLIST AND NOT
        "${PSX_BUILTIN_MOD_ALLOWLIST}" STREQUAL "")

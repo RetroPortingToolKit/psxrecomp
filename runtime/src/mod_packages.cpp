@@ -3245,6 +3245,31 @@ bool ModPackageManager::load_state(std::string* error) {
                     std::move(feature);
             }
         }
+        // When a title retires its geometry package, carry the saved
+        // opt-in to the shared provider. An explicit shared choice always
+        // wins. Retain dormant settings for older builds, including rates
+        // the automatic scheduler cannot reproduce. The old 60 Hz choice
+        // explicitly requested native presentation.
+        constexpr char shared[] = "psx.presentation.frame-interpolation";
+        constexpr char retired[] = ".enhancement.geometry-interpolation";
+        if (packages_.count(shared) && !selections_.count(shared)) {
+            const ModFeatureSelection* previous = nullptr;
+            for (const auto& [id, selection] : selections_) {
+                if (id.size() < sizeof retired ||
+                    id.compare(id.size() - (sizeof retired - 1), sizeof retired - 1, retired) ||
+                    packages_.count(id)) continue;
+                const auto entry = selection.features.find("geometry-interpolation");
+                if (entry == selection.features.end() || !entry->second.has_enabled) continue;
+                if (previous) { previous = nullptr; break; } // ambiguous history
+                previous = &entry->second;
+            }
+            if (previous) {
+                const auto rate = previous->values.find("frame-rate");
+                const bool native = rate != previous->values.end() && rate->second == "60";
+                set_feature_selected(selections_[shared], "frame-interpolation",
+                                     previous->enabled && !native);
+            }
+        }
         return true;
     } catch (const std::exception& ex) {
         set_error(error, path.string() + ": " + ex.what());
