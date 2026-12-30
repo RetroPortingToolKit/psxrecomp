@@ -3,15 +3,23 @@
 // sprite. Mirror the real batches into a private midpoint while the exact
 // textures and palettes are still bound. Never defer reads of mutable VRAM.
 // Retain only positions and sprite signatures across source pictures.
-enum { MOTION_BUCKETS = 4096, MOTION_QUADS = 8192 };
+enum { MOTION_BUCKETS = 4096, MOTION_QUADS = 8192, MOTION_RADIUS = 16,
+       MOTION_RUNNER_UP = 3*MOTION_RADIUS/2 };
+typedef struct {
+    int index, best, second; // one-based index, squared pixel distances
+} MotionChoice;
 typedef struct {
     uint64_t key;
     int x, y, next;
+    MotionChoice claim;
 } MotionQuad;
+typedef struct {
+    int vertex, right, bottom, source;
+} MotionPiece;
 typedef struct {
     MotionQuad quad[MOTION_QUADS];
     int head[MOTION_BUCKETS];
-    int count, triangles, matches, moved, failed;
+    int count, triangles, matches, moved, failed, ambiguous, conflicts;
     int clear_y, clear_end;
     float clear[3];
 } MotionLayer;
@@ -22,6 +30,7 @@ static struct {
     int w, h, scale, wide, armed, started;
     int x, y, right, bottom, pending, pending_x, pending_y, pending_w, pending_h;
     uint64_t epoch;
+    MotionPiece pieces[TEXBATCH_MAXV/6];
     float vertices[TEXBATCH_MAXV*TEXV];
 } layers;
 
@@ -84,10 +93,26 @@ static void layer_move_pose(MotionLayer *next, float *v, int end, const MotionPo
     next->moved+=pieces;
 }
 
+static void layer_offer(MotionChoice *choice, int index, int d) {
+    if (!choice->index || d<choice->best) {
+        choice->second=choice->index ? choice->best : MOTION_RUNNER_UP*MOTION_RUNNER_UP;
+        choice->index=index;
+        choice->best=d;
+    } else if (d<choice->second) {
+        choice->second=d;
+    }
+}
+
+// Match Ape's near-tie rule without taking square roots. Beyond two
+// pixels the runner-up must be at least 1.5 times as far away.
+static int layer_clear_choice(MotionChoice choice) {
+    return choice.index && choice.best<choice.second &&
+           (choice.best<=4 || 9*choice.best<=4*choice.second);
+}
+
 static void layer_match(MotionLayer *next, MotionLayer *prev, float *v, int n) {
     next->triangles+=n/3;
-    MotionPose pose={0};
-    int end=0;
+    const int base=next->count;
     for (int i=0;i+6<=n;i+=3) {
         float *q=v+i*TEXV;
         int x,y,r,b;
@@ -96,19 +121,51 @@ static void layer_match(MotionLayer *next, MotionLayer *prev, float *v, int n) {
         if (next->count>=MOTION_QUADS) { next->failed=1; return; }
         const int bucket=(int)(key&(MOTION_BUCKETS-1));
         MotionQuad *entry=&next->quad[next->count++];
-        *entry=(MotionQuad){key,x,y,next->head[bucket]};
+        *entry=(MotionQuad){key,x,y,next->head[bucket],{0}};
         next->head[bucket]=next->count;
-        int best=16*16+1, dx=0, dy=0, unique=0, count=0;
+        MotionPiece *piece=&layers.pieces[next->count-base-1];
+        *piece=(MotionPiece){i,r,b,0};
+        MotionChoice source={0};
+        int count=0;
         for (int j=prev->head[bucket];j && ++count<=128;) {
-            MotionQuad *a=&prev->quad[j-1];
+            const int index=j;
+            const MotionQuad *a=&prev->quad[j-1];
             j=a->next;
             if (a->key!=key) continue;
             int u=a->x-x, w=a->y-y, d=u*u+w*w;
-            if (d<best) { best=d; dx=u; dy=w; unique=1; }
-            else if (d==best && (u!=dx || w!=dy)) unique=0;
-            if (!d) break;
+            // A competitor just outside the travel limit can still be a near tie.
+            if (d<=MOTION_RUNNER_UP*MOTION_RUNNER_UP) layer_offer(&source,index,d);
         }
-        int matched=unique && count<=128;
+        // Never substitute a farther source when the nearest was already
+        // claimed. Earlier batches have drawn with their original textures.
+        if (count<=128 && source.index && source.best<=MOTION_RADIUS*MOTION_RADIUS) {
+            if (!layer_clear_choice(source)) {
+                next->ambiguous++;
+            } else {
+                MotionChoice *claim=&prev->quad[source.index-1].claim;
+                if (claim->index) next->conflicts++;
+                if (!claim->index || claim->index>base) {
+                    layer_offer(claim,next->count,source.best);
+                    piece->source=source.index;
+                }
+            }
+        }
+        i+=3;
+    }
+
+    // Resolve competing claims before translating any part of a pose.
+    MotionPose pose={0};
+    int end=0;
+    for (int k=base;k<next->count;k++) {
+        const MotionPiece *piece=&layers.pieces[k-base];
+        const int i=piece->vertex, r=piece->right, b=piece->bottom;
+        const float *q=v+i*TEXV;
+        const int x=next->quad[k].x, y=next->quad[k].y;
+        const MotionQuad *a=piece->source ? &prev->quad[piece->source-1] : NULL;
+        const int winner=a && a->claim.index==k+1;
+        const int matched=winner && layer_clear_choice(a->claim);
+        if (winner && !matched) next->ambiguous++;
+        const int dx=matched ? a->x-x : 0, dy=matched ? a->y-y : 0;
         next->matches+=matched;
         const float *first=v+pose.start*TEXV;
         const int connected=end && end==i && q[10]==first[10] && q[11]==first[11] &&
@@ -127,7 +184,6 @@ static void layer_match(MotionLayer *next, MotionLayer *prev, float *v, int n) {
             if (b>pose.b) pose.b=b;
         }
         end=i+6;
-        i+=3;
     }
     layer_move_pose(next,v,end,&pose);
 }
@@ -254,11 +310,14 @@ static int layer_finish(int path, int single, int continuous, uint64_t epoch,
     atomic_store(&s_motion_triangles,now->triangles);
     atomic_store(&s_motion_matches,now->matches);
     atomic_store(&s_motion_moved,now->moved);
+    atomic_store(&s_motion_ambiguous,now->ambiguous);
+    atomic_store(&s_motion_conflicts,now->conflicts);
     layers.index=1-layers.index;
     MotionLayer *fresh=&layers.frame[layers.index];
     memset(fresh->head,0,sizeof fresh->head);
     fresh->clear_end=0;
     fresh->count=fresh->triangles=fresh->matches=fresh->moved=fresh->failed=0;
+    fresh->ambiguous=fresh->conflicts=0;
     layers.epoch=epoch;
     layers.started=layers.armed=0;
     if (planar && single && s_out_scale<=4 && !s_hiw) {

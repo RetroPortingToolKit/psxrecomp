@@ -27,10 +27,16 @@ can pause when the drawing cadence changes or the renderer falls behind.
   It pairs textured rectangles by shape, texture coordinates, texture
   page and palette, then translates matched pairs in a private target
   while the original resources are bound. It tracks which page the game
-  is displaying separately from the page being drawn. Nearby pieces
-  drawn together with one palette move as a group. When there is no
-  clear agreement on their motion, they stay at the new pose's original
-  position. Ambiguous planar pairs can retain the native picture.
+  is displaying separately from the page being drawn. Each previous
+  rectangle can supply at most one motion vote per picture. Within a
+  batch, the closest claimant wins. A tie in either direction gives
+  no vote. For motion over two pixels, the next candidate must be at
+  least 1.5 times as far away. Later batches cannot reuse a claim or
+  switch to a farther match. Nearby pieces drawn together with one
+  palette move as a group. When there is no clear agreement on their
+  motion, they stay at the new pose's original position. The debug
+  command `render_thread` reports competing claims (`conflicts`) and
+  rejected ties or near-ties (`ambiguous`) under `scanout_motion`.
 - Other scenes use a multiscale search over the two original images.
   The renderer checks neighboring estimates, protects stationary artwork
   and selects a single pose for each output sample. Repeated patterns,
