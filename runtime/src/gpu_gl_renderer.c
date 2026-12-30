@@ -8346,6 +8346,7 @@ void gl_renderer_set_interpolation(int enabled,double host_hz,double target_hz,
 }
 void gl_renderer_set_interpolation_blend(int mode) {(void)mode;}
 static _Atomic int s_motion_quads,s_motion_triangles,s_motion_matches,s_motion_moved,s_motion_layers;
+static _Atomic int s_motion_ambiguous,s_motion_conflicts;
 static _Atomic int s_motion_enabled, s_motion_suspended;
 static _Atomic uint64_t s_motion_sources, s_motion_repeats, s_motion_generated, s_motion_fields;
 void gl_renderer_set_scanout_motion(int enabled) {
@@ -10282,13 +10283,14 @@ int gl_renderer_present_thread_json(char *out, size_t cap) {
         (unsigned long long)atomic_load(&s_display_rate_submitted));
     if (atomic_load(&s_motion_enabled) && n > 0 && (size_t)n < cap)
         n += snprintf(out + n, cap - (size_t)n,
-            ",\"scanout_motion\":{\"fields\":%llu,\"sources\":%llu,\"repeats\":%llu,\"generated\":%llu,\"quads\":%d,\"triangles\":%d,\"matched\":%d,\"moved\":%d,\"layers\":%d}",
+            ",\"scanout_motion\":{\"fields\":%llu,\"sources\":%llu,\"repeats\":%llu,\"generated\":%llu,\"quads\":%d,\"triangles\":%d,\"matched\":%d,\"moved\":%d,\"layers\":%d,\"ambiguous\":%d,\"conflicts\":%d}",
             (unsigned long long)atomic_load(&s_motion_fields),
             (unsigned long long)atomic_load(&s_motion_sources),
             (unsigned long long)atomic_load(&s_motion_repeats),
             (unsigned long long)atomic_load(&s_motion_generated),
             atomic_load(&s_motion_quads),atomic_load(&s_motion_triangles),atomic_load(&s_motion_matches),
-            atomic_load(&s_motion_moved),atomic_load(&s_motion_layers));
+            atomic_load(&s_motion_moved),atomic_load(&s_motion_layers),
+            atomic_load(&s_motion_ambiguous),atomic_load(&s_motion_conflicts));
     if (n > 0 && (size_t)n < cap) n += presentation_drop_json(out + n, cap - (size_t)n);
     if (n > 0 && (size_t)n + 1 < cap) { out[n++] = '}'; out[n] = 0; }
     return n;
