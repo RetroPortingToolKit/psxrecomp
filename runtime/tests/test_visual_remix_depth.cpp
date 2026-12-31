@@ -2,9 +2,11 @@
 // core receives them through the adapter. The draws below are what the
 // renderer repeats into it while a package is active.
 #include "psx_remix.h"
+#include "psx_remix_worker.h"
 
 #include "recomp_remix_api.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -112,7 +114,7 @@ void present(const PsxRemixSource* s, int w, int h) {
     static std::vector<uint32_t> picture;
     picture.assign(size_t(w) * h, 0x123456u);
     int ow = 0, oh = 0;
-    CHECK(psx_remix_process(picture.data(), size_t(w), w, h, 0, s, &ow, &oh) != nullptr);
+    CHECK(psx_remix_process(picture.data(), size_t(w), w, h, s, &ow, &oh) != nullptr);
     CHECK(spy.width == w && spy.height == h);
 }
 float depth_at(int x, int y) { return spy.depth[size_t(y) * spy.width + x]; }
@@ -148,6 +150,75 @@ void scene(int y, int floor_z) {
     prim(30, 0);
     rect(8, y + 8, 60, 10);
     list(PSX_REMIX_PRIM_LIST_END, 31);
+}
+
+// Random commands, uploads and pictures. threaded = false ends the worker first,
+// and every call is then done at once. Returns a hash of all that was described.
+uint64_t play(uint32_t seed, bool threaded) {
+    CHECK(psx_remix_activate_package("G", "G", "/p", nullptr, 0) == RRMX_STATUS_OK);
+    if (!threaded) psx_remix_worker_stop();
+    uint32_t state = seed;
+    const auto random = [&state](int n) {
+        state = state * 1664525u + 1013904223u;
+        return int((state >> 8) % uint32_t(n));
+    };
+    uint64_t hash = 1469598103934665603ull;
+    std::vector<uint16_t> words(size_t(1024) * 512);
+    for (int frame = 0; frame < 24; ++frame) {
+        const int y = (frame & 1) * 256;
+        target(0, y, 320, 240);
+        if (frame % 6 > 2) { g_target.wide_base = 0; g_target.wide_w = 426; g_target.wide_dx = 53; }
+        flat_fill(0, y, 320, 240);
+        if (g_target.wide_base == 0) psx_remix_depth_wide_clear(0, y, 240, 0, 0);
+        for (int i = 0; i < 4; ++i) {
+            // Up to all of VRAM, more in total than the worker's ring holds.
+            const bool all = frame % 8 == 0 && i == 0;
+            const int w = all ? 1024 : 1 + random(256), h = all ? 512 : 1 + random(256);
+            for (int k = 0; k < w * h; ++k) words[size_t(k)] = uint16_t(random(65536) & random(65536));
+            psx_remix_depth_clear(all ? 0 : random(1024), all ? 0 : random(512), w, h, words.data(), 0);
+            std::fill(words.begin(), words.end(), uint16_t(0xDEAD));   // ours again
+        }
+        list(PSX_REMIX_PRIM_LIST_BEGIN);
+        for (int i = 0; i < 400; ++i) {
+            const int z = 400 + random(4000);
+            const bool gte = random(4) != 0;
+            PsxRemixTexture tex{};
+            for (int k = 0; k < 4; ++k) { tex.u[k] = random(256); tex.v[k] = random(256); }
+            tex.clut_x = uint16_t(random(64) * 16);
+            tex.clut_y = uint16_t(random(512));
+            tex.page = uint16_t(random(32) | random(3) << 7);
+            const PsxRemixTexture* t = random(3) ? &tex : nullptr;
+            g_target.semi = random(4) == 0;
+            prim(i / 4, 4, gte ? z : 0, gte ? z + random(100) : 0, gte ? z : 0, gte ? z : 0,
+                 random(50) ? 0 : PSX_REMIX_PRIM_TAGGED);
+            if (random(2)) quad(random(400) - 60, y + random(240), 1 + random(90), 1 + random(90), t);
+            else rect(random(400) - 60, y + random(240), 1 + random(90), 1 + random(90), t);
+            if (random(20) == 0) {
+                prim(i / 4, 2, z, z);
+                psx_remix_depth_line(&g_target, random(320), y + random(240), random(320), y + random(240));
+            }
+        }
+        list(PSX_REMIX_PRIM_LIST_END, 101);
+        if (random(3) == 0) psx_remix_depth_copy(random(300), y, 640, random(200), 200, 200);
+        PsxRemixSource s = source(0, y, 320, 240, 800, 600);
+        if (g_target.wide_base == 0) { s.wide = 1; s.w = 426; }
+        present(&s, 800, 600);
+        for (float d : spy.depth) {
+            uint32_t bits;
+            std::memcpy(&bits, &d, 4);
+            hash = (hash ^ bits) * 1099511628211ull;
+        }
+        for (uint32_t m : spy.mask) hash = (hash ^ m) * 1099511628211ull;
+    }
+    // Ends with calls still waiting.
+    for (int i = 0; i < 200; ++i) { prim(i, 4, 500, 500, 500, 500); rect(0, 0, 320, 240); }
+    if (seed & 1) {   // begun, never shown
+        const PsxRemixSource s = source(0, 0, 320, 240, 320, 240);
+        CHECK(psx_remix_begin(320, 240, &s) != nullptr);
+    }
+    if (seed & 2) psx_remix_begin_session(0);
+    psx_remix_shutdown();
+    return hash;
 }
 
 }  // namespace
@@ -389,6 +460,9 @@ int main() {
     present(&front, 320, 240);
     CHECK(all_flat());
     psx_remix_shutdown();
+
+    // ---- the worker thread changes nothing ---------------------------------
+    for (uint32_t seed = 1; seed <= 3; ++seed) CHECK(play(seed, true) == play(seed, false));
 
     if (g_failures) {
         std::cout << g_failures << " check(s) failed" << std::endl;

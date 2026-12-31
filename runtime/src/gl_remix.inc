@@ -6,13 +6,20 @@
  * (psx_remix.c), and the returned picture is drawn over the same rect. It
  * reads only the finished window image; guest VRAM, the renderer's surfaces
  * and readbacks are untouched. Every state it changes is put back. */
+#define REMIX_PACK_BUFFER 0x88EB
+#define REMIX_STREAM_READ 0x88E1
+#define REMIX_READ_ONLY   0x88B8
 static GLuint s_remix_tex = 0, s_remix_fbo = 0, s_remix_pbo = 0;
 static int    s_remix_tw = 0, s_remix_th = 0;
+static GLuint s_remix_in_tex = 0, s_remix_in_fbo = 0, s_remix_in_pbo = 0;
+static int    s_remix_in_w = 0, s_remix_in_h = 0;
 
 /* Objects died with the context. */
 static void gl_remix_release(void) {
     s_remix_tex = s_remix_fbo = s_remix_pbo = 0;
     s_remix_tw = s_remix_th = 0;
+    s_remix_in_tex = s_remix_in_fbo = s_remix_in_pbo = 0;
+    s_remix_in_w = s_remix_in_h = 0;
 }
 
 /* The renderer state a draw is made with, for psx_remix_depth.c. */
@@ -57,32 +64,76 @@ static void gl_remix_projected(const PSXProjectedVertex v[3], const int x[3], co
     psx_remix_depth_triangle(&t, x, y, &tex, z);
 }
 
+/* Read a rect of the window, top row first and opaque. The GPU turns it over
+ * into a surface without alpha, so the words arrive ready for the adapter. */
+static int gl_remix_read(int x, int y, int w, int h, uint32_t *to) {
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    const GLboolean srgb = glIsEnabled(0x8DB9 /* GL_FRAMEBUFFER_SRGB */);
+    const size_t bytes = (size_t)w * (size_t)h * 4;
+    GLint pack_buffer = 0, pack_row = 0, pack_align = 4, read_buffer = 0;
+    if (!s_remix_in_fbo) p_glGenFramebuffers(1, &s_remix_in_fbo);
+    const int resized = s_remix_in_w != w || s_remix_in_h != h;
+    if (resized) {
+        GLint binding = 0, unpack_buffer = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+        glGetIntegerv(0x88EF /* PIXEL_UNPACK_BUFFER_BINDING */, &unpack_buffer);
+        p_glBindBuffer(PSXGL_PIXEL_UNPACK_BUFFER, 0);
+        if (!s_remix_in_tex) glGenTextures(1, &s_remix_in_tex);
+        glBindTexture(GL_TEXTURE_2D, s_remix_in_tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)binding);
+        p_glBindBuffer(PSXGL_PIXEL_UNPACK_BUFFER, (GLuint)unpack_buffer);
+        s_remix_in_w = w; s_remix_in_h = h;
+    }
+    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, s_remix_in_fbo);
+    p_glFramebufferTexture2D(PSXGL_DRAW_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D, s_remix_in_tex, 0);
+    if (p_glCheckFramebufferStatus(PSXGL_DRAW_FRAMEBUFFER) != PSXGL_FRAMEBUFFER_COMPLETE) {
+        p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+        return 0;
+    }
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
+    glGetIntegerv(GL_READ_BUFFER, &read_buffer);
+    glReadBuffer(s_pt_on ? PSXGL_COLOR_ATTACHMENT0 : GL_BACK);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(0x8DB9);
+    p_glBlitFramebuffer(x, y + h, x + w, y, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    if (srgb) glEnable(0x8DB9);
+    glReadBuffer((GLenum)read_buffer);
+
+    glGetIntegerv(0x88ED /* PIXEL_PACK_BUFFER_BINDING */, &pack_buffer);
+    glGetIntegerv(PSXGL_PACK_ROW_LENGTH, &pack_row);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &pack_align);
+    glPixelStorei(PSXGL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_remix_in_fbo);
+    /* Through a buffer, as for the upload below: the GPU then puts the texels
+     * in order. B G R A bytes are ARGB8888 words on a little-endian host. */
+    if (!s_remix_in_pbo) p_glGenBuffers(1, &s_remix_in_pbo);
+    p_glBindBuffer(REMIX_PACK_BUFFER, s_remix_in_pbo);
+    if (resized) p_glBufferData(REMIX_PACK_BUFFER, (ptrdiff_t)bytes, NULL, REMIX_STREAM_READ);
+    glReadPixels(0, 0, w, h, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+    const void *texels = p_glMapBuffer(REMIX_PACK_BUFFER, REMIX_READ_ONLY);
+    if (texels) {
+        memcpy(to, texels, bytes);
+        p_glUnmapBuffer(REMIX_PACK_BUFFER);
+    }
+    glPixelStorei(PSXGL_PACK_ROW_LENGTH, pack_row);
+    glPixelStorei(GL_PACK_ALIGNMENT, pack_align);
+    p_glBindBuffer(REMIX_PACK_BUFFER, (GLuint)pack_buffer);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    return texels != NULL;
+}
+
 /* dx, dy, w, h: the display rect the present showed in lx, ly, lw, lh. */
 static void gl_remix_present(int path, int dx, int dy, int w, int h,
                              int lx, int ly, int lw, int lh) {
     const int full_x = lx, full_y = ly, full_w = lw, full_h = lh;
-    if (!s_ctx || !post_clip_rect(&lx, &ly, &lw, &lh, 1)) return;
-    uint32_t *window = psx_remix_window_buffer(lw, lh);
-    if (!window) return;
-
-    GLint pack_buffer = 0, pack_row = 0, pack_align = 4, read_buffer = 0;
-    glGetIntegerv(0x88ED /* PIXEL_PACK_BUFFER_BINDING */, &pack_buffer);
-    glGetIntegerv(PSXGL_PACK_ROW_LENGTH, &pack_row);
-    glGetIntegerv(GL_PACK_ALIGNMENT, &pack_align);
-    p_glBindBuffer(0x88EB /* PIXEL_PACK_BUFFER */, 0);
-    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
-    glGetIntegerv(GL_READ_BUFFER, &read_buffer);
-    glReadBuffer(s_pt_on ? PSXGL_COLOR_ATTACHMENT0 : GL_BACK);
-    glPixelStorei(PSXGL_PACK_ROW_LENGTH, 0);
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    /* Bottom row first, B G R A bytes: ARGB8888 words on a little-endian host. */
-    glReadPixels(lx, ly, lw, lh, GL_BGRA, GL_UNSIGNED_BYTE, window);
-    glReadBuffer((GLenum)read_buffer);
-    glPixelStorei(PSXGL_PACK_ROW_LENGTH, pack_row);
-    glPixelStorei(GL_PACK_ALIGNMENT, pack_align);
-    p_glBindBuffer(0x88EB /* PIXEL_PACK_BUFFER */, (GLuint)pack_buffer);
-
-    int ow = 0, oh = 0;
+    if (!s_ctx || !p_glMapBuffer || !p_glUnmapBuffer ||
+        !post_clip_rect(&lx, &ly, &lw, &lh, 1)) return;
     const PsxRemixSource source = {
         .wide = path == GL_PRES_WIDE, .x = dx, .y = dy, .w = w, .h = h,
         .native_w = path == GL_PRES_WIDE ? w - 2 * g_wide_off : w,
@@ -90,9 +141,12 @@ static void gl_remix_present(int path, int dx, int dy, int w, int h,
         .out_w = full_w, .out_h = full_h };
     /* Movies and pictures the CPU composed, and in-between pictures, have no
      * single place in VRAM that describes them. */
-    const int known = path == GL_PRES_VRAM || path == GL_PRES_WIDE;
-    const uint32_t *out = psx_remix_process(window, (size_t)lw, lw, lh, 1,
-                                            known ? &source : NULL, &ow, &oh);
+    const PsxRemixSource *known =
+        path == GL_PRES_VRAM || path == GL_PRES_WIDE ? &source : NULL;
+    uint32_t *frame = psx_remix_begin(lw, lh, known);
+    if (!frame || !gl_remix_read(lx, ly, lw, lh, frame)) return;
+    int ow = 0, oh = 0;
+    const uint32_t *out = psx_remix_process(frame, (size_t)lw, lw, lh, known, &ow, &oh);
     if (!out) return;                            /* the stock image stays */
 
     GLint unpack_buffer = 0, unpack_row = 0, unpack_align = 4, active = 0, binding = 0;

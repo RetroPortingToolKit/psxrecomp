@@ -12757,7 +12757,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     if (psx_remix_active() && src_w > 0 && src_h > 0) {
         int remix_w = 0, remix_h = 0;
         if (const uint32_t* remixed = psx_remix_process(
-                sdl_pixel_buf, (size_t)src_w, src_w, src_h, 0,
+                sdl_pixel_buf, (size_t)src_w, src_w, src_h,
                 remix_source.w ? &remix_source : nullptr, &remix_w, &remix_h)) {
             present_pixels = remixed;
             src.w = remix_w;

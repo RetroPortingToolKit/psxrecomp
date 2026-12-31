@@ -1,13 +1,20 @@
 /* psx_remix_depth.c -- the depth of the picture, for an enabled remix package.
  *
  * See psx_remix_depth.h and docs/VISUAL_REMIX.md. Host memory only: nothing
- * here reads guest RAM or changes what is drawn. */
+ * here reads guest RAM or changes what is drawn.
+ *
+ * The work itself (the run_ functions) happens on one worker thread, in the
+ * order of the calls, from copies of everything the caller passed. s_d belongs
+ * to that thread from start() to stop(). Without a thread each call does its
+ * work at once, with the same result. */
 #include "psx_remix_depth.h"
 
 #include "psx_board_config.h"
+#include "psx_remix_worker.h"
 
 #include <math.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,6 +27,8 @@
 #define RECORDS 65536u             /* draws without a GTE origin, a ring */
 #define LISTS 1024u                /* ordering tables, a ring */
 #define WIDE_PLANES 4
+/* The largest upload fits twice. */
+#define RING_BYTES ((size_t)VRAM_W * VRAM_H * 2 * 4)
 #define ROW_MAX (2048 * SCALE)      /* samples across the widest picture described */
 
 /* One sample is the nearest GTE surface (H / SZ, 0 = none) and the draws
@@ -84,9 +93,16 @@ static Depth *s_d;
 #define TAG_PROBES 8u
 static struct { uint32_t key, frame; } s_tags[TAGS];
 static atomic_int s_on;
+static int s_asked;                /* a picture was begun and not ended */
+static int s_scene, s_has_mask;    /* its result, valid once the worker is idle */
+
+static void run(const void *op);
 
 int psx_remix_depth_on(void) { return atomic_load_explicit(&s_on, memory_order_acquire); }
-void psx_remix_depth_pause(void) { atomic_store(&s_on, 0); }
+void psx_remix_depth_pause(void) {
+    atomic_store(&s_on, 0);
+    psx_remix_worker_stop();
+}
 
 static void plane_free(Plane *p) {
     free(p->near_z);
@@ -109,7 +125,8 @@ static int plane_alloc(Plane *p, int w, int h, int base) {
 }
 
 void psx_remix_depth_stop(void) {
-    atomic_store(&s_on, 0);
+    psx_remix_depth_pause();
+    s_asked = 0;
     if (!s_d) return;
     memset(s_tags, 0, sizeof(s_tags));
     plane_free(&s_d->vram);
@@ -126,6 +143,7 @@ int psx_remix_depth_start(void) {
         psx_remix_depth_stop();
         return 0;
     }
+    (void)psx_remix_worker_start(run, RING_BYTES);
     atomic_store(&s_on, 1);
     return 1;
 }
@@ -157,7 +175,7 @@ static List *list_get(uint32_t id) {
     return id && l->id == id ? l : NULL;
 }
 
-void psx_remix_depth_prim(const PsxRemixPrim *p) {
+static void run_prim(const PsxRemixPrim *p) {
     Depth *d = s_d;
     if (p->flags & PSX_REMIX_PRIM_LIST_BEGIN) {
         if (++d->list_id == 0) d->list_id = 1;
@@ -215,7 +233,7 @@ void psx_remix_depth_prim(const PsxRemixPrim *p) {
     r->polygon = p->vertices > 2;
 }
 
-void psx_remix_depth_vertices(int a, int b, int c) {
+static void run_vertices(int a, int b, int c) {
     s_d->tri[0] = a & 3; s_d->tri[1] = b & 3; s_d->tri[2] = c & 3;
 }
 
@@ -500,7 +518,7 @@ static void triangle(const PsxRemixTarget *t, const int x[3], const int y[3],
     }
 }
 
-void psx_remix_depth_triangle(const PsxRemixTarget *t, const int x[3], const int y[3],
+static void run_triangle(const PsxRemixTarget *t, const int x[3], const int y[3],
                               const PsxRemixTexture *tex, const float *z) {
     Depth *d = s_d;
     if (d->prim.vertices < 3) return;
@@ -513,7 +531,7 @@ void psx_remix_depth_triangle(const PsxRemixTarget *t, const int x[3], const int
     triangle(t, x, y, tex, near_z);
 }
 
-void psx_remix_depth_rect(const PsxRemixTarget *t, int x, int y, int w, int h,
+static void run_rect(const PsxRemixTarget *t, int x, int y, int w, int h,
                           const PsxRemixTexture *tex) {
     Depth *d = s_d;
     if (w <= 0 || h <= 0 || !touch(t, x, y, x + w - 1, y + h - 1, tex || !t->semi)) return;
@@ -551,7 +569,7 @@ void psx_remix_depth_rect(const PsxRemixTarget *t, int x, int y, int w, int h,
     }
 }
 
-void psx_remix_depth_line(const PsxRemixTarget *t, int x0, int y0, int x1, int y1) {
+static void run_line(const PsxRemixTarget *t, int x0, int y0, int x1, int y1) {
     Depth *d = s_d;
     if (d->prim.vertices != 2) return;   /* a polyline is not described */
     if (!touch(t, x0 < x1 ? x0 : x1, y0 < y1 ? y0 : y1, x0 > x1 ? x0 : x1, y0 > y1 ? y0 : y1,
@@ -588,7 +606,7 @@ static void plane_clear(Plane *p, int x, int y, int w, int h) {
     }
 }
 
-void psx_remix_depth_clear(int x, int y, int w, int h, const uint16_t *words, uint16_t color) {
+static void run_clear(int x, int y, int w, int h, const uint16_t *words, uint16_t color) {
     Depth *d = s_d;
     x &= VRAM_W - 1;
     y &= VRAM_H - 1;
@@ -621,17 +639,17 @@ void psx_remix_depth_clear(int x, int y, int w, int h, const uint16_t *words, ui
     if (x <= a[0] && y <= a[1] && x + w > a[2] && y + h > a[3]) d->prev_z = 0;
 }
 
-void psx_remix_depth_wide_clear(int base, int y, int h, int x0, int x1) {
+static void run_wide_clear(int base, int y, int h, int x0, int x1) {
     Plane *p = wide_plane(base, s_d->wide_w, 0);
     if (p) plane_clear(p, x1 > x0 ? x0 : 0, y, x1 > x0 ? x1 - x0 : p->w / SCALE, h);
 }
 
-void psx_remix_depth_copy(int sx, int sy, int dx, int dy, int w, int h) {
+static void run_copy(int sx, int sy, int dx, int dy, int w, int h) {
     Plane *p = &s_d->vram;
     sx &= VRAM_W - 1; dx &= VRAM_W - 1;
     sy &= VRAM_H - 1; dy &= VRAM_H - 1;
     if (sx + w > VRAM_W || dx + w > VRAM_W || sy + h > VRAM_H || dy + h > VRAM_H) {
-        psx_remix_depth_clear(dx, dy, w, h, NULL, 0);
+        run_clear(dx, dy, w, h, NULL, 0);
         return;
     }
     const size_t n = (size_t)w * SCALE;
@@ -708,7 +726,7 @@ static const Record *record_get(uint32_t id, uint32_t scene) {
     return r;
 }
 
-int psx_remix_depth_picture(const PsxRemixSource *src, int width, int height,
+static int run_picture(const PsxRemixSource *src, int width, int height,
                             float *depth, uint32_t *mask, int *has_mask) {
     Depth *d = s_d;
     *has_mask = 0;
@@ -789,10 +807,182 @@ int psx_remix_depth_picture(const PsxRemixSource *src, int width, int height,
     return 1;
 }
 
-void psx_remix_depth_presented(const PsxRemixSource *src) {
+static void run_presented(const PsxRemixSource *src) {
     Depth *d = s_d;
     const int *a = d->last_area;
     /* A game may show one buffer several times while it draws the other. */
     if (src->x <= a[2] && src->x + src->native_w > a[0] && src->y <= a[3] && src->y + src->h > a[1])
         d->prev_z = 0;
+}
+
+/* ---- the calls, as the worker gets them ---------------------------------- */
+
+enum { OP_PRIM, OP_VERTICES, OP_TRIANGLE, OP_RECT, OP_LINE, OP_CLEAR, OP_COPY, OP_WIDE_CLEAR,
+       OP_PICTURE, OP_PRESENTED };
+typedef struct Op {
+    int code;
+    int v[6];
+    int flags;                     /* OP_TEX, OP_Z, OP_WORDS */
+    union {
+        PsxRemixPrim prim;
+        struct {
+            PsxRemixTarget target;
+            PsxRemixTexture tex;
+            float z[3];
+        } draw;
+        struct {
+            PsxRemixSource source;
+            float *depth;
+            uint32_t *mask;
+        } picture;
+        uint16_t words[2];         /* an upload: as many as its rect holds */
+    } u;
+} Op;
+enum { OP_TEX = 1, OP_Z = 2, OP_WORDS = 4 };
+#define OP_BYTES(member) (offsetof(Op, u) + sizeof(((Op *)0)->u.member))
+
+static void run(const void *data) {
+    const Op *op = (const Op *)data;
+    const int *v = op->v;
+    const PsxRemixTexture *tex = op->flags & OP_TEX ? &op->u.draw.tex : NULL;
+    switch (op->code) {
+    case OP_PRIM: run_prim(&op->u.prim); break;
+    case OP_VERTICES: run_vertices(v[0], v[1], v[2]); break;
+    case OP_TRIANGLE:
+        run_triangle(&op->u.draw.target, v, v + 3, tex, op->flags & OP_Z ? op->u.draw.z : NULL);
+        break;
+    case OP_RECT: run_rect(&op->u.draw.target, v[0], v[1], v[2], v[3], tex); break;
+    case OP_LINE: run_line(&op->u.draw.target, v[0], v[1], v[2], v[3]); break;
+    case OP_CLEAR:
+        run_clear(v[0], v[1], v[2], v[3], op->flags & OP_WORDS ? op->u.words : NULL,
+                  (uint16_t)v[4]);
+        break;
+    case OP_COPY: run_copy(v[0], v[1], v[2], v[3], v[4], v[5]); break;
+    case OP_WIDE_CLEAR: run_wide_clear(v[0], v[1], v[2], v[3], v[4]); break;
+    case OP_PICTURE:
+        s_scene = run_picture(&op->u.picture.source, v[0], v[1], op->u.picture.depth,
+                              op->u.picture.mask, &s_has_mask);
+        break;
+    case OP_PRESENTED: run_presented(&op->u.picture.source); break;
+    default: break;
+    }
+}
+
+/* Room for one call: in the ring, or here when there is no thread. */
+static Op *op_begin(Op *local, int code, size_t bytes) {
+    Op *op = (Op *)psx_remix_worker_begin(bytes);
+    if (!op) {
+        psx_remix_worker_join();   /* keep the order */
+        op = local;
+    }
+    op->code = code;
+    op->flags = 0;
+    return op;
+}
+static void op_end(const Op *op, const Op *local) {
+    if (op == local) run(op);
+    else psx_remix_worker_commit();
+}
+static void op_draw(Op *op, const PsxRemixTarget *t, const PsxRemixTexture *tex) {
+    op->u.draw.target = *t;
+    if (!tex) return;
+    op->u.draw.tex = *tex;
+    op->flags |= OP_TEX;
+}
+
+void psx_remix_depth_prim(const PsxRemixPrim *prim) {
+    Op local, *op = op_begin(&local, OP_PRIM, OP_BYTES(prim));
+    op->u.prim = *prim;
+    op_end(op, &local);
+    if (prim->flags & PSX_REMIX_PRIM_LIST_END) psx_remix_worker_wake();
+}
+
+void psx_remix_depth_vertices(int a, int b, int c) {
+    Op local, *op = op_begin(&local, OP_VERTICES, offsetof(Op, u));
+    op->v[0] = a; op->v[1] = b; op->v[2] = c;
+    op_end(op, &local);
+}
+
+void psx_remix_depth_triangle(const PsxRemixTarget *t, const int x[3], const int y[3],
+                              const PsxRemixTexture *tex, const float *z) {
+    Op local, *op = op_begin(&local, OP_TRIANGLE, OP_BYTES(draw));
+    for (int i = 0; i < 3; i++) { op->v[i] = x[i]; op->v[3 + i] = y[i]; }
+    op_draw(op, t, tex);
+    if (z) { memcpy(op->u.draw.z, z, sizeof(op->u.draw.z)); op->flags |= OP_Z; }
+    op_end(op, &local);
+}
+
+void psx_remix_depth_rect(const PsxRemixTarget *t, int x, int y, int w, int h,
+                          const PsxRemixTexture *tex) {
+    Op local, *op = op_begin(&local, OP_RECT, OP_BYTES(draw));
+    op->v[0] = x; op->v[1] = y; op->v[2] = w; op->v[3] = h;
+    op_draw(op, t, tex);
+    op_end(op, &local);
+}
+
+void psx_remix_depth_line(const PsxRemixTarget *t, int x0, int y0, int x1, int y1) {
+    Op local, *op = op_begin(&local, OP_LINE, OP_BYTES(draw));
+    op->v[0] = x0; op->v[1] = y0; op->v[2] = x1; op->v[3] = y1;
+    op_draw(op, t, NULL);
+    op_end(op, &local);
+}
+
+void psx_remix_depth_clear(int x, int y, int w, int h, const uint16_t *words, uint16_t color) {
+    if (w <= 0 || h <= 0 || w > VRAM_W || h > VRAM_H) return;
+    const size_t bytes = words ? (size_t)w * (size_t)h * 2 : 0;
+    Op local, *op = op_begin(&local, OP_CLEAR, offsetof(Op, u) + bytes);
+    op->v[0] = x; op->v[1] = y; op->v[2] = w; op->v[3] = h; op->v[4] = color;
+    if (op == &local) {            /* at once, from the caller's own words */
+        run_clear(x, y, w, h, words, color);
+        return;
+    }
+    if (words) { memcpy(op->u.words, words, bytes); op->flags = OP_WORDS; }
+    op_end(op, &local);
+}
+
+void psx_remix_depth_copy(int sx, int sy, int dx, int dy, int w, int h) {
+    Op local, *op = op_begin(&local, OP_COPY, offsetof(Op, u));
+    op->v[0] = sx; op->v[1] = sy; op->v[2] = dx; op->v[3] = dy; op->v[4] = w; op->v[5] = h;
+    op_end(op, &local);
+}
+
+void psx_remix_depth_wide_clear(int base, int y, int h, int x0, int x1) {
+    Op local, *op = op_begin(&local, OP_WIDE_CLEAR, offsetof(Op, u));
+    op->v[0] = base; op->v[1] = y; op->v[2] = h; op->v[3] = x0; op->v[4] = x1;
+    op_end(op, &local);
+}
+
+void psx_remix_depth_picture_begin(const PsxRemixSource *src, int width, int height,
+                                   float *depth, uint32_t *mask) {
+    Op local, *op = op_begin(&local, OP_PICTURE, OP_BYTES(picture));
+    op->v[0] = width; op->v[1] = height;
+    op->u.picture.source = *src;
+    op->u.picture.depth = depth;
+    op->u.picture.mask = mask;
+    s_asked = 1;
+    op_end(op, &local);
+    psx_remix_worker_wake();
+}
+
+int psx_remix_depth_picture_end(int *has_mask) {
+    *has_mask = 0;
+    if (!s_asked) return 0;
+    s_asked = 0;
+    psx_remix_worker_join();
+    *has_mask = s_has_mask;
+    return s_scene;
+}
+
+int psx_remix_depth_picture(const PsxRemixSource *src, int width, int height,
+                            float *depth, uint32_t *mask, int *has_mask) {
+    *has_mask = 0;
+    if (!s_d || !src) return 0;
+    psx_remix_depth_picture_begin(src, width, height, depth, mask);
+    return psx_remix_depth_picture_end(has_mask);
+}
+
+void psx_remix_depth_presented(const PsxRemixSource *src) {
+    Op local, *op = op_begin(&local, OP_PRESENTED, OP_BYTES(picture));
+    op->u.picture.source = *src;
+    op_end(op, &local);
 }

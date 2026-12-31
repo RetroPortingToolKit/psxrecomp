@@ -20,9 +20,11 @@ function(psxrecomp_visual_remix target)
     target_sources(${target} PRIVATE
         "${PSXRECOMP_ROOT}/runtime/src/psx_remix.c"
         "${PSXRECOMP_ROOT}/runtime/src/psx_remix_depth.c"
+        "${PSXRECOMP_ROOT}/runtime/src/psx_remix_worker.c"
         "${PSXRECOMP_ROOT}/runtime/src/mod_builtin_visual_remix.c")
     target_compile_definitions(${target} PRIVATE PSX_ENABLE_VISUAL_REMIX=1)
-    target_link_libraries(${target} PRIVATE psx_remix_impl)
+    find_package(Threads REQUIRED)
+    target_link_libraries(${target} PRIVATE psx_remix_impl Threads::Threads)
 endfunction()
 
 if(NOT PSX_ENABLE_VISUAL_REMIX)

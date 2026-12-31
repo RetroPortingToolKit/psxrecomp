@@ -2667,14 +2667,15 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     # Optional Visual Remix adapter (cmake/psx_visual_remix.cmake,
     # docs/VISUAL_REMIX.md). Each test compiles the adapter against one core.
     if(PSX_ENABLE_VISUAL_REMIX)
+        find_package(Threads REQUIRED)
         function(psx_visual_remix_test target source core)
             add_executable(${target} tests/${source} src/psx_remix.c src/psx_remix_depth.c
-                ${ARGN})
+                src/psx_remix_worker.c ${ARGN})
             target_include_directories(${target} PRIVATE include)
             target_compile_features(${target} PRIVATE cxx_std_17)
             target_compile_definitions(${target} PRIVATE PSX_ENABLE_VISUAL_REMIX=1
                 "RRMX_TEST_EXAMPLES_DIR=\"${PSX_REMIX_API_ROOT}/examples\"")
-            target_link_libraries(${target} PRIVATE ${core})
+            target_link_libraries(${target} PRIVATE ${core} Threads::Threads)
         endfunction()
         # The capture test brings its own recording core.
         psx_visual_remix_test(visual_remix_capture_test test_visual_remix_capture.cpp

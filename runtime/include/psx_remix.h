@@ -48,21 +48,23 @@ int psx_remix_activate_package(const char *game_id, const char *display_name,
 int psx_remix_active(void);
 
 /* Process one finished ARGB8888 picture on the thread that presents it. The
- * input is never modified. bottom_up says the first input row is the bottom
- * one (an OpenGL readback). source says which part of VRAM or of a wide
- * surface the picture shows; NULL when that cannot be told, or when it is a
- * movie, and the picture is then described as flat. Returns the remixed picture, top row first, with
- * its size and a stride of exactly *out_width pixels, or NULL when inactive
- * or when the core produced nothing, so ordinary presentation continues. The
- * pointer stays valid until the next call or psx_remix_shutdown(). */
+ * input, top row first, is not modified unless it is psx_remix_begin()'s own.
+ * source says which part of VRAM or of a wide surface the picture shows; NULL
+ * when that cannot be told, or when it is a movie, and the picture is then
+ * described as flat. Returns the remixed picture, top row first, with its size
+ * and a stride of exactly *out_width pixels, or NULL when inactive or when the
+ * core produced nothing, so ordinary presentation continues. The pointer stays
+ * valid until the next call or psx_remix_shutdown(). */
 const uint32_t *psx_remix_process(const uint32_t *argb, size_t stride_pixels,
-                                  int width, int height, int bottom_up,
-                                  const PsxRemixSource *source,
+                                  int width, int height, const PsxRemixSource *source,
                                   int *out_width, int *out_height);
 
-/* A width*height scratch picture for a presenter that has to read its image
- * back first (OpenGL). NULL when inactive or out of memory. Present thread. */
-uint32_t *psx_remix_window_buffer(int width, int height);
+/* For a presenter that has to read its image back first (OpenGL): room for
+ * width*height opaque ARGB8888 pixels, top row first, to be given to
+ * psx_remix_process() with the same size and source, which then copies
+ * nothing. The depth of the picture is worked out meanwhile. NULL when
+ * inactive, in a match or out of memory. Present thread. */
+uint32_t *psx_remix_begin(int width, int height, const PsxRemixSource *source);
 
 /* Build version text. With no core linked this returns `base` itself (the
  * same pointer, NULL included) and leaves `out` untouched. */

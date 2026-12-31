@@ -12342,11 +12342,15 @@ static void rtb_set_depth_triangle(int en, float z0, float z1, float z2) {
     glb_set_depth_triangle(en, z0, z1, z2);
 }
 #ifdef PSX_ENABLE_VISUAL_REMIX
+static void gl_rth_idle(void *user);
 /* prim NULL: a, b, c are the vertices of the next triangle. */
 static void glb_remix_prim(const PsxRemixPrim *prim, int a, int b, int c) {
     if (!psx_remix_depth_on()) return;
-    if (prim) psx_remix_depth_prim(prim);
-    else psx_remix_depth_vertices(a, b, c);
+    if (!prim) { psx_remix_depth_vertices(a, b, c); return; }
+    psx_remix_depth_prim(prim);
+    /* The present reads the picture back and has to wait for it: let the GPU
+     * draw this list while the game goes on. */
+    if (prim->flags & PSX_REMIX_PRIM_LIST_END) gl_rth_idle(NULL);
 }
 static void rtb_remix_prim(const PsxRemixPrim *prim, int a, int b, int c) {
     if (rth_record_mode()) {

@@ -28,8 +28,9 @@ static _Atomic(RrmxContext *) s_ctx;
 static int s_session_netplay;
 /* Present-thread buffers. The core may keep s_frame as its output until the
  * next frame, so both are released only after the context is destroyed. */
-static uint32_t *s_frame, *s_window, *s_mask, *s_depth;   /* s_depth holds floats */
-static size_t s_frame_cap, s_window_cap, s_mask_cap, s_depth_cap;
+static uint32_t *s_frame, *s_mask, *s_depth;   /* s_depth holds floats */
+static size_t s_frame_cap, s_mask_cap, s_depth_cap;
+static int s_frame_w, s_frame_h;       /* of the picture psx_remix_begin() was called for */
 
 static uint32_t *remix_grow(uint32_t **buffer, size_t *cap, int width, int height) {
     if (width <= 0 || height <= 0 || width > RECOMP_REMIX_MAX_OUTPUT_DIM ||
@@ -111,14 +112,28 @@ int psx_remix_active(void) {
     return atomic_load(&s_ctx) != NULL;
 }
 
-uint32_t *psx_remix_window_buffer(int width, int height) {
+uint32_t *psx_remix_begin(int width, int height, const PsxRemixSource *source) {
     if (!atomic_load(&s_ctx)) return NULL;
-    return remix_grow(&s_window, &s_window_cap, width, height);
+    int has_mask;
+    (void)psx_remix_depth_picture_end(&has_mask);    /* one that was never shown */
+    if (psx_netplay_active()) return NULL;
+    uint32_t *frame = remix_grow(&s_frame, &s_frame_cap, width, height);
+    uint32_t *mask = remix_grow(&s_mask, &s_mask_cap, width, height);
+    float *depth = (float *)remix_grow(&s_depth, &s_depth_cap, width, height);
+    if (!frame || !mask || !depth) return NULL;
+    s_frame_w = width;
+    s_frame_h = height;
+    /* The depth of this very picture and the HUD over it, worked out while the
+     * caller fetches the picture itself. */
+    if (source && psx_remix_depth_on()) {
+        psx_remix_depth_picture_begin(source, width, height, depth, mask);
+        psx_remix_depth_presented(source);
+    }
+    return frame;
 }
 
 const uint32_t *psx_remix_process(const uint32_t *argb, size_t stride_pixels,
-                                  int width, int height, int bottom_up,
-                                  const PsxRemixSource *source,
+                                  int width, int height, const PsxRemixSource *source,
                                   int *out_width, int *out_height) {
     RrmxContext *ctx = atomic_load(&s_ctx);
     if (!ctx) return NULL;
@@ -127,23 +142,23 @@ const uint32_t *psx_remix_process(const uint32_t *argb, size_t stride_pixels,
     if (!argb || !out_width || !out_height || width <= 0 ||
         stride_pixels < (size_t)width)
         return NULL;
-    uint32_t *frame = remix_grow(&s_frame, &s_frame_cap, width, height);
-    uint32_t *mask = remix_grow(&s_mask, &s_mask_cap, width, height);
-    float *depth = (float *)remix_grow(&s_depth, &s_depth_cap, width, height);
-    if (!frame || !mask || !depth) return NULL;
-    /* The finished picture is opaque; a window readback carries no alpha. */
-    for (int y = 0; y < height; y++) {
-        const uint32_t *src = argb + (size_t)(bottom_up ? height - 1 - y : y) * stride_pixels;
-        uint32_t *dst = frame + (size_t)y * (size_t)width;
-        for (int x = 0; x < width; x++) dst[x] = src[x] | 0xFF000000u;
+    if (argb != s_frame) {
+        uint32_t *frame = psx_remix_begin(width, height, source);
+        if (!frame) return NULL;
+        /* The finished picture is opaque. */
+        for (int y = 0; y < height; y++) {
+            const uint32_t *src = argb + (size_t)y * stride_pixels;
+            uint32_t *dst = frame + (size_t)y * (size_t)width;
+            for (int x = 0; x < width; x++) dst[x] = src[x] | 0xFF000000u;
+        }
     }
-    /* The depth of this very picture and the HUD over it. A picture that shows
-     * no 3D scene, or one the renderer cannot describe, is flat: 0 all over. */
-    int has_mask = 0, scene = 0;
-    if (source && psx_remix_depth_on()) {
-        scene = psx_remix_depth_picture(source, width, height, depth, mask, &has_mask);
-        psx_remix_depth_presented(source);
-    }
+    if (width != s_frame_w || height != s_frame_h) return NULL;
+    uint32_t *const frame = s_frame, *const mask = s_mask;
+    float *const depth = (float *)s_depth;
+    /* A picture that shows no 3D scene, or one the renderer cannot describe,
+     * is flat: 0 all over. */
+    int has_mask = 0;
+    const int scene = psx_remix_depth_picture_end(&has_mask);
     if (!scene) memset(depth, 0, (size_t)width * (size_t)height * sizeof(float));
     RrmxFrame3D meta;
     memset(&meta, 0, sizeof(meta));
@@ -188,9 +203,8 @@ void psx_remix_shutdown(void) {
     if (ctx) rrmx_api_destroy(ctx);
     psx_remix_depth_stop();
     free(s_frame);
-    free(s_window);
     free(s_mask);
     free(s_depth);
-    s_frame = s_window = s_mask = s_depth = NULL;
-    s_frame_cap = s_window_cap = s_mask_cap = s_depth_cap = 0;
+    s_frame = s_mask = s_depth = NULL;
+    s_frame_cap = s_mask_cap = s_depth_cap = 0;
 }

@@ -72,6 +72,9 @@ static void disp_ring_preserve_gpu(void) {
 static int disp_ring_materialize(DispRingEntry *e) { return e->valid!=0; }
 #endif
 
+#ifdef PSX_ENABLE_VISUAL_REMIX
+#include "psx_remix.h"
+#endif
 static void disp_ring_capture(void)
 {
     /* Native GPU history stays enabled by default. The legacy full-VRAM
@@ -85,6 +88,10 @@ static void disp_ring_capture(void)
     if (!enabled || s_capture_frozen) return;
 #if !defined(PSX_GPU_DISPLAY_HISTORY) || !PSX_GPU_DISPLAY_HISTORY
     if (enabled == 2 && gl_renderer_render_thread_active()) return;
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* Each capture waits for the GPU, as the remix itself must once already. */
+    if (enabled == 2 && psx_remix_active()) return;
+#endif
 #endif
     if (!s_disp_ring_px) {
         size_t vram = (size_t)1024 * 512;

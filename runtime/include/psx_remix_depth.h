@@ -8,7 +8,11 @@
  * repeats every draw into a picture of depths kept in VRAM coordinates here,
  * in the order the picture itself is drawn, so double buffers, copies and
  * fills need no special case. Nothing here writes guest state, and with no
- * package active every hook is one null check. */
+ * package active every hook is one null check.
+ *
+ * The work is done by one thread (psx_remix_worker.h) that lives from start()
+ * to stop() or pause(). A call copies what it is given and returns; waiting
+ * happens only in picture_end(). */
 #ifndef PSX_REMIX_DEPTH_H
 #define PSX_REMIX_DEPTH_H
 
@@ -62,7 +66,8 @@ typedef struct PsxRemixSource {
 /* Main thread, presentation stopped. start() returns 0 when out of memory. */
 int  psx_remix_depth_start(void);
 void psx_remix_depth_stop(void);
-/* Stop following draws at once; the buffers stay until stop(). Any thread. */
+/* Stop following draws and end the thread; the buffers stay until stop().
+ * On the thread that draws. */
 void psx_remix_depth_pause(void);
 int  psx_remix_depth_on(void);
 
@@ -93,6 +98,11 @@ void psx_remix_depth_wide_clear(int base, int y, int h, int x0, int x1);
  * both left untouched. *has_mask says whether any HUD pixel was marked. */
 int psx_remix_depth_picture(const PsxRemixSource *src, int width, int height,
                             float *depth, uint32_t *mask, int *has_mask);
+/* The same in two steps, for other work in between: the buffers belong to the
+ * worker until picture_end(), which returns 0 when no picture was begun. */
+void psx_remix_depth_picture_begin(const PsxRemixSource *src, int width, int height,
+                                   float *depth, uint32_t *mask);
+int psx_remix_depth_picture_end(int *has_mask);
 /* A picture was presented: whatever is drawn there next is a new frame. */
 void psx_remix_depth_presented(const PsxRemixSource *src);
 

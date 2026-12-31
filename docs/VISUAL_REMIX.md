@@ -118,11 +118,19 @@ to the vertex word a GP0 packet carries. While a package is active:
   matches). The shadow is switched on for this, without geometry correction,
   texture correction or precise culling, so nothing the guest can read changes.
 - The renderer repeats each draw into a picture of depths in host memory
-  (`psx_remix_depth.c`), in VRAM coordinates and in its own drawing order, on
-  the render thread when there is one. Drawing offset and area, texture windows,
+  (`psx_remix_depth.c`), in VRAM coordinates and in its own drawing order.
+  Drawing offset and area, texture windows,
   transparent texels, fills, uploads and copies are followed. Each framebuffer
   keeps its own depths, so a presented picture always gets the depths of the
   draws that made it. Native-wide surfaces are followed with their margins.
+- That work runs on one thread of its own (`psx_remix_worker.c`). The renderer
+  copies each call, the words of an upload included, into a ring and goes on.
+  The calls run in order, and the present waits for the last of them before the
+  picture is submitted, so the result is the same bit for bit and belongs to the
+  same frame. The thread exists while a remix is active, not otherwise: device
+  loss, a new session and shutdown finish its calls and end it. A save state
+  that is loaded arrives as an upload of VRAM like any other. Without a thread
+  the calls run at once.
 - `depth_01` is `1 - H / SZ`, with H the GTE projection plane distance: 0 at the
   plane where one unit is one pixel, and nearer, and 1 at infinity. A pixel
   nothing was drawn to is 1. The depths have one sample per native pixel and
@@ -189,14 +197,18 @@ source-geometry presents, split-screen panes and cropped views.
   renderer has stopped. The exits that leave through `std::exit` end the
   process without destroying it, as they do for the OpenGL renderer.
 - The OpenGL hook reads the window back on the thread that presents, once per
-  presented image, at window resolution, and the depths are drawn on the CPU.
-  That costs time and memory only while a remix package is enabled, and it is
-  part of the frame: readback, depth, core and upload run one after the other.
-  In Tomba! at 1280x720 on a busy RTX 4080 SUPER machine a field frame took 4 ms
-  of work without a remix and 14 to 22 ms with one, 4 to 7 of them in the core.
-  4:3 (960x720) kept the full 59.94 Hz, native widescreen 76 to 100 percent of it.
-  On a MacBook Air (Apple silicon) the same frame took 13 to 15 ms without a
-  remix and 33 to 35 ms with one, so native widescreen ran at half speed there.
+  presented image, at window resolution. The depth and the mask are finished
+  meanwhile on their own thread. Readback, core and upload still run one after
+  the other inside the frame; nothing is shown a frame later.
+- The display ring of builds with diagnostic rings copies all of VRAM back every
+  vblank and waits for the GPU each time. It steps aside while a remix is active,
+  as it does for the render thread. `PSX_DISPLAY_RING=1` keeps it.
+  In Tomba! at 1280x720 native widescreen on an RTX 4080 SUPER machine a field
+  frame takes 4 ms of work without a remix and 12.5 ms (95th percentile 14 to 15)
+  with one, 3.5 of them in the core, and keeps the full 59.94 Hz. A MacBook Air
+  (Apple silicon) does not: 33 ms with a remix and 19 without on a machine busy
+  with other work. There the game's own drawing, the core and the swap wait for
+  the same GPU one after the other.
 - The framework shows no build version text of its own (the lobby version is
   a matchmaking key and is left alone). `psx_remix_format_build_version` gives
   a title that shows one the core's tag (`1.2.3+remix-core-1.0.2`) when a core
@@ -208,11 +220,11 @@ Registered in `runtime/CMakeLists.txt` when the option is on:
 
 - `visual_remix_depth_test`: a recording core and the draws of small scenes.
   Depth by SZ, backdrop, sprites by table entry, HUD mask, double buffers, wide
-  surfaces, transparent texels, copies, clipped and enlarged pictures, and the
-  pictures that must be flat.
+  surfaces, transparent texels, copies, clipped and enlarged pictures, the
+  pictures that must be flat, and random commands with and without the thread.
 - `visual_remix_capture_test`: a recording core. Nothing while inactive, one
-  submission per picture and per size, read-only input, row stride
-  and bottom-up readbacks, both output routes, device loss, shutdown order and
+  submission per picture and per size, read-only input, row stride,
+  the buffer a readback fills, both output routes, device loss, shutdown order and
   the netplay rule.
 - `visual_remix_stub_test`: the default link. Notice path and untouched
   version text.
