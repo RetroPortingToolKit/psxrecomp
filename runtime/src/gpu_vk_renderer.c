@@ -4042,7 +4042,12 @@ static int wide_dx(void) {
 static void wide_free_all(void) {
     int any = 0;
     for (int i = 0; i < VK_WIDE_MAX_SURF; i++) any |= (s_wide_img[i] != VK_NULL_HANDLE);
-    if (any) p_vkQueueWaitIdle(s_queue);   /* surfaces may be referenced in flight */
+    if (any) {
+        /* The last batch can still reference these attachments in s_work_cb.
+         * Queue idle only covers submitted work. Finish recording it first. */
+        flush_work();
+        p_vkQueueWaitIdle(s_queue);
+    }
     for (int i = 0; i < VK_WIDE_MAX_SURF; i++) {
         if (s_wide_fb[i])      { p_vkDestroyFramebuffer(s_dev, s_wide_fb[i], NULL); s_wide_fb[i] = VK_NULL_HANDLE; }
         if (s_wide_view[i])    { p_vkDestroyImageView(s_dev, s_wide_view[i], NULL); s_wide_view[i] = VK_NULL_HANDLE; }
