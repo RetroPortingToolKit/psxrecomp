@@ -6,12 +6,12 @@
  * (psx_remix.c), and the returned picture is drawn over the same rect. It
  * reads only the finished window image; guest VRAM, the renderer's surfaces
  * and readbacks are untouched. Every state it changes is put back. */
-static GLuint s_remix_tex = 0, s_remix_fbo = 0;
+static GLuint s_remix_tex = 0, s_remix_fbo = 0, s_remix_pbo = 0;
 static int    s_remix_tw = 0, s_remix_th = 0;
 
 /* Objects died with the context. */
 static void gl_remix_release(void) {
-    s_remix_tex = s_remix_fbo = 0;
+    s_remix_tex = s_remix_fbo = s_remix_pbo = 0;
     s_remix_tw = s_remix_th = 0;
 }
 
@@ -104,20 +104,25 @@ static void gl_remix_present(int path, int dx, int dy, int w, int h,
     glGetIntegerv(0x84E0 /* ACTIVE_TEXTURE */, &active);
     p_glActiveTexture(PSXGL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
-    p_glBindBuffer(PSXGL_PIXEL_UNPACK_BUFFER, 0);
+    /* Through a buffer: the driver then reorders the texels on the GPU. From
+     * client memory it does that on this thread, for several milliseconds. */
+    if (!s_remix_pbo) p_glGenBuffers(1, &s_remix_pbo);
+    p_glBindBuffer(PSXGL_PIXEL_UNPACK_BUFFER, s_remix_pbo);
+    p_glBufferData(PSXGL_PIXEL_UNPACK_BUFFER, (ptrdiff_t)((size_t)ow * (size_t)oh * 4), out,
+                   PSXGL_STREAM_DRAW);
     glPixelStorei(PSXGL_UNPACK_ROW_LENGTH, 0);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     if (!s_remix_tex) glGenTextures(1, &s_remix_tex);
     glBindTexture(GL_TEXTURE_2D, s_remix_tex);
     if (s_remix_tw != ow || s_remix_th != oh) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ow, oh, 0, GL_BGRA, GL_UNSIGNED_BYTE, out);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ow, oh, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         s_remix_tw = ow; s_remix_th = oh;
     } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ow, oh, GL_BGRA, GL_UNSIGNED_BYTE, out);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ow, oh, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
     }
     glPixelStorei(PSXGL_UNPACK_ROW_LENGTH, unpack_row);
     glPixelStorei(GL_UNPACK_ALIGNMENT, unpack_align);

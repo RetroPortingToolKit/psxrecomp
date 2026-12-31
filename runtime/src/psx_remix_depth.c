@@ -60,6 +60,9 @@ typedef struct Depth {
     uint16_t words[VRAM_H][VRAM_W];
     uint8_t drawn[VRAM_H][VRAM_W];
     uint8_t drawn_tile[TILES_Y][TILES_X];   /* may hold drawn pixels */
+    /* Which 4-bit values the words of a tile hold; worked out when asked for. */
+    uint16_t nibbles[TILES_Y][TILES_X];
+    uint8_t nibbles_known[TILES_Y][TILES_X];
     float row_depth[ROW_MAX];
     uint32_t row_mask[ROW_MAX];
     Record records[RECORDS];
@@ -75,6 +78,11 @@ typedef struct Depth {
 } Depth;
 
 static Depth *s_d;
+/* Kept apart from the tags of gpu.c, which belong to widescreen and are part of
+ * a saved state. */
+#define TAGS 4096u
+#define TAG_PROBES 8u
+static struct { uint32_t key, frame; } s_tags[TAGS];
 static atomic_int s_on;
 
 int psx_remix_depth_on(void) { return atomic_load_explicit(&s_on, memory_order_acquire); }
@@ -103,6 +111,7 @@ static int plane_alloc(Plane *p, int w, int h, int base) {
 void psx_remix_depth_stop(void) {
     atomic_store(&s_on, 0);
     if (!s_d) return;
+    memset(s_tags, 0, sizeof(s_tags));
     plane_free(&s_d->vram);
     for (int i = 0; i < WIDE_PLANES; i++) plane_free(&s_d->wide[i]);
     free(s_d);
@@ -119,6 +128,26 @@ int psx_remix_depth_start(void) {
     }
     atomic_store(&s_on, 1);
     return 1;
+}
+
+void psx_remix_depth_tag(uint32_t key, uint32_t frame) {
+    if (!key) return;
+    uint32_t slot = (key >> 2) % TAGS;
+    for (uint32_t i = 0; i < TAG_PROBES; i++) {
+        const uint32_t at = ((key >> 2) + i) % TAGS;
+        if (s_tags[at].key == key || !s_tags[at].key) { slot = at; break; }
+        if (frame - s_tags[at].frame > 2) slot = at;     /* stale */
+    }
+    s_tags[slot].key = key;
+    s_tags[slot].frame = frame;
+}
+
+int psx_remix_depth_tagged(uint32_t key, uint32_t frame) {
+    for (uint32_t i = 0; key && i < TAG_PROBES; i++) {
+        const uint32_t at = ((key >> 2) + i) % TAGS;
+        if (s_tags[at].key == key && frame - s_tags[at].frame <= 2) return 1;
+    }
+    return 0;
 }
 
 /* ---- commands ------------------------------------------------------------ */
@@ -192,6 +221,25 @@ void psx_remix_depth_vertices(int a, int b, int c) {
 
 /* ---- texels -------------------------------------------------------------- */
 
+static uint32_t tile_nibbles(int ty, int tx) {
+    Depth *d = s_d;
+    if (!d->nibbles_known[ty][tx]) {
+        uint32_t seen = 0;
+        for (int y = ty * TILE; y < (ty + 1) * TILE; y++)
+            for (int x = tx * TILE; x < (tx + 1) * TILE; x++) {
+                const uint32_t w = d->words[y][x];
+                seen |= 1u << (w & 15) | 1u << (w >> 4 & 15) | 1u << (w >> 8 & 15) | 1u << (w >> 12);
+            }
+        d->nibbles[ty][tx] = (uint16_t)seen;
+        d->nibbles_known[ty][tx] = 1;
+    }
+    return d->nibbles[ty][tx];
+}
+static void words_changed(int x, int y, int w, int h) {
+    for (int ty = y / TILE; ty <= (y + h - 1) / TILE; ty++)
+        memset(&s_d->nibbles_known[ty][x / TILE], 0, (size_t)((x + w - 1) / TILE - x / TILE + 1));
+}
+
 typedef struct Texels {
     const uint16_t *clut;          /* the palette's row */
     int clut_x;
@@ -199,6 +247,7 @@ typedef struct Texels {
     int and_u, and_v, or_u, or_v;
     int drawn;                     /* some texels may be the GPU's own drawing */
     uint32_t opaque, blended;      /* 4-bit textures: by palette index */
+    int plain;                     /* every texel is opaque and none may blend */
 } Texels;
 
 static void texels_begin(Texels *t, const PsxRemixTarget *target, const PsxRemixTexture *tex,
@@ -234,10 +283,15 @@ static void texels_begin(Texels *t, const PsxRemixTarget *target, const PsxRemix
         u1 = v1 = 255;
     }
     t->drawn = 0;
+    uint32_t seen = 0;             /* the palette indices in reach, and more */
     for (int y = (t->page_y + v0) / TILE; y <= (t->page_y + v1) / TILE; y++)
         for (int x = (t->page_x + (u0 >> t->shift)) / TILE;
-             x <= (t->page_x + (u1 >> t->shift)) / TILE; x++)
+             x <= (t->page_x + (u1 >> t->shift)) / TILE; x++) {
             t->drawn |= s_d->drawn_tile[y % TILES_Y][x % TILES_X];
+            if (t->mode == 0 && !t->drawn && !(seen & ~t->opaque))
+                seen |= tile_nibbles(y % TILES_Y, x % TILES_X);
+        }
+    t->plain = t->mode == 0 && !t->drawn && !(seen & ~t->opaque) && !(seen & t->blended);
 }
 
 /* What a texel draws: nothing, an opaque pixel or one that may blend. A texel
@@ -273,8 +327,8 @@ static void row_draw(Plane *p, int sy, int x0, int x1, Row a, const Texels *tex,
     /* Drawn before any 3D this frame: what an older frame left is behind it. */
     const int first = !gte && s_d->prev_z == 0;
     near_z += x0; solid += x0; blend += x0;
-    if (!tex) {
-        if (semi) {                    /* glass: what is behind it stays */
+    if (!tex || tex->plain) {
+        if (semi && !tex) {                    /* glass: what is behind it stays */
             if (!gte) for (int i = 0; i < n; i++) blend[i] = record;
             return;
         }
@@ -287,6 +341,23 @@ static void row_draw(Plane *p, int sy, int x0, int x1, Row a, const Texels *tex,
     const Texels t = *tex;
     int32_t u = (int32_t)(a.u * 65536.0f), v = (int32_t)(a.v * 65536.0f);
     const int32_t du = (int32_t)(a.du * 65536.0f), dv = (int32_t)(a.dv * 65536.0f);
+    if (gte && !semi && !t.drawn && t.mode < 2) {
+        /* Most of a scene. No branch on the texel: cutouts are unpredictable. */
+        for (int i = 0; i < n; i++, u += du, v += dv) {
+            const int tu = ((u >> 16) & t.and_u) | t.or_u, tv = ((v >> 16) & t.and_v) | t.or_v;
+            const uint32_t word = s_d->words[(t.page_y + tv) & PSX_GPU_VRAM_Y_MASK]
+                                            [(t.page_x + (tu >> t.shift)) & (VRAM_W - 1)];
+            const uint32_t hit = t.mode == 0
+                ? (t.opaque >> ((word >> ((tu & 3) * 4)) & 15)) & 1
+                : t.clut[(t.clut_x + ((word >> ((tu & 1) * 8)) & 255)) & (VRAM_W - 1)] != 0;
+            const float z = a.z + a.dz * (float)i, z0 = near_z[i];
+            const uint32_t s0 = solid[i], b0 = blend[i];
+            near_z[i] = hit ? z : z0;
+            solid[i] = hit ? 0 : s0;
+            blend[i] = hit ? 0 : b0;
+        }
+        return;
+    }
     for (int i = 0; i < n; i++, u += du, v += dv) {
         const int kind = texel(&t, u >> 16, v >> 16);
         if (kind == TEXEL_NONE) continue;
@@ -522,16 +593,22 @@ void psx_remix_depth_clear(int x, int y, int w, int h, const uint16_t *words, ui
     x &= VRAM_W - 1;
     y &= VRAM_H - 1;
     if (w <= 0 || h <= 0 || w > VRAM_W || h > VRAM_H) return;
-    for (int row = 0; row < h; row++) {
-        const int at = (y + row) & (VRAM_H - 1);
-        for (int i = 0; i < w; i++) {
-            const int to = (x + i) & (VRAM_W - 1);
-            d->words[at][to] = words ? words[(size_t)row * w + i] : color;
-            d->drawn[at][to] = 0;
-        }
-    }
     /* The parts that wrapped around an edge, as up to four plain rects. */
     const int w0 = x + w > VRAM_W ? VRAM_W - x : w, h0 = y + h > VRAM_H ? VRAM_H - y : h;
+    for (int row = 0; row < h; row++) {
+        const int at = (y + row) & (VRAM_H - 1);
+        uint16_t *to = d->words[at];
+        if (words) {
+            memcpy(to + x, words + (size_t)row * w, (size_t)w0 * 2);
+            memcpy(to, words + (size_t)row * w + w0, (size_t)(w - w0) * 2);
+        } else {
+            for (int i = 0; i < w0; i++) to[x + i] = color;
+            for (int i = 0; i < w - w0; i++) to[i] = color;
+        }
+        memset(d->drawn[at] + x, 0, (size_t)w0);
+        memset(d->drawn[at], 0, (size_t)(w - w0));
+    }
+    words_changed(w > w0 ? 0 : x, h > h0 ? 0 : y, w > w0 ? VRAM_W : w, h > h0 ? VRAM_H : h);
     plane_clear(&d->vram, x, y, w0, h0);
     if (w > w0) plane_clear(&d->vram, 0, y, w - w0, h0);
     if (h > h0) plane_clear(&d->vram, x, 0, w0, h - h0);
@@ -580,6 +657,7 @@ void psx_remix_depth_copy(int sx, int sy, int dx, int dy, int w, int h) {
         memmove(&s_d->words[dy + row][dx], &s_d->words[sy + row][sx], (size_t)w * 2);
         memmove(&s_d->drawn[dy + row][dx], &s_d->drawn[sy + row][sx], (size_t)w);
     }
+    if (w > 0 && h > 0) words_changed(dx, dy, w, h);
 }
 
 /* ---- the picture --------------------------------------------------------- */
@@ -672,7 +750,7 @@ int psx_remix_depth_picture(const PsxRemixSource *src, int width, int height,
         if (sy >= h) sy = h - 1;
         if (sy == last) {
             memcpy(out, out - width, (size_t)width * sizeof(float));
-            memcpy(hud, hud - width, (size_t)width * sizeof(uint32_t));
+            if (*has_mask) memcpy(hud, hud - width, (size_t)width * sizeof(uint32_t));
             continue;
         }
         last = sy;
@@ -680,19 +758,23 @@ int psx_remix_depth_picture(const PsxRemixSource *src, int width, int height,
         const float *near_z = p->near_z + at;
         const uint32_t *solid = p->solid + at, *blend = p->blend + at;
         uint32_t any = 0;
+        for (int x = 0; x < w; x++) d->row_depth[x] = depth_of(near_z[x]);
         for (int x = 0; x < w; x++) {
-            float value = near_z[x] > 0 ? depth_of(near_z[x]) : 1.0f;
             uint32_t protect = 0;
-            const Record *r = record_get(solid[x], scene);
-            if (r && r->kind == KIND_HUD) protect = 0xFFFFFFFFu;
-            else if (r) value = r->depth;
-            r = record_get(blend[x], scene);
-            if (r && r->kind == KIND_HUD) protect = 0xFFFFFFFFu;
-            d->row_depth[x] = value;
+            if (solid[x] | blend[x]) {
+                const Record *r = record_get(solid[x], scene);
+                if (r && r->kind == KIND_HUD) protect = 0xFFFFFFFFu;
+                else if (r) d->row_depth[x] = r->depth;
+                r = record_get(blend[x], scene);
+                if (r && r->kind == KIND_HUD) protect = 0xFFFFFFFFu;
+            }
             d->row_mask[x] = protect;
             any |= protect;
         }
-        if (any) *has_mask = 1;
+        if (any && !*has_mask) {       /* the first row with HUD: none above it */
+            *has_mask = 1;
+            memset(mask, 0, (size_t)y * width * sizeof(uint32_t));
+        }
         /* Every output pixel whose centre lies in a sample takes that sample. */
         for (int x = 0, sx = 0; sx < w && x < width; sx++) {
             int64_t end = sx == w - 1 ? width
@@ -700,6 +782,7 @@ int psx_remix_depth_picture(const PsxRemixSource *src, int width, int height,
             if (end > width) end = width;
             const float value = d->row_depth[sx];
             const uint32_t protect = d->row_mask[sx];
+            if (!*has_mask) { for (; x < end; x++) out[x] = value; continue; }
             for (; x < end; x++) { out[x] = value; hud[x] = protect; }
         }
     }

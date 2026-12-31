@@ -141,7 +141,8 @@ The nearest entry is the last one before the end marker, or the last one in use.
 In the second case a polygon only counts as HUD when the title config names its
 sprite functions (`[widescreen]` `sprite_tag_funcs`), because it could be a sprite
 close to the camera. A named sprite drawn as a polygon is always part of the
-world. A blended rectangle over the whole drawing area is a fade, not HUD.
+world. The packets those functions build are followed in 4:3 too: widescreen
+keeps no tags there, so the adapter keeps its own, in host memory. A blended rectangle over the whole drawing area is a fade, not HUD.
 
 A picture is submitted flat, 0 everywhere and with no mask, when it shows no 3D
 scene (less than a sixteenth of it is GTE geometry: menus, boot logos), and when
@@ -160,9 +161,6 @@ source-geometry presents, split-screen panes and cropped views.
 - A HUD drawn between the 3D draws, or in a table entry that is not the nearest
   one, is not in the mask: it gets the depth of its entry. The other way round,
   a sprite drawn as a plain rectangle in the nearest entry is masked.
-- Named sprite functions are only followed while widescreen is on. In 4:3 the
-  parts of a HUD drawn as polygons (in Tomba! the upper and lower edge of a speech
-  box) are not in the mask and get the depth of their entry, which is a near one.
 - Blended 3D polygons (water, glass) keep the depth of what is behind them.
   Polylines and texels the GPU drew itself are not followed exactly: the first
   are left out, the second count as opaque.
@@ -192,7 +190,11 @@ source-geometry presents, split-screen panes and cropped views.
   process without destroying it, as they do for the OpenGL renderer.
 - The OpenGL hook reads the window back on the thread that presents, once per
   presented image, at window resolution, and the depths are drawn on the CPU.
-  That costs time and memory only while a remix package is enabled.
+  That costs time and memory only while a remix package is enabled, and it is
+  part of the frame: readback, depth, core and upload run one after the other.
+  In Tomba! at 1280x720 on a busy RTX 4080 SUPER machine a field frame took 4 ms
+  of work without a remix and 14 to 22 ms with one, 4 to 7 of them in the core.
+  4:3 (960x720) kept the full 59.94 Hz, native widescreen 76 to 100 percent of it.
 - The framework shows no build version text of its own (the lobby version is
   a matchmaking key and is left alone). `psx_remix_format_build_version` gives
   a title that shows one the core's tag (`1.2.3+remix-core-1.0.2`) when a core

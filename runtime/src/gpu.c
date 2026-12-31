@@ -2974,6 +2974,11 @@ void gpu_ws_configure(int aspect_num, int aspect_den,
  * THIS function sets, so gating it on ws_active would never let gameplay
  * start (the first character of a frame would be suppressed forever). */
 void psx_ws_sprite_tag(CPUState* cpu) {
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* Without widescreen no tags are kept, but a remix needs the same fact. */
+    if (!ws_engaged() && GPU_REMIX_ON())
+        psx_remix_depth_tag(GPU_RAM_KEY(cpu->gpr[4]), (uint32_t)s_frame_count);
+#endif
     if (!ws_engaged() || !ws_anchor_addr) return;
     uint32_t key = GPU_RAM_KEY(cpu->gpr[4]);
     if (!key) return;
@@ -8595,7 +8600,11 @@ static void gpu_remix_command(uint8_t opcode) {
     memset(&p, 0, sizeof p);
     p.rank = gp0_ot_rank;
     p.h = debug_cpu_ptr ? (int32_t)(debug_cpu_ptr->gte_ctrl[26] & 0xFFFFu) : 0;
-    if (psx_ws_prim_is_tagged()) p.flags |= PSX_REMIX_PRIM_TAGGED;
+    if (ws_engaged() ? psx_ws_prim_is_tagged()
+                     : gp0_cmd_source_addr != 0xFFFFFFFFu &&
+                       (psx_remix_depth_tagged(GPU_RAM_KEY(gp0_cmd_source_addr - 4u), (uint32_t)s_frame_count) ||
+                        psx_remix_depth_tagged(GPU_RAM_KEY(gp0_cmd_source_addr), (uint32_t)s_frame_count)))
+        p.flags |= PSX_REMIX_PRIM_TAGGED;
     int stride = 1;
     if (opcode < 0x40) {
         p.vertices = (opcode & 8) ? 4 : 3;

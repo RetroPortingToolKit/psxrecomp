@@ -286,6 +286,68 @@ int main() {
         CHECK(!masked(15, 15) && masked(55, 15) == (names == 1) && masked(95, 15));
     }
 
+    // The packets of those functions, by RAM key: this frame and two more.
+    CHECK(!psx_remix_depth_tagged(0x1000, 50) && !psx_remix_depth_tagged(0, 50));
+    psx_remix_depth_tag(0, 50);
+    psx_remix_depth_tag(0x1000, 50);
+    CHECK(psx_remix_depth_tagged(0x1000, 50) && psx_remix_depth_tagged(0x1000, 52));
+    CHECK(!psx_remix_depth_tagged(0x1000, 53) && !psx_remix_depth_tagged(0x1004, 50));
+    CHECK(!psx_remix_depth_tagged(0, 50));
+    for (uint32_t i = 0; i < 8; ++i) psx_remix_depth_tag(0x1000 + (i << 14), 60);   // one bucket
+    for (uint32_t i = 0; i < 8; ++i) CHECK(psx_remix_depth_tagged(0x1000 + (i << 14), 61));
+
+    // ---- cutouts, texel by texel, while the texture memory keeps changing --
+    // A small picture drawn over a scene must show its depth exactly where its
+    // texels are not 0, for both palette sizes and any palette.
+    uint32_t random = 12345;
+    const auto next = [&random] { return random = random * 1664525u + 1013904223u, random >> 8; };
+    std::vector<uint16_t> words(1024 * 512);
+    flat_fill(0, 0, 1024, 512);
+    const auto upload = [&words](int x, int y, int w, int h, const std::vector<uint16_t>& data) {
+        for (int j = 0; j < h; ++j)
+            for (int i = 0; i < w; ++i) words[size_t(y + j) * 1024 + x + i] = data[size_t(j) * w + i];
+        psx_remix_depth_clear(x, y, w, h, data.data(), 0);
+    };
+    for (int round = 0; round < 120; ++round) {
+        const int bits = round >> 1 & 1, sparse = int(next() % 3);
+        std::vector<uint16_t> clut(256), texels(64 * 32);
+        for (auto& c : clut) c = uint16_t(sparse && next() % 4 == 0 ? 0 : (next() & 0x7fff) | 1);
+        // One value all over, then many in the same place.
+        const uint32_t used = next() & 0xffff;
+        for (auto& t : texels) t = uint16_t(round % 4 == 0 ? used : next());
+        upload(512, 480, 256, 1, clut);
+        const int tx = 640 + (round & 2 ? int(next() % 40) : 0), ty = round & 2 ? int(next() % 200) : 0;
+        if (round % 12 == 9 || round % 7 == 3) {
+            upload(832, 300, 64, 32, texels);
+            for (int j = 0; j < 32; ++j)
+                for (int i = 0; i < 64; ++i)
+                    words[size_t(ty + j) * 1024 + tx + i] = texels[size_t(j) * 64 + i];
+            psx_remix_depth_copy(832, 300, tx, ty, 64, 32);
+        } else {
+            upload(tx, ty, 64, 32, texels);
+        }
+        flat_fill(0, 0, 320, 240);
+        prim(PSX_REMIX_NO_RANK, 4, 2000, 2000, 2000, 2000);
+        quad(0, 0, 320, 240);
+        PsxRemixTexture t{};
+        t.page = uint16_t(10 | bits << 7);
+        t.clut_x = 512;
+        t.clut_y = 480;
+        const int per = bits ? 2 : 4, u = int(next() % 60), v = ty + int(next() % 8);
+        t.u[0] = u; t.u[1] = u + 64; t.v[0] = v; t.v[1] = v + 16;
+        prim(PSX_REMIX_NO_RANK, 4, 500, 500, 500, 500);
+        rect(100, 60, 64, 16, &t);
+        present(&front, 320, 240);
+        int wrong = 0;
+        for (int y = 0; y < 16; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const uint16_t word = words[size_t(v + y) * 1024 + 640 + (u + x) / per];
+                const int index = bits ? word >> ((u + x) % 2 * 8) & 255 : word >> ((u + x) % 4 * 4) & 15;
+                wrong += !near(depth_at(100 + x, 60 + y), expected(clut[size_t(index)] ? 500 : 2000));
+            }
+        CHECK(wrong == 0);
+    }
+
     // ---- screens without 3D: a menu over the scene, an upload, a movie -----
     scene(0, 2000);
     prim(PSX_REMIX_NO_RANK, 0);

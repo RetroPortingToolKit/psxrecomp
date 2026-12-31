@@ -66,6 +66,11 @@ void psx_remix_depth_stop(void);
 void psx_remix_depth_pause(void);
 int  psx_remix_depth_on(void);
 
+/* A sprite function the title config names built the packet at this RAM key;
+ * whether one did so for this frame or the two before it. gpu.c only. */
+void psx_remix_depth_tag(uint32_t key, uint32_t frame);
+int  psx_remix_depth_tagged(uint32_t key, uint32_t frame);
+
 /* The rest runs on the thread that draws, in drawing order. */
 void psx_remix_depth_prim(const PsxRemixPrim *prim);
 /* Which vertices of the current command the next triangle uses. */
