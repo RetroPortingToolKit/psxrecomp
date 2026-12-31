@@ -50,10 +50,22 @@ with a different VRAM size is untested.
 A remix is a data-only `.psxmod` package: a normal `manifest.toml` plus a
 `remix.json` (and its data files) at the package root, as described in
 recomp-remix-api's `docs/REMIX_PACKAGE_FORMAT.md`. The manifest names the
-trusted plugin `psxrecomp.visual_remix`:
+trusted plugin `psxrecomp.visual_remix` (also in
+[examples/visual-remix](examples/visual-remix/manifest.toml); put the game's
+own id in `game_id`):
 
 ```toml
 format_version = 11
+id = "example.visual-remix"
+version = "1.0.0"
+name = "Example Visual Remix"
+author = "example"
+description = "Shows the game through a Visual Remix scene."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
 
 [[feature]]
 id = "visual-remix"

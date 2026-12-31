@@ -1608,6 +1608,10 @@ function(_psxrt_stage_mod_catalog target preloaded_dir)
         if(_extra_roots)
             list(APPEND _audit_roots ${_extra_roots})
         endif()
+        # Remix packages come from players; the documented example declares the id.
+        if(PSX_ENABLE_VISUAL_REMIX)
+            list(APPEND _audit_roots "${PSXRECOMP_ROOT}/docs/examples/visual-remix")
+        endif()
         add_test(NAME psx_mod_plugin_audit_${target}
             COMMAND $<TARGET_FILE:${target}> --audit-mod-plugins ${_audit_roots})
     endif()
@@ -2926,6 +2930,9 @@ function(psxrecomp_add_runtime_target target)
         else()
             target_include_directories(${target} PRIVATE "${_vk_inc}")
         endif()
+        # Surface negotiation is header-only and uses SDL's Vulkan functions.
+        target_include_directories(${target} PRIVATE
+            "${RECOMP_SHARED_CORE_ROOT}/recomp-vulkan-core/include")
         target_compile_definitions(${target} PRIVATE PSX_HAVE_VULKAN=1)
         target_sources(${target} PRIVATE ${PSXRECOMP_ROOT}/runtime/src/gpu_vk_pipeline_file.cpp)
         # Compile every shader under runtime/shaders/ to SPIR-V (glslc) and embed

@@ -10964,10 +10964,10 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         s_last_dx == disp_x && s_last_dy == disp_y &&
         s_last_dw == w && s_last_dh == h &&
         !present_dirty_test(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1) &&
+        !GL_REMIX_UNSHOWN() &&
         !ov_needs_present() &&
         !psx_present_vsync_owns_cadence() &&
-        !gl_renderer_interpolation_owns_cadence() &&
-        !GL_REMIX_UNSHOWN()) {
+        !gl_renderer_interpolation_owns_cadence()) {
         s_probe_skip++;
         gpu_timeline_note(GTL_PRESENT_SKIP, GTL_PATH_VRAM_FBO,
                           (uint32_t)disp_x | ((uint32_t)disp_y << 16));
@@ -11196,10 +11196,10 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
         s_last_dw == g_wide_w && s_last_dh == disp_h &&
         s_last_wide_shutter == shutter &&
         !present_dirty_test(0, disp_y, VRAM_W - 1, disp_y + disp_h - 1) &&
+        !GL_REMIX_UNSHOWN() &&
         !ov_needs_present() &&
         !psx_present_vsync_owns_cadence() &&
-        !gl_renderer_interpolation_owns_cadence() &&
-        !GL_REMIX_UNSHOWN()) {
+        !gl_renderer_interpolation_owns_cadence()) {
         s_probe_skip++;
         gpu_timeline_note(GTL_PRESENT_SKIP, GTL_PATH_WIDE_FBO,
                           (uint32_t)disp_x | ((uint32_t)disp_y << 16));
