@@ -195,6 +195,8 @@ source-geometry presents, split-screen panes and cropped views.
   In Tomba! at 1280x720 on a busy RTX 4080 SUPER machine a field frame took 4 ms
   of work without a remix and 14 to 22 ms with one, 4 to 7 of them in the core.
   4:3 (960x720) kept the full 59.94 Hz, native widescreen 76 to 100 percent of it.
+  On a MacBook Air (Apple silicon) the same frame took 13 to 15 ms without a
+  remix and 33 to 35 ms with one, so native widescreen ran at half speed there.
 - The framework shows no build version text of its own (the lobby version is
   a matchmaking key and is left alone). `psx_remix_format_build_version` gives
   a title that shows one the core's tag (`1.2.3+remix-core-1.0.2`) when a core
