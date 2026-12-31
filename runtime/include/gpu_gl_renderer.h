@@ -244,6 +244,8 @@ double gl_renderer_post_aa_gpu_us(void);   /* debug builds, PSX_POST_AA_TIME=N: 
 
 /* Clear to black + swap (display-disabled frame). */
 void gl_renderer_present_blank(void);
+/* Only in builds with PSX_ENABLE_VISUAL_REMIX. */
+int  gl_renderer_present_remix_last(void);
 
 /* §33: re-present the last Live frame captured before Swap (or from a VRAM
  * snapshot when interpolation owned the last present). Used during rollback

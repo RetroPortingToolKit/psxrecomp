@@ -1529,6 +1529,13 @@ static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int l
 #ifdef PSX_ENABLE_VISUAL_REMIX
 static void gl_remix_present(int path, int dx, int dy, int w, int h,
                              int lx, int ly, int lw, int lh);
+static void gl_remix_drop(void);
+/* Asked last before an unchanged picture is skipped: with a remix it may be
+ * finished and not shown yet. */
+static int  gl_remix_unshown(void);
+#define GL_REMIX_UNSHOWN() gl_remix_unshown()
+#else
+#define GL_REMIX_UNSHOWN() 0
 #endif
 static void local_pair_present_shared(int *lx, int *ly, int *lw, int *lh);
 static void pres_record(int path, int dx, int dy, int w, int h,
@@ -1542,6 +1549,8 @@ static void pres_record(int path, int dx, int dy, int w, int h,
      * (gl_remix.inc). One null check when no package is enabled. */
     if (path != GL_PRES_BLANK && path != GL_PRES_STEREO && psx_remix_active())
         gl_remix_present(path, dx, dy, w, h, lx, ly, lw, lh);
+    /* Another kind of picture has no place in the order of the remixed ones. */
+    if (path == GL_PRES_STEREO && psx_remix_active()) gl_remix_drop();
 #endif
     /* The composed game image, before hold-last capture and the OSD: the
      * post-effect chains (bloom, [video] post_shader, AA; gl_postfx.inc). */
@@ -7158,6 +7167,9 @@ void gl_renderer_shutdown(void) {
     s_native_surface_enabled=s_native_surface_pending=0;
     gl_renderer_clear_hd_texture_cache();
     pass_resources_release();
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    gl_remix_stop();
+#endif
     if (s_ctx) {
         for (unsigned i = 1; i < 65536u; ++i)
             if (s_bank_tex[i]) glDeleteTextures(1, &s_bank_tex[i]);
@@ -7419,6 +7431,22 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     present_force_consumed();
     s_last_present_path = GL_PRES_CPU;
 }
+
+#ifdef PSX_ENABLE_VISUAL_REMIX
+/* An active remix may have one picture under way when the display goes off:
+ * present it and return 1. */
+int gl_renderer_present_remix_last(void) {
+    if (!s_ctx || !psx_remix_active() || gl_renderer_render_thread_active()) return 0;
+    int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, ww, wh); glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
+    if (!gl_remix_present_last()) return 0;
+    hold_capture_drawable();
+    gl_swap_with_osd();
+    s_probe_swap++;
+    return 1;
+}
+#endif
 
 void gl_renderer_present_blank(void) {
     GL_RT_SYNC("present_blank");
@@ -10938,7 +10966,8 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         !present_dirty_test(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1) &&
         !ov_needs_present() &&
         !psx_present_vsync_owns_cadence() &&
-        !gl_renderer_interpolation_owns_cadence()) {
+        !gl_renderer_interpolation_owns_cadence() &&
+        !GL_REMIX_UNSHOWN()) {
         s_probe_skip++;
         gpu_timeline_note(GTL_PRESENT_SKIP, GTL_PATH_VRAM_FBO,
                           (uint32_t)disp_x | ((uint32_t)disp_y << 16));
@@ -11169,7 +11198,8 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
         !present_dirty_test(0, disp_y, VRAM_W - 1, disp_y + disp_h - 1) &&
         !ov_needs_present() &&
         !psx_present_vsync_owns_cadence() &&
-        !gl_renderer_interpolation_owns_cadence()) {
+        !gl_renderer_interpolation_owns_cadence() &&
+        !GL_REMIX_UNSHOWN()) {
         s_probe_skip++;
         gpu_timeline_note(GTL_PRESENT_SKIP, GTL_PATH_WIDE_FBO,
                           (uint32_t)disp_x | ((uint32_t)disp_y << 16));

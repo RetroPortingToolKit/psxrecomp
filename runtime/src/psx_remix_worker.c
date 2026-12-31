@@ -1,171 +1,205 @@
-/* psx_remix_worker.c -- one thread that runs copied calls in order.
+/* psx_remix_worker.c -- a thread that runs copied calls in order.
  *
- * A single-producer, single-consumer ring of bytes. s_head and s_tail count
- * bytes and never wrap; a call is never split across the end of the ring. The
- * lock guards sleeping and waking only. A sleeper announces itself before it
- * looks at the counters again, and the other side moves its counter before it
- * looks for a sleeper, so no wake is lost. */
+ * A single-producer, single-consumer ring of bytes. head and tail count bytes
+ * and never wrap; a call is never split across the end of the ring. The lock
+ * guards sleeping and waking only. A sleeper announces itself before it looks
+ * at the counters again, and the other side moves its counter before it looks
+ * for a sleeper, so no wake is lost. */
 #include "psx_remix_worker.h"
 
 #include <stdatomic.h>
-#include <stdint.h>
 #include <stdlib.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-static SRWLOCK s_lock = SRWLOCK_INIT;
-static CONDITION_VARIABLE s_wake = CONDITION_VARIABLE_INIT, s_done = CONDITION_VARIABLE_INIT;
-static HANDLE s_thread;
-static void lock(void) { AcquireSRWLockExclusive(&s_lock); }
-static void unlock(void) { ReleaseSRWLockExclusive(&s_lock); }
-static void wait_on(CONDITION_VARIABLE *c) { SleepConditionVariableSRW(c, &s_lock, INFINITE, 0); }
-static void signal_to(CONDITION_VARIABLE *c) { WakeConditionVariable(c); }
+typedef SRWLOCK Lock;
+typedef CONDITION_VARIABLE Cond;
+typedef HANDLE Thread;
+static void sync_init(Lock *l, Cond *a, Cond *b) {
+    InitializeSRWLock(l);
+    InitializeConditionVariable(a);
+    InitializeConditionVariable(b);
+}
+static void sync_free(Lock *l, Cond *a, Cond *b) { (void)l; (void)a; (void)b; }
+static void lock(Lock *l) { AcquireSRWLockExclusive(l); }
+static void unlock(Lock *l) { ReleaseSRWLockExclusive(l); }
+static void wait_on(Cond *c, Lock *l) { SleepConditionVariableSRW(c, l, INFINITE, 0); }
+static void signal_to(Cond *c) { WakeAllConditionVariable(c); }
+double psx_remix_worker_clock_ms(void) {
+    LARGE_INTEGER now, rate;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&rate);
+    return (double)now.QuadPart * 1e3 / (double)rate.QuadPart;
+}
 #else
 #include <pthread.h>
+#include <time.h>
 #ifdef __APPLE__
 #include <pthread/qos.h>
 #endif
-static pthread_mutex_t s_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t s_wake = PTHREAD_COND_INITIALIZER, s_done = PTHREAD_COND_INITIALIZER;
-static pthread_t s_thread;
-static void lock(void) { pthread_mutex_lock(&s_lock); }
-static void unlock(void) { pthread_mutex_unlock(&s_lock); }
-static void wait_on(pthread_cond_t *c) { pthread_cond_wait(c, &s_lock); }
-static void signal_to(pthread_cond_t *c) { pthread_cond_signal(c); }
+typedef pthread_mutex_t Lock;
+typedef pthread_cond_t Cond;
+typedef pthread_t Thread;
+static void sync_init(Lock *l, Cond *a, Cond *b) {
+    pthread_mutex_init(l, NULL);
+    pthread_cond_init(a, NULL);
+    pthread_cond_init(b, NULL);
+}
+static void sync_free(Lock *l, Cond *a, Cond *b) {
+    pthread_cond_destroy(b);
+    pthread_cond_destroy(a);
+    pthread_mutex_destroy(l);
+}
+static void lock(Lock *l) { pthread_mutex_lock(l); }
+static void unlock(Lock *l) { pthread_mutex_unlock(l); }
+static void wait_on(Cond *c, Lock *l) { pthread_cond_wait(c, l); }
+static void signal_to(Cond *c) { pthread_cond_broadcast(c); }
+double psx_remix_worker_clock_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec * 1e3 + (double)now.tv_nsec / 1e6;
+}
 #endif
 
 #define ALIGN 16u
 #define COLLECT 16384u             /* bytes that wake a sleeping worker */
 typedef struct Header { uint32_t bytes, skip; } Header;   /* skip: the unused end of the ring */
 
-static int s_running;              /* the producer's */
-static PsxRemixRunFn s_run;
-static unsigned char *s_ring;
-static size_t s_size;
-static uint64_t s_next;            /* the producer's: the end of the call being written */
-static _Atomic uint64_t s_head, s_tail;
-static atomic_int s_asleep, s_waiting, s_quit;
+struct PsxRemixWorker {
+    PsxRemixRunFn run;
+    unsigned char *ring;
+    size_t size;
+    uint64_t next;                 /* the producer's: the end of the call being written */
+    _Atomic uint64_t head, tail;
+    atomic_int asleep, waiting, quit;
+    Lock guard;
+    Cond wake, done;
+    Thread thread;
+};
 
-static void work(void) {
+static void work(PsxRemixWorker *w) {
     uint64_t tail = 0;
     for (;;) {
-        if (atomic_load(&s_head) == tail) {
-            lock();
-            atomic_store(&s_asleep, 1);
-            while (atomic_load(&s_head) == tail && !atomic_load(&s_quit)) wait_on(&s_wake);
-            atomic_store(&s_asleep, 0);
-            unlock();
-            if (atomic_load(&s_head) == tail) return;     /* asked to quit, all done */
+        if (atomic_load(&w->head) == tail) {
+            lock(&w->guard);
+            atomic_store(&w->asleep, 1);
+            while (atomic_load(&w->head) == tail && !atomic_load(&w->quit))
+                wait_on(&w->wake, &w->guard);
+            atomic_store(&w->asleep, 0);
+            unlock(&w->guard);
+            if (atomic_load(&w->head) == tail) return;    /* asked to quit, all done */
         }
-        const Header *h = (const Header *)(s_ring + (tail & (s_size - 1)));
-        if (!h->skip) s_run((const unsigned char *)h + ALIGN);
+        const Header *h = (const Header *)(w->ring + (tail & (w->size - 1)));
+        if (!h->skip) w->run((const unsigned char *)h + ALIGN);
         tail += h->bytes;
-        atomic_store(&s_tail, tail);
-        if (atomic_load(&s_waiting)) {
-            lock();
-            signal_to(&s_done);
-            unlock();
+        atomic_store(&w->tail, tail);
+        if (atomic_load(&w->waiting)) {
+            lock(&w->guard);
+            signal_to(&w->done);
+            unlock(&w->guard);
         }
     }
 }
 
 #ifdef _WIN32
-static DWORD WINAPI thread_main(LPVOID user) { (void)user; work(); return 0; }
+static DWORD WINAPI thread_main(LPVOID user) { work((PsxRemixWorker *)user); return 0; }
 #else
 static void *thread_main(void *user) {
-    (void)user;
 #ifdef __APPLE__
     /* The picture waits for this thread: keep it off the efficiency cores. */
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
-    work();
+    work((PsxRemixWorker *)user);
     return NULL;
 }
 #endif
 
-int psx_remix_worker_start(PsxRemixRunFn run, size_t ring_bytes) {
-    psx_remix_worker_stop();
-    s_ring = (unsigned char *)malloc(ring_bytes);
-    if (!s_ring) return 0;
-    s_run = run;
-    s_size = ring_bytes;
-    s_next = 0;
-    atomic_store(&s_head, 0);
-    atomic_store(&s_tail, 0);
-    atomic_store(&s_asleep, 0);
-    atomic_store(&s_quit, 0);
+static void worker_free(PsxRemixWorker *w) {
+    sync_free(&w->guard, &w->wake, &w->done);
+    free(w->ring);
+    free(w);
+}
+
+PsxRemixWorker *psx_remix_worker_start(PsxRemixRunFn run, size_t ring_bytes) {
+    PsxRemixWorker *w = (PsxRemixWorker *)calloc(1, sizeof(*w));
+    if (!w) return NULL;
+    sync_init(&w->guard, &w->wake, &w->done);
+    w->ring = (unsigned char *)malloc(ring_bytes);
+    w->run = run;
+    w->size = ring_bytes;
+    int running = 0;
+    if (w->ring) {
 #ifdef _WIN32
-    s_thread = CreateThread(NULL, 0, thread_main, NULL, 0, NULL);
-    s_running = s_thread != NULL;
+        w->thread = CreateThread(NULL, 0, thread_main, w, 0, NULL);
+        running = w->thread != NULL;
 #else
-    s_running = pthread_create(&s_thread, NULL, thread_main, NULL) == 0;
+        running = pthread_create(&w->thread, NULL, thread_main, w) == 0;
 #endif
-    if (!s_running) {
-        free(s_ring);
-        s_ring = NULL;
     }
-    return s_running;
+    if (running) return w;
+    worker_free(w);
+    return NULL;
 }
 
-void psx_remix_worker_stop(void) {
-    if (!s_running) return;
-    lock();
-    atomic_store(&s_quit, 1);
-    signal_to(&s_wake);
-    unlock();
+void psx_remix_worker_stop(PsxRemixWorker *w) {
+    if (!w) return;
+    lock(&w->guard);
+    atomic_store(&w->quit, 1);
+    signal_to(&w->wake);
+    unlock(&w->guard);
 #ifdef _WIN32
-    WaitForSingleObject(s_thread, INFINITE);
-    CloseHandle(s_thread);
+    WaitForSingleObject(w->thread, INFINITE);
+    CloseHandle(w->thread);
 #else
-    pthread_join(s_thread, NULL);
+    pthread_join(w->thread, NULL);
 #endif
-    s_running = 0;
-    free(s_ring);
-    s_ring = NULL;
+    worker_free(w);
 }
 
-void psx_remix_worker_wake(void) {
-    if (!s_running || !atomic_load(&s_asleep)) return;
-    lock();
-    signal_to(&s_wake);
-    unlock();
+void psx_remix_worker_wake(PsxRemixWorker *w) {
+    if (!w || !atomic_load(&w->asleep)) return;
+    lock(&w->guard);
+    signal_to(&w->wake);
+    unlock(&w->guard);
 }
 
-/* Until the worker has reached this count. */
-static void wait_for(uint64_t tail) {
-    if (atomic_load(&s_tail) >= tail) return;
-    psx_remix_worker_wake();
-    lock();
-    atomic_store(&s_waiting, 1);
-    while (atomic_load(&s_tail) < tail) wait_on(&s_done);
-    atomic_store(&s_waiting, 0);
-    unlock();
+uint64_t psx_remix_worker_mark(PsxRemixWorker *w) { return w ? atomic_load(&w->head) : 0; }
+
+void psx_remix_worker_wait(PsxRemixWorker *w, uint64_t mark) {
+    if (!w || atomic_load(&w->tail) >= mark) return;
+    psx_remix_worker_wake(w);
+    lock(&w->guard);
+    atomic_fetch_add(&w->waiting, 1);
+    while (atomic_load(&w->tail) < mark) wait_on(&w->done, &w->guard);
+    atomic_fetch_sub(&w->waiting, 1);
+    unlock(&w->guard);
 }
 
-void psx_remix_worker_join(void) {
-    if (s_running) wait_for(atomic_load(&s_head));
+void psx_remix_worker_join(PsxRemixWorker *w) {
+    psx_remix_worker_wait(w, psx_remix_worker_mark(w));
 }
 
-void *psx_remix_worker_begin(size_t bytes) {
-    if (!s_running || bytes > s_size / 2 - 2 * ALIGN) return NULL;
+void *psx_remix_worker_begin(PsxRemixWorker *w, size_t bytes) {
+    if (!w || bytes > w->size / 2 - 2 * ALIGN) return NULL;
     const uint64_t need = (bytes + ALIGN + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
-    uint64_t head = atomic_load(&s_head);
-    const uint64_t left = s_size - (head & (s_size - 1));
+    uint64_t head = atomic_load(&w->head);
+    const uint64_t left = w->size - (head & (w->size - 1));
     const uint64_t skip = left < need ? left : 0;
-    if (head + skip + need > s_size) wait_for(head + skip + need - s_size);
+    if (head + skip + need > w->size) psx_remix_worker_wait(w, head + skip + need - w->size);
     if (skip) {
-        *(Header *)(s_ring + (head & (s_size - 1))) = (Header){ (uint32_t)skip, 1 };
+        *(Header *)(w->ring + (head & (w->size - 1))) = (Header){ (uint32_t)skip, 1 };
         head += skip;
-        atomic_store(&s_head, head);
+        atomic_store(&w->head, head);
     }
-    Header *h = (Header *)(s_ring + (head & (s_size - 1)));
+    Header *h = (Header *)(w->ring + (head & (w->size - 1)));
     *h = (Header){ (uint32_t)need, 0 };
-    s_next = head + need;
+    w->next = head + need;
     return (unsigned char *)h + ALIGN;
 }
 
-void psx_remix_worker_commit(void) {
-    atomic_store(&s_head, s_next);
-    if (atomic_load(&s_asleep) && s_next - atomic_load(&s_tail) >= COLLECT) psx_remix_worker_wake();
+void psx_remix_worker_commit(PsxRemixWorker *w) {
+    atomic_store(&w->head, w->next);
+    if (atomic_load(&w->asleep) && w->next - atomic_load(&w->tail) >= COLLECT)
+        psx_remix_worker_wake(w);
 }

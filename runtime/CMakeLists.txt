@@ -2684,6 +2684,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         psx_visual_remix_test(visual_remix_depth_test test_visual_remix_depth.cpp
             recomp-remix-api::headers)
         add_test(NAME visual_remix_depth_test COMMAND visual_remix_depth_test)
+        psx_visual_remix_test(visual_remix_beside_test test_visual_remix_beside.cpp
+            recomp-remix-api::headers)
+        add_test(NAME visual_remix_beside_test COMMAND visual_remix_beside_test)
         psx_visual_remix_test(visual_remix_stub_test test_visual_remix_adapter.cpp
             recomp-remix-api::stub)
         target_compile_definitions(visual_remix_stub_test PRIVATE RRMX_TEST_CORE=0

@@ -1222,6 +1222,9 @@ extern "C" void psx_frontend_on_savestate_loaded(void) {
     ++s_fmv_timeline_epoch;
     psx_local_mouse_reset();
     mod_runtime_on_savestate_loaded();
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    if (psx_remix_active()) psx_remix_restart();
+#endif
     dynres_note_savestate_loaded();
 #ifndef PSX_NO_DEBUG_TOOLS
     debug_server_note_savestate_loaded();
@@ -12199,6 +12202,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             rt_kick();
             vblank_lock_step();
             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
+#ifdef PSX_ENABLE_VISUAL_REMIX
+            if (psx_remix_active() && s_frame_pacer.next_deadline &&
+                !gl_renderer_render_thread_active())
+                psx_remix_note_pace(((double)s_frame_pacer.next_deadline - (double)dyn_t0) *
+                                    1000.0 / (double)SDL_GetPerformanceFrequency());
+#endif
             unlocked_pacer_wait();   /* = frame_pacer_wait unless PSX_X_VK_UNLOCKED */
             /* PSX_X_VK_PRESENT_THREAD: this vblank's present deadline (the pacer has
              * advanced past it; re-anchored = now). Ignored when the switch is OFF
@@ -12346,6 +12355,14 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 s_disabled_frame_presented = true;
                 s_force_present_after_load = false;
                 if (g_gl_active) {
+#ifdef PSX_ENABLE_VISUAL_REMIX
+                    /* A remixed picture still under way goes first; the blank
+                     * one follows at the next vblank. */
+                    if (gl_renderer_present_remix_last()) {
+                        s_disabled_frame_presented = false;
+                        return ep;
+                    }
+#endif
                     gl_renderer_present_blank();
                 } else if (g_vk_active) {
                     vk_renderer_present_blank();

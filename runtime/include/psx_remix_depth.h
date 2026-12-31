@@ -69,6 +69,8 @@ void psx_remix_depth_stop(void);
 /* Stop following draws and end the thread; the buffers stay until stop().
  * On the thread that draws. */
 void psx_remix_depth_pause(void);
+/* End the thread only: from here on every call is done at once. */
+void psx_remix_depth_unthread(void);
 int  psx_remix_depth_on(void);
 
 /* A sprite function the title config names built the packet at this RAM key;
@@ -98,11 +100,16 @@ void psx_remix_depth_wide_clear(int base, int y, int h, int x0, int x1);
  * both left untouched. *has_mask says whether any HUD pixel was marked. */
 int psx_remix_depth_picture(const PsxRemixSource *src, int width, int height,
                             float *depth, uint32_t *mask, int *has_mask);
-/* The same in two steps, for other work in between: the buffers belong to the
- * worker until picture_end(), which returns 0 when no picture was begun. */
+/* The same in two steps, for other work in between: the buffers and the result
+ * belong to the worker until picture_end(), which returns 0 when no picture was
+ * begun. picture_end() may run on another thread, up to stop() or pause(). */
+typedef struct PsxRemixPicture {
+    int asked, scene, has_mask;
+    uint64_t mark;                 /* the worker has reached this when it is done */
+} PsxRemixPicture;
 void psx_remix_depth_picture_begin(const PsxRemixSource *src, int width, int height,
-                                   float *depth, uint32_t *mask);
-int psx_remix_depth_picture_end(int *has_mask);
+                                   float *depth, uint32_t *mask, PsxRemixPicture *result);
+int psx_remix_depth_picture_end(PsxRemixPicture *result, int *has_mask);
 /* A picture was presented: whatever is drawn there next is a new frame. */
 void psx_remix_depth_presented(const PsxRemixSource *src);
 

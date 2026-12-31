@@ -126,8 +126,8 @@ to the vertex word a GP0 packet carries. While a package is active:
 - That work runs on one thread of its own (`psx_remix_worker.c`). The renderer
   copies each call, the words of an upload included, into a ring and goes on.
   The calls run in order, and the present waits for the last of them before the
-  picture is submitted, so the result is the same bit for bit and belongs to the
-  same frame. The thread exists while a remix is active, not otherwise: device
+  picture is submitted, so the result is the same bit for bit and belongs to
+  that picture. The thread exists while a remix is active, not otherwise: device
   loss, a new session and shutdown finish its calls and end it. A save state
   that is loaded arrives as an upload of VRAM like any other. Without a thread
   the calls run at once.
@@ -156,6 +156,34 @@ A picture is submitted flat, 0 everywhere and with no mask, when it shows no 3D
 scene (less than a sixteenth of it is GTE geometry: menus, boot logos), and when
 it is not one plain part of VRAM: movies and other CPU-composed pictures,
 source-geometry presents, split-screen panes and cropped views.
+
+## Direct or one present later
+
+With OpenGL every picture starts out the direct way: readback, core and upload
+run one after the other inside the present, and the picture is shown at once.
+Where that does not fit into the frame, the core runs beside the game:
+
+- A thread waits for the readback and runs the core while the game goes on. The
+  next present shows the result, so every picture appears one present later.
+  Post effects and the on-screen display are drawn after it and are not late.
+- Two slots take turns. Each holds one picture with its own depth and HUD mask.
+  Pictures are shown in order, each of them once. An unchanged display shows the
+  picture under way and hands the core nothing new, and one under way when the
+  display goes off is shown before the black. When this way begins, the window
+  keeps its picture for one present.
+- The core's context is used by the thread between handing a picture over and
+  taking it back, and by the presenting thread otherwise, never by both.
+- The change is made when three of four frames in two seconds of normal speed
+  reached the frame pacer too late. The way back is taken at most once per
+  session, after ten seconds in which the core's whole time would have fitted
+  with a third to spare, and only at a moment when no picture is lost by it. A
+  machine that keeps up never leaves the direct way and has no added delay.
+- A resize, a loaded save state, a rewind and split-screen panes drop the picture
+  under way. Device loss, a new session and shutdown finish it and end the
+  thread. Fast forward changes nothing in the order.
+- The engine's own render thread and OpenGL present thread keep the direct way,
+  and so does a driver that gives no second, sharing context. The software
+  renderer always uses the direct way.
 
 ## Limits and safety
 
@@ -196,10 +224,9 @@ source-geometry presents, split-screen panes and cropped views.
 - A remix is created at a session start and dropped at the next one, after the
   renderer has stopped. The exits that leave through `std::exit` end the
   process without destroying it, as they do for the OpenGL renderer.
-- The OpenGL hook reads the window back on the thread that presents, once per
-  presented image, at window resolution. The depth and the mask are finished
-  meanwhile on their own thread. Readback, core and upload still run one after
-  the other inside the frame; nothing is shown a frame later.
+- The OpenGL hook reads the window back once per presented image, at window
+  resolution. The depth and the mask are finished meanwhile on their own thread.
+  Then there are two ways, see "Direct or one present later" below.
 - The display ring of builds with diagnostic rings copies all of VRAM back every
   vblank and waits for the GPU each time. It steps aside while a remix is active,
   as it does for the render thread. `PSX_DISPLAY_RING=1` keeps it.
@@ -222,6 +249,10 @@ Registered in `runtime/CMakeLists.txt` when the option is on:
   Depth by SZ, backdrop, sprites by table entry, HUD mask, double buffers, wide
   surfaces, transparent texels, copies, clipped and enlarged pictures, the
   pictures that must be flat, and random commands with and without the thread.
+- `visual_remix_beside_test`: a core that numbers what it gets, on its thread.
+  Each picture with its own depth and mask, shown once, in order and one present
+  later; one user of the context at a time; when this way is taken and left;
+  loaded states, a match, device loss, a refused context and shutdown.
 - `visual_remix_capture_test`: a recording core. Nothing while inactive, one
   submission per picture and per size, read-only input, row stride,
   the buffer a readback fills, both output routes, device loss, shutdown order and

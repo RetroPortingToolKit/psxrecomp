@@ -11,6 +11,7 @@
  *     psx_remix_process() returns on one null check. */
 #include "psx_remix.h"
 #include "psx_remix_depth.h"
+#include "psx_remix_worker.h"
 
 #include "psx_netplay.h"
 #include "recomp_remix_api.h"
@@ -26,11 +27,40 @@ typedef char psx_remix_requires_api_v1_0[
 
 static _Atomic(RrmxContext *) s_ctx;
 static int s_session_netplay;
-/* Present-thread buffers. The core may keep s_frame as its output until the
- * next frame, so both are released only after the context is destroyed. */
-static uint32_t *s_frame, *s_mask, *s_depth;   /* s_depth holds floats */
-static size_t s_frame_cap, s_mask_cap, s_depth_cap;
-static int s_frame_w, s_frame_h;       /* of the picture psx_remix_begin() was called for */
+/* One picture with all that belongs to it. The core may keep a frame as its
+ * output until the next one, so slots take turns and are released only after
+ * the context is destroyed. The direct way uses the first slot alone. */
+typedef struct Slot {
+    uint32_t *frame, *mask, *depth;       /* depth holds floats */
+    size_t frame_cap, mask_cap, depth_cap;
+    int w, h;
+    PsxRemixPicture picture;              /* its depth and mask, on their way */
+    const uint32_t *out;                  /* the core's answer, NULL when there is none */
+    int out_w, out_h;
+    int fetched, lost, same;
+    double ms;
+} Slot;
+static Slot s_slot[2];
+
+/* ---- beside the game: the core on a thread, shown one present later ------ */
+static struct {
+    PsxRemixWorker *worker;               /* runs the core; NULL: the direct way */
+    PsxRemixHost host;
+    int next;                             /* the slot of the picture being taken */
+    int pending;                          /* the other one is with the worker */
+} s_beside;
+static atomic_int s_restart, s_entered, s_compare;
+
+/* Whether the direct way fits, from the time the pacer had left. */
+#define FIT_WINDOW 120
+#define FIT_BACK_WINDOW 600
+static struct {
+    int frames, short_of;
+    int beside, back;                     /* what is wanted */
+    int returned;                         /* the direct way was tried again once */
+    int shown;                            /* a picture went through since the last note */
+    double job_ms;                        /* what one took on the worker, smoothed */
+} s_fit;
 
 static uint32_t *remix_grow(uint32_t **buffer, size_t *cap, int width, int height) {
     if (width <= 0 || height <= 0 || width > RECOMP_REMIX_MAX_OUTPUT_DIM ||
@@ -51,6 +81,7 @@ static uint32_t *remix_grow(uint32_t **buffer, size_t *cap, int width, int heigh
 static void remix_device_loss(void) {
     RrmxContext *ctx = atomic_exchange(&s_ctx, NULL);
     if (!ctx) return;
+    psx_remix_beside_stop();
     psx_remix_depth_pause();
     rrmx_api_destroy(ctx);
     fprintf(stderr, "[psx_remix] Visual Remix disabled after GPU device loss. Running normally.\n");
@@ -112,37 +143,82 @@ int psx_remix_active(void) {
     return atomic_load(&s_ctx) != NULL;
 }
 
-uint32_t *psx_remix_begin(int width, int height, const PsxRemixSource *source) {
-    if (!atomic_load(&s_ctx)) return NULL;
+/* Room for a picture; its depth and the HUD over it are worked out while the
+ * caller fetches the picture itself. */
+static int slot_begin(Slot *slot, int width, int height, const PsxRemixSource *source) {
     int has_mask;
-    (void)psx_remix_depth_picture_end(&has_mask);    /* one that was never shown */
-    if (psx_netplay_active()) return NULL;
-    uint32_t *frame = remix_grow(&s_frame, &s_frame_cap, width, height);
-    uint32_t *mask = remix_grow(&s_mask, &s_mask_cap, width, height);
-    float *depth = (float *)remix_grow(&s_depth, &s_depth_cap, width, height);
-    if (!frame || !mask || !depth) return NULL;
-    s_frame_w = width;
-    s_frame_h = height;
-    /* The depth of this very picture and the HUD over it, worked out while the
-     * caller fetches the picture itself. */
+    if (!atomic_load(&s_ctx)) return 0;
+    (void)psx_remix_depth_picture_end(&slot->picture, &has_mask);   /* one never shown */
+    if (psx_netplay_active()) return 0;
+    uint32_t *frame = remix_grow(&slot->frame, &slot->frame_cap, width, height);
+    uint32_t *mask = remix_grow(&slot->mask, &slot->mask_cap, width, height);
+    uint32_t *depth = remix_grow(&slot->depth, &slot->depth_cap, width, height);
+    if (!frame || !mask || !depth) return 0;
+    slot->w = width;
+    slot->h = height;
     if (source && psx_remix_depth_on()) {
-        psx_remix_depth_picture_begin(source, width, height, depth, mask);
+        psx_remix_depth_picture_begin(source, width, height, (float *)depth, mask,
+                                      &slot->picture);
         psx_remix_depth_presented(source);
     }
-    return frame;
+    return 1;
+}
+
+/* Hand a complete picture to the core and note its answer. */
+static void slot_run(RrmxContext *ctx, Slot *slot) {
+    const int width = slot->w, height = slot->h;
+    slot->out = NULL;
+    slot->lost = 0;
+    /* A picture that shows no 3D scene, or one the renderer cannot describe,
+     * is flat: 0 all over. */
+    int has_mask = 0;
+    const int scene = psx_remix_depth_picture_end(&slot->picture, &has_mask);
+    if (!scene) memset(slot->depth, 0, (size_t)width * (size_t)height * sizeof(float));
+    RrmxFrame3D meta;
+    memset(&meta, 0, sizeof(meta));
+    meta.width = width;
+    meta.height = height;
+    meta.depth_01 = (const float *)slot->depth;
+    meta.depth_stride_floats = (size_t)width;
+    meta.hud_mask_argb = has_mask ? slot->mask : NULL;
+    rrmx_api_submit_frame_3d(ctx, &meta);
+    if (!rrmx_api_on_frame_argb(ctx, slot->frame, (size_t)width, width, height)) {
+        const char *backend = rrmx_api_active_backend_name(ctx);
+        slot->lost = backend && strcmp(backend, "none") == 0;
+        return;
+    }
+    const uint32_t *pixels = NULL;
+    int w = 0, h = 0;
+    if (!rrmx_api_get_output_frame_argb(ctx, &pixels, &w, &h, NULL) || !pixels ||
+        w <= 0 || h <= 0 || w > RECOMP_REMIX_MAX_OUTPUT_DIM || h > RECOMP_REMIX_MAX_OUTPUT_DIM) {
+        /* The core changed the base frame in place. */
+        pixels = slot->frame;
+        w = width;
+        h = height;
+    }
+    slot->out = pixels;
+    slot->out_w = w;
+    slot->out_h = h;
+}
+
+uint32_t *psx_remix_begin(int width, int height, const PsxRemixSource *source) {
+    if (!atomic_load(&s_ctx)) return NULL;
+    psx_remix_beside_stop();              /* one way at a time */
+    return slot_begin(&s_slot[0], width, height, source) ? s_slot[0].frame : NULL;
 }
 
 const uint32_t *psx_remix_process(const uint32_t *argb, size_t stride_pixels,
                                   int width, int height, const PsxRemixSource *source,
                                   int *out_width, int *out_height) {
     RrmxContext *ctx = atomic_load(&s_ctx);
+    Slot *slot = &s_slot[0];
     if (!ctx) return NULL;
     /* A session that turns into a match keeps the stock picture. */
     if (psx_netplay_active()) return NULL;
     if (!argb || !out_width || !out_height || width <= 0 ||
         stride_pixels < (size_t)width)
         return NULL;
-    if (argb != s_frame) {
+    if (argb != slot->frame) {
         uint32_t *frame = psx_remix_begin(width, height, source);
         if (!frame) return NULL;
         /* The finished picture is opaque. */
@@ -152,39 +228,162 @@ const uint32_t *psx_remix_process(const uint32_t *argb, size_t stride_pixels,
             for (int x = 0; x < width; x++) dst[x] = src[x] | 0xFF000000u;
         }
     }
-    if (width != s_frame_w || height != s_frame_h) return NULL;
-    uint32_t *const frame = s_frame, *const mask = s_mask;
-    float *const depth = (float *)s_depth;
-    /* A picture that shows no 3D scene, or one the renderer cannot describe,
-     * is flat: 0 all over. */
-    int has_mask = 0;
-    const int scene = psx_remix_depth_picture_end(&has_mask);
-    if (!scene) memset(depth, 0, (size_t)width * (size_t)height * sizeof(float));
-    RrmxFrame3D meta;
-    memset(&meta, 0, sizeof(meta));
-    meta.width = width;
-    meta.height = height;
-    meta.depth_01 = depth;
-    meta.depth_stride_floats = (size_t)width;
-    meta.hud_mask_argb = has_mask ? mask : NULL;
-    rrmx_api_submit_frame_3d(ctx, &meta);
-    if (!rrmx_api_on_frame_argb(ctx, frame, (size_t)width, width, height)) {
-        const char *backend = rrmx_api_active_backend_name(ctx);
-        if (backend && strcmp(backend, "none") == 0) remix_device_loss();
+    if (width != slot->w || height != slot->h) return NULL;
+    slot_run(ctx, slot);
+    if (slot->lost) remix_device_loss();
+    if (!slot->out) return NULL;
+    s_fit.shown = 1;
+    *out_width = slot->out_w;
+    *out_height = slot->out_h;
+    return slot->out;
+}
+
+/* ---- beside the game ----------------------------------------------------- */
+
+enum { JOB_ENTER, JOB_PICTURE, JOB_LEAVE };
+typedef struct Job { int code, slot; } Job;
+
+/* On the worker. Between submit() and take() the slot and the context are its
+ * own; the presenting thread touches neither. */
+static void beside_run(const void *data) {
+    const Job *job = (const Job *)data;
+    const PsxRemixHost *host = &s_beside.host;
+    if (job->code == JOB_ENTER) {
+        atomic_store(&s_entered, !host->enter || host->enter(host->user));
+        return;
+    }
+    if (job->code == JOB_LEAVE) {
+        if (host->leave) host->leave(host->user);
+        return;
+    }
+    Slot *slot = &s_slot[job->slot];
+    const double t0 = psx_remix_worker_clock_ms();
+    slot->out = NULL;
+    slot->lost = slot->same = 0;
+    slot->fetched = host->fetch(host->user, job->slot, slot->frame, slot->w, slot->h);
+    if (slot->fetched) {
+        const Slot *before = &s_slot[job->slot ^ 1];
+        if (atomic_load(&s_compare) && before->w == slot->w && before->h == slot->h)
+            slot->same = memcmp(before->frame, slot->frame,
+                                (size_t)slot->w * (size_t)slot->h * sizeof(uint32_t)) == 0;
+        slot_run(atomic_load(&s_ctx), slot);
+    }
+    slot->ms = psx_remix_worker_clock_ms() - t0;
+}
+
+static int beside_give(int code, int slot) {
+    Job *job = (Job *)psx_remix_worker_begin(s_beside.worker, sizeof(*job));
+    if (!job) return 0;
+    job->code = code;
+    job->slot = slot;
+    psx_remix_worker_commit(s_beside.worker);
+    psx_remix_worker_wake(s_beside.worker);
+    return 1;
+}
+
+int psx_remix_beside_on(void) { return s_beside.worker != NULL; }
+
+int psx_remix_beside_start(const PsxRemixHost *host) {
+    if (s_beside.worker) return 1;
+    if (!atomic_load(&s_ctx) || psx_netplay_active()) return 0;
+    s_beside.host = *host;
+    s_beside.next = s_beside.pending = 0;
+    atomic_store(&s_entered, 0);
+    atomic_store(&s_restart, 0);
+    s_beside.worker = psx_remix_worker_start(beside_run, 4096);
+    if (!s_beside.worker) return 0;
+    beside_give(JOB_ENTER, 0);
+    psx_remix_worker_join(s_beside.worker);
+    if (atomic_load(&s_entered)) return 1;
+    psx_remix_beside_stop();
+    s_fit.beside = 0;
+    s_fit.returned = 1;
+    return 0;
+}
+
+void psx_remix_beside_stop(void) {
+    if (!s_beside.worker) return;
+    beside_give(JOB_LEAVE, 0);
+    psx_remix_worker_stop(s_beside.worker);
+    s_beside.worker = NULL;
+    s_beside.pending = 0;
+}
+
+int psx_remix_beside_begin(int width, int height, const PsxRemixSource *source) {
+    if (!s_beside.worker || !slot_begin(&s_slot[s_beside.next], width, height, source)) return -1;
+    return s_beside.next;
+}
+
+int psx_remix_beside_pending(void) { return s_beside.pending; }
+
+const uint32_t *psx_remix_beside_take(int *out_width, int *out_height) {
+    if (!s_beside.pending) return NULL;
+    psx_remix_worker_join(s_beside.worker);
+    s_beside.pending = 0;
+    Slot *slot = &s_slot[s_beside.next ^ 1];
+    s_fit.shown = 1;
+    s_fit.job_ms = s_fit.job_ms > 0 ? s_fit.job_ms * 0.95 + slot->ms * 0.05 : slot->ms;
+    if (slot->lost) {
+        remix_device_loss();
         return NULL;
     }
-    const uint32_t *pixels = NULL;
-    int w = 0, h = 0;
-    if (!rrmx_api_get_output_frame_argb(ctx, &pixels, &w, &h, NULL) || !pixels ||
-        w <= 0 || h <= 0 || w > RECOMP_REMIX_MAX_OUTPUT_DIM || h > RECOMP_REMIX_MAX_OUTPUT_DIM) {
-        /* The core changed the base frame in place. */
-        pixels = frame;
-        w = width;
-        h = height;
+    if (!slot->fetched) return NULL;
+    /* No answer: the picture itself keeps its place. */
+    *out_width = slot->out ? slot->out_w : slot->w;
+    *out_height = slot->out ? slot->out_h : slot->h;
+    return slot->out ? slot->out : slot->frame;
+}
+
+void psx_remix_beside_submit(void) {
+    if (!s_beside.worker || s_beside.pending) return;
+    if (!beside_give(JOB_PICTURE, s_beside.next)) return;
+    s_beside.pending = 1;
+    s_beside.next ^= 1;
+}
+
+int psx_remix_beside_repeats(void) {
+    if (!s_beside.pending) return 0;
+    psx_remix_worker_join(s_beside.worker);
+    return s_slot[s_beside.next ^ 1].same;
+}
+
+void psx_remix_restart(void) { atomic_store(&s_restart, 1); }
+int psx_remix_take_restart(void) { return atomic_exchange(&s_restart, 0); }
+
+/* ---- which way ----------------------------------------------------------- */
+
+void psx_remix_note_pace(double left_ms) {
+    if (!s_fit.shown) return;             /* nothing of ours in this frame */
+    s_fit.shown = 0;
+    if (!s_fit.beside) {
+        /* Three of four frames in two seconds came too late for the pacer. A
+         * load or a hitch does not reach that, and is made up for. */
+        s_fit.short_of += left_ms <= 0;
+        if (++s_fit.frames < FIT_WINDOW) return;
+        s_fit.beside = s_fit.short_of * 4 >= FIT_WINDOW * 3;
+    } else {
+        /* Back only once, and only when the core's whole time would fit into
+         * what was left for ten seconds, with a third to spare. */
+        s_fit.short_of += left_ms < s_fit.job_ms * 1.33 + 1.0;
+        if (++s_fit.frames < FIT_BACK_WINDOW) return;
+        s_fit.back = !s_fit.returned && s_fit.short_of * 50 <= FIT_BACK_WINDOW;
+        atomic_store(&s_compare, s_fit.back);
     }
-    *out_width = w;
-    *out_height = h;
-    return pixels;
+    s_fit.frames = s_fit.short_of = 0;
+}
+
+int psx_remix_beside_wanted(void) {
+    if (!s_fit.beside) return 0;
+    /* The change drops the picture under way: only when there is none, or when
+     * it is the one that was just shown. */
+    if (s_beside.worker && s_fit.back &&
+        (!s_beside.pending || psx_remix_beside_repeats())) {
+        memset(&s_fit, 0, sizeof(s_fit));
+        s_fit.returned = 1;
+        atomic_store(&s_compare, 0);
+        return 0;
+    }
+    return 1;
 }
 
 const char *psx_remix_format_build_version(const char *base, char *out, size_t cap) {
@@ -198,13 +397,18 @@ const char *psx_remix_format_build_version(const char *base, char *out, size_t c
 }
 
 void psx_remix_shutdown(void) {
+    psx_remix_beside_stop();
     /* Destroy the context BEFORE any host buffer it may still borrow. */
     RrmxContext *ctx = atomic_exchange(&s_ctx, NULL);
     if (ctx) rrmx_api_destroy(ctx);
     psx_remix_depth_stop();
-    free(s_frame);
-    free(s_mask);
-    free(s_depth);
-    s_frame = s_mask = s_depth = NULL;
-    s_frame_cap = s_mask_cap = s_depth_cap = 0;
+    for (int i = 0; i < 2; i++) {
+        free(s_slot[i].frame);
+        free(s_slot[i].mask);
+        free(s_slot[i].depth);
+    }
+    memset(s_slot, 0, sizeof(s_slot));
+    memset(&s_fit, 0, sizeof(s_fit));
+    atomic_store(&s_compare, 0);
+    atomic_store(&s_restart, 0);
 }

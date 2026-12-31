@@ -2,7 +2,6 @@
 // core receives them through the adapter. The draws below are what the
 // renderer repeats into it while a package is active.
 #include "psx_remix.h"
-#include "psx_remix_worker.h"
 
 #include "recomp_remix_api.h"
 
@@ -156,7 +155,7 @@ void scene(int y, int floor_z) {
 // and every call is then done at once. Returns a hash of all that was described.
 uint64_t play(uint32_t seed, bool threaded) {
     CHECK(psx_remix_activate_package("G", "G", "/p", nullptr, 0) == RRMX_STATUS_OK);
-    if (!threaded) psx_remix_worker_stop();
+    if (!threaded) psx_remix_depth_unthread();
     uint32_t state = seed;
     const auto random = [&state](int n) {
         state = state * 1664525u + 1013904223u;
