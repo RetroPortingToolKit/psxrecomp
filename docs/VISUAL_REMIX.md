@@ -233,7 +233,7 @@ Where that does not fit into the frame, the core runs beside the game:
   In Tomba! at 1280x720 native widescreen on an RTX 4080 SUPER machine a field
   frame takes 4 ms of work without a remix and 10 to 12.5 ms with one, about 3.5
   of them in the core, and keeps the full 59.94 Hz the direct way. A MacBook Air
-  (Apple silicon) reaches 65 to 75 % that way. There the core runs beside the
+  (Apple silicon) reaches 65 to 97 % that way, by run. There the core runs beside the
   game, a frame takes 7 ms of work and the full speed is kept.
 - The framework shows no build version text of its own (the lobby version is
   a matchmaking key and is left alone). `psx_remix_format_build_version` gives
