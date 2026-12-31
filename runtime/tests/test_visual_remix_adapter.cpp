@@ -66,7 +66,7 @@ int main() {
 
     // Nothing enabled: one null check, no output, no log line.
     CHECK(!psx_remix_active());
-    CHECK(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(w == 9 && h == 9);
     psx_remix_shutdown();  // harmless when idle
     CHECK(stderr_text().empty());
@@ -87,7 +87,7 @@ int main() {
                                      error, sizeof(error)) == RRMX_STATUS_CORE_ABSENT);
     CHECK(error[0] != '\0');
     CHECK(!psx_remix_active());
-    CHECK(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(psx_remix_window_buffer(W, H) == nullptr);
     const std::string log = stderr_text();
     CHECK(count_of(log, "[psx_remix] ") == 1 && count_of(log, "\n") == 1);
@@ -119,7 +119,7 @@ int main() {
         CHECK(status != RRMX_STATUS_OK);
         CHECK(error[0] != '\0');
         CHECK(!psx_remix_active());
-        CHECK(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) == nullptr);
+        CHECK(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) == nullptr);
         ++expected_lines;
         CHECK(count_of(stderr_text(), "\n") == expected_lines);
     }
@@ -142,7 +142,7 @@ int main() {
     CHECK(status == RRMX_STATUS_OK);
     CHECK(psx_remix_active());
     if (psx_remix_active()) {
-        const uint32_t* out = psx_remix_process(picture.data(), W, W, H, 0, &w, &h);
+        const uint32_t* out = psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h);
         CHECK(out != nullptr);
         CHECK(w >= W && h >= H && w % W == 0 && h % H == 0 && w / W == h / H);
 #if RRMX_TEST_CORE == 1
@@ -153,25 +153,25 @@ int main() {
         std::vector<uint32_t> first;
         if (out) first.assign(out, out + size_t(w) * h);
         int w2 = 0, h2 = 0;
-        const uint32_t* again = psx_remix_process(picture.data(), W, W, H, 0, &w2, &h2);
+        const uint32_t* again = psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w2, &h2);
         CHECK(again && w2 == w && h2 == h &&
               std::memcmp(again, first.data(), first.size() * sizeof(uint32_t)) == 0);
         // Other picture sizes (widescreen, internal resolution, a window
         // readback) pass through too.
         const auto wide = test_picture(512, 240);
-        CHECK(psx_remix_process(wide.data(), 512, 512, 240, 0, &w2, &h2) != nullptr);
+        CHECK(psx_remix_process(wide.data(), 512, 512, 240, 0, nullptr, &w2, &h2) != nullptr);
         CHECK(w2 >= 512 && h2 >= 240);
         uint32_t* window = psx_remix_window_buffer(640, 480);
         CHECK(window != nullptr);
         if (window) {
             std::memset(window, 0x40, size_t(640) * 480 * sizeof(uint32_t));
-            CHECK(psx_remix_process(window, 640, 640, 480, 1, &w2, &h2) != nullptr);
+            CHECK(psx_remix_process(window, 640, 640, 480, 1, nullptr, &w2, &h2) != nullptr);
             CHECK(w2 >= 640 && h2 >= 480);
         }
         // Refused input never reaches the core.
-        CHECK(psx_remix_process(nullptr, W, W, H, 0, &w2, &h2) == nullptr);
-        CHECK(psx_remix_process(picture.data(), W, 0, H, 0, &w2, &h2) == nullptr);
-        CHECK(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &h2) == nullptr);
+        CHECK(psx_remix_process(nullptr, W, W, H, 0, nullptr, &w2, &h2) == nullptr);
+        CHECK(psx_remix_process(picture.data(), W, 0, H, 0, nullptr, &w2, &h2) == nullptr);
+        CHECK(psx_remix_process(picture.data(), W, W, H, 0, nullptr, nullptr, &h2) == nullptr);
     }
     // Activating again replaces the previous context; shutdown is repeatable.
     CHECK(psx_remix_activate_package(kGameId, "Example Game", kSamplePack.c_str(), nullptr, 0) ==
@@ -179,7 +179,7 @@ int main() {
     psx_remix_shutdown();
     psx_remix_shutdown();
     CHECK(!psx_remix_active());
-    CHECK(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(count_of(stderr_text(), "\n") == expected_lines);
 #endif
 

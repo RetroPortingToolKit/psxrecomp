@@ -12318,6 +12318,11 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     bool local_viewport_crop_applied = false;
     bool game_view_applied = false;
     uint32_t gv_x = 0, gv_y = 0, gv_w = 0, gv_h = 0;
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* Which part of VRAM the picture shows; no width when it is not one plain
+     * part of it (movies, cropped views). */
+    PsxRemixSource remix_source{};
+#endif
     /* Native-wide side shutters (psx_mod_set_widescreen_shutter), sampled once
      * per present so every path below shows the same value. Only a plain wide
      * present uses it; 4:3/pillarboxed, netplay split and Vulkan are untouched. */
@@ -12685,7 +12690,19 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             pin_43 = false;
             local_viewport_crop_applied = true;
         }
-
+#ifdef PSX_ENABLE_VISUAL_REMIX
+        if (!di.depth24 && !game_view_applied && !local_viewport_crop_applied &&
+            !local_viewport_wide) {
+            remix_source.wide = wide_present ? 1 : 0;
+            remix_source.x = (int)di.display_x;
+            remix_source.y = (int)di.display_y;
+            remix_source.w = remix_source.out_w = (int)present_w;
+            remix_source.h = remix_source.out_h = (int)h;
+            remix_source.out_w *= active_scale;
+            remix_source.out_h *= active_scale;
+            remix_source.native_w = (int)w;
+        }
+#endif
 
     }
 
@@ -12740,7 +12757,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     if (psx_remix_active() && src_w > 0 && src_h > 0) {
         int remix_w = 0, remix_h = 0;
         if (const uint32_t* remixed = psx_remix_process(
-                sdl_pixel_buf, (size_t)src_w, src_w, src_h, 0, &remix_w, &remix_h)) {
+                sdl_pixel_buf, (size_t)src_w, src_w, src_h, 0,
+                remix_source.w ? &remix_source : nullptr, &remix_w, &remix_h)) {
             present_pixels = remixed;
             src.w = remix_w;
             src.h = remix_h;

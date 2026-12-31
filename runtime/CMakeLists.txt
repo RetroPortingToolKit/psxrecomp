@@ -2668,7 +2668,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     # docs/VISUAL_REMIX.md). Each test compiles the adapter against one core.
     if(PSX_ENABLE_VISUAL_REMIX)
         function(psx_visual_remix_test target source core)
-            add_executable(${target} tests/${source} src/psx_remix.c ${ARGN})
+            add_executable(${target} tests/${source} src/psx_remix.c src/psx_remix_depth.c
+                ${ARGN})
             target_include_directories(${target} PRIVATE include)
             target_compile_features(${target} PRIVATE cxx_std_17)
             target_compile_definitions(${target} PRIVATE PSX_ENABLE_VISUAL_REMIX=1
@@ -2679,6 +2680,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         psx_visual_remix_test(visual_remix_capture_test test_visual_remix_capture.cpp
             recomp-remix-api::headers)
         add_test(NAME visual_remix_capture_test COMMAND visual_remix_capture_test)
+        psx_visual_remix_test(visual_remix_depth_test test_visual_remix_depth.cpp
+            recomp-remix-api::headers)
+        add_test(NAME visual_remix_depth_test COMMAND visual_remix_depth_test)
         psx_visual_remix_test(visual_remix_stub_test test_visual_remix_adapter.cpp
             recomp-remix-api::stub)
         target_compile_definitions(visual_remix_stub_test PRIVATE RRMX_TEST_CORE=0

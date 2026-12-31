@@ -52,6 +52,7 @@ static void expect(int ok, const char *message) {
     if (!ok) { fprintf(stderr, "FAIL: %s; events=%s cpu=%04x fbo=%04x\n", message, events, cpu, fbo); exit(1); }
 }
 #define DCLR_FILL 1
+#define PSX_REMIX_DEPTH(...) ((void)0) /* Visual Remix tee, not under test here */
 #define DEPTH_REQUEST_CLEAR(reason) ((void)(reason))
 static int gpu_display_is_depth24(void) { return (int)display_depth; }
 static int ctx_depth24(void) { return gpu_display_is_depth24(); }

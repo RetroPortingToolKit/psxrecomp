@@ -15,7 +15,52 @@ static void gl_remix_release(void) {
     s_remix_tw = s_remix_th = 0;
 }
 
-static void gl_remix_present(int lx, int ly, int lw, int lh) {
+/* The renderer state a draw is made with, for psx_remix_depth.c. */
+static void gl_remix_target(PsxRemixTarget *t) {
+    NativeWideSplit split;
+    t->area[0] = s_area_x1; t->area[1] = s_area_y1;
+    t->area[2] = s_area_x2; t->area[3] = s_area_y2;
+    t->window[0] = s_tw_mask_x; t->window[1] = s_tw_mask_y;
+    t->window[2] = s_tw_off_x;  t->window[3] = s_tw_off_y;
+    t->semi = s_semi_en;
+    /* Split-screen panes are not followed: their wide picture stays flat. */
+    const int wide = g_wide_cur && g_wide_w > 0 && !wide_split_layout(&split);
+    t->wide_base = wide ? g_wide_cur_base : -1;
+    t->wide_w = g_wide_w;
+    t->wide_dx = wide ? wide_dx() : 0;
+}
+static void gl_remix_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
+                              const PsxRemixTexture *tex) {
+    const int x[3] = { x0, x1, x2 }, y[3] = { y0, y1, y2 };
+    PsxRemixTarget t;
+    gl_remix_target(&t);
+    psx_remix_depth_triangle(&t, x, y, tex, NULL);
+}
+static void gl_remix_rect(int x, int y, int w, int h, const PsxRemixTexture *tex) {
+    PsxRemixTarget t;
+    gl_remix_target(&t);
+    psx_remix_depth_rect(&t, x, y, w, h, tex);
+}
+static void gl_remix_line(int x0, int y0, int x1, int y1) {
+    PsxRemixTarget t;
+    gl_remix_target(&t);
+    psx_remix_depth_line(&t, x0, y0, x1, y1);
+}
+static void gl_remix_projected(const PSXProjectedVertex v[3], const int x[3], const int y[3],
+                               uint16_t page, uint16_t cx, uint16_t cy, int semi) {
+    const float z[3] = { (float)v[0].z, (float)v[1].z, (float)v[2].z };
+    PsxRemixTexture tex = { { 0 }, { 0 }, cx, cy, page };
+    PsxRemixTarget t;
+    for (int i = 0; i < 3; i++) { tex.u[i] = (int)v[i].u; tex.v[i] = (int)v[i].v; }
+    gl_remix_target(&t);
+    t.semi = semi >= 0;
+    psx_remix_depth_triangle(&t, x, y, &tex, z);
+}
+
+/* dx, dy, w, h: the display rect the present showed in lx, ly, lw, lh. */
+static void gl_remix_present(int path, int dx, int dy, int w, int h,
+                             int lx, int ly, int lw, int lh) {
+    const int full_x = lx, full_y = ly, full_w = lw, full_h = lh;
     if (!s_ctx || !post_clip_rect(&lx, &ly, &lw, &lh, 1)) return;
     uint32_t *window = psx_remix_window_buffer(lw, lh);
     if (!window) return;
@@ -38,7 +83,16 @@ static void gl_remix_present(int lx, int ly, int lw, int lh) {
     p_glBindBuffer(0x88EB /* PIXEL_PACK_BUFFER */, (GLuint)pack_buffer);
 
     int ow = 0, oh = 0;
-    const uint32_t *out = psx_remix_process(window, (size_t)lw, lw, lh, 1, &ow, &oh);
+    const PsxRemixSource source = {
+        .wide = path == GL_PRES_WIDE, .x = dx, .y = dy, .w = w, .h = h,
+        .native_w = path == GL_PRES_WIDE ? w - 2 * g_wide_off : w,
+        .out_x = full_x - lx, .out_y = (ly + lh) - (full_y + full_h),
+        .out_w = full_w, .out_h = full_h };
+    /* Movies and pictures the CPU composed, and in-between pictures, have no
+     * single place in VRAM that describes them. */
+    const int known = path == GL_PRES_VRAM || path == GL_PRES_WIDE;
+    const uint32_t *out = psx_remix_process(window, (size_t)lw, lw, lh, 1,
+                                            known ? &source : NULL, &ow, &oh);
     if (!out) return;                            /* the stock image stays */
 
     GLint unpack_buffer = 0, unpack_row = 0, unpack_align = 4, active = 0, binding = 0;

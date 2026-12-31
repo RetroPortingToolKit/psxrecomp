@@ -12,6 +12,7 @@
  * (a requested backend that fails to initialize falls back to software). */
 
 #include <stdint.h>
+#include "psx_remix_depth.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +74,11 @@ void gr_set_dither(int enabled);
  * backend with a PGXP depth buffer / perspective-correct colour uses it;
  * enabled == 0 (every 2D or unproven polygon) keeps the faithful path. */
 void gr_set_depth_triangle(int enabled, float z0, float z1, float z2);
+#ifdef PSX_ENABLE_VISUAL_REMIX
+/* What gpu.c knows about the next draws, for an enabled remix package
+ * (psx_remix_depth.h). prim NULL: which vertices the next triangle uses. */
+void gr_remix_prim(const PsxRemixPrim *prim, int a, int b, int c);
+#endif
 
 /* Primitives */
 void gr_fill_rect(int x, int y, int w, int h, uint16_t color);
@@ -257,6 +263,10 @@ typedef struct GpuRenderBackend {
                                int raw, int semi);
     /* Appended: gr_display_mode_changed. NULL = nothing to hand over. */
     void (*display_mode_changed)(void);
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* Appended: gr_remix_prim. NULL = no depth for a remix package. */
+    void (*remix_prim)(const PsxRemixPrim *prim, int a, int b, int c);
+#endif
 } GpuRenderBackend;
 
 enum { GR_HD_NOTE_INVALIDATE = 0, GR_HD_NOTE_TRACK_UPLOAD = 1,

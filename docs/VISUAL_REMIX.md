@@ -88,8 +88,9 @@ the package.
 - With no remix package enabled: nothing is created, logged or allocated. Each
   present-time hook is one null check.
 - With a package enabled: the finished ARGB8888 picture is handed to the core
-  at present time (`RECOMP_REMIX_MODE_3D`, with the picture size and an empty
-  draw list every frame) and the core's picture is shown instead. The core may
+  at present time (`RECOMP_REMIX_MODE_3D`, with the picture size, its depth, a
+  mask of the HUD and an empty draw list every frame) and the core's picture is
+  shown instead. The core may
   return a larger picture; it is fitted to the same game rectangle.
 - Where it hooks, by picture backend:
 
@@ -103,15 +104,73 @@ the package.
   display-rate replay extras and scanout motion step aside, so every image
   that reaches the window went through the core. Post effects, the on-screen
   display, bezel artwork and hold-last still apply on top or around it.
-- The guest GPU, VRAM, the renderers' draw paths and their readbacks are not
-  changed.
+- The guest GPU, VRAM, the pictures the renderers draw and their readbacks are
+  not changed.
+
+## Depth and the HUD mask
+
+The PS1 has no Z buffer. What it has is the screen Z (SZ) the GTE computes for
+every vertex it projects, and the PGXP dataflow shadow already ties that value
+to the vertex word a GP0 packet carries. While a package is active:
+
+- `gpu.c` looks up the SZ of each polygon and line vertex by packet address
+  (`gte_precision_load_word`, which only answers when the stored word still
+  matches). The shadow is switched on for this, without geometry correction,
+  texture correction or precise culling, so nothing the guest can read changes.
+- The renderer repeats each draw into a picture of depths in host memory
+  (`psx_remix_depth.c`), in VRAM coordinates and in its own drawing order, on
+  the render thread when there is one. Drawing offset and area, texture windows,
+  transparent texels, fills, uploads and copies are followed. Each framebuffer
+  keeps its own depths, so a presented picture always gets the depths of the
+  draws that made it. Native-wide surfaces are followed with their margins.
+- `depth_01` is `1 - H / SZ`, with H the GTE projection plane distance: 0 at the
+  plane where one unit is one pixel, and nearer, and 1 at infinity. A pixel
+  nothing was drawn to is 1. The depths have one sample per native pixel and
+  are enlarged to the size of the submitted picture.
+
+A draw without a GTE origin (a sprite, a rectangle, a flat polygon) is placed by
+these facts, never by its colours:
+
+| Where it is drawn | What is submitted |
+| --- | --- |
+| Before the first 3D draw of the frame | The backdrop: depth 1 |
+| Among the 3D draws of an ordering table | The depth of its table entry, on the scale the 3D draws of the same table give; without a usable scale, the depth of the 3D draw before it |
+| After all 3D draws, outside that table, or in its nearest entry | The HUD: `hud_mask_argb` is set, and the scene's depth stays underneath |
+
+The nearest entry is the last one before the end marker, or the last one in use.
+In the second case a polygon only counts as HUD when the title config names its
+sprite functions (`[widescreen]` `sprite_tag_funcs`), because it could be a sprite
+close to the camera. A named sprite drawn as a polygon is always part of the
+world. A blended rectangle over the whole drawing area is a fade, not HUD.
+
+A picture is submitted flat, 0 everywhere and with no mask, when it shows no 3D
+scene (less than a sixteenth of it is GTE geometry: menus, boot logos), and when
+it is not one plain part of VRAM: movies and other CPU-composed pictures,
+source-geometry presents, split-screen panes and cropped views.
 
 ## Limits and safety
 
-- Frame only. The PS1 GPU receives screen-space primitives with no depth,
-  camera matrices or mesh identity, and no existing read-only seam in the GPU
-  path can describe draws correctly, so no `RrmxDrawCall3D` list, depth, matrix
-  or HUD mask is submitted.
+- No draw list. The PS1 GPU receives screen-space primitives with no camera
+  matrices or mesh identity, so no `RrmxDrawCall3D` list and no matrices are
+  submitted.
+- The depth is as good as the link from a packet to the GTE. A game that builds
+  its vertices on the CPU, or changes them after the GTE, has draws without a
+  GTE origin, and they are placed by the table above. A game that never uses
+  the GTE is always flat.
+- A HUD drawn between the 3D draws, or in a table entry that is not the nearest
+  one, is not in the mask: it gets the depth of its entry. The other way round,
+  a sprite drawn as a plain rectangle in the nearest entry is masked.
+- Named sprite functions are only followed while widescreen is on. In 4:3 the
+  parts of a HUD drawn as polygons (in Tomba! the upper and lower edge of a speech
+  box) are not in the mask and get the depth of their entry, which is a near one.
+- Blended 3D polygons (water, glass) keep the depth of what is behind them.
+  Polylines and texels the GPU drew itself are not followed exactly: the first
+  are left out, the second count as opaque.
+- Depth edges are native pixels. At a higher internal resolution a polygon edge
+  in the picture can be up to one native pixel away from its edge in the depth.
+- Tried in one game, Tomba!: boot, title, the first field, its HUD and speech
+  boxes, with the OpenGL renderer in native widescreen and in 4:3, and with
+  the software renderer. Other games are not tested, nor are movies with a real core.
 - Presentation only. Nothing here reads or writes guest memory, advances a
   device, or is saved in a state. Game logic, saves, replays, netplay digests
   and VRAM screenshots see the unmodified picture. A capture of the composed
@@ -132,8 +191,8 @@ the package.
   renderer has stopped. The exits that leave through `std::exit` end the
   process without destroying it, as they do for the OpenGL renderer.
 - The OpenGL hook reads the window back on the thread that presents, once per
-  presented image, at window resolution. That costs time only while a remix
-  package is enabled.
+  presented image, at window resolution, and the depths are drawn on the CPU.
+  That costs time and memory only while a remix package is enabled.
 - The framework shows no build version text of its own (the lobby version is
   a matchmaking key and is left alone). `psx_remix_format_build_version` gives
   a title that shows one the core's tag (`1.2.3+remix-core-1.0.2`) when a core
@@ -143,8 +202,12 @@ the package.
 
 Registered in `runtime/CMakeLists.txt` when the option is on:
 
-- `visual_remix_capture_test`: a recording core. Nothing while inactive, the
-  frame-only submission per picture and per size, read-only input, row stride
+- `visual_remix_depth_test`: a recording core and the draws of small scenes.
+  Depth by SZ, backdrop, sprites by table entry, HUD mask, double buffers, wide
+  surfaces, transparent texels, copies, clipped and enlarged pictures, and the
+  pictures that must be flat.
+- `visual_remix_capture_test`: a recording core. Nothing while inactive, one
+  submission per picture and per size, read-only input, row stride
   and bottom-up readbacks, both output routes, device loss, shutdown order and
   the netplay rule.
 - `visual_remix_stub_test`: the default link. Notice path and untouched

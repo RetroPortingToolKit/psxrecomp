@@ -11,15 +11,17 @@
  * probe. With no remix package enabled nothing is logged or allocated and the
  * present-time hooks are one null check.
  *
- * The picture is handed over as a finished frame (RECOMP_REMIX_MODE_3D with
- * no draw list): the PS1 GPU receives screen-space primitives with no depth,
- * matrices or mesh identity, so no read-only seam can describe draws
- * correctly. */
+ * The picture is handed over as a finished frame (RECOMP_REMIX_MODE_3D) with
+ * its depth and a mask of the HUD (psx_remix_depth.h) and no draw list: the
+ * PS1 GPU receives screen-space primitives with no matrices or mesh identity,
+ * so no read-only seam can describe draws correctly. */
 #ifndef PSX_REMIX_H
 #define PSX_REMIX_H
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "psx_remix_depth.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,12 +49,15 @@ int psx_remix_active(void);
 
 /* Process one finished ARGB8888 picture on the thread that presents it. The
  * input is never modified. bottom_up says the first input row is the bottom
- * one (an OpenGL readback). Returns the remixed picture, top row first, with
+ * one (an OpenGL readback). source says which part of VRAM or of a wide
+ * surface the picture shows; NULL when that cannot be told, or when it is a
+ * movie, and the picture is then described as flat. Returns the remixed picture, top row first, with
  * its size and a stride of exactly *out_width pixels, or NULL when inactive
  * or when the core produced nothing, so ordinary presentation continues. The
  * pointer stays valid until the next call or psx_remix_shutdown(). */
 const uint32_t *psx_remix_process(const uint32_t *argb, size_t stride_pixels,
                                   int width, int height, int bottom_up,
+                                  const PsxRemixSource *source,
                                   int *out_width, int *out_height);
 
 /* A width*height scratch picture for a presenter that has to read its image

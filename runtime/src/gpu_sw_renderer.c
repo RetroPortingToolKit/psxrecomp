@@ -2075,3 +2075,25 @@ int sw_state_load(const void *in, size_t size) {
     if (g_hr) memcpy(g_hr, p, (size_t)g_hr_w * g_hr_h * sizeof(uint16_t));
     return 1;
 }
+
+#ifdef PSX_ENABLE_VISUAL_REMIX
+/* The state a draw is made with, for psx_remix_depth.c. */
+void sw_remix_target(PsxRemixTarget *t) {
+    NativeWideSplit split;
+    t->area[0] = g_clip_x1; t->area[1] = g_clip_y1;
+    t->area[2] = g_clip_x2; t->area[3] = g_clip_y2;
+    t->window[0] = g_tw_mask_x; t->window[1] = g_tw_mask_y;
+    t->window[2] = g_tw_off_x;  t->window[3] = g_tw_off_y;
+    t->semi = g_semi_trans_enabled;
+    /* Split-screen panes are not followed: their wide picture stays flat. */
+    const int wide = g_wide_cur && g_wide_w > 0 && !wide_split_layout(&split);
+    t->wide_base = wide ? g_wide_cur_base : -1;
+    t->wide_w = g_wide_w;
+    t->wide_dx = wide ? wide_dx() : 0;
+}
+void sw_remix_clear_margins(int base_x, int y, int h, int sides) {
+    if (g_wide_off <= 0) return;
+    if (sides & 1) psx_remix_depth_wide_clear(base_x, y, h, 0, g_wide_off);
+    if (sides & 2) psx_remix_depth_wide_clear(base_x, y, h, g_wide_w - g_wide_off, g_wide_w);
+}
+#endif

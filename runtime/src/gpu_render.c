@@ -165,6 +165,37 @@ void gr_refresh_backend(void) {
     }
 }
 
+#ifdef PSX_ENABLE_VISUAL_REMIX
+/* The software renderer's draws, described for an enabled remix package. The
+ * OpenGL backend does the same in its own drawing order. */
+static int remix_sw(PsxRemixTarget *t) {
+    if (!psx_remix_depth_on() || g_effective != GR_BACKEND_SOFTWARE) return 0;
+    sw_remix_target(t);
+    return 1;
+}
+static void remix_triangle(int x0, int y0, int x1, int y1, int x2, int y2,
+                           const PsxRemixTexture *tex) {
+    const int x[3] = { x0, x1, x2 }, y[3] = { y0, y1, y2 };
+    PsxRemixTarget t;
+    if (remix_sw(&t)) psx_remix_depth_triangle(&t, x, y, tex, NULL);
+}
+static void remix_rect(int x, int y, int w, int h, const PsxRemixTexture *tex) {
+    PsxRemixTarget t;
+    if (remix_sw(&t)) psx_remix_depth_rect(&t, x, y, w, h, tex);
+}
+static void remix_line(int x0, int y0, int x1, int y1) {
+    PsxRemixTarget t;
+    if (remix_sw(&t)) psx_remix_depth_line(&t, x0, y0, x1, y1);
+}
+void gr_remix_prim(const PsxRemixPrim *prim, int a, int b, int c) {
+    if (g_b->remix_prim) g_b->remix_prim(prim, a, b, c);
+    else if (!psx_remix_depth_on() || g_effective != GR_BACKEND_SOFTWARE) return;
+    else if (prim) psx_remix_depth_prim(prim);
+    else psx_remix_depth_vertices(a, b, c);
+}
+#endif
+#define REMIX_SW(call) PSX_REMIX_DEPTH(if (g_effective == GR_BACKEND_SOFTWARE) { call; })
+
 /* ---- Dispatch wrappers (one line each; forward to the active backend) ---- */
 void gr_init(uint16_t *vram)                         { gpu_hd_textures_set_vram(vram); g_b->init(vram); g_hd_texture_window = 0; g_hd_semi = g_hd_perspective = 0; }
 void gr_set_scale(int scale)                         { g_b->set_scale(scale); }
@@ -192,8 +223,9 @@ void gr_set_depth_triangle(int enabled, float z0, float z1, float z2) {
     if (g_b->set_depth_triangle)
         g_b->set_depth_triangle(enabled, z0, z1, z2);
 }
-void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  { g_b->fill_rect(x, y, w, h, c); hd_note(GR_HD_NOTE_INVALIDATE, x, y, w, h, NULL); }
+void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  { REMIX_SW(psx_remix_depth_clear(x, y, w, h, NULL, c)); g_b->fill_rect(x, y, w, h, c); hd_note(GR_HD_NOTE_INVALIDATE, x, y, w, h, NULL); }
 void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
+    REMIX_SW(psx_remix_depth_copy(sx, sy, dx, dy, w, h));
     if (!gpu_hd_textures_active()) { g_b->copy_rect(sx, sy, dx, dy, w, h); return; }
     if (g_b->hd_texture_note) {
         /* Pre/post copy observations against the backend's own VRAM. */
@@ -209,12 +241,14 @@ void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     gpu_hd_textures_end_copy();
 }
 void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
+    PSX_REMIX_DEPTH(remix_triangle(x0, y0, x1, y1, x2, y2, NULL));
     g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
 }
 void gr_draw_gouraud_triangle(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1,
                               int x2, int y2, uint32_t c2) {
+    PSX_REMIX_DEPTH(remix_triangle(x0, y0, x1, y1, x2, y2, NULL));
     g_b->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
@@ -223,6 +257,8 @@ void gr_draw_textured_triangle(int x0, int y0, int u0, int v0, int x1, int y1, i
                                int x2, int y2, int u2, int v2,
                                uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     hd_observe_triangle(x0,y0,u0,v0,x1,y1,u1,v1,x2,y2,u2,v2,clut_x,clut_y,texpage);
+    PSX_REMIX_DEPTH(remix_triangle(x0, y0, x1, y1, x2, y2,
+        &(PsxRemixTexture){ { u0, u1, u2 }, { v0, v1, v2 }, clut_x, clut_y, texpage }));
     g_b->draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2,
                                 clut_x, clut_y, texpage);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
@@ -234,26 +270,33 @@ void gr_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, uint32_t c
                                       uint16_t clut_x, uint16_t clut_y,
                                       uint16_t texpage, int raw) {
     hd_observe_triangle(x0,y0,u0,v0,x1,y1,u1,v1,x2,y2,u2,v2,clut_x,clut_y,texpage);
+    PSX_REMIX_DEPTH(remix_triangle(x0, y0, x1, y1, x2, y2,
+        &(PsxRemixTexture){ { u0, u1, u2 }, { v0, v1, v2 }, clut_x, clut_y, texpage }));
     g_b->draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1,
                                        x2, y2, u2, v2, c2, clut_x, clut_y, texpage, raw);
     hd_invalidate_triangle(x0, y0, x1, y1, x2, y2);
     g_hd_perspective = 0;
 }
-void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t c) { g_b->draw_flat_rect(x, y, w, h, c); if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1); }
+void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t c) { PSX_REMIX_DEPTH(remix_rect(x, y, w, h, NULL)); g_b->draw_flat_rect(x, y, w, h, c); if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1); }
 void gr_draw_textured_rect(int x, int y, int w, int h, int u, int v,
                            uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     hd_observe_rect(u,v,u+w,v+h,clut_x,clut_y,texpage);
+    PSX_REMIX_DEPTH(remix_rect(x, y, w, h,
+        &(PsxRemixTexture){ { u, u + w }, { v, v + h }, clut_x, clut_y, texpage }));
     g_b->draw_textured_rect(x, y, w, h, u, v, clut_x, clut_y, texpage);
     if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1);
 }
 void gr_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, int v0, int u1, int v1,
                                   uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     hd_observe_rect(u0,v0,u1,v1,clut_x,clut_y,texpage);
+    PSX_REMIX_DEPTH(remix_rect(x, y, w, h,
+        &(PsxRemixTexture){ { u0, u1 }, { v0, v1 }, clut_x, clut_y, texpage }));
     g_b->draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, clut_x, clut_y, texpage);
     if (w > 0 && h > 0) hd_invalidate_draw(x,y,x+w-1,y+h-1);
 }
-void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t c) { g_b->draw_line(x0, y0, x1, y1, c); hd_invalidate_triangle(x0,y0,x1,y1,x1,y1); }
+void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t c) { PSX_REMIX_DEPTH(remix_line(x0, y0, x1, y1)); g_b->draw_line(x0, y0, x1, y1, c); hd_invalidate_triangle(x0,y0,x1,y1,x1,y1); }
 void gr_draw_shaded_line(int x0, int y0, uint32_t c0, int x1, int y1, uint32_t c1) {
+    PSX_REMIX_DEPTH(remix_line(x0, y0, x1, y1));
     g_b->draw_shaded_line(x0, y0, c0, x1, y1, c1);
     hd_invalidate_triangle(x0,y0,x1,y1,x1,y1);
 }
@@ -272,9 +315,9 @@ void gr_vram_upload_commit(int x, int y, int w, int h, const uint16_t *d) {
     if (g_b->vram_upload_open) g_b->vram_upload_open(0);
 }
 void gr_vram_upload_set_open(int open) { if (g_b->vram_upload_open) g_b->vram_upload_open(open ? 1 : 0); }
-void gr_vram_write(int x, int y, uint16_t pixel)     { g_b->vram_write(x, y, pixel); hd_note(GR_HD_NOTE_INVALIDATE, x, y, 1, 1, NULL); }
+void gr_vram_write(int x, int y, uint16_t pixel)     { REMIX_SW(psx_remix_depth_clear(x, y, 1, 1, &pixel, 0)); g_b->vram_write(x, y, pixel); hd_note(GR_HD_NOTE_INVALIDATE, x, y, 1, 1, NULL); }
 uint16_t gr_vram_read(int x, int y)                  { return g_b->vram_read(x, y); }
-void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  { g_b->vram_transfer_in(x, y, w, h, d); hd_note(GR_HD_NOTE_TRACK_UPLOAD, x, y, w, h, d); }
+void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  { REMIX_SW(psx_remix_depth_clear(x, y, w, h, d, 0)); g_b->vram_transfer_in(x, y, w, h, d); hd_note(GR_HD_NOTE_TRACK_UPLOAD, x, y, w, h, d); }
 void gr_vram_transfer_out(int x, int y, int w, int h, uint16_t *d)       { g_b->vram_transfer_out(x, y, w, h, d); }
 void gr_set_draw_area(int x1, int y1, int x2, int y2){ g_b->set_draw_area(x1, y1, x2, y2); }
 void gr_get_draw_area(int *x1, int *y1, int *x2, int *y2) { g_b->get_draw_area(x1, y1, x2, y2); }
@@ -295,9 +338,11 @@ void gr_wide_disable_target(void) {
     if (g_b->wide_disable_target) g_b->wide_disable_target();
 }
 void gr_wide_clear(int base_x, int y, int h, uint16_t color) {
+    REMIX_SW(psx_remix_depth_wide_clear(base_x, y, h, 0, 0));
     if (g_b->wide_clear) g_b->wide_clear(base_x, y, h, color);
 }
 void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) {
+    REMIX_SW(sw_remix_clear_margins(base_x, y, h, sides));
     if (g_b->wide_clear_margins)
         g_b->wide_clear_margins(base_x, y, h, color, sides);
 }

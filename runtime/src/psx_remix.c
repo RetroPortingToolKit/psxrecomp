@@ -10,6 +10,7 @@
  *   - With no remix package enabled: no probe, no log line, no allocation, and
  *     psx_remix_process() returns on one null check. */
 #include "psx_remix.h"
+#include "psx_remix_depth.h"
 
 #include "psx_netplay.h"
 #include "recomp_remix_api.h"
@@ -27,8 +28,8 @@ static _Atomic(RrmxContext *) s_ctx;
 static int s_session_netplay;
 /* Present-thread buffers. The core may keep s_frame as its output until the
  * next frame, so both are released only after the context is destroyed. */
-static uint32_t *s_frame, *s_window;
-static size_t s_frame_cap, s_window_cap;
+static uint32_t *s_frame, *s_window, *s_mask, *s_depth;   /* s_depth holds floats */
+static size_t s_frame_cap, s_window_cap, s_mask_cap, s_depth_cap;
 
 static uint32_t *remix_grow(uint32_t **buffer, size_t *cap, int width, int height) {
     if (width <= 0 || height <= 0 || width > RECOMP_REMIX_MAX_OUTPUT_DIM ||
@@ -49,6 +50,7 @@ static uint32_t *remix_grow(uint32_t **buffer, size_t *cap, int width, int heigh
 static void remix_device_loss(void) {
     RrmxContext *ctx = atomic_exchange(&s_ctx, NULL);
     if (!ctx) return;
+    psx_remix_depth_pause();
     rrmx_api_destroy(ctx);
     fprintf(stderr, "[psx_remix] Visual Remix disabled after GPU device loss. Running normally.\n");
 }
@@ -99,6 +101,8 @@ int psx_remix_activate_package(const char *game_id, const char *display_name,
             fprintf(stderr, "[psx_remix] package disabled: %s\n", message);
         return status == RRMX_STATUS_OK ? (int)RRMX_STATUS_INVALID_ARGUMENT : (int)status;
     }
+    /* Without memory for the depths every picture is described as flat. */
+    (void)psx_remix_depth_start();
     atomic_store(&s_ctx, ctx);
     return RRMX_STATUS_OK;
 }
@@ -114,6 +118,7 @@ uint32_t *psx_remix_window_buffer(int width, int height) {
 
 const uint32_t *psx_remix_process(const uint32_t *argb, size_t stride_pixels,
                                   int width, int height, int bottom_up,
+                                  const PsxRemixSource *source,
                                   int *out_width, int *out_height) {
     RrmxContext *ctx = atomic_load(&s_ctx);
     if (!ctx) return NULL;
@@ -123,18 +128,30 @@ const uint32_t *psx_remix_process(const uint32_t *argb, size_t stride_pixels,
         stride_pixels < (size_t)width)
         return NULL;
     uint32_t *frame = remix_grow(&s_frame, &s_frame_cap, width, height);
-    if (!frame) return NULL;
+    uint32_t *mask = remix_grow(&s_mask, &s_mask_cap, width, height);
+    float *depth = (float *)remix_grow(&s_depth, &s_depth_cap, width, height);
+    if (!frame || !mask || !depth) return NULL;
     /* The finished picture is opaque; a window readback carries no alpha. */
     for (int y = 0; y < height; y++) {
         const uint32_t *src = argb + (size_t)(bottom_up ? height - 1 - y : y) * stride_pixels;
         uint32_t *dst = frame + (size_t)y * (size_t)width;
         for (int x = 0; x < width; x++) dst[x] = src[x] | 0xFF000000u;
     }
-    /* Frame only: the size and an empty draw list, so nothing stale is kept. */
+    /* The depth of this very picture and the HUD over it. A picture that shows
+     * no 3D scene, or one the renderer cannot describe, is flat: 0 all over. */
+    int has_mask = 0, scene = 0;
+    if (source && psx_remix_depth_on()) {
+        scene = psx_remix_depth_picture(source, width, height, depth, mask, &has_mask);
+        psx_remix_depth_presented(source);
+    }
+    if (!scene) memset(depth, 0, (size_t)width * (size_t)height * sizeof(float));
     RrmxFrame3D meta;
     memset(&meta, 0, sizeof(meta));
     meta.width = width;
     meta.height = height;
+    meta.depth_01 = depth;
+    meta.depth_stride_floats = (size_t)width;
+    meta.hud_mask_argb = has_mask ? mask : NULL;
     rrmx_api_submit_frame_3d(ctx, &meta);
     if (!rrmx_api_on_frame_argb(ctx, frame, (size_t)width, width, height)) {
         const char *backend = rrmx_api_active_backend_name(ctx);
@@ -169,8 +186,11 @@ void psx_remix_shutdown(void) {
     /* Destroy the context BEFORE any host buffer it may still borrow. */
     RrmxContext *ctx = atomic_exchange(&s_ctx, NULL);
     if (ctx) rrmx_api_destroy(ctx);
+    psx_remix_depth_stop();
     free(s_frame);
     free(s_window);
-    s_frame = s_window = NULL;
-    s_frame_cap = s_window_cap = 0;
+    free(s_mask);
+    free(s_depth);
+    s_frame = s_window = s_mask = s_depth = NULL;
+    s_frame_cap = s_window_cap = s_mask_cap = s_depth_cap = 0;
 }

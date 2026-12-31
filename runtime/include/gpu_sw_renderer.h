@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "psx_remix_depth.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -122,6 +123,11 @@ void sw_vram_transfer_out(int x, int y, int w, int h, uint16_t* data);
 void sw_set_draw_area(int x1, int y1, int x2, int y2);
 void sw_get_draw_area(int *x1, int *y1, int *x2, int *y2);
 void sw_set_draw_offset(int x, int y);
+#ifdef PSX_ENABLE_VISUAL_REMIX
+/* The state a draw is made with, for an enabled remix package. */
+void sw_remix_target(PsxRemixTarget *t);
+void sw_remix_clear_margins(int base_x, int y, int h, int sides);
+#endif
 
 /* Native-wide compositor (see gpu_sw_renderer.c). Canonical VRAM stays faithful;
  * framebuffer draws are mirrored into independent wide surfaces keyed by buffer

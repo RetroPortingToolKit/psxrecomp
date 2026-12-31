@@ -1,6 +1,6 @@
 // Visual Remix adapter (psx_remix.c) against a recording core defined here.
 // Checks exactly what the adapter hands to a core and what it does around it:
-// nothing at all while inactive, a frame-only 3D submission per picture, the
+// nothing at all while inactive, one 3D submission per picture, the
 // read-only input, both output routes, GPU device loss and the netplay rule.
 #include "psx_remix.h"
 
@@ -53,6 +53,7 @@ struct Spy {
     size_t stride = 0;
     int width = 0, height = 0;
     RrmxFrame3D meta{};
+    std::vector<float> depth;          // the depths it lent with the last submission
     bool meta_null = false;
     bool meta_before_frame = false;    // the 3D submission came first, every frame
     int metas_at_frame = 0;
@@ -123,7 +124,13 @@ void rrmx_api_submit_frame_3d(RrmxContext* ctx, const RrmxFrame3D* frame) {
     if (ctx != &g_context) return;
     ++spy.metas;
     spy.meta_null = frame == nullptr;
-    if (frame) spy.meta = *frame;
+    if (!frame) return;
+    spy.meta = *frame;
+    spy.depth.clear();
+    for (int y = 0; frame->depth_01 && y < frame->height; ++y) {
+        const float* row = frame->depth_01 + size_t(y) * frame->depth_stride_floats;
+        spy.depth.insert(spy.depth.end(), row, row + frame->width);
+    }
 }
 bool rrmx_api_on_frame_argb(RrmxContext* ctx, uint32_t* pixels, size_t stride_pixels,
                             int width, int height) {
@@ -179,10 +186,15 @@ std::vector<uint32_t> test_picture(int stride, int h) {
     return p;
 }
 
-bool meta_is_frame_only(int w, int h) {
-    return !spy.meta_null && spy.meta.width == w && spy.meta.height == h &&
-           spy.meta.depth_01 == nullptr && spy.meta.depth_stride_floats == 0 &&
-           spy.meta.view_matrix_4x4 == nullptr && spy.meta.proj_matrix_4x4 == nullptr &&
+// Nothing was said about where this picture came from: flat and unmasked.
+bool meta_is_flat(int w, int h) {
+    if (spy.meta_null || spy.meta.width != w || spy.meta.height != h ||
+        !spy.meta.depth_01 || spy.meta.depth_stride_floats != size_t(w) ||
+        spy.depth.size() != size_t(w) * h)
+        return false;
+    for (float d : spy.depth)
+        if (d != 0.0f) return false;
+    return spy.meta.view_matrix_4x4 == nullptr && spy.meta.proj_matrix_4x4 == nullptr &&
            spy.meta.draws == nullptr && spy.meta.draw_count == 0 &&
            spy.meta.hud_mask_argb == nullptr;
 }
@@ -201,7 +213,7 @@ int main() {
 
     // ---- no package enabled: nothing is created, logged or allocated -------
     CHECK(!psx_remix_active());
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(w == 9 && h == 9);
     CHECK(psx_remix_window_buffer(W, H) == nullptr);
     psx_remix_begin_session(0);
@@ -223,14 +235,14 @@ int main() {
     CHECK(spy.package_root == "/packs/example" && spy.entry_file == "remix.json");
     CHECK(stderr_text().empty());
 
-    // ---- a picture: frame only, read-only input, output changed in place ---
+    // ---- a picture: flat depth, read-only input, output changed in place ---
     spy.output = Output::InPlace;
-    const uint32_t* out = psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h);
+    const uint32_t* out = psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h);
     CHECK(out != nullptr && w == W && h == H);
     CHECK(picture == original);                       // the input is never modified
     CHECK(spy.frames == 1 && spy.width == W && spy.height == H && spy.stride >= size_t(W));
     CHECK(spy.metas == 1 && spy.meta_before_frame);
-    CHECK(meta_is_frame_only(W, H));
+    CHECK(meta_is_flat(W, H));
     CHECK(spy.layer_calls == 0 && spy.sprite_calls == 0);  // a 3D console lists no 2D scene
     bool same = out != nullptr;
     for (int y = 0; same && y < H; ++y)
@@ -244,7 +256,7 @@ int main() {
 
     // ---- the core's own, larger output ------------------------------------
     spy.output = Output::Own;
-    out = psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h);
+    out = psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h);
     CHECK(out == spy.own.data() && w == W * 2 && h == H * 2);
     CHECK(spy.frame[0] == (original[0] | 0xFF000000u));
     CHECK(spy.frame[size_t(H - 1) * W + (W - 1)] ==
@@ -252,7 +264,7 @@ int main() {
     CHECK(picture == original);
 
     // ---- an OpenGL readback arrives bottom row first ----------------------
-    out = psx_remix_process(picture.data(), STRIDE, W, H, 1, &w, &h);
+    out = psx_remix_process(picture.data(), STRIDE, W, H, 1, nullptr, &w, &h);
     CHECK(out != nullptr);
     CHECK(spy.frame[0] == (original[size_t(H - 1) * STRIDE] | 0xFF000000u));
     CHECK(spy.frame[size_t(H - 1) * W + 5] == (original[5] | 0xFF000000u));
@@ -260,7 +272,7 @@ int main() {
     CHECK(window != nullptr);
     if (window) {
         for (int i = 0; i < 64 * 48; ++i) window[i] = uint32_t(i);
-        out = psx_remix_process(window, 64, 64, 48, 1, &w, &h);
+        out = psx_remix_process(window, 64, 64, 48, 1, nullptr, &w, &h);
         CHECK(out != nullptr && w == 128 && h == 96);
         CHECK(spy.frame[0] == (uint32_t(47 * 64) | 0xFF000000u));
         CHECK(window[100] == 100u);                   // the scratch is an input too
@@ -269,21 +281,21 @@ int main() {
     // ---- another picture size gets its own description, nothing stale -----
     const std::vector<uint32_t> wide = test_picture(512, 240);
     const int metas_before = spy.metas;
-    out = psx_remix_process(wide.data(), 512, 512, 240, 0, &w, &h);
+    out = psx_remix_process(wide.data(), 512, 512, 240, 0, nullptr, &w, &h);
     CHECK(out != nullptr && w == 1024 && h == 480);
     CHECK(spy.metas == metas_before + 1 && spy.meta_before_frame);
-    CHECK(meta_is_frame_only(512, 240));
-    out = psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h);
-    CHECK(out != nullptr && meta_is_frame_only(W, H) && spy.meta_before_frame);
+    CHECK(meta_is_flat(512, 240));
+    out = psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h);
+    CHECK(out != nullptr && meta_is_flat(W, H) && spy.meta_before_frame);
 
     // ---- refused input never reaches the core -----------------------------
     const int frames_before = spy.frames;
-    CHECK(psx_remix_process(nullptr, STRIDE, W, H, 0, &w, &h) == nullptr);
-    CHECK(psx_remix_process(picture.data(), STRIDE, 0, H, 0, &w, &h) == nullptr);
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, -1, 0, &w, &h) == nullptr);
-    CHECK(psx_remix_process(picture.data(), W - 1, W, H, 0, &w, &h) == nullptr);
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &h) == nullptr);
-    CHECK(psx_remix_process(picture.data(), STRIDE, RECOMP_REMIX_MAX_OUTPUT_DIM + 1, 1, 0,
+    CHECK(psx_remix_process(nullptr, STRIDE, W, H, 0, nullptr, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, 0, H, 0, nullptr, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, -1, 0, nullptr, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), W - 1, W, H, 0, nullptr, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, nullptr, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, RECOMP_REMIX_MAX_OUTPUT_DIM + 1, 1, 0, nullptr,
                             &w, &h) == nullptr);
     CHECK(psx_remix_window_buffer(0, 4) == nullptr);
     CHECK(spy.frames == frames_before);
@@ -291,7 +303,7 @@ int main() {
     // ---- the core produced nothing this frame: play goes on, remix stays --
     spy.result = false;
     spy.backend = "spy";
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(psx_remix_active() && spy.destroys == 0);
     CHECK(stderr_text().empty());
 
@@ -299,22 +311,22 @@ int main() {
     spy.result = true;
     g_netplay_active = 1;
     const int frames_offline = spy.frames, metas_offline = spy.metas;
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(spy.frames == frames_offline && spy.metas == metas_offline);
     g_netplay_active = 0;
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h) != nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h) != nullptr);
 
     // ---- GPU device loss: one line, context gone, play goes on ------------
     spy.result = false;
     spy.backend = "none";
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(!psx_remix_active());
     CHECK(spy.destroys == 1 && spy.live == 0);
     CHECK(stderr_text() ==
           "[psx_remix] Visual Remix disabled after GPU device loss. Running normally.\n");
     const int frames_lost = spy.frames;
     for (int i = 0; i < 3; ++i)
-        CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h) == nullptr);
+        CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(psx_remix_window_buffer(W, H) == nullptr);
     CHECK(spy.frames == frames_lost && spy.destroys == 1);
     CHECK(count_of(stderr_text(), "\n") == 1);
@@ -329,7 +341,7 @@ int main() {
     CHECK(psx_remix_activate_package("SLUS-00001", nullptr, "/packs/example", nullptr, 0) ==
           RRMX_STATUS_OK);
     CHECK(spy.display_name == "SLUS-00001");          // falls back to the game id
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h) != nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h) != nullptr);
     spy.frame_alive_at_destroy = false;
     psx_remix_shutdown();
     CHECK(spy.destroys == 2 && spy.live == 0 && spy.frame_alive_at_destroy);
@@ -370,7 +382,7 @@ int main() {
     CHECK(psx_remix_activate_package("A", "A", "/packs/a", error, sizeof(error)) ==
           PSX_REMIX_REFUSED_NETPLAY);
     CHECK(spy.creates == creates_before && !psx_remix_active());
-    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, &w, &h) == nullptr);
+    CHECK(psx_remix_process(picture.data(), STRIDE, W, H, 0, nullptr, &w, &h) == nullptr);
     CHECK(count_of(stderr_text(), "\n") == lines_offline + 1);
     CHECK(count_of(stderr_text(),
                    "[psx_remix] Visual Remix is off in netplay. Running normally.\n") == 1);

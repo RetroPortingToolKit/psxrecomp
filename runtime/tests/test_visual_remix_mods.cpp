@@ -222,7 +222,7 @@ int main() {
     psx_remix_begin_session(0);
     mod_runtime_activate_plugins();
     check(!psx_remix_active(), "a disabled package activates nothing");
-    check(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) == nullptr,
+    check(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) == nullptr,
           "a disabled package leaves the picture alone");
     check(count_of(log_text(), "[psx_remix]") == 0, "a disabled package logs nothing");
     char text[64] = "x";
@@ -238,7 +238,7 @@ int main() {
     psx_remix_begin_session(0);
     mod_runtime_activate_plugins();
     check(psx_remix_active(), "an enabled package activates the remix");
-    check(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) != nullptr &&
+    check(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) != nullptr &&
               w == W * 2 && h == H * 2,
           "the sample pack doubles the picture");
     check(count_of(log_text(), "[psx_remix]") == 0, "a working package logs nothing");
@@ -256,7 +256,7 @@ int main() {
     check(PSXRecompV4::mod_runtime_commit({}, &error), error.c_str());
     mod_runtime_activate_plugins();   /* the reset callback alone must clear it */
     check(!psx_remix_active(), "a disabled package ends the remix");
-    check(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) == nullptr,
+    check(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) == nullptr,
           "the picture is stock again");
 
     /* A pack made for another game is refused by the core: one line. */
@@ -291,7 +291,7 @@ int main() {
     check(!psx_remix_active(), "a remix is never active in a match");
     check(count_of(log_text(), "[psx_remix] Visual Remix is off in netplay. Running normally.\n") == 1,
           "the refusal is logged once");
-    check(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) == nullptr,
+    check(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) == nullptr,
           "the match shows the stock picture");
     /* The same package offline is active as usual. */
     check(PSXRecompV4::mod_runtime_clear_for_netplay(&error), error.c_str());
@@ -303,7 +303,7 @@ int main() {
     check(psx_remix_active(), "offline the same package is active");
     /* A match that starts while a remix is still up shows the stock picture. */
     test_netplay_active = 1;
-    check(psx_remix_process(picture.data(), W, W, H, 0, &w, &h) == nullptr,
+    check(psx_remix_process(picture.data(), W, W, H, 0, nullptr, &w, &h) == nullptr,
           "no remixed picture while a match runs");
     test_netplay_active = 0;
     psx_remix_shutdown();
