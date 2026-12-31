@@ -231,11 +231,10 @@ Where that does not fit into the frame, the core runs beside the game:
   vblank and waits for the GPU each time. It steps aside while a remix is active,
   as it does for the render thread. `PSX_DISPLAY_RING=1` keeps it.
   In Tomba! at 1280x720 native widescreen on an RTX 4080 SUPER machine a field
-  frame takes 4 ms of work without a remix and 12.5 ms (95th percentile 14 to 15)
-  with one, 3.5 of them in the core, and keeps the full 59.94 Hz. A MacBook Air
-  (Apple silicon) does not: 33 ms with a remix and 19 without on a machine busy
-  with other work. There the game's own drawing, the core and the swap wait for
-  the same GPU one after the other.
+  frame takes 4 ms of work without a remix and 10 to 12.5 ms with one, about 3.5
+  of them in the core, and keeps the full 59.94 Hz the direct way. A MacBook Air
+  (Apple silicon) reaches 65 to 75 % that way. There the core runs beside the
+  game, a frame takes 7 ms of work and the full speed is kept.
 - The framework shows no build version text of its own (the lobby version is
   a matchmaking key and is left alone). `psx_remix_format_build_version` gives
   a title that shows one the core's tag (`1.2.3+remix-core-1.0.2`) when a core
