@@ -87,6 +87,7 @@ uint64_t g_diag_vk_tex_flushes_total;
 #endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include <vkhost/surface.h>
 #include "vk_shaders_spv.h"   /* generated: spv_geo_vert/frag, spv_geo_tex_vert/frag,
                                *            spv_pack_comp, spv_blit_vert/frag */
 
@@ -1748,53 +1749,37 @@ static int create_present_semaphores(void) {
 
 static int create_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
-    p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps);
+    if (p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps) != VK_SUCCESS)
+        return vk_die("vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed");
+    const uint32_t capacity = sizeof(s_sc_images) / sizeof(s_sc_images[0]);
+    if (caps.minImageCount > capacity) return vk_die("too many swapchain images required");
 
-    uint32_t fn = 0;
-    p_vkGetPhysicalDeviceSurfaceFormatsKHR(s_phys, s_surface, &fn, NULL);
-    if (fn > 16) fn = 16;
-    VkSurfaceFormatKHR fmts[16];
-    p_vkGetPhysicalDeviceSurfaceFormatsKHR(s_phys, s_surface, &fn, fmts);
-    VkSurfaceFormatKHR chosen = fmts[0];
-    for (uint32_t i = 0; i < fn; i++) {
-        if (fmts[i].format == VK_FORMAT_B8G8R8A8_UNORM &&
-            fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { chosen = fmts[i]; break; }
-    }
-    s_sc_format = chosen.format;
-
-    VkExtent2D ext = caps.currentExtent;
-    if (ext.width == 0xFFFFFFFFu) {
+    VkSwapchainCreateInfoKHR ci = {0};
+    ci.surface = s_surface;
+    if (caps.currentExtent.width == UINT32_MAX) {
         int w = 0, h = 0;
 #if defined(PSX_SDL3)
         SDL_GetWindowSizeInPixels(s_win, &w, &h);
 #else
         SDL_Vulkan_GetDrawableSize(s_win, &w, &h);
 #endif
-        ext.width = (uint32_t)w; ext.height = (uint32_t)h;
+        if (w <= 0 || h <= 0) return 0;
+        ci.imageExtent.width = (uint32_t)w;
+        ci.imageExtent.height = (uint32_t)h;
     }
-    s_sc_extent = ext;
-
-    uint32_t img_count = caps.minImageCount + 1;
     dp_read_env();
-    if (s_dp_env > 0) img_count += 1;   /* PSX_X_VK_PRESENT_THREAD: one image may wait in the present queue */
     ut_read_env();
-    if (s_ut_ok) img_count += 3;        /* PSX_X_VK_UNLOCKED_THREAD: sampler presents queued ahead */
-    if (img_count > 8) img_count = 8;   /* s_sc_images capacity */
-    if (caps.maxImageCount && img_count > caps.maxImageCount) img_count = caps.maxImageCount;
-
-    VkSwapchainCreateInfoKHR ci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
-    ci.surface = s_surface;
-    ci.minImageCount = img_count;
-    ci.imageFormat = chosen.format;
-    ci.imageColorSpace = chosen.colorSpace;
-    ci.imageExtent = ext;
-    ci.imageArrayLayers = 1;
-    ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform = caps.currentTransform;
-    ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    /* Reserve one extra image for a queued present, three for the sampler. */
+    ci.minImageCount = caps.minImageCount + 1 + (s_dp_env > 0) + (s_ut_ok ? 3 : 0);
+    if (ci.minImageCount > capacity) ci.minImageCount = capacity;
+    ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.presentMode = choose_present_mode();
-    ci.clipped = VK_TRUE;
+    VkResult plan = vkhost_plan_blit_swapchain(s_phys, &caps, p_vkGetPhysicalDeviceSurfaceFormatsKHR,
+                                              p_vkGetPhysicalDeviceFormatProperties, VKHOST_PREFER_BGRA8, &ci);
+    if (plan == VK_NOT_READY) return 0;
+    if (plan != VK_SUCCESS) return vk_die("no compatible Vulkan swapchain");
+    s_sc_format = ci.imageFormat;
+    s_sc_extent = ci.imageExtent;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     if (p_vkCreateSwapchainKHR(s_dev, &ci, NULL, &swapchain) != VK_SUCCESS)
         return vk_die("vkCreateSwapchainKHR failed");
@@ -4057,7 +4042,12 @@ static int wide_dx(void) {
 static void wide_free_all(void) {
     int any = 0;
     for (int i = 0; i < VK_WIDE_MAX_SURF; i++) any |= (s_wide_img[i] != VK_NULL_HANDLE);
-    if (any) p_vkQueueWaitIdle(s_queue);   /* surfaces may be referenced in flight */
+    if (any) {
+        /* The last batch can still reference these attachments in s_work_cb.
+         * Queue idle only covers submitted work. Finish recording it first. */
+        flush_work();
+        p_vkQueueWaitIdle(s_queue);
+    }
     for (int i = 0; i < VK_WIDE_MAX_SURF; i++) {
         if (s_wide_fb[i])      { p_vkDestroyFramebuffer(s_dev, s_wide_fb[i], NULL); s_wide_fb[i] = VK_NULL_HANDLE; }
         if (s_wide_view[i])    { p_vkDestroyImageView(s_dev, s_wide_view[i], NULL); s_wide_view[i] = VK_NULL_HANDLE; }
