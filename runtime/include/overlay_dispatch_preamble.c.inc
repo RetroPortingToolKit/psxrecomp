@@ -115,6 +115,9 @@ int psx_syscall(CPUState *cpu, uint32_t code) {
     overlay_flush_cycles();
     return g_cbs.psx_syscall(cpu, code);
 }
+void psx_break_static(CPUState *cpu, uint32_t code, uint32_t pc) {
+    g_cbs.psx_break_static(cpu, code, pc);
+}
 void psx_native_bad_entry(CPUState *cpu, uint32_t owner, uint32_t pc) {
     overlay_flush_cycles();
     if (g_cbs.psx_native_bad_entry) g_cbs.psx_native_bad_entry(cpu, owner, pc);

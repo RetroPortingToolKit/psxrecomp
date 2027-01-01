@@ -18,9 +18,10 @@
  * vector, a plain `j handler` included, is not entered.
  *
  * Only the interpreter calls this, and not for a BREAK in a branch delay slot
- * (EPC and BD would need the branch). A BREAK in statically compiled code
- * keeps the fatal report: its handler would return to EPC+4 in the middle of
- * a compiled function, which is neither an entry nor a call return.
+ * (EPC and BD would need the branch). A BREAK in statically compiled game code
+ * is counted, logged and passed over (psx_break_static, traps.c): its handler
+ * would return to EPC+4 in the middle of a compiled function, which is neither
+ * an entry nor a call return. In a compiled BIOS it keeps the fatal report.
  *
  * The run report counts the entries (`break_guest_vector`, kept in traps.c).
  *

@@ -37,6 +37,7 @@ int psx_get_in_exception(void) { return fx_in_exception; }
 
 int psx_break_enter_guest_vector(CPUState *cpu, uint32_t pc);
 void psx_break_guest_vector_stats(uint32_t out[3]);
+void psx_break_static_stats(uint32_t out[3]);
 
 static void guest_vector(void) {            /* lui k0,hi ; ori k0,k0,lo ; jr k0 */
     ram[0x80u / 4u] = 0x3C1A0000u | (HANDLER >> 16);
@@ -101,6 +102,20 @@ int main(void) {
     CHECK(psx_break_enter_guest_vector(&cpu, BREAK_PC_2) == 0);
     psx_break_guest_vector_stats(st);
     CHECK(st[0] == 2u && st[1] == BREAK_PC_1 && st[2] == 0xFB42u);
+
+    /* A BREAK in compiled code changes nothing in the CPU and is counted apart. */
+    CPUState before;
+    fresh(&cpu);
+    before = cpu;
+    psx_break_static_stats(st);
+    CHECK(st[0] == 0u);
+    psx_break_static(&cpu, 0x1C00u, BREAK_PC_2);
+    psx_break_static(&cpu, 0x1800u, BREAK_PC_1);
+    CHECK(memcmp(&cpu, &before, sizeof(cpu)) == 0);
+    psx_break_static_stats(st);
+    CHECK(st[0] == 2u && st[1] == BREAK_PC_2 && st[2] == 0x1C00u);
+    psx_break_guest_vector_stats(st);
+    CHECK(st[0] == 2u);
     puts("PASS: guest-vector BREAK entries are counted with the first PC and code");
     return 0;
 }

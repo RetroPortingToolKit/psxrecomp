@@ -40,6 +40,8 @@ def report_side(root):
         r'"    \\"first_code\\": \\"0x%05X\\"\\n"\s*'
         r'"  \},\\n",\s*bg\[0\], bg\[1\], bg\[2\]\);',
         report[call:])
+    assert re.search(r'psx_break_static_stats\(bg\);\s*append_fmt\(.*?\\"break_static\\"', report[call:], re.S), \
+        'the report must write "break_static" from its counters'
     assert fmt, 'the report must write "break_guest_vector": {"count", "first_pc", "first_code"} from the counters'
 
 
@@ -58,4 +60,4 @@ if __name__ == '__main__':
             build_and_run(args.cc, here, here.parent, opt, Path(root),
                           ['traps.c'], 'test_break_guest_vector_report.c')
     print('PASS: an interpreted BREAK passes through the guest vector and is counted; '
-          'static code keeps the exit (O0/O2)')
+          'a compiled BREAK is counted and passed over (O0/O2)')
