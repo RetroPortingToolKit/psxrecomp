@@ -51,6 +51,21 @@ int main() {
         std::fprintf(stderr, "valve pad classification failed\n");
         return 1;
     }
+    /* Keyboard seats own their keys in either seat, also after adopting a pad;
+     * netplay and shared development input reserve none. */
+    {
+        const int pad_keys[] = {2, 1}, keys_pad[] = {1, 2}, adopted_keys[] = {2, 1};
+        const bool none[] = {false, false}, first[] = {true, false};
+        if (psx_keyboard_owner_seats(pad_keys, none, 2, false, false) != 2u ||
+            psx_keyboard_owner_seats(keys_pad, none, 2, false, false) != 1u ||
+            psx_keyboard_owner_seats(adopted_keys, first, 2, false, false) != 3u ||
+            psx_keyboard_owner_seats(pad_keys, none, 1, false, false) != 0u ||
+            psx_keyboard_owner_seats(pad_keys, none, 2, true, false) != 0u ||
+            psx_keyboard_owner_seats(pad_keys, none, 2, false, true) != 0u) {
+            std::fprintf(stderr, "keyboard owner policy failed\n");
+            return 1;
+        }
+    }
     if (!psx_keyboard_seat_should_adopt_pad(0, 1, false, false) ||
         psx_keyboard_seat_should_adopt_pad(1, 1, false, false) ||
         psx_keyboard_seat_should_adopt_pad(0, 2, false, false) ||
