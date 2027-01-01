@@ -1352,7 +1352,8 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         )
         return EXIT_ERROR
 
-    marker_name = args.gen_marker or f"{boot}_dispatch.c"
+    # The emitter names its output after the file, not the disc directory.
+    marker_name = args.gen_marker or f"{Path(boot).name}_dispatch.c"
     marker = out_dir / marker_name
     if not marker.is_file():
         # The build (CMakeLists GEN_MARKER) and the setup host
