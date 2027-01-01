@@ -759,6 +759,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_present_semaphore_lifetime.py"
                     --cc "${CMAKE_C_COMPILER}" --vulkan-include "${_vk_sync_test_include}"
                     --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_present_semaphore_lifetime.c")
+                add_test(NAME vk_window_resize_test COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_window_resize.py"
+                    --cc "${CMAKE_C_COMPILER}" --vulkan-include "${_vk_sync_test_include}")
             endif()
             add_test(NAME display_ring_capture_test COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_display_ring_capture.py"
