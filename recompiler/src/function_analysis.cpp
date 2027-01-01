@@ -947,6 +947,89 @@ static ExactCf exact_classify_cf(uint32_t pc, uint32_t instr) {
     return cf;
 }
 
+// The image's words from which every path ends at a word that is not an
+// instruction. Running there raises a reserved-instruction exception, so it is
+// data (or the padding before data). Paths that may leave by a return, an
+// indirect jump, an exception or the image's end prove nothing.
+class DeadEnds {
+public:
+    explicit DeadEnds(const PS1Executable& exe)
+        : lo_(exe.header.load_address),
+          words_((exe.analysis_end_address() - lo_) / 4u), dead_(words_) {
+        std::vector<std::pair<uint32_t, uint32_t>> edges;  // successor, source
+        std::vector<uint8_t> open(words_);  // successors not known to be dead
+        std::vector<uint32_t> work;
+        auto word = [&](uint32_t i) { return *exe.read_word(lo_ + i * 4u); };
+        auto kill = [&](uint32_t i) {
+            if (!dead_[i]) { dead_[i] = true; work.push_back(i); }
+        };
+        for (uint32_t i = 0; i < words_; i++) {
+            const uint32_t instr = word(i), pc = lo_ + i * 4u;
+            if (!exact_is_valid_mips_word(instr)) {
+                unsupported_.push_back(pc);
+                kill(i);
+                continue;
+            }
+            auto leads_to = [&](uint32_t target) {
+                open[i]++;
+                if (target >= lo_ && (target - lo_) / 4u < words_)
+                    edges.emplace_back((target - lo_) / 4u, i);
+                else if ((target & 0x1FFFFFFFu) >= kRamMirrorEnd &&
+                         (target & 0x1FFFFFFFu) < kExpansionStart && --open[i] == 0)
+                    kill(i);  // nothing is mapped there
+            };
+            const ExactCf cf = exact_classify_cf(pc, instr);
+            const bool trap = (instr & 0xFC00003Eu) == 0x0000000Cu;
+            if (cf.kind == ExactCfKind::Normal) {
+                if (!trap) leads_to(pc + 4u);
+                continue;
+            }
+            if (i + 1u < words_ && !exact_is_valid_mips_word(word(i + 1u))) {
+                kill(i);  // the delay slot runs first
+                continue;
+            }
+            switch (cf.kind) {
+            case ExactCfKind::Branch:
+                // Both, before either can count as the last one.
+                open[i]++;
+                leads_to(cf.target);
+                open[i]--;
+                leads_to(pc + 8u);
+                break;
+            case ExactCfKind::BranchNever:
+            case ExactCfKind::BranchNeverLikely: leads_to(pc + 8u); break;
+            case ExactCfKind::Jump:
+            case ExactCfKind::Jal: leads_to(cf.target); break;
+            default: break;
+            }
+        }
+        std::sort(edges.begin(), edges.end());
+        while (!work.empty()) {
+            const uint32_t i = work.back();
+            work.pop_back();
+            for (auto e = std::lower_bound(edges.begin(), edges.end(),
+                                           std::make_pair(i, 0u));
+                 e != edges.end() && e->first == i; ++e)
+                if (--open[e->second] == 0) kill(e->second);
+        }
+    }
+    bool certain(uint32_t addr) const {
+        return addr >= lo_ && (addr - lo_) / 4u < words_ && dead_[(addr - lo_) / 4u];
+    }
+    uint32_t cap(uint32_t entry, uint32_t hard_cap) const {
+        const auto next = std::lower_bound(unsupported_.begin(), unsupported_.end(), entry);
+        return next != unsupported_.end() ? std::min(*next, hard_cap) : hard_cap;
+    }
+
+private:
+    static constexpr uint32_t kRamMirrorEnd = 0x00800000u;
+    static constexpr uint32_t kExpansionStart = 0x1F000000u;
+    uint32_t lo_;
+    uint32_t words_;
+    std::vector<bool> dead_;
+    std::vector<uint32_t> unsupported_;
+};
+
 } // namespace
 
 static bool anchored_preprologue_is_valid(const PS1Executable& exe,
@@ -1773,7 +1856,15 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         return -1;
     };
 
+    // Set for the accumulating closure only (close_ownership): what no program
+    // can execute, and the unsupported words themselves in address order.
+    std::optional<DeadEnds> dead_ends;
+    auto runs_into_data = [&](uint32_t addr) {
+        return dead_ends && dead_ends->certain(addr);
+    };
+
     auto callable_direct_jal_target = [&](uint32_t source, uint32_t addr) {
+        if (runs_into_data(addr)) return false;
         auto word_opt = exe_.read_word(addr);
         // A JAL encountered by the reachable CFG walk is direct call evidence.
         // Requiring a stack prologue here discarded legitimate frameless leaf
@@ -1822,6 +1913,9 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         if (boundary != partition_boundaries.end() && *boundary < hard_cap)
             hard_cap = *boundary;
         hard_cap = std::min(hard_cap, exe_.analysis_end_address());
+        // A body is emitted whole, so it ends before the next word that is not
+        // an instruction. What its flow reaches beyond gets its own function.
+        if (dead_ends) hard_cap = dead_ends->cap(entry, hard_cap);
         ExactWalkResult wr;
         wr.visited = PcSet(entry, hard_cap);
         std::queue<uint32_t> work;
@@ -1841,7 +1935,8 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
             uint32_t pc = work.front();
             work.pop();
 
-            if (wr.visited.count(pc) || !in_function(pc)) continue;
+            if (wr.visited.count(pc) || !in_function(pc) ||
+                runs_into_data(pc)) continue;
             auto word_opt = exe_.read_word(pc);
             if (!word_opt.has_value()) continue;
 
@@ -2079,7 +2174,18 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
     //     destination starts a function of its own where no walk passes over
     //     it, and is otherwise hosted by the function that does (an alias).
     //     It never caps anyone, so it cannot nominate further destinations.
+    // Evidence that accumulates must not come from data, where every word looks
+    // like some transfer. So this pass leaves out each path that certainly ends
+    // at a word the processor cannot execute.
     auto close_ownership = [&]() {
+        dead_ends.emplace(exe_);
+        uncapped.clear();
+        std::set<uint32_t> seeds;
+        for (uint32_t entry : explicit_entries)
+            if (!runs_into_data(entry)) seeds.insert(entry);
+        if (seeds.size() != explicit_entries.size())
+            fmt::print("Entries that only run into data, left out: {}\n",
+                       explicit_entries.size() - seeds.size());
         std::set<uint32_t> calls;     // targets of linked calls
         std::set<uint32_t> places;    // targets of escaping branches and jumps
         std::map<uint32_t, std::set<uint32_t>> table_targets;
@@ -2088,7 +2194,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
         std::set<uint32_t> stranded;
         std::set<uint32_t> exempt = trusted_entries;
         if (!no_split_guard)
-            exempt.insert(explicit_entries.begin(), explicit_entries.end());
+            exempt.insert(seeds.begin(), seeds.end());
         derived_evidence.clear();
 
         auto place_all = [&](const std::set<uint32_t>& cutting) {
@@ -2135,7 +2241,7 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
 
         for (bool grown = true; grown;) {
             grown = false;
-            std::set<uint32_t> cutting = explicit_entries;
+            std::set<uint32_t> cutting = seeds;
             cutting.insert(calls.begin(), calls.end());
             absorb_split_entries(cutting, exempt);
             // A placed function may reach the root after it. That root is then
@@ -2171,10 +2277,11 @@ FunctionAnalysisResult FunctionAnalyzer::analyze_exact_entries(
             }
             auto strand = [&](uint32_t target) {
                 if (!reached.count(target) && !known_entries.count(target) &&
+                    !runs_into_data(target) &&
                     !partition_boundaries.count(target))
                     grown |= stranded.insert(target).second;
             };
-            for (uint32_t target : explicit_entries) strand(target);
+            for (uint32_t target : seeds) strand(target);
             for (uint32_t target : calls) strand(target);
             for (uint32_t target : places) strand(target);
             for (const auto& [target, jrs] : table_targets) strand(target);

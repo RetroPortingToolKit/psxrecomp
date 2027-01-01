@@ -2,7 +2,8 @@
 """A module whose ownership refinement repeats still emits all of its code.
 
 Same program as ownership_convergence_test.cpp (#1130), through the overlay
-command line: every piece must come out as a dispatchable native entry.
+command line: every piece must come out as a dispatchable native entry, and the
+data behind a call that never returns must not come out at all.
 
 Usage: python test_ownership_convergence_codegen.py [--recompiler <psxrecomp-game>]
 """
@@ -20,6 +21,7 @@ ADDIU = 0x24420001
 
 A, BACK, T, FAR = LOAD + 0x100, LOAD + 0x110, LOAD + 0x120, LOAD + 0x128
 A2, S, HOLE, TAIL = LOAD + 0x200, LOAD + 0x300, LOAD + 0x310, LOAD + 0x31C
+LAST, DATA, QUIT = LOAD + 0x400, LOAD + 0x428, LOAD + 0x480
 
 
 def beqz(pc, target):  # beq a0,zero,target
@@ -43,7 +45,13 @@ def module():
             A2: beqz(A2, HOLE), A2 + 8: JR_RA,
             S: beqz(S, TAIL), S + 8: JR_RA,
             HOLE: ADDIU, HOLE + 4: JR_RA,
-            TAIL: ADDIU, TAIL + 4: JR_RA}.items():
+            TAIL: ADDIU, TAIL + 4: JR_RA,
+            **{LAST + i: ADDIU for i in range(0, 0x20, 4)},
+            # Not T: one more caller would settle it, and the old result stands.
+            LAST + 0x20: region(0x0C000000, QUIT), QUIT: region(0x08000000, QUIT),
+            # A jump-shaped word, and one that is no instruction.
+            DATA: ADDIU, DATA + 4: beqz(DATA + 4, LOAD + 0x500),
+            DATA + 0xC: 0xFFFFFFFF, LOAD + 0x500: 0xFC000000}.items():
         struct.pack_into("<I", data, 2048 + pc - LOAD, word)
     return bytes(data)
 
@@ -72,14 +80,16 @@ def main():
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
-        first = emit(args.recompiler, work, "first", [A, A2, S])
+        first = emit(args.recompiler, work, "first", [A, A2, S, LAST])
         source = "\n".join(text for name, text in first.items() if name.endswith(".c"))
-        for entry in (A, BACK, T, FAR, A2, S, HOLE):
+        for entry in (A, BACK, T, FAR, A2, S, HOLE, LAST, QUIT):
             if f"void func_{entry:08X}(CPUState* cpu)" not in source:
                 failures.append(f"0x{entry:08X} was not emitted")
         if f"psx_alias_body_{S:08X}" not in source:
             failures.append("the destination inside S did not share S's body")
-        if emit(args.recompiler, work, "second", [S, A2, A]) != first:
+        if "TODO: opcode" in source or f"block_{DATA:08X}" in source:
+            failures.append("data behind the last call was translated")
+        if emit(args.recompiler, work, "second", [LAST, S, A2, A]) != first:
             failures.append("output depends on the order of the seeds")
     for failure in failures:
         print("FAIL:", failure)
