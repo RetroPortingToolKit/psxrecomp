@@ -37,23 +37,42 @@ inline uint64_t pgxp_substitute(uint64_t roots, const std::array<uint64_t,32>& s
 }
 inline std::map<uint32_t,PgxpOperationSummary> pgxp_operation_summaries(const std::vector<PgxpOperationFunction>& functions) {
     std::map<uint32_t,PgxpOperationSummary> result;
-    for(const auto& f:functions) result[f.address] = {};
+    // Opaque is final, and it makes every caller opaque: nothing else is read
+    // from such a summary, so an opaque function is never walked.
+    std::map<uint32_t,std::vector<std::size_t>> callers;
+    for(std::size_t n=0;n<functions.size();++n) {
+        const auto& f=functions[n]; auto& s=result[f.address];
+        bool entry=false;
+        if(!f.opaque)for(const auto& b:f.body()) {
+            entry|=b.address==f.address;
+            for(const auto& i:b.instructions)if(i.word>>26==3)
+                callers[((i.address+4u)&0xf0000000u)|((i.word&0x03ffffffu)<<2)].push_back(n);
+        }
+        s.opaque|=!entry;
+    }
+    // A summary depends on the function and on its callees' summaries only.
+    std::vector<bool> stale(functions.size(),true);
     bool changed=true; unsigned round=0;
     while(changed && ++round <= functions.size()*68u+1u) {
         changed=false;
-        for(const auto& f:functions) {
+        for(std::size_t n=0;n<functions.size();++n) {
+            const auto& f=functions[n];
+            if(!stale[n]||result[f.address].opaque)continue;
+            stale[n]=false;
             const auto& body=f.body();
-            PgxpOperationSummary s; s.opaque=f.opaque;
-            std::map<uint32_t,std::array<uint64_t,32>> incoming;
+            PgxpOperationSummary s;
+            struct Incoming {std::array<uint64_t,32> roots{};bool stale=true;};
+            std::map<uint32_t,Incoming> incoming;
             for(const auto& b:body) incoming[b.address] = {};
-            if(body.empty()) {s.opaque=true;}
-            else if(!incoming.count(f.address))s.opaque=true;
-            else for(unsigned r=1;r<32;++r) incoming[f.address][r]=UINT64_C(1)<<r;
+            for(unsigned r=1;r<32;++r) incoming[f.address].roots[r]=UINT64_C(1)<<r;
             bool local=true; unsigned iteration=0;
-            while(local && ++iteration<=body.size()*68u+1u) {
+            while(local && !s.opaque && ++iteration<=body.size()*68u+1u) {
                 local=false;
                 for(const auto& b:body) {
-                    auto state=incoming[b.address];
+                    auto& in=incoming[b.address];
+                    if(!in.stale)continue;
+                    in.stale=false;
+                    auto state=in.roots;
                     for(const auto& i:b.instructions) {
                         const uint32_t op=i.word>>26,rs=(i.word>>21)&31u,rt=(i.word>>16)&31u;
                         auto effect=pgxp_flow_effect(i.word);
@@ -82,7 +101,7 @@ inline std::map<uint32_t,PgxpOperationSummary> pgxp_operation_summaries(const st
                     for(uint32_t target:b.successors) {
                         auto at=incoming.find(target);
                         if(at==incoming.end()) {s.opaque=true;continue;}
-                        for(unsigned r=1;r<32;++r){const auto v=at->second[r]|state[r];if(v!=at->second[r]){at->second[r]=v;local=true;}}
+                        for(unsigned r=1;r<32;++r){auto& root=at->second.roots[r];const auto v=root|state[r];if(v!=root){root=v;at->second.stale=local=true;}}
                     }
                 }
             }
@@ -90,7 +109,11 @@ inline std::map<uint32_t,PgxpOperationSummary> pgxp_operation_summaries(const st
             const auto& old=result[f.address];
             for(unsigned r=1;r<32;++r)s.outputs[r]|=old.outputs[r];
             s.stored|=old.stored;s.geometry_inputs|=old.geometry_inputs;s.opaque|=old.opaque;s.gte|=old.gte;
-            if(!(s==old)){result[f.address]=s;changed=true;}
+            if(!(s==old)) {
+                result[f.address]=s;changed=true;
+                const auto at=callers.find(f.address);
+                if(at!=callers.end())for(std::size_t caller:at->second)stale[caller]=true;
+            }
         }
     }
     if(changed)for(auto& [_,s]:result)s.opaque=true;
