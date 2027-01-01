@@ -575,14 +575,18 @@ class Toolchain:
 
             self.env = prepend_path(self.env, self.bin)
             self.cmake = native_tool('cmake.exe')
-            self.gcc = native_tool('gcc.exe', 'clang.exe')
-            self.gxx = native_tool('g++.exe', 'clang++.exe')
+            for cc, cxx in (('gcc.exe', 'g++.exe'), ('clang.exe', 'clang++.exe')):
+                if (self.bin / cc).is_file() and (self.bin / cxx).is_file():
+                    self.gcc, self.gxx = native_tool(cc), native_tool(cxx)
+                    break
+            else:
+                fail('No complete GCC or Clang compiler pair in %s (pass --toolchain-bin)' % self.bin)
             self.make = native_tool('ninja.exe')
             self.objdump = native_tool('objdump.exe', 'llvm-objdump.exe')
             self.exe_suffix = '.exe'
         else:
             try:
-                self.cmake, self.gcc, self.gxx = [str(executable(tool)) for tool in ('cmake', 'gcc', 'g++')]
+                self.cmake, self.gcc, self.gxx = [str(executable(tool, env=self.env)) for tool in ('cmake', 'gcc', 'g++')]
             except ValueError as error:
                 fail(str(error))
             self.make = shutil.which('ninja') or shutil.which('make')

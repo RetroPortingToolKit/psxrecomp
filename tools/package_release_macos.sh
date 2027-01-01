@@ -269,21 +269,9 @@ EOF
 chmod +x "$APPDIR/Contents/MacOS/$APP_NAME"
 
 SHORT_VERSION="${VERSION#v}"
-cat > "$APPDIR/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleName</key><string>$APP_NAME</string>
-  <key>CFBundleDisplayName</key><string>$APP_NAME</string>
-  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleExecutable</key><string>$APP_NAME</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>$SHORT_VERSION</string>
-  <key>CFBundleShortVersionString</key><string>$SHORT_VERSION</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict></plist>
-EOF
+PACKAGE_APP="$(dirname "$0")/../external/shared-cores/recomp-platform-core/macos/package_app.py"
+python3 "$PACKAGE_APP" --write-plist --app "$APPDIR" --name "$APP_NAME" \
+    --identifier "$BUNDLE_ID" --executable "$APP_NAME" --version "$SHORT_VERSION" --minimum 11.0
 
 # SDL3 is fetched and linked statically by runtime.cmake, so a default build has
 # no non-system dylib to relocate. Builds pointed at a system SDL
@@ -291,15 +279,14 @@ EOF
 # and is a no-op otherwise. The self-containment gate below is what actually
 # decides whether the result is shippable.
 if command -v dylibbundler >/dev/null 2>&1; then
-    dylibbundler -od -b -x "$APPDIR/Contents/MacOS/$BIN_NAME" \
-        -d "$APPDIR/Contents/Frameworks" -p @executable_path/../Frameworks >/dev/null 2>&1 || true
+    python3 "$PACKAGE_APP" --relocate --app "$APPDIR" --binary "$APPDIR/Contents/MacOS/$BIN_NAME" >/dev/null 2>&1 || true
 fi
 
 # ---- signing ----------------------------------------------------------------
 # Ad-hoc, so it runs locally without a Developer ID. NOT --deep: it descends
 # into the staged data and fails on the mod catalog's versioned directories.
 # Sign the only Mach-O explicitly, then the bundle.
-python3 "$(dirname "$0")/../external/shared-cores/recomp-platform-core/macos/package_app.py" \
+python3 "$PACKAGE_APP" \
     --sign-existing --shallow --app "$APPDIR" --binary "$APPDIR/Contents/MacOS/$BIN_NAME" \
     || die "ad-hoc codesign failed; the .app will not launch cleanly"
 note "signed and verified (ad-hoc)"
