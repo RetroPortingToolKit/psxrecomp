@@ -133,7 +133,7 @@ static void check_direct_memory(CPUState *cpu,OverlayCallbacks *callbacks){
     cpu->read_word=direct_word;cpu->read_half=direct_half;cpu->read_byte=direct_byte;
     cpu->write_word=direct_store_word;cpu->write_half=direct_store_half;cpu->write_byte=direct_store_byte;
     direct_flush_owner=overlay_flush_cycles;overlay_init(callbacks);
-    assert(PSX_OVERLAY_ABI_VERSION==42 && g_psx_overlay_memory_view==&view);
+    assert(PSX_OVERLAY_ABI_VERSION==43 && g_psx_overlay_memory_view==&view);
     /* ramread (ABI v42): a DLL load publishes its PC in the host's word while
      * the host's read watch is armed, and leaves it alone otherwise, although
      * the DLL is built with PSX_NO_DEBUG_TOOLS. */
