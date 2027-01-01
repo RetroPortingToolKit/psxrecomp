@@ -45,7 +45,7 @@ the bundled `tcc` matters only for end-user release packages.
 ### Get the source
 
 The recompiler and the runtime both need the shared cores under
-`external/shared-cores` (`git submodule update --init -- external/shared-cores`);
+`external/shared-cores` (`git submodule update --init --recursive -- external/shared-cores`);
 configure fails with `Missing shared component: <name>` without them. Runtime
 features also use these dependencies:
 
@@ -60,7 +60,7 @@ below, which explicitly disables the launcher, netplay and rewind:
 
 ```sh
 git clone https://github.com/RetroPortingToolKit/psxrecomp.git
-git -C psxrecomp submodule update --init -- external/shared-cores
+git -C psxrecomp submodule update --init --recursive -- external/shared-cores
 ```
 
 Add `--recurse-submodules` for netplay or local rewind. Launcher builds also

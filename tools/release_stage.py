@@ -70,13 +70,14 @@ import subprocess
 import sys
 import tarfile
 import time
-import urllib.request
 import zipfile
 from pathlib import Path
 
 _TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
+sys.path.insert(0, str(Path(_TOOLS_DIR).parent / 'external/shared-cores/recomp-platform-core'))
+from recomp_toolchain import fetch_pinned
 
 # The module that OWNS the cache layout. Everything tag-shaped or path-shaped
 # below is asked of it.
@@ -530,39 +531,12 @@ def get_pinned_archive(url, sha256, destination, retries=4, log=print):
     losing a whole release build.
     """
     name = os.path.basename(destination)
-    want = sha256.lower()
-
-    def digest(path):
-        h = hashlib.sha256()
-        with open(path, 'rb') as f:
-            for chunk in iter(lambda: f.read(1 << 20), b''):
-                h.update(chunk)
-        return h.hexdigest()
-
-    if os.path.isfile(destination):
-        have = digest(destination)
-        if have == want:
-            return destination
-        log('release_stage: %s in the download cache has SHA256 %s (expected '
-            '%s); refetching' % (name, have, want))
-        os.remove(destination)
-
-    tmp = destination + '.tmp'
     for attempt in range(1, retries + 1):
         try:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-            with urllib.request.urlopen(url, timeout=120) as r, open(tmp, 'wb') as f:
-                shutil.copyfileobj(r, f)
-            got = digest(tmp)
-            if got != want:
-                os.remove(tmp)
-                raise StageError('SHA256 mismatch for %s: got %s, expected %s'
-                                 % (name, got, want))
-            os.replace(tmp, destination)
+            fetch_pinned(url, sha256, destination)
             return destination
-        except StageError:
-            raise
+        except ValueError as error:
+            raise StageError(str(error)) from error
         except Exception as e:                                  # noqa: BLE001
             if attempt == retries:
                 _die('failed to fetch %s after %d attempts: %s. Place a '
