@@ -71,14 +71,14 @@ import sys
 import tarfile
 import time
 import urllib.request
-import zipfile
+import tempfile
 from pathlib import Path
 
 _TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 sys.path.insert(0, str(Path(_TOOLS_DIR).parent / 'external/shared-cores/recomp-platform-core'))
-from recomp_toolchain import fetch_pinned
+from recomp_toolchain import extract_pinned, fetch_pinned
 
 # The module that OWNS the cache layout. Everything tag-shaped or path-shaped
 # below is asked of it.
@@ -553,20 +553,15 @@ def get_pinned_archive(url, sha256, destination, retries=4, log=print):
             time.sleep(delay)
 
 
-def _extract_zip(archive, dest):
-    """Extract a zip whose members sit at the archive root INTO `dest`.
+def _extract_source(archive, digest, parent, top):
+    # The compiler and libc pins each have a single, versioned source root.
+    def check_root(member):
+        if member.name != top and not member.name.startswith(top + '/'):
+            _die('unexpected source root in %s: %s' % (archive, member.name))
+        return False
 
-    python.org's embeddable zip and tinycc's win64-bin zip are both of this
-    shape (the tcc one nests a single `tcc/` directory, handled by the caller).
-    """
-    _mkdirs(dest)
-    with zipfile.ZipFile(archive) as z:
-        for m in z.namelist():
-            if m.startswith('/') or '..' in m.replace('\\', '/').split('/'):
-                _die('refusing to extract %s: member escapes the destination (%s)'
-                     % (archive, m))
-        z.extractall(dest)
-    return dest
+    extract_pinned(archive, digest, Path(parent) / top, strip_components=1,
+                   skip=check_root, allow_links=True)
 
 
 def _extract_tar_top_level(archive, parent, expect_top):
@@ -715,7 +710,7 @@ def stage_linux_tcc(toolchain, dl_cache, pins, log=print):
                              os.path.join(dl_cache, _url_basename(pins['tcc_source_url'])),
                              log=log)
     top = 'tcc-' + pins['tcc_version']
-    _extract_tar_top_level(src, work, top)
+    _extract_source(src, pins['tcc_sha256'], work, top)
     tcc_src = os.path.join(work, top)
     inst = os.path.join(work, 'inst')
     cc = os.environ.get('CC', 'cc')
@@ -733,7 +728,7 @@ def stage_linux_tcc(toolchain, dl_cache, pins, log=print):
                               os.path.join(dl_cache, _url_basename(pins['musl_url'])),
                               log=log)
     mtop = 'musl-' + pins['musl_version']
-    _extract_tar_top_level(musl, work, mtop)
+    _extract_source(musl, pins['musl_sha256'], work, mtop)
     minst = os.path.join(work, 'musl-inst')
     _run_build(['make', 'install-headers', 'ARCH=x86_64', 'prefix=' + minst],
                os.path.join(work, mtop), 'musl install-headers')
@@ -785,7 +780,7 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
         os.path.join(dl_cache, _url_basename(pins['python_url'])), log=log)
     if py_archive.endswith('.zip'):
         # python.org embeddable zip: members at the archive root.
-        _extract_zip(py_archive, py_dest)
+        extract_pinned(py_archive, pins['python_sha256'], py_dest, required=('python.exe',))
     else:
         # python-build-standalone: one `python/` top-level directory.
         _extract_tar_top_level(py_archive, toolchain, 'python')
@@ -810,13 +805,11 @@ def stage_toolchain(stage, recomp_dir, recomp_tools, recomp_include, dl_cache,
         tcc_archive = get_pinned_archive(
             pins['tcc_url'], pins['tcc_sha256'],
             os.path.join(dl_cache, _url_basename(pins['tcc_url'])), log=log)
-        tcc_tmp = os.path.join(dl_cache, 'tcc_extract')
-        if os.path.isdir(tcc_tmp):
-            shutil.rmtree(tcc_tmp)
-        _extract_zip(tcc_archive, tcc_tmp)
-        inner = os.path.join(tcc_tmp, 'tcc')
-        shutil.copytree(inner if os.path.isdir(inner) else tcc_tmp,
-                        os.path.join(toolchain, 'tcc'), dirs_exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dl_cache) as folder:
+            tcc_tmp = extract_pinned(tcc_archive, pins['tcc_sha256'], Path(folder) / 'unpack')
+            inner = tcc_tmp / 'tcc'
+            shutil.copytree(inner if inner.is_dir() else tcc_tmp,
+                            os.path.join(toolchain, 'tcc'), dirs_exist_ok=True)
         stage_tcc_notice(os.path.join(toolchain, 'tcc'), pins)
     elif pins.get('tcc_source_url'):
         stage_linux_tcc(toolchain, dl_cache, pins, log=log)
