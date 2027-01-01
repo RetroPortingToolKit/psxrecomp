@@ -1,4 +1,5 @@
 #include "hd_texture_pack.h"
+#include "crc32.h"
 #include "texture_pack_preload.hpp"
 
 #ifndef HD_TEXTURE_PACK_DISABLE_PNG_DECODE
@@ -129,24 +130,6 @@ bool parse_png_filename(const fs::path& path,
                         uint32_t* palette_hash) {
     if (ascii_lower(path.extension().string()) != ".png") return false;
     return parse_key_text(path.stem().string(), texture_hash, palette_hash);
-}
-
-const std::array<uint32_t, 256>& crc_table() {
-    static const std::array<uint32_t, 256> table = [] {
-        std::array<uint32_t, 256> result{};
-        for (uint32_t i = 0; i < result.size(); ++i) {
-            uint32_t value = i;
-            for (unsigned bit = 0; bit < 8; ++bit)
-                value = (value >> 1) ^ ((value & 1) ? 0xEDB88320u : 0u);
-            result[i] = value;
-        }
-        return result;
-    }();
-    return table;
-}
-
-uint32_t crc_byte(uint32_t crc, uint8_t value) {
-    return crc_table()[(crc ^ value) & 0xFFu] ^ (crc >> 8);
 }
 
 struct Rect {
@@ -1109,9 +1092,15 @@ int hd_texture_pack_has_texture(const HdTexturePack* pack, uint32_t texture_hash
 uint32_t hd_texture_crc32_words_le(const uint16_t* words, size_t word_count) {
     if (!words && word_count != 0) return 0;
     uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < word_count; ++i) {
-        crc = crc_byte(crc, static_cast<uint8_t>(words[i] & 0xFFu));
-        crc = crc_byte(crc, static_cast<uint8_t>(words[i] >> 8));
+    std::array<uint8_t, 4096> bytes;
+    for (size_t done = 0; done < word_count;) {
+        const size_t count = std::min(word_count - done, bytes.size() / 2);
+        for (size_t i = 0; i < count; ++i) {
+            bytes[i * 2] = static_cast<uint8_t>(words[done + i] & 0xFFu);
+            bytes[i * 2 + 1] = static_cast<uint8_t>(words[done + i] >> 8);
+        }
+        crc = crc32_update(crc, bytes.data(), count * 2);
+        done += count;
     }
     return crc ^ 0xFFFFFFFFu;
 }
