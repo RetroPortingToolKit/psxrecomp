@@ -84,6 +84,26 @@ Rect united(Rect a, Rect b) {
     return {x,y,std::max(a.x+a.w,b.x+b.w)-x,std::max(a.y+a.h,b.y+b.h)-y};
 }
 bool valid_rect(Rect r) { return r.w && r.h && r.x + r.w <= 1024 && r.y + r.h <= 512; }
+/* One bit for each 16x16 cell of VRAM that a tracked rectangle touches: always a superset, so that a write elsewhere (nearly every
+ * primitive drawn into the frame buffer) is known to touch nothing without a walk through thousands of tracked uploads. */
+using Cover = std::array<uint64_t, 32>;
+uint64_t cover_bits(Rect r) {
+    const unsigned first = r.x / 16, last = (std::min(r.x + r.w, 1024u) - 1) / 16;
+    return (~uint64_t(0) >> (63 - (last - first))) << first;
+}
+void cover_add(Cover& cover, Rect r) {
+    if (r.x >= 1024 || r.y >= 512) return;
+    r.w = std::max(r.w, 1u); r.h = std::max(r.h, 1u);   /* intersects() answers yes for an empty rectangle inside another */
+    const uint64_t bits = cover_bits(r);
+    for (unsigned y = r.y / 16, last = (std::min(r.y + r.h, 512u) - 1) / 16; y <= last; ++y) cover[y] |= bits;
+}
+bool cover_touches(const Cover& cover, Rect r) {
+    if (!r.w || !r.h || r.x >= 1024 || r.y >= 512) return false;
+    const uint64_t bits = cover_bits(r);
+    for (unsigned y = r.y / 16, last = (std::min(r.y + r.h, 512u) - 1) / 16; y <= last; ++y)
+        if (cover[y] & bits) return true;
+    return false;
+}
 
 template<class T> bool number(const std::string& text, T& value, int base = 10) {
     if (text.empty()) return false;
@@ -358,6 +378,8 @@ struct HashedTexturePack {
     bool copy_pending = false;
     std::vector<RectHash> rect_cache;
     std::vector<MatchCache> match_cache;
+    Cover cover{};   /* of uploads, pages, palettes and both caches: see Cover */
+    bool full_walk = false;   /* tests only: invalidate without the cover's shortcut */
     std::shared_ptr<DumpHistory> dump_history = std::make_shared<DumpHistory>();
     HashedTextureConfig config{0,0,0,16,16,128,128,0,0,0,1,0,1,0,0};
     size_t snapshot_bytes = 0, palette_records = 0;
@@ -417,7 +439,7 @@ uint64_t cached_hash(HashedTexturePack& p, const HdTextureDrawQuery& q, Rect r) 
     const uint64_t value = hashed_texture_hash_rect(q.vram, q.vram_word_count, r.x, r.y, r.w, r.h);
     if (p.rect_cache_limit) {
         if (p.rect_cache.size() >= p.rect_cache_limit) p.rect_cache.erase(p.rect_cache.begin());
-        p.rect_cache.push_back({r, value, q.vram});
+        p.rect_cache.push_back({r, value, q.vram}); cover_add(p.cover, r);
     }
     return value;
 }
@@ -837,6 +859,21 @@ void hashed_texture_pack_get_info(const HashedTexturePack* p, HashedTexturePackI
 void hashed_texture_pack_get_config(const HashedTexturePack* p, HashedTextureConfig* out) { if (out) *out = p ? p->config : HashedTextureConfig{}; }
 int hashed_texture_pack_linear_filter(const HashedTexturePack* p) { return p && p->config.replacement_scale_linear_filter; }
 uint64_t hashed_texture_pack_revision(const HashedTexturePack* p) { return p ? p->revision : 0; }
+static void rebuild_cover(HashedTexturePack& p) {
+    p.cover = {};
+    for (const auto& upload : p.uploads) cover_add(p.cover, upload.active);
+    for (const auto& page : p.pages) {
+        cover_add(p.cover, page.source->rect);
+        for (const auto& record : page.source->records)
+            if (record.depth < 2) cover_add(p.cover, {record.clut_x,record.clut_y,record.palette_size,1});
+    }
+    for (const auto& v : p.rect_cache) cover_add(p.cover, v.rect);
+    for (const auto& c : p.match_cache) {
+        const auto& q = c.query;
+        cover_add(p.cover, {q.page_x,q.page_y,256 / expansion(q.depth),256});
+        if (q.depth < 2) cover_add(p.cover, {q.clut_x,q.clut_y,q.depth == 0 ? 16u : 256u,1});
+    }
+}
 void hashed_texture_pack_invalidate(HashedTexturePack* p, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     if (!p || !w || !h) return;
     if (w > 1024 || h > 512) { hashed_texture_pack_reset_tracking(p); return; }
@@ -845,6 +882,7 @@ void hashed_texture_pack_invalidate(HashedTexturePack* p, uint16_t x, uint16_t y
     const unsigned w0 = std::min(unsigned(w), 1024 - px), h0 = std::min(unsigned(h), 512 - py);
     const std::array<Rect, 4> regions{{{px,py,w0,h0},{0,py,unsigned(w)-w0,h0},
                                     {px,0,w0,unsigned(h)-h0},{0,0,unsigned(w)-w0,unsigned(h)-h0}}};
+    if (!p->full_walk && std::none_of(regions.begin(), regions.end(), [&](const Rect& r) { return cover_touches(p->cover, r); })) return;
     /* Under HD authority every native draw lands here, almost always on the
      * frame buffer, which no tracked texture overlaps: leave without touching
      * (or allocating) anything when no residency or cache entry intersects. */
@@ -914,18 +952,36 @@ void hashed_texture_pack_invalidate(HashedTexturePack* p, uint16_t x, uint16_t y
     }
     /* Only a dropped record can leave a source unreferenced. */
     if (released) retire_unused(*p);
+    rebuild_cover(*p);
     } catch (...) {
         /* Allocation/finalization failure must never preserve stale residency
          * after a native write. Pending immutable observations remain owned. */
-        p->uploads.clear(); p->pages.clear(); p->rect_cache.clear(); p->match_cache.clear();
+        p->uploads.clear(); p->pages.clear(); p->rect_cache.clear(); p->match_cache.clear(); p->cover = {};
     }
+}
+void hashed_texture_pack_set_full_walk(HashedTexturePack* p, int full) { if (p) p->full_walk = full != 0; }
+uint64_t hashed_texture_pack_tracking_digest(const HashedTexturePack* p) {
+    uint64_t h = 1469598103934665603ull;
+    const auto put = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    const auto rect = [&](const Rect& r) { put(r.x); put(r.y); put(r.w); put(r.h); };
+    if (!p) return h;
+    put(p->revision); put(p->sources.size()); put(p->snapshot_bytes); put(p->palette_records);
+    put(p->uploads.size());
+    for (const auto& u : p->uploads) { rect(u.active); rect(u.source->rect); put(u.splits); put(u.source->records.size()); }
+    put(p->pages.size());
+    for (const auto& page : p->pages) { rect(page.source->rect); put(page.depth); put(page.clut_x); put(page.clut_y); }
+    put(p->rect_cache.size());
+    for (const auto& v : p->rect_cache) { rect(v.rect); put(v.hash); }
+    put(p->match_cache.size());
+    for (const auto& c : p->match_cache) { const auto& q = c.query; put(q.page_x); put(q.page_y); put(q.depth); put(q.clut_x); put(q.clut_y); put(c.results.size()); }
+    return h;
 }
 void hashed_texture_pack_reset_tracking(HashedTexturePack* p) {
     if (!p) return;
     const bool flushed = hashed_texture_pack_flush_dumps(p,nullptr,0) >= 0;
     p->uploads.clear(); p->pages.clear(); p->copy_updates.clear(); p->copy_pending = false;
     if (flushed) { p->sources.clear(); p->snapshot_bytes = 0; p->palette_records = 0; }
-    p->rect_cache.clear(); p->match_cache.clear(); ++p->revision;
+    p->rect_cache.clear(); p->match_cache.clear(); p->cover = {}; ++p->revision;
 }
 int hashed_texture_pack_copy_tracking(HashedTexturePack* destination, const HashedTexturePack* source) {
     if (!destination || !source) return 0;
@@ -955,6 +1011,7 @@ int hashed_texture_pack_copy_tracking(HashedTexturePack* destination, const Hash
         destination->copy_updates.clear(); destination->copy_pending = false;
         destination->rect_cache.clear();
         destination->match_cache.clear();
+        rebuild_cover(*destination);
         ++destination->revision;
         return 1;
     } catch (...) { return 0; }
@@ -975,12 +1032,12 @@ int hashed_texture_pack_track_upload(HashedTexturePack* p, uint16_t x, uint16_t 
                 p->uploads.pop_back(); retire_unused(*p);
                 auto merged = capture_source(*p,combined,vram,HASHED_TEXTURE_UPLOAD);
                 if (!merged) return 0;
-                p->uploads.push_back({merged,combined,0}); p->match_cache.clear(); return 1;
+                p->uploads.push_back({merged,combined,0}); cover_add(p->cover,combined); p->match_cache.clear(); return 1;
             }
         }
         auto captured = capture_source(*p,written,vram,HASHED_TEXTURE_UPLOAD);
         if (!captured) return 0;
-        p->uploads.push_back({captured,written,0});
+        p->uploads.push_back({captured,written,0}); cover_add(p->cover,written);
         p->match_cache.clear(); return 1;
     } catch (...) { return 0; }
 }
@@ -1013,7 +1070,7 @@ int hashed_texture_pack_end_copy(HashedTexturePack* p, const uint16_t* vram, siz
         for (const auto& update : p->copy_updates) {
             auto replacement = capture_source(*p,update.original,vram,HASHED_TEXTURE_UPLOAD);
             if (!replacement) { p->copy_updates.clear(); return 0; }
-            p->uploads.push_back({replacement,update.active,update.splits});
+            p->uploads.push_back({replacement,update.active,update.splits}); cover_add(p->cover,update.active);
         }
         p->copy_updates.clear(); p->match_cache.clear(); ++p->revision;
         return 1;
@@ -1137,6 +1194,8 @@ int hashed_texture_pack_match_parts(HashedTexturePack* p, const HdTextureDrawQue
         });
         if (p->match_cache.size() >= 256) p->match_cache.erase(p->match_cache.begin());
         p->match_cache.push_back({*q,st != 0,status,parts});
+        cover_add(p->cover, {q->page_x,q->page_y,256 / expansion(q->depth),256});
+        if (q->depth < 2) cover_add(p->cover, {q->clut_x,q->clut_y,q->depth == 0 ? 16u : 256u,1});
         if (parts.size() > capacity) return HD_TEXTURE_LOOKUP_ERROR;
         std::copy(parts.begin(),parts.end(),output); *out_count = parts.size();
         return status;
@@ -1308,7 +1367,11 @@ int hashed_texture_pack_dump_draw(HashedTexturePack* p, const HdTextureDrawQuery
                 source = capture_source(*p,page,q->vram,HASHED_TEXTURE_PAGE);
                 if (source) p->pages.push_back({source,q->depth,q->clut_x,q->clut_y});
             }
-            if (source) changed = record_usage(*p,*source,rect,*q,st != 0);
+            if (source) {
+                cover_add(p->cover, source->rect);   /* first: the page is tracked already, and recording can fail */
+                if (q->depth < 2) cover_add(p->cover, {q->clut_x,q->clut_y,q->depth == 0 ? 16u : 256u,1});
+                changed = record_usage(*p,*source,rect,*q,st != 0);
+            }
         }
         if (!p->lifecycle_error.empty()) { error_text(error,capacity,p->lifecycle_error); return HD_TEXTURE_LOOKUP_ERROR; }
         /* Background atlases can remain resident for an entire level. Publish
