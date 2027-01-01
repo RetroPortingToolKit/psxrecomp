@@ -79,7 +79,8 @@ except ModuleNotFoundError:  # Python < 3.11
 TOOLS = Path(__file__).resolve().parent
 FRAMEWORK = TOOLS.parent
 sys.path.insert(0, str(FRAMEWORK / 'external/shared-cores/recomp-platform-core'))
-from recomp_toolchain import executable, prepend_path
+from recomp_toolchain import cmake_compiler_args, compiler_name, executable, prepend_path
+from recomp_windows import parse_imports
 
 sys.path.insert(0, str(TOOLS))
 import runtime_hot_pgo
@@ -567,12 +568,10 @@ class Toolchain:
             self.bin = Path(toolchain_bin).resolve()
 
             def native_tool(*names):
-                for name in names:
-                    try:
-                        return str(executable(name, self.bin))
-                    except ValueError:
-                        continue
-                fail('%s missing from %s (pass --toolchain-bin)' % (' or '.join(names), self.bin))
+                try:
+                    return str(self.bin / compiler_name(*names, bin_dir=self.bin))
+                except ValueError:
+                    fail('%s missing from %s (pass --toolchain-bin)' % (' or '.join(names), self.bin))
 
             self.env = prepend_path(self.env, self.bin)
             self.cmake = native_tool('cmake.exe')
@@ -708,9 +707,7 @@ def configured_cmake_value(build, filename, key):
 
 
 def native_toolchain_args(toolchain):
-    return ['-DCMAKE_C_COMPILER=' + toolchain.gcc,
-            '-DCMAKE_CXX_COMPILER=' + toolchain.gxx,
-            '-DCMAKE_MAKE_PROGRAM=' + toolchain.make]
+    return cmake_compiler_args(cc=toolchain.gcc, cxx=toolchain.gxx, ninja=toolchain.make)
 
 
 def wait_training_guest_frames(process, stdout_path, frames):
@@ -1730,7 +1727,10 @@ def payload_gates(stage, plat, exe_name):
 
 def windows_imports(exe, objdump):
     text = run([objdump, '-p', exe], 'objdump imports', capture=True)
-    imports = re.findall(r'DLL Name:\s*(\S+)', text)
+    try:
+        imports = parse_imports(text)
+    except ValueError as error:
+        fail(str(error))
     if not imports:
         fail('objdump found no imports in %s' % exe)
     foreign = [d for d in imports if d.lower().removesuffix('.dll') not in SYSTEM_DLLS
