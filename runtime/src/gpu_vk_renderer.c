@@ -289,6 +289,7 @@ static void staging_destroy(VkBuffer buf, VkDeviceMemory mem) {
 static VkSwapchainKHR   s_swapchain;
 static VkFormat         s_sc_format;
 static VkExtent2D       s_sc_extent;
+static int              s_sc_window_w, s_sc_window_h;  /* the window when the swapchain was made */
 static uint32_t         s_sc_count;
 static VkImage          s_sc_images[8];
 /* A present wait outlives the submit fence. Reuse it only after acquiring
@@ -1747,7 +1748,28 @@ static int create_present_semaphores(void) {
     return 1;
 }
 
+static void window_pixel_size(int *w, int *h) {
+    *w = *h = 0;
+#if defined(PSX_SDL3)
+    SDL_GetWindowSizeInPixels(s_win, w, h);
+#else
+    SDL_Vulkan_GetDrawableSize(s_win, w, h);
+#endif
+}
+
+/* A driver may keep presenting a swapchain of the old size, stretched, without
+ * ever reporting VK_ERROR_OUT_OF_DATE_KHR. Compare with the window the
+ * swapchain was made for, not with its extent: the surface decides the extent,
+ * and where the two never match that would rebuild it every frame. */
+static int window_resized(void) {
+    int w, h;
+    window_pixel_size(&w, &h);
+    return w > 0 && h > 0 && (w != s_sc_window_w || h != s_sc_window_h);
+}
+
 static int create_swapchain(void) {
+    int w, h;
+    window_pixel_size(&w, &h);   /* before the surface query: a resize in between rebuilds again */
     VkSurfaceCapabilitiesKHR caps;
     if (p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps) != VK_SUCCESS)
         return vk_die("vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed");
@@ -1757,12 +1779,6 @@ static int create_swapchain(void) {
     VkSwapchainCreateInfoKHR ci = {0};
     ci.surface = s_surface;
     if (caps.currentExtent.width == UINT32_MAX) {
-        int w = 0, h = 0;
-#if defined(PSX_SDL3)
-        SDL_GetWindowSizeInPixels(s_win, &w, &h);
-#else
-        SDL_Vulkan_GetDrawableSize(s_win, &w, &h);
-#endif
         if (w <= 0 || h <= 0) return 0;
         ci.imageExtent.width = (uint32_t)w;
         ci.imageExtent.height = (uint32_t)h;
@@ -1780,6 +1796,7 @@ static int create_swapchain(void) {
     if (plan != VK_SUCCESS) return vk_die("no compatible Vulkan swapchain");
     s_sc_format = ci.imageFormat;
     s_sc_extent = ci.imageExtent;
+    s_sc_window_w = w; s_sc_window_h = h;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     if (p_vkCreateSwapchainKHR(s_dev, &ci, NULL, &swapchain) != VK_SUCCESS)
         return vk_die("vkCreateSwapchainKHR failed");
@@ -2488,6 +2505,10 @@ static int acquire_present(VkImage *out_sc, VkCommandBuffer *out_cb,
                            uint32_t *out_idx, uint32_t *out_frame) {
     /* A failed recreation leaves no image-owned handles. Retry before
      * acquiring; frame acquire/fence resources remain separate. */
+    if (s_swapchain && window_resized()) {
+        p_vkDeviceWaitIdle(s_dev);
+        destroy_swapchain();
+    }
     if (!s_swapchain && !create_swapchain()) return 0;
     uint32_t fr = s_frame_idx % VK_FRAMES;
     p_vkWaitForFences(s_dev, 1, &s_fence[fr], VK_TRUE, UINT64_MAX);
