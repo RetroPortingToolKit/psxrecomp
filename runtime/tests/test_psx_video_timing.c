@@ -4,7 +4,8 @@
  * the frame period, and the change lands where psx_video_timing.h says it
  * does (the frame in progress ends at the new standard's period measured
  * from its start, or at once if it is already past it; the frames after
- * run exactly the new period). Drives the same edge helpers interrupts.c
+ * run exactly the new period). Interlace (bit 5) is covered for both
+ * standards. Drives the same edge helpers interrupts.c
  * uses for VBlank scheduling.
  *
  * Build/run: ctest -R psx_video_timing_test
@@ -140,7 +141,7 @@ int main(void) {
     }
 
     /* 5. Interlace (GP1(08h) bit 5): NTSC fields are half a line shorter, a
-     * line is as long. PAL keeps its period. */
+     * line is as long. */
     {
         const uint64_t I = PSX_VBLANK_CYCLES_NTSC_INTERLACED;
         const uint64_t start = 2u * N + 3u * P + 6u * N;
@@ -153,10 +154,40 @@ int main(void) {
         run_until(start + 2u * I);
         expect_edge(11, start + I);
         expect_edge(12, start + 2u * I);
-        gp1_display_mode(0x0800002Cu);           /* PAL, interlaced */
-        expect_u64("pal interlaced period", g_psx_vblank_cycles, 680823u);
         gp1_display_mode(0x08000000u);
         expect_u64("progressive again", g_psx_vblank_cycles, 566204u);
+    }
+
+    /* 6. PAL, progressive and interlaced, and back and forth: a field is 312.5
+     * lines against 314, a line is as long. The frames follow the live value. */
+    {
+        const uint64_t I = PSX_VBLANK_CYCLES_PAL_INTERLACED;
+        uint64_t edge;
+        uint32_t idx, gen;
+        gp1_display_mode(0x08000008u);           /* PAL, 240p */
+        run_until(s_now + 2u * P);
+        expect_u64("pal progressive period", g_psx_vblank_cycles, 680823u);
+        idx = s_edge_count - 1u;
+        edge = s_edges[idx];
+        run_until(edge);
+        gen = psx_video_timing_generation();
+        expect_u64("a line and a half", P - I, 3252u);
+        gp1_display_mode(0x0800002Cu);           /* PAL, 480i */
+        expect_u64("pal interlaced period", g_psx_vblank_cycles, 677571u);
+        expect_u64("pal interlaced lines", g_psx_lines_per_frame, 314u);
+        expect_u64("pal interlaced hblank", g_psx_hblank_cycles, 2168u);
+        expect_u64("pal interlace is a change", psx_video_timing_generation(), gen + 1u);
+        run_until(edge + 2u * I);
+        expect_edge(idx + 1u, edge + I);
+        expect_edge(idx + 2u, edge + 2u * I);
+        gp1_display_mode(0x08000008u);           /* 240p again */
+        expect_u64("pal progressive again", g_psx_vblank_cycles, 680823u);
+        run_until(edge + 2u * I + P);
+        expect_edge(idx + 3u, edge + 2u * I + P);
+        gp1_display_mode(0x08000024u);           /* NTSC interlaced */
+        expect_u64("ntsc interlaced from pal", g_psx_vblank_cycles, 565127u);
+        gp1_display_mode(0x0800002Cu);           /* PAL interlaced */
+        expect_u64("pal interlaced from ntsc", g_psx_vblank_cycles, 677571u);
     }
 
     if (s_failures) {

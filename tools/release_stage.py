@@ -70,6 +70,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -82,6 +83,7 @@ from recomp_toolchain import fetch_pinned
 # The module that OWNS the cache layout. Everything tag-shaped or path-shaped
 # below is asked of it.
 import compile_overlays as co  # noqa: E402
+from https_roots import https_context  # noqa: E402
 
 
 class StageError(Exception):
@@ -531,6 +533,9 @@ def get_pinned_archive(url, sha256, destination, retries=4, log=print):
     losing a whole release build.
     """
     name = os.path.basename(destination)
+    # fetch_pinned opens the URL without a context; this gives it ours.
+    urllib.request.install_opener(urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=https_context())))
     for attempt in range(1, retries + 1):
         try:
             fetch_pinned(url, sha256, destination)

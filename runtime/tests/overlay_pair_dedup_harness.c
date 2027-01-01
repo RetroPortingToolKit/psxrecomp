@@ -139,6 +139,9 @@ int psx_interrupt_delivery_needed(const CPUState *cpu) { (void)cpu; return 0; }
 int psx_get_in_exception(void) { return 0; }
 uint64_t psx_exception_setjmp_epoch(void) { return 0; }
 void psx_restore_state_escape(void) {}
+void psx_break_static(CPUState *cpu, uint32_t code, uint32_t pc) {
+    (void)cpu; (void)code; (void)pc;
+}
 void psx_rfe_mark_escape(void) {}
 int psx_syscall(CPUState *cpu, uint32_t code) {
     (void)cpu; (void)code; return 0;

@@ -116,10 +116,11 @@ would have produced."
 
 A `break` that the interpreter executes raises exception code 9 through the
 guest's exception vector when the guest has installed its own stub there
-(`runtime/include/psx_break_vector.h`); a `break` in statically compiled code,
-in a branch delay slot, or under the BIOS's own vector ends the run with a report.
-The run report counts the vector entries (`break_guest_vector`: the count, and
-the PC and code of the first entry).
+(`runtime/include/psx_break_vector.h`); one in a branch delay slot or under the
+BIOS's own vector ends the run with a report, as does a `break` in the compiled
+BIOS. A `break` in statically compiled game code is logged and passed over.
+The run report counts the vector entries (`break_guest_vector`) and the passed
+ones (`break_static`): the count, and the PC and code of the first.
 
 ## The guiding rule: precision over recall
 

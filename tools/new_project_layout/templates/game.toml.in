@@ -28,6 +28,7 @@ strict = true
 # known_sizes = [...]
 # known_md5 = [...]
 # known_sha1 = [...]
+# known_boot_sha256 = [...]
 
 # [netplay]
 # require_cue = true

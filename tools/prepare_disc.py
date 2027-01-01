@@ -26,8 +26,10 @@ software readers). Rebuilt images are not bit-identical to Redump.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
+import mmap
 import re
 import shutil
 import struct
@@ -115,6 +117,7 @@ class PrepareConfig:
     skip_hash_check: bool = False
     extra_files: tuple[str, ...] = ()
     in_place: bool = False
+    known_boot: tuple[str, ...] = ()
 
 
 def file_hashes(path: Path) -> tuple[str, str, int]:
@@ -213,6 +216,7 @@ def load_config(project_root: Path, config_path: Path | None, out_dir_cli: str |
         skip_hash_check=skip_hash,
         extra_files=tuple(str(name).upper().replace('\\', '/') for name in prep.get('extra_files', [])),
         in_place=bool(prep.get("in_place", False)),
+        known_boot=tuple(str(h).lower() for h in (prep.get("known_boot_sha256") or [])),
     )
 
 
@@ -412,6 +416,27 @@ def extract_via(
     return entries, files
 
 
+def boot_program_sha256(data, boot_exe: str) -> str:
+    """SHA-256 of the boot program on a raw or cooked data track, "" if unreadable."""
+    read_user = read_user_bin if data[:12] == SYNC else read_user_iso
+    try:
+        # psxrecomp_cli reserves stdout for its JSON events.
+        with contextlib.redirect_stdout(sys.stderr):
+            _, files = extract_via(read_user, data, boot_exe)
+    except (SystemExit, KeyError, IndexError, ValueError, struct.error):
+        return ""
+    return hashlib.sha256(files[boot_exe]).hexdigest()
+
+
+def boot_program_sha256_of(path: Path, boot_exe: str) -> str:
+    """boot_program_sha256 of an image file, without loading it whole."""
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return boot_program_sha256(data, boot_exe)
+    except (OSError, ValueError):
+        return ""
+
+
 def iso_to_bin(iso_data: bytes) -> bytes:
     if len(iso_data) % USER != 0:
         raise SystemExit(f"ISO size {len(iso_data)} is not a multiple of 2048")
@@ -472,10 +497,17 @@ def stage_from_chd(chd: Path, cfg: PrepareConfig, fw_root: Path) -> Path:
             layout = digests.layout_matching(sizes, md5s, sha1s)
             if layout is None:
                 if cfg.known and not cfg.skip_hash_check:
-                    raise ChdStageError(
-                        "CHD track digests are not in prepare_disc.known_* "
-                        "(pass --skip-hash-check to force)"
-                    )
+                    boot_hash = ""
+                    if cfg.known_boot:
+                        boot_hash = boot_program_sha256(
+                            disc.read_track(disc.tracks[0]), cfg.boot_exe)
+                    # main() checks the extracted track again and reports it.
+                    if not boot_hash or boot_hash not in cfg.known_boot:
+                        raise ChdStageError(
+                            "CHD track digests are not in prepare_disc.known_* "
+                            "(pass --skip-hash-check to force)"
+                            + boot_refusal(cfg, boot_hash)
+                        )
                 layout = "multi"
             print(f"  layout: {layout}")
             cue = psx_chd.extract(
@@ -486,6 +518,13 @@ def stage_from_chd(chd: Path, cfg: PrepareConfig, fw_root: Path) -> Path:
         raise ChdStageError(str(exc)) from exc
     print(f"wrote {cue}")
     return cue
+
+
+def boot_refusal(cfg: PrepareConfig, boot_hash: str) -> str:
+    """What a digest refusal adds for a title that lists known_boot_sha256."""
+    if not cfg.known_boot:
+        return ""
+    return f"; boot program {cfg.boot_exe} sha256={boot_hash or 'unreadable'}"
 
 
 def matches_known(cfg: PrepareConfig, size: int, md5: str, sha1: str) -> bool:
@@ -619,12 +658,21 @@ def main() -> int:
         if known_hit:
             print("  known digest OK")
         elif kind in ("bin2352", "raw2448"):
-            print(
-                "source digests are not in prepare_disc.known_* "
-                "(pass --skip-hash-check to force)",
-                file=sys.stderr,
-            )
-            return 1
+            boot_hash = ""
+            if cfg.known_boot and kind == "bin2352":
+                boot_hash = boot_program_sha256_of(src, cfg.boot_exe)
+            elif cfg.known_boot:
+                boot_hash = boot_program_sha256(raw2448_to_bin(src), cfg.boot_exe)
+            if not boot_hash or boot_hash not in cfg.known_boot:
+                print(
+                    "source digests are not in prepare_disc.known_* "
+                    "(pass --skip-hash-check to force)"
+                    + boot_refusal(cfg, boot_hash),
+                    file=sys.stderr,
+                )
+                return 1
+            print("  another pressing with the same game program "
+                  f"({cfg.boot_exe} is listed in known_boot_sha256)")
         else:
             print(
                 "ISO digests are not in prepare_disc.known_*; "

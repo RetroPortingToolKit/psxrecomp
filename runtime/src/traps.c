@@ -1353,6 +1353,29 @@ void psx_break_guest_vector_stats(uint32_t out[3]) {
     out[2] = s_break_guest_first_code;
 }
 
+/* A BREAK in statically compiled game code or an overlay DLL. A console would
+ * take exception 9; a compiled function cannot be re-entered at EPC+4, so the
+ * run goes on past it, as it always has, but no longer silently. Compilers
+ * emit one on the divide-by-zero side of every division. One log line for each
+ * of the first few sites; the run report has the count and the first one. */
+static uint32_t s_break_static[3];
+
+void psx_break_static(CPUState* cpu, uint32_t code, uint32_t pc) {
+    static uint32_t seen[8], n_seen;
+    (void)cpu;
+    if (s_break_static[0] == 0u) { s_break_static[1] = pc; s_break_static[2] = code; }
+    if (s_break_static[0] != 0xFFFFFFFFu) s_break_static[0]++;
+    for (uint32_t i = 0; i < n_seen; i++) if (seen[i] == pc) return;
+    if (n_seen == sizeof(seen) / sizeof(seen[0])) return;
+    seen[n_seen++] = pc;
+    fprintf(stderr, "psxrecomp: BREAK 0x%05X in compiled code at 0x%08X, continuing\n", code, pc);
+}
+
+/* out[0] BREAKs passed, out[1] the first one's PC, out[2] its 20-bit code. */
+void psx_break_static_stats(uint32_t out[3]) {
+    for (int i = 0; i < 3; i++) out[i] = s_break_static[i];
+}
+
 void psx_arith_overflow(CPUState* cpu) {
     char buf[128];
     snprintf(buf, sizeof(buf), "OVERFLOW @ PC=0x%08X", cpu->pc);

@@ -2733,6 +2733,7 @@ static void init_callbacks(void) {
     s_callbacks.native_instruction_count_add = NULL;
 #endif
     s_callbacks.psx_syscall          = psx_syscall;
+    s_callbacks.psx_break_static     = psx_break_static;
     s_callbacks.psx_native_bad_entry = psx_native_bad_entry;
     s_callbacks.psx_unknown_dispatch = psx_unknown_dispatch;
 #ifdef PSX_NO_DEBUG_TOOLS

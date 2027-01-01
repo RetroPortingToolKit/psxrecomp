@@ -9,7 +9,7 @@ static int      s_interlaced;
 static uint32_t s_generation;
 
 static uint32_t frame_cycles(void) {
-    if (s_pal) return PSX_VBLANK_CYCLES_PAL;
+    if (s_pal) return s_interlaced ? PSX_VBLANK_CYCLES_PAL_INTERLACED : PSX_VBLANK_CYCLES_PAL;
     return s_interlaced ? PSX_VBLANK_CYCLES_NTSC_INTERLACED : PSX_VBLANK_CYCLES_NTSC;
 }
 

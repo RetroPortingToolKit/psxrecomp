@@ -1864,6 +1864,26 @@ int main(int argc, char** argv) {
         }
     }
 
+#if defined(PSX_LAUNCHER_MOD_COMMIT_WORKER_SAFE)
+    /* A texture pack made while the launcher is open puts thousands of files
+     * beside the packages. Play must still accept the catalog, and must still
+     * refuse a package that changed. */
+    {
+        const auto beside=root/"content-beside-packages";
+        const auto manifest=[](const std::string& id) {
+            return "format_version = 9\nid = \""+id+"\"\nversion = \"1.0.0\"\nname = \"Beside\"\n"
+                   "[[target]]\ngame_id = \"READER\"\n[[feature]]\nid = \"active\"\nname = \"Active\"\n";
+        };
+        write_text(beside/"installed/beside.test/1.0.0/manifest.toml",manifest("beside.test"));
+        check(PSXRecompV4::mod_runtime_initialize(beside,"READER",0,{},&error),"catalog beside content loads");
+        for(int i=0;i<4200;++i)
+            write_bytes(beside/"texture-packs/READER/replacements"/(std::to_string(i)+".png"),{0});
+        check(PSXRecompV4::mod_runtime_commit(raw_path,&error),"content beside the packages is not a changed catalog");
+        write_text(beside/"installed/other.test/1.0.0/manifest.toml",manifest("other.test"));
+        check(!PSXRecompV4::mod_runtime_commit(raw_path,&error),"a package added after loading is still refused");
+    }
+#endif
+
     /* Derived native files layer without changing owner media. The host and
      * emulated drive must agree on the final ISO directory and file bytes. */
     {

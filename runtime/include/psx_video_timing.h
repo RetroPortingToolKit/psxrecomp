@@ -18,9 +18,9 @@
  * Both periods are the hardware frame. NTSC: 263 lines x 3413 GPU dots at
  * 53.693175 MHz is 566204 CPU cycles (59.82 Hz); with GP1(08h) bit 5
  * (interlace) a field is 262.5 lines, 565127 cycles (59.93 Hz). PAL: 314
- * lines x 3406 dots at 53.203425 MHz is 680823 cycles (49.75 Hz). SPU and
- * CD-ROM run on the CPU clock, so a round 60 Hz or 50 Hz VBlank runs fast
- * against audio. */
+ * lines x 3406 dots at 53.203425 MHz is 680823 cycles (49.75 Hz); interlaced,
+ * a field is 312.5 lines, 677571 cycles (49.99 Hz). SPU and CD-ROM run on the
+ * CPU clock, so a round 60 Hz or 50 Hz VBlank runs fast against audio. */
 
 #include <stdint.h>
 #include "psx_board_config.h"
@@ -35,10 +35,12 @@ extern "C" {
 #define PSX_VBLANK_CYCLES_NTSC   (PSX_BOARD_CPU_HZ / 60u)
 #define PSX_VBLANK_CYCLES_NTSC_INTERLACED PSX_VBLANK_CYCLES_NTSC
 #define PSX_VBLANK_CYCLES_PAL    (PSX_BOARD_CPU_HZ / 50u)
+#define PSX_VBLANK_CYCLES_PAL_INTERLACED PSX_VBLANK_CYCLES_PAL
 #else
 #define PSX_VBLANK_CYCLES_NTSC   566204u  /* 33.8688 MHz * 263 * 3413 / 53.693175 MHz */
 #define PSX_VBLANK_CYCLES_NTSC_INTERLACED 565127u  /* the same with 262.5 lines */
 #define PSX_VBLANK_CYCLES_PAL    680823u  /* 33.8688 MHz * 314 * 3406 / 53.203425 MHz */
+#define PSX_VBLANK_CYCLES_PAL_INTERLACED 677571u  /* the same with 312.5 lines */
 #endif
 #define PSX_LINES_PER_FRAME_NTSC 263u
 #define PSX_LINES_PER_FRAME_PAL  314u
@@ -62,8 +64,8 @@ static inline int psx_gp1_display_mode_is_pal(uint32_t word) {
 /* Select the video standard. Returns 1 when it changed. */
 int      psx_video_timing_set_pal(int pal);
 int      psx_video_timing_is_pal(void);
-/* GP1(08h) bit 5: NTSC fields are half a line shorter. Returns 1 when the
- * frame period changed. */
+/* GP1(08h) bit 5: fields are half a line off the progressive frame (NTSC
+ * 262.5 lines, PAL 312.5). Returns 1 when the frame period changed. */
 int      psx_video_timing_set_interlaced(int interlaced);
 /* Bumped on every change; host-side observers (pacing) compare it. */
 uint32_t psx_video_timing_generation(void);

@@ -757,6 +757,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_present_semaphore_lifetime.py"
                     --cc "${CMAKE_C_COMPILER}" --vulkan-include "${_vk_sync_test_include}"
                     --fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_present_semaphore_lifetime.c")
+                add_test(NAME vk_window_resize_test COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vk_window_resize.py"
+                    --cc "${CMAKE_C_COMPILER}" --vulkan-include "${_vk_sync_test_include}")
             endif()
             add_test(NAME display_ring_capture_test COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_display_ring_capture.py"
@@ -1495,7 +1498,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     # VRAM residency, portable tracking state, and bounded asynchronous decode.
     add_executable(hd_texture_pack_test
         tests/test_hd_texture_pack.cpp
-        src/hd_texture_pack.cpp)
+        src/hd_texture_pack.cpp
+        src/crc32.c)
     target_include_directories(hd_texture_pack_test PRIVATE include)
     find_package(Threads REQUIRED)
     target_link_libraries(hd_texture_pack_test PRIVATE psx_texture_preload Threads::Threads)
@@ -1521,7 +1525,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(texture_preload_test
         tests/test_texture_preload.cpp
         src/hd_texture_pack.cpp
-        src/hashed_texture_pack.cpp)
+        src/hashed_texture_pack.cpp
+        src/crc32.c)
     target_link_libraries(texture_preload_test PRIVATE
         psx_texture_preload psx_texture_image_decode Threads::Threads)
     add_test(NAME texture_preload_test COMMAND texture_preload_test)
@@ -2005,8 +2010,8 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     endif()
     add_test(NAME depth24_present_hold_exec_test COMMAND depth24_present_hold_exec_test)
 
-    # Depth24 movie row record: rows the current movie has not uploaded since
-    # MDEC activity began present black; stills, depth changes and save-state
+    # Depth24 row record: rows not uploaded since the switch to 24-bit present
+    # black while MDEC is active; stills, depth changes and save-state
     # loads behave as documented in the test header.
     add_executable(depth24_row_policy_test
         tests/test_depth24_row_policy.c
@@ -2380,6 +2385,15 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     # cycle machinery.
     target_compile_definitions(bios_libc_null_guard_test PRIVATE PSX_OVERLAY_DLL_BUILD)
     add_test(NAME bios_libc_null_guard_test COMMAND bios_libc_null_guard_test)
+
+    # OpenBIOS hangs in B0:55 _get_error, which a game can call after reading a
+    # memory card file. Same hook, same stand-ins as above.
+    add_executable(openbios_get_error_test
+        tests/test_openbios_get_error.c
+        src/bios_hle.c)
+    target_include_directories(openbios_get_error_test PRIVATE include)
+    target_compile_definitions(openbios_get_error_test PRIVATE PSX_OVERLAY_DLL_BUILD)
+    add_test(NAME openbios_get_error_test COMMAND openbios_get_error_test)
 
     # Every func_override failure mode is silent at runtime: a registration
     # that is never consulted, a package override that survives clear-mods
@@ -2895,6 +2909,16 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_executable(cdrom_subq_position_test tests/test_cdrom_subq_position.c)
     target_include_directories(cdrom_subq_position_test PRIVATE include src)
     add_test(NAME cdrom_subq_position_test COMMAND cdrom_subq_position_test)
+
+    # GetlocP track, index and relative time from a mounted cue.
+    add_executable(cdrom_getlocp_track_test
+        tests/test_cdrom_getlocp_track.c
+        src/iso_reader_c.cpp
+        src/iso_reader.cpp
+        src/cue_sheet.cpp)
+    target_include_directories(cdrom_getlocp_track_test PRIVATE include src ${PSXRECOMP_ROOT}/recompiler/include)
+    target_link_libraries(cdrom_getlocp_track_test PRIVATE chdr-static)
+    add_test(NAME cdrom_getlocp_track_test COMMAND cdrom_getlocp_track_test)
 
     add_executable(cdrom_resident_sector_test tests/test_cdrom_resident_sector.c)
     target_include_directories(cdrom_resident_sector_test PRIVATE include src)
@@ -3675,6 +3699,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         add_test(NAME cli_generate_bios_profile_test COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_generate_bios_profile.py)
         add_test(NAME compile_overlays_publish_marker_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compile_overlays_publish_marker.py)
         add_test(NAME compile_overlays_captures_retry_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compile_overlays_captures_retry.py)
+        add_test(NAME compile_overlays_first_load_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_compile_overlays_first_load.py)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             add_test(NAME launch_disc_path_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_launch_disc_path.py --compiler ${CMAKE_CXX_COMPILER})
             add_test(NAME persisted_settings_paths_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_persisted_settings_paths.py --compiler ${CMAKE_CXX_COMPILER})
@@ -3687,6 +3712,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gl_swap_self_heal.py
                  --cc ${CMAKE_C_COMPILER})
         add_test(NAME disc_companion_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_disc_companion.py)
+        add_test(NAME probe_boot_subdir_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_probe_boot_subdir.py)
         add_test(NAME sbi_registry_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_sbi_registry.py)
         add_test(NAME perf_campaign_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_perf_campaign.py)
         add_test(NAME perf_host_test COMMAND ${Python3_EXECUTABLE} ${PSXRECOMP_ROOT}/tools/tests/test_perf_host.py)
@@ -3796,6 +3822,11 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         add_test(NAME release_stage_cache_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_release_stage_cache.py)
+        # A python.org Python on macOS has no root certificates until the user
+        # runs its "Install Certificates" script; downloads must still work.
+        add_test(NAME https_roots_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_https_roots.py)
         add_test(NAME package_appimage_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_package_appimage.py)

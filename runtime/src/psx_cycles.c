@@ -277,9 +277,11 @@ static uint64_t s_next_pc_sample       = 0;
 
 /* Guest-cycle profile sampler (guest_cycle_profile.c). Every `period` guest
  * cycles the installed hook records where the guest is. The next sample point
- * is folded into the service deadline, so a sample lands on the first charge
+ * is folded into psx_next_service_cycle, so a sample lands on the first charge
  * that crosses it -- not on whatever MMIO access or device event happened to
- * trigger servicing -- which keeps the attribution unbiased. A charge that
+ * trigger servicing -- which keeps the attribution unbiased. Reaching it only
+ * takes the sample: devices are serviced on s_device_deadline, which a build
+ * without the sampler has too, so the two run the same machine. A charge that
  * jumps several periods at once (idle skip, a long stall) reports the number
  * of periods crossed so those cycles stay credited to the code that spent
  * them. Period 0 or no hook = off; the unit tests that link this file
@@ -288,6 +290,9 @@ uint32_t psx_cycle_sample_period = 0;
 void   (*psx_cycle_sample_hook)(uint64_t cycle, uint32_t periods) = NULL;
 uint64_t psx_next_cycle_sample = 0;
 #define s_next_cycle_sample psx_next_cycle_sample
+#if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
+static uint64_t s_device_deadline = 0;   /* psx_next_service_cycle without the sampler */
+#endif
 
 static void psx_cycle_sample_check(uint64_t target) {
     const uint32_t period = psx_cycle_sample_period;
@@ -427,16 +432,32 @@ void psx_devices_refresh_observation_deadline(void) {
 }
 #endif
 
+#if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
+static void psx_arm_cycle_sample(void) {
+    psx_next_service_cycle = s_device_deadline;
+    if (psx_cycle_sample_period && s_next_cycle_sample > psx_cycle_count &&
+        s_next_cycle_sample < s_device_deadline)
+        psx_next_service_cycle = s_next_cycle_sample;
+}
+
+/* A charge reached the sampler's instant and no device deadline. */
+static int psx_cycle_sample_only(void) {
+    if (!psx_cycle_sample_period || g_psx_guest_time_frozen || s_in_device_service ||
+        psx_next_service_cycle == 0u || psx_cycle_count < psx_next_service_cycle ||
+        psx_cycle_count >= s_device_deadline)
+        return 0;
+    psx_cycle_sample_check(psx_cycle_count);
+    psx_arm_cycle_sample();
+    return 1;
+}
+#endif
+
 static void psx_devices_recompute_deadline(void) {
 #if defined(PSX_OBSERVATION_TIME) && PSX_OBSERVATION_TIME
     psx_devices_refresh_observation_deadline();
 #else
     uint32_t next = devices_cycles_to_next_internal_event(&s_hr_deadline_source);
     if (next > PSX_DEADLINE_HARD_CAP) {next=PSX_DEADLINE_HARD_CAP;PSX_HR_SET(s_hr_deadline_source,PSX_HR_DEADLINE_CAP);}
-    if (psx_cycle_sample_period && s_next_cycle_sample > psx_cycle_count) {
-        uint64_t d = s_next_cycle_sample - psx_cycle_count;
-        if (d < next) {next=(uint32_t)d;PSX_HR_SET(s_hr_deadline_source,PSX_HR_DEADLINE_SAMPLE);}
-    }
     psx_next_service_cycle = psx_cycle_count + (uint64_t)next;
 #endif
 #if PSX_BOARD_EXTERNAL
@@ -445,6 +466,10 @@ static void psx_devices_recompute_deadline(void) {
         if (event > psx_cycle_count && event < psx_next_service_cycle)
             psx_next_service_cycle = event;
     }
+#endif
+#if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
+    s_device_deadline = psx_next_service_cycle;
+    psx_arm_cycle_sample();
 #endif
 }
 
@@ -539,6 +564,9 @@ void psx_devices_service_to_now_cause(unsigned request) {
 }
 
 void psx_devices_service_to_now(void) {
+#if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
+    if (psx_cycle_sample_only()) return;
+#endif
     psx_devices_service_to_now_cause(PSX_HR_REQUEST_OTHER);
 }
 

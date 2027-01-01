@@ -502,6 +502,17 @@ void psx_crash_trace_dump(const char *reason, void *seh_info) {
             "    \"first_code\": \"0x%05X\"\n"
             "  },\n",
             bg[0], bg[1], bg[2]);
+
+        /* A BREAK in compiled code is passed over (traps.c). */
+        extern void psx_break_static_stats(uint32_t out[3]);
+        psx_break_static_stats(bg);
+        append_fmt(buf, sizeof(buf), &pos,
+            "  \"break_static\": {\n"
+            "    \"count\": %u,\n"
+            "    \"first_pc\": \"0x%08X\",\n"
+            "    \"first_code\": \"0x%05X\"\n"
+            "  },\n",
+            bg[0], bg[1], bg[2]);
     }
 
     /* A start that is refused before the first frame, a closed

@@ -739,6 +739,74 @@ static void copied_restore_scene(const char* root) {
     check(ready,"restage re-admits a copied texture");
 }
 
+/* A texture uploaded once stays known while later ones, elsewhere, take each
+ * other's place: more than one VRAM of them. The game then saves the area
+ * around the first, shows another texture there, loads one more sheet, and puts
+ * the area back in one block. */
+static void long_lived_restore_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    static uint16_t sheets[12][256*256];
+    uint16_t words[16],palette[16]={0},block[8*8];
+    for(int n=0;n<16;++n) words[n]=(uint16_t)(0x3333^(n<<4));
+    palette[3]=0x7c00;
+    for(int n=0;n<64;++n) block[n]=0x7777;
+    for(int y=0;y<4;++y) memcpy(block+(y+2)*8+2,words+y*4,8);
+    static uint8_t rgba[64*16*4];
+    for(int n=0;n<64*16;++n) { rgba[n*4]=3; rgba[n*4+3]=255; }
+    for(int k=-1;k<12;++k) {
+        if(k>=0) for(int n=0;n<256*256;++n) sheets[k][n]=(uint16_t)(0x2000+k*256+(n&255));
+        snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+            k<0?hd_texture_crc32_words_le(words,16):hd_texture_crc32_words_le(sheets[k],256*(size_t)(240+k)));
+        FILE* f=fopen(path,"wb");check(f!=NULL,"long-lived fixture opens");
+        if(f){check(png_write_rgba(f,rgba,64,16),"long-lived fixture writes");fclose(f);}
+    }
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"long-lived session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(522,10,4,4,words);
+    const int bounds[4]={40,10,55,13};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"a texture uploaded once is replaced");
+    for(int k=0;k<12;++k) gr_vram_transfer_in(640,0,256,240+k,sheets[k]);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(ready,"uploads elsewhere leave it alone");
+    gr_vram_transfer_in(512,0,256,240,sheets[0]);gr_vram_transfer_in(768,0,256,241,sheets[1]);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+    check(!ready || image.source_width!=4,"another texture covers it");gpu_hd_textures_release_image(&image);
+    gr_vram_transfer_in(520,8,8,8,block);
+    ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);gpu_hd_textures_release_image(&image);
+    check(ready,"saved, covered and put back in one block, it is replaced again");
+}
+
+/* A savestate made before this session may hold a texture that this session
+ * never uploaded, at a place it knows: it is found by its words. */
+static void unseen_restage_scene(const char* root) {
+    char dir[2048],path[2304],error[256]={0};
+    snprintf(dir,sizeof dir,"%s/beetle",root);
+    uint16_t words[2][16],palette[16]={0};palette[3]=0x7c00;
+    static uint8_t rgba[64*16*4];
+    for(int n=0;n<64*16;++n) { rgba[n*4]=3; rgba[n*4+3]=255; }
+    for(int k=0;k<2;++k) {
+        for(int n=0;n<16;++n) words[k][n]=(uint16_t)(0x3333^((k+1)<<8)^(n<<4));
+        snprintf(path,sizeof path,"%s/demo-texture-replacements/%x-index.png",dir,
+            hd_texture_crc32_words_le(words[k],16));
+        FILE* f=fopen(path,"wb");check(f!=NULL,"unseen texture fixture opens");
+        if(f){check(png_write_rgba(f,rgba,64,16),"unseen texture fixture writes");fclose(f);}
+    }
+    check(gpu_hd_textures_configure(dir,1,0,error,sizeof error),"unseen texture session opens");
+    state();gr_vram_transfer_in(0,300,16,1,palette);gr_vram_transfer_in(522,10,4,4,words[0]);
+    for(int y=0;y<4;++y) memcpy(vram+(10+y)*1024+522,words[1]+y*4,8);
+    gl_renderer_restage_vram_after_savestate();
+    const int bounds[4]={40,10,55,13};GpuHdTextureImage image={0};int ready=0;
+    for(int n=0;n<2000&&!ready;++n) {
+        ready=gpu_hd_textures_acquire_draw(8u,0,300,bounds,0,0,&image);
+        gpu_hd_textures_release_image(&image);if(!ready)SDL_Delay(1);
+    }
+    check(ready,"restage finds a texture this session never uploaded");
+}
+
 /* A surface may be one texture uploaded several times side by side. A draw
  * across the seam must use the replacement of both copies, repeated. */
 static void side_by_side_scene(const char* root) {
@@ -1279,6 +1347,8 @@ int main(int argc,char** argv) {
     replacement_brightness_scene(argv[1]);
     block_restore_scene(argv[1]);
     copied_restore_scene(argv[1]);
+    long_lived_restore_scene(argv[1]);
+    unseen_restage_scene(argv[1]);
     side_by_side_scene(argv[1]);
     hole_blend_scene(argv[1]);
     memcpy(reference,vram,sizeof(vram));

@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -654,6 +654,10 @@ def _build_recompiler_targets(
         shutil.rmtree(build_dir, ignore_errors=True)
         build_dir.mkdir(parents=True, exist_ok=True)
 
+    if _build_dir_was_moved(build_dir, src):
+        progress.log(f"This folder was moved since its last build; configuring {build_dir} again")
+        _drop_cmake_state(build_dir)
+
     cache_file = build_dir / "CMakeCache.txt"
     gen: list[str] = []
     if ninja is not None:
@@ -922,6 +926,31 @@ def ensure_chd_reader(
     return lib
 
 
+def _accept_other_pressing(
+    identity: dict[str, Any],
+    prep: dict[str, Any],
+    boot_sha256: Callable[[str], str],
+    progress: ProgressReporter,
+) -> tuple[bool, str]:
+    """Unknown digests: accept the disc if its boot program is a listed one.
+
+    Returns (accepted, text to add to the refusal)."""
+    known = [str(x).lower() for x in (prep.get("known_boot_sha256") or [])]
+    if not known:
+        return False, ""
+    boot = str(prep.get("boot_exe") or "")
+    digest = boot_sha256(boot) if boot else ""
+    if not digest or digest not in known:
+        return False, f"; boot program {boot or '(no boot_exe)'} sha256={digest or 'unreadable'}"
+    identity["verified"] = True
+    identity["other_pressing"] = True
+    progress.log(
+        f"Another pressing with the same game program: {boot} is listed in "
+        "prepare_disc.known_boot_sha256"
+    )
+    return True, ""
+
+
 def _verify_chd(
     disc: Path,
     prep: dict[str, Any],
@@ -970,12 +999,25 @@ def _verify_chd(
     if skip_hash:
         return identity
     if layout is None:
+        def boot_sha256(boot: str) -> str:
+            import prepare_disc
+            try:
+                with psx_chd.ChdDisc(disc, psx_chd.LibChdr(lib_path)) as chd:
+                    data = chd.read_track(chd.tracks[0])
+            except psx_chd.ChdError:
+                return ""
+            return prepare_disc.boot_program_sha256(data, boot)
+
+        accepted, boot_note = _accept_other_pressing(identity, prep, boot_sha256, progress)
+        if accepted:
+            return identity
         first = chd_digests.first_track
         whole = chd_digests.disc
         raise DiscVerifyError(
             f"CHD track digests not in prepare_disc.known_* "
             f"(track 1: size={first.size} md5={first.md5} sha1={first.sha1}; "
             f"whole disc: size={whole.size} md5={whole.md5} sha1={whole.sha1})"
+            f"{boot_note}"
         )
     identity["verified"] = True
     return identity
@@ -1027,9 +1069,16 @@ def verify_disc_path(
     if not ok and sizes and size in sizes and not md5s and not sha1s:
         ok = True
     if not ok:
+        def boot_sha256(boot: str) -> str:
+            import prepare_disc
+            return prepare_disc.boot_program_sha256_of(path, boot)
+
+        accepted, boot_note = _accept_other_pressing(identity, prep, boot_sha256, progress)
+        if accepted:
+            return identity
         raise DiscVerifyError(
             f"disc digests not in prepare_disc.known_* "
-            f"(size={size} md5={md5} sha1={sha1})"
+            f"(size={size} md5={md5} sha1={sha1}){boot_note}"
         )
     identity["verified"] = True
     return identity
@@ -1352,7 +1401,8 @@ def cmd_generate(args: argparse.Namespace, progress: ProgressReporter) -> int:
         )
         return EXIT_ERROR
 
-    marker_name = args.gen_marker or f"{boot}_dispatch.c"
+    # The emitter names its output after the file, not the disc directory.
+    marker_name = args.gen_marker or f"{Path(boot).name}_dispatch.c"
     marker = out_dir / marker_name
     if not marker.is_file():
         # The build (CMakeLists GEN_MARKER) and the setup host
@@ -1412,6 +1462,8 @@ def disc_matched_known_digests(
     digests at all; that is "nothing to check", not "this is the known disc"."""
     if identity is None or not identity.get("verified") or getattr(args, "skip_hash_check", False):
         return False
+    if identity.get("other_pressing"):
+        return False  # same program, but its data track is not the catalogued one
     return bool(prep.get("known_md5") or prep.get("known_sha1") or prep.get("known_sizes"))
 
 
@@ -1668,6 +1720,49 @@ def _read_cmake_cache_generator(cache_file: Path) -> str:
     return _read_cmake_cache_entry(cache_file, "CMAKE_GENERATOR")
 
 
+def _same_dir(a: str | Path, b: str | Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def _build_dir_was_moved(build_dir: Path, source_dir: Path) -> bool:
+    """True when CMake configured *build_dir* at another place.
+
+    CMake keeps absolute paths and refuses such a tree ("The current
+    CMakeCache.txt directory ... is different"). The dependency sub-builds are
+    looked at too: a finished setup prunes the main cache and leaves theirs.
+    """
+    cache = build_dir / "CMakeCache.txt"
+    home = _read_cmake_cache_entry(cache, "CMAKE_HOME_DIRECTORY")
+    if home and not _same_dir(home, source_dir):
+        return True
+    for c in (cache, *build_dir.glob("_deps/*-subbuild/CMakeCache.txt")):
+        where = _read_cmake_cache_entry(c, "CMAKE_CACHEFILE_DIR")
+        if where and not _same_dir(where, c.parent):
+            return True
+    return False
+
+
+def _drop_cmake_state(build_dir: Path) -> None:
+    """Remove what CMake and Ninja wrote in *build_dir*, and nothing else.
+
+    A title's build directory is also where the player's game lives: saves/,
+    mods/ (with texture packs), settings.toml and the memory cards stay.
+    """
+    for marker in list(build_dir.rglob("cmake_install.cmake")):
+        if marker.relative_to(build_dir).parts[0] in ("mods", "saves"):
+            continue
+        shutil.rmtree(marker.parent / "CMakeFiles", ignore_errors=True)
+        marker.unlink(missing_ok=True)
+    for name in ("_deps", "CMakeFiles"):
+        shutil.rmtree(build_dir / name, ignore_errors=True)
+    for name in ("CMakeCache.txt", "build.ninja", ".ninja_deps", ".ninja_log",
+                 "compile_commands.json"):
+        (build_dir / name).unlink(missing_ok=True)
+
+
 def _cmake_for_build_dir(build_dir: Path) -> Path:
     """The cmake that configured *build_dir* (CMakeCache CMAKE_COMMAND).
 
@@ -1710,6 +1805,9 @@ def _cmake_configure(
     progress: ProgressReporter,
 ) -> None:
     build_dir.mkdir(parents=True, exist_ok=True)
+    if _build_dir_was_moved(build_dir, project_root):
+        progress.log(f"This folder was moved since its last build; configuring {build_dir} again")
+        _drop_cmake_state(build_dir)
     cache_file = build_dir / "CMakeCache.txt"
     toolchain_bin = resolve_embedded_toolchain_bin(project_root)
     ninja = _tool_in_dir(toolchain_bin, "ninja") or _which_tool("ninja")
@@ -1721,14 +1819,14 @@ def _cmake_configure(
 
     # Prefer Ninja + pack clang when the portable toolchain is on PATH.
     # On Windows, a prior failed configure often leaves CMakeCache stuck on
-    # "NMake Makefiles" with no compiler — wipe that and force Ninja.
+    # "NMake Makefiles" with no compiler — drop CMake's files (never the
+    # directory: the player's saves are in it) and force Ninja.
     gen: list[str] = []
     if ninja is not None:
         cached_gen = _read_cmake_cache_generator(cache_file)
         if cached_gen and cached_gen != "Ninja":
             progress.log(f'Replacing cmake generator "{cached_gen}" with Ninja…')
-            shutil.rmtree(build_dir, ignore_errors=True)
-            build_dir.mkdir(parents=True, exist_ok=True)
+            _drop_cmake_state(build_dir)
         gen = ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
     elif sys.platform == "win32":
         progress.log(

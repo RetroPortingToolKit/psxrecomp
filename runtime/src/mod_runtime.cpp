@@ -388,18 +388,28 @@ bool record_selection_file(RuntimeMods& s,
 bool catalog_files(RuntimeMods& s, std::map<std::filesystem::path, std::string>& files) {
     files.clear();
     std::error_code ec;
-    if (!std::filesystem::exists(s.manager.root(), ec)) return !ec;
     size_t entries = 0;
-    for (std::filesystem::recursive_directory_iterator it(s.manager.root(), ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (++entries > 4096) return false;
-        if (it->path().filename() != "manifest.toml") continue;
-        std::string stamp;
-        if (!host_file_identity(it->path(), stamp)) {
-            if (!sha256_file(it->path(), stamp, nullptr)) return false;
-            stamp = "sha256:" + stamp;
+    /* Walk only the folders ModPackageManager::scan reads, and packages/, which
+     * the next scan moves into installed/. What lies beside them (a texture pack
+     * of thousands of pictures, made while the launcher is open) is not part of
+     * the catalog and must not use up the entry limit. */
+    for (const std::filesystem::path& root : {s.manager.bundled_root(), s.manager.installed_root(),
+                                              s.manager.root() / "packages"}) {
+        const bool present = std::filesystem::exists(root, ec);
+        if (ec) return false;
+        if (!present) continue;
+        for (std::filesystem::recursive_directory_iterator it(root, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            if (++entries > 4096) return false;
+            if (it->path().filename() != "manifest.toml") continue;
+            std::string stamp;
+            if (!host_file_identity(it->path(), stamp)) {
+                if (!sha256_file(it->path(), stamp, nullptr)) return false;
+                stamp = "sha256:" + stamp;
+            }
+            files[it->path()] = std::move(stamp);
         }
-        files[it->path()] = std::move(stamp);
+        if (ec) return false;
     }
     return !ec && record_selection_file(s, files);
 }
