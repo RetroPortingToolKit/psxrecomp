@@ -10,13 +10,12 @@ types required by current compilers. The license is also staged through
 
 ## OpenBIOS — PCSX-Redux's free PS1 BIOS
 
-[OpenBIOS](https://github.com/grumpycoders/pcsx-redux) (src/mips/openbios) by
-the PCSX-Redux authors, licensed **MIT** (notice: `bios/OpenBIOS.LICENSE`;
-the binary also links permissively-licensed code from
-[uC-sdk](https://github.com/grumpycoders/uC-sdk), noted there too). Vendored
-as the prebuilt image `bios/openbios.bin` (pin and build recipe recorded in
-`bios/OpenBIOS.toml`; the image adds the
-[nugget](https://github.com/pcsx-redux/nugget) memory card fix #418, also MIT)
+[OpenBIOS](https://github.com/pcsx-redux/nugget) (openbios, with its shell
+shello) by the PCSX-Redux authors, licensed **MIT**. The shell also links
+[EASTL](https://github.com/electronicarts/EASTL) and
+[EABase](https://github.com/electronicarts/EABase), **BSD-3-Clause** (notices
+for all of it: `bios/OpenBIOS.LICENSE`). Vendored as the prebuilt image
+`bios/openbios.bin` (pin and build recipe recorded in `bios/OpenBIOS.toml`)
 and statically recompiled by
 `psxrecomp-bios --config bios/OpenBIOS.toml` exactly like the retail BIOS.
 Normal runtime builds stage it automatically so players supply only a disc;

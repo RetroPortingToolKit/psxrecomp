@@ -878,6 +878,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
             "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}" "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_host_launch_timings_protocol.py")
         set_tests_properties(host_launch_timings_protocol_test PROPERTIES SKIP_RETURN_CODE 77)
+        # The bundled image refuses NULL copies and answers _get_error itself.
+        add_test(NAME openbios_retail_calls_test COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_openbios_retail_calls.py")
         add_test(NAME tcp_command_index_check COMMAND "${Python3_EXECUTABLE}"
             "${PSXRECOMP_ROOT}/tools/gen_tcp_commands.py" --check)
         add_test(NAME wtrace_dump_test COMMAND ${CMAKE_COMMAND} -E env
@@ -2373,27 +2376,6 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         src/bios_hle_plan.c)
     target_include_directories(bios_hle_plan_test PRIVATE include)
     add_test(NAME bios_hle_plan_test COMMAND bios_hle_plan_test)
-
-    # OpenBIOS writes through a NULL memset/memcpy that the retail kernel
-    # refuses, over its own exception vector. Drives the real
-    # g_psx_bios_hle_hook pointer.
-    add_executable(bios_libc_null_guard_test
-        tests/test_bios_libc_null_guard.c
-        src/bios_hle.c)
-    target_include_directories(bios_libc_null_guard_test PRIVATE include)
-    # Keeps psx_cpu_charge an external call, so the test can stand in for the
-    # cycle machinery.
-    target_compile_definitions(bios_libc_null_guard_test PRIVATE PSX_OVERLAY_DLL_BUILD)
-    add_test(NAME bios_libc_null_guard_test COMMAND bios_libc_null_guard_test)
-
-    # OpenBIOS hangs in B0:55 _get_error, which a game can call after reading a
-    # memory card file. Same hook, same stand-ins as above.
-    add_executable(openbios_get_error_test
-        tests/test_openbios_get_error.c
-        src/bios_hle.c)
-    target_include_directories(openbios_get_error_test PRIVATE include)
-    target_compile_definitions(openbios_get_error_test PRIVATE PSX_OVERLAY_DLL_BUILD)
-    add_test(NAME openbios_get_error_test COMMAND openbios_get_error_test)
 
     # Every func_override failure mode is silent at runtime: a registration
     # that is never consulted, a package override that survives clear-mods

@@ -202,6 +202,82 @@ void complementary_lwl_lwr_stays_native() {
            "complementary LWL/LWR remains native");
 }
 
+DiscoveryResult discover(const std::vector<uint32_t>& words) {
+    std::vector<uint8_t> rom;
+    for (uint32_t word : words) append_word(rom, word);
+    return FunctionDiscovery::discover(
+        rom, kBase, kBase + static_cast<uint32_t>(rom.size()) - 1u,
+        {{kBase, "entry", "synthetic"}});
+}
+
+// A jr/jalr whose register the code before it proves is a direct jump: its
+// target needs a dispatch key like any other, or the first run ends there.
+void proven_register_targets_are_dispatchable() {
+    // OpenBIOS's flushCache: jump to the uncached address of the next block.
+    const std::vector<uint32_t> hop = {
+        0x3C0EBFC0u,  // lui   $t6, 0xBFC0
+        0x25CE0018u,  // addiu $t6, $t6, 0x18
+        0x3C0F2000u,  // lui   $t7, 0x2000
+        0x01CF7025u,  // or    $t6, $t6, $t7
+        0x01C00008u,  // jr    $t6
+        0x00000000u,
+        0x03E00008u,  // 0x18: jr $ra
+        0x00000000u,
+    };
+    DiscoveryResult found = discover(hop);
+    expect(found.functions.size() == 1 && found.functions[0].instruction_count == 8,
+           "the block behind a proven jr belongs to the function");
+    const RunResult emitted = run_case("proven-jr", hop, found.functions);
+    const auto table = emitted.dispatch.find("static const DispatchEntry dispatch_table[");
+    expect(emitted.dispatch.find("{ 0x00000518u,", table) != std::string::npos,
+           "a proven jr target has a dispatch key");
+
+    // jalr: the callee is a function nobody else names.
+    found = discover({
+        0x3C02BFC0u,  // lui   $v0, 0xBFC0
+        0x24420018u,  // addiu $v0, $v0, 0x18
+        0x0040F809u,  // jalr  $v0
+        0x00000000u,
+        0x03E00008u,  // jr    $ra
+        0x00000000u,
+        0x03E00008u,  // 0x18: jr $ra
+        0x00000000u,
+    });
+    expect(found.functions.size() == 2 && found.functions[1].entry_addr == kBase + 0x18u,
+           "a proven jalr target is a function");
+
+    // A branch can enter after the lui, so the pair proves nothing.
+    found = discover({
+        0x14800002u,  // bne   $a0, $zero, 0x0C
+        0x00000000u,
+        0x3C0EBFC0u,  // lui   $t6, 0xBFC0
+        0x25CE001Cu,  // 0x0C: addiu $t6, $t6, 0x1C
+        0x01C00008u,  // jr    $t6
+        0x00000000u,
+        0x00000000u,
+        0x03E00008u,  // 0x1C: jr $ra
+        0x00000000u,
+    });
+    expect(found.functions.size() == 1 && found.functions[0].instruction_count == 6,
+           "a constant is not carried past a branch target");
+
+    // A call can change the register before it returns.
+    found = discover({
+        0x3C0EBFC0u,  // lui   $t6, 0xBFC0
+        0x0040F809u,  // jalr  $v0
+        0x00000000u,
+        0x25CE0020u,  // addiu $t6, $t6, 0x20
+        0x01C00008u,  // jr    $t6
+        0x00000000u,
+        0x00000000u,
+        0x00000000u,
+        0x03E00008u,  // 0x20: jr $ra
+        0x00000000u,
+    });
+    expect(found.functions.size() == 1 && found.functions[0].instruction_count == 6,
+           "a constant is not carried past a call");
+}
+
 }  // namespace
 
 void patch_range_guards(BiosConfig config) {
@@ -313,6 +389,7 @@ int main() {
     complementary_lwl_lwr_stays_native();
     mod_guest_dispatch_precedes_hardware_routes();
     native_span_preserves_reference_body();
+    proven_register_targets_are_dispatchable();
     patch_range_guards(config);
     patch_range_delay_boundaries(config);
 

@@ -8,8 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
-extern void OpenBIOS_func_1FC03A78(CPUState *cpu);
-extern void psx_lle_OpenBIOS_func_1FC03A78(CPUState *cpu);
+extern void OpenBIOS_func_1FC048FC(CPUState *cpu);
+extern void psx_lle_OpenBIOS_func_1FC048FC(CPUState *cpu);
 uint64_t psx_cycle_count, psx_next_service_cycle;
 int psx_in_device_service, g_event_step_conservative, g_ls_replay_active;
 uint32_t g_psx_cyc_batch, g_psx_cyc_batch_limit;
@@ -28,6 +28,7 @@ int gte_geometry_correction_lookup_probe(uint32_t p,int32_t *x,int32_t *y) { (vo
 #endif
 static uint32_t rw(uint32_t a) { uint32_t v; memcpy(&v,ram+(a&0x1FFFFFu),4); return v; }
 uint32_t psx_read_word(uint32_t a) { return rw(a); }
+uint32_t psx_host_read_word(uint32_t a) { return rw(a); }
 static void ww(uint32_t a,uint32_t v) { memcpy(ram+(a&0x1FFFFFu),&v,4); }
 static uint8_t rb(uint32_t a) { return ram[a&0x1FFFFFu]; }
 static void wb(uint32_t a,uint8_t v) { ram[a&0x1FFFFFu]=v; }
@@ -70,20 +71,30 @@ static Outcome run(int native,int which,int restore_each_boundary) {
         psx_pgxp_cop2(&cpu,0x48006000u|((16u+i)<<16u),packed,0);
     }
 #endif
-    cpu.pc=0xBFC03A78u;
-    ww(0x4BE0,1);ww(0x4BD4,2);ww(0x4BD8,3);
-    ww(0xB0,0x24082AA0);ww(0xB4,0x01000008);ww(0xB8,0);
-    const uint32_t handler[]={0x3C080000,0x250849CC,0x00095080,0x01485020,0x8D4A0000,0x240800B0,0x01400008,0};
-    for(unsigned i=0;i<8;++i)ww(0x2AA0+i*4,handler[i]);
-    ww(0x49F8,which==7?0x80012300u:0xBFC0574Cu);
+    cpu.pc=0xBFC048FCu;
+    ww(0x6208,1);ww(0x61FC,2);ww(0x6200,3);
+    ww(0xB0,0x24080F84);ww(0xB4,0x01000008);ww(0xB8,0);
+    const uint32_t handler[]={0x3C080000,0x2508600C,0x00095080,0x01485020,0x8D4A0000,0x240800B0,0x01400008,0};
+    for(unsigned i=0;i<8;++i)ww(0xF84+i*4,handler[i]);
+    const uint32_t test_event[]={0x3084FFFF,0x000410C0,0x3C030000,0x00441023,0x8C630120,0x00021080,0x00621821,0x8C650004,
+                                 0x24044000,0x14A40004,0x00001025,0x24022000,0xAC620004,0x24020001,0x03E00008,0};
+    for(unsigned i=0;i<16;++i)ww(0x3B50+i*4,test_event[i]);
+    ww(0x6038,which==7?0x80012300u:0x3B50u);
     if(which==8)ww(0xB0,0x08001234u);
-    if(which==9)ww(0x2AA0,0x08001234u);
+    if(which==9)ww(0xF84,0x08001234u);
+    if(which==11)ww(0x3B50,0x08001234u); /* testEvent itself patched in RAM */
     for(unsigned step=0;cpu.pc!=0x80012340u;++step) {
         assert(step<6000000u);
         if(restore_each_boundary) {
             /* Reconstitute CPU at unchanged guest RAM. No native job state
              * can depend on the abandoned host invocation. */
             CPUState saved=cpu;memset(&cpu,0,sizeof(cpu));cpu=saved;
+        }
+        /* The image's syscall thunks: li t2,vector; jr t2; li t1,selector. */
+        static const uint32_t thunks[][3]={{0xBFC00310u,0xA0u,0x78u},{0xBFC00328u,0xA0u,0x7Eu},
+                                           {0xBFC00370u,0xA0u,0xA1u},{0xBFC0040Cu,0xB0u,0x0Bu}};
+        for(unsigned i=0;i<4;++i)if(cpu.pc==thunks[i][0]) {
+            cpu.gpr[10]=cpu.pc=thunks[i][1];cpu.gpr[9]=thunks[i][2];
         }
         if(cpu.pc==0xA0u) {
             unsigned selector=cpu.gpr[9];
@@ -103,7 +114,7 @@ static Outcome run(int native,int which,int restore_each_boundary) {
             assert(cpu.gpr[9]==0x0Bu);++polls;psx_cycle_count+=128;
             unsigned event=(stage==1&&which==3)?2u:(stage==2&&which==5)?3u:
                 (stage==2&&(which==6||(which==4&&reads==1)))?2u:1u;
-            if(which==10)ww(0x49F8,0x80012300u); /* patch during the request */
+            if(which==10)ww(0x6038,0x80012300u); /* patch during the request */
             int ready=which>=7?polls>=20:psx_cycle_count>=ready_at;
             cpu.gpr[2]=ready&&cpu.gpr[4]==event;
             if(cpu.gpr[2]) {
@@ -111,8 +122,8 @@ static Outcome run(int native,int which,int restore_each_boundary) {
                 if(stage==2&&event==1u)for(unsigned i=0;i<4;++i)ww(0x20000u+i*4u,0xCAFEBABEu+i);
             }
             cpu.pc=cpu.gpr[31];
-        } else if(native) OpenBIOS_func_1FC03A78(&cpu);
-        else psx_lle_OpenBIOS_func_1FC03A78(&cpu);
+        } else if(native) OpenBIOS_func_1FC048FC(&cpu);
+        else psx_lle_OpenBIOS_func_1FC048FC(&cpu);
     }
     result.result=cpu.gpr[2];result.sp=cpu.gpr[29];
     for(int i=0;i<8;++i)result.callee[i]=cpu.gpr[16+i];
@@ -131,10 +142,10 @@ static Outcome run(int native,int which,int restore_each_boundary) {
     return result;
 }
 int main(void) {
-    CPUState interrupted={0};interrupted.pc=0xBFC03C10u;pending_irq=1;skips=0;
-    OpenBIOS_func_1FC03A78(&interrupted);
-    assert(interrupted.pc==0xBFC03BDCu&&pending_irq==0&&skips==0);
-    for(int which=0;which<11;++which) {
+    CPUState interrupted={0};interrupted.pc=0xBFC04A9Cu;pending_irq=1;skips=0;
+    OpenBIOS_func_1FC048FC(&interrupted);
+    assert(interrupted.pc==0xBFC04A68u&&pending_irq==0&&skips==0);
+    for(int which=0;which<12;++which) {
         Outcome reference=run(0,which,0),native=run(1,which,0),restored=run(1,which,1);
         assert(memcmp(&reference,&native,sizeof(native))==0);
         assert(memcmp(&native,&restored,sizeof(native))==0);

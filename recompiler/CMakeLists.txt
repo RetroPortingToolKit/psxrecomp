@@ -1121,6 +1121,12 @@ if(BUILD_TESTING)
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_project_packaging.py
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
+        # BIOS seeds from an ELF: code pointers, but not embedded files' bytes.
+        add_test(
+            NAME gen_bios_seeds_from_elf
+            COMMAND ${Python3_EXECUTABLE} -B
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tools/tests/test_gen_bios_seeds_from_elf.py)
+
         # tools/bios_module_build.py end to end: recompile the bundled OpenBIOS
         # image with the psxrecomp-bios built here, compile it as a loadable
         # BIOS module, and read the descriptor back (psx_bios_module.h).

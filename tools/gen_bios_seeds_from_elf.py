@@ -88,9 +88,8 @@ def read_elf(path):
     return data, sections
 
 
-def read_elf_funcs(path):
-    """Yield (vaddr, size, name) for defined STT_FUNC symbols."""
-    data, sections = read_elf(path)
+def read_elf_symbols(data, sections):
+    """Yield (vaddr, size, name, type) for every defined symbol."""
     for sec in sections:
         if sec["type"] != 2:          # SHT_SYMTAB
             continue
@@ -100,14 +99,27 @@ def read_elf_funcs(path):
             off = sec["offset"] + i * (sec["entsize"] or 16)
             st_name, st_value, st_size, st_info, st_other, st_shndx = \
                 struct.unpack_from("<IIIBBH", data, off)
-            if st_info & 0xF != 2:    # STT_FUNC
-                continue
             if st_shndx == 0 or st_value == 0:   # undefined
                 continue
             end = data.index(b"\0", strtab["offset"] + st_name)
             name = data[strtab["offset"] + st_name:end].decode(
                 "ascii", errors="replace")
-            yield st_value, st_size, name
+            yield st_value, st_size, name, st_info & 0xF
+
+
+def read_elf_funcs(path):
+    """Yield (vaddr, size, name) for defined STT_FUNC symbols."""
+    for vaddr, size, name, kind in read_elf_symbols(*read_elf(path)):
+        if kind == 2:                 # STT_FUNC
+            yield vaddr, size, name
+
+
+def embedded_files(data, sections):
+    """[(lo, hi)] of files objcopy embedded (_binary_<file>_start/_end)."""
+    at = {name: vaddr for vaddr, _size, name, _kind
+          in read_elf_symbols(data, sections) if name.startswith("_binary_")}
+    return [(lo, at[name[:-len("start")] + "end"]) for name, lo in at.items()
+            if name.endswith("_start") and name[:-len("start")] + "end" in at]
 
 
 SHF_ALLOC, SHF_EXECINSTR = 0x2, 0x4
@@ -120,10 +132,24 @@ def read_elf_code_pointers(path):
     which the Sony-era jump-table pattern matcher does not recognize. A data
     word that merely looks like a code address seeds a bogus walk; discovery
     and the strict translator skip what does not decode, so the cost is a
-    dead stub, not a miscompile."""
+    dead stub, not a miscompile.
+
+    Embedded files are skipped: the linker relocates nothing inside one, so
+    OpenBIOS's font bitmaps hold no pointers, yet hundreds of their words equal
+    a kernel RAM address (0x500 up) and would split kernel functions. The
+    embedded shell's own pointers come from its own ELF.
+
+    GCC's CSWTCH.<n> tables hold a switch's RESULTS, never its jump targets, so
+    only a whole function counts there. OpenBIOS returns the exception handler's
+    patch slots from one; as seeds they would cut the handler into pieces."""
     data, sections = read_elf(path)
     code_ranges = [(s["addr"], s["addr"] + s["size"]) for s in sections
                    if s["flags"] & SHF_EXECINSTR and s["size"]]
+    files = embedded_files(data, sections)
+    symbols = list(read_elf_symbols(data, sections))
+    functions = {vaddr for vaddr, _size, _name, kind in symbols if kind == 2}
+    results = [(vaddr, vaddr + size) for vaddr, size, name, _kind in symbols
+               if name.startswith("CSWTCH.")]
     for sec in sections:
         if sec["type"] != 1:                    # SHT_PROGBITS
             continue
@@ -132,6 +158,11 @@ def read_elf_code_pointers(path):
         for off in range(sec["offset"], sec["offset"] + (sec["size"] & ~3), 4):
             (w,) = struct.unpack_from("<I", data, off)
             if w & 3:
+                continue
+            here = sec["addr"] + off - sec["offset"]
+            if any(lo <= here < hi for lo, hi in files):
+                continue
+            if w not in functions and any(lo <= here < hi for lo, hi in results):
                 continue
             if any(lo <= w < hi for lo, hi in code_ranges):
                 yield w

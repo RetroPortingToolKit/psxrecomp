@@ -1,35 +1,36 @@
 # bios/OpenBIOS.toml — BIOS build profile for PCSX-Redux OpenBIOS.
 #
 # OpenBIOS is the PCSX-Redux project's from-scratch, MIT-licensed PS1 BIOS
-# (https://github.com/grumpycoders/pcsx-redux, src/mips/openbios). MIT means
+# (https://github.com/pcsx-redux/nugget, openbios). MIT means
 # the image is REDISTRIBUTABLE: a game verified against it ships its BIOS
 # with the build and the player supplies only a disc (redistributable=true
 # below removes the whole BIOS-selection surface at runtime).
 #
 # Pinned build (bios/openbios.bin + the ELFs the seeds derive from):
-#   pcsx-redux  55fbf0468345acfbe5512628a3be5c0cfe3f22e7
-#   + nugget    8dba278a36567fb2211c262009763dea9d7e3297 (pcsx-redux/nugget#418),
-#               its openbios/card/device.c change applied to src/mips/openbios.
-#               dev_bu_firstFile then matches 20 character card file names;
-#               the 21 byte pattern buffer moves the .sbss variables after it
-#               by 4 bytes, and no function moves.
-#   uC-sdk      69e06871824e2d62069487a7426ded09090ceb69
-#   toolchain   mipsel-none-elf GCC 16.2.0, binutils 2.47
-#               (ghcr.io/grumpycoders/pcsx-redux-build:latest, 2026-12-09).
-#               It also rebuilds the previous image fabe498f... byte for byte.
-#   build       make -C src/mips/openbios PREFIX=mipsel-none-elf FORMAT=elf32-littlemips
+#   nugget      d351686163b0cd96466d49106da430a7ddcf003d (2027-01-01)
+#               OpenBIOS lives in this repository since 2026-09-20; before, it
+#               was src/mips/openbios in grumpycoders/pcsx-redux. Nothing else
+#               is needed: uC-sdk is gone, EASTL and EABase are vendored there.
+#   options     none, so the embedded shell is upstream's default, shello
+#   toolchain   mipsel-none-elf GCC 16.2.0, binutils 2.47.20260726
+#               (ghcr.io/grumpycoders/pcsx-redux-build:latest, 2026-10-05,
+#               index sha256:d9ae6cbb23a5d0d98d8c3702cc6f512698ee1670bf8d59b2
+#               36b2baabe99a66e4, amd64 image). It also rebuilds the previous
+#               image be97ad27... byte for byte.
+#   build       make -C openbios PREFIX=mipsel-none-elf FORMAT=elf32-littlemips
+#               The image does not depend on the checkout's path or the time.
 # Regenerating seeds after a re-pin (--extra is REQUIRED to keep the
 # empirically-discovered dispatch-miss seeds; without it they are silently
-# dropped):
+# dropped; their addresses belong to one image, so derive them again first):
 #   tools/gen_bios_seeds_from_elf.py --profile bios/OpenBIOS.toml \
-#     --elf .../openbios.elf --elf .../shell.elf \
+#     --elf .../openbios/openbios.elf --elf .../shello/shello.elf \
 #     --extra recompiler/seeds/openbios_dispatch_miss.json \
 #     --out recompiler/seeds/openbios_elf_seeds.json
 #
 # The address model below was established by direct disassembly of the boot
-# path (reset vector -> copy loops), each copy confirmed twice (boot + the
-# warm-restart path reloading lengths from ROM constants; the shell length
-# additionally confirmed by the blob's own self-relocation constants).
+# path (reset vector -> copy loops). The kernel copy is confirmed twice (boot +
+# the warm-restart path, which reads the length from a ROM constant); the shell
+# copy has one caller (shell.c) and its length is the embedded file's.
 
 [program]
 name         = "PCSX-Redux OpenBIOS"
@@ -40,7 +41,7 @@ entry_pc     = "0xBFC00000"
 text_size    = "0x80000"
 
 [program.image]
-sha256          = "be97ad279c0330d4ab77334c922da3c869e5792078bbd321654d02f0303e491e"
+sha256          = "930eacd7526c93919f0f65c190b38d5447b79122b774b2a857edff735b599f09"
 license         = "MIT"
 redistributable = true
 
@@ -56,15 +57,17 @@ strict   = true
 # ELF-content == image-content — an earlier hand-disassembly of the copy
 # routines mis-read both source offsets by 0xB8/0x2C0-class deltas, which
 # emitted every shell/ramtext function from shifted bytes):
-#  - kernel .data (VMA 0x500, WAX — code+data): LMA 0xBFC1E4D4, FileSiz
-#    0x46A0, copied to RAM 0x500 at boot. Byte-verbatim -> kernel_bless.
-#  - shell blob (objcopy of shell.elf, linked at 0x80030000): embedded in
-#    .rodata at ROM 0xA500, size 0x13D44, copied to RAM 0x80030000. The
-#    first-crash a1=0xBFC1E244 was exactly this blob's END pointer mid-copy.
+#  - kernel .data (VMA 0x500, WAX — code+data): LMA 0xBFC35DFC, FileSiz
+#    0x5CC0, copied to RAM 0x500 at boot. Byte-verbatim -> kernel_bless.
+#    exceptionHandler sits at 0xC80 in it, the retail address; the bytes from
+#    0x500 up to there are zero.
+#  - shell blob (objcopy of shello.elf, linked at 0x80030000): embedded in
+#    .rodata at ROM 0xB5FC, size 0x2A800, copied to RAM 0x80030000.
 # NOT modeled, by design:
-#  - the 4x16-byte vector stubs copied to RAM 0x80/0xA0/0xB0/0xC0
+#  - the 4x16-byte vector stubs copied to RAM 0x80/0xA0/0xB0/0xC0, and the
+#    exception vector's second copy at RAM 0
 #    (runtime-written trampolines -> dirty-RAM interp territory, rule 18);
-#  - the RAM->RAM A0-table move (0x4844 -> 0x200): nothing dispatches TO the
+#  - the RAM->RAM A0-table move (0x5C8C -> 0x200): nothing dispatches TO the
 #    table, discovery gets entries from ELF symbols, and runtime dispatch
 #    keys on the actual jump targets.
 [recompiler.address_model]
@@ -72,8 +75,8 @@ normalize_mask = "0x1FFFFFFF"
 
 [[recompiler.address_model.copy]]
 name         = "Kernel ramtext"
-rom_lo       = "0x1FC1E4D4"
-rom_hi       = "0x1FC22B74"
+rom_lo       = "0x1FC35DFC"
+rom_hi       = "0x1FC3BABC"
 ram_lo       = "0x00000500"
 runtime_base = "0x00000500"
 dispatch_key = "ram"
@@ -81,8 +84,8 @@ kernel_bless = true
 
 [[recompiler.address_model.copy]]
 name         = "Shell"
-rom_lo       = "0x1FC0A500"
-rom_hi       = "0x1FC1E244"
+rom_lo       = "0x1FC0B5FC"
+rom_hi       = "0x1FC35DFC"
 ram_lo       = "0x00030000"
 runtime_base = "0x80030000"
 dispatch_key = "rom"
@@ -95,28 +98,23 @@ kernel_bless = false
 # from the first card access onward and interpreted for the life of the
 # process — 1.22 billion instructions in one measured title.
 #
-# Measured on a live boot of Breath of Fire III (SLPS-00990, Psy-Q SDK 3.70)
-# against the ROM source, 30 s in. The shapes are the same three the retail
-# image shows, because the patchers are the game's, not the BIOS's.
-
+# Measured on this image in live kernel RAM: Mega Man X4 and Tomba! differ from
+# the ROM copy in exactly these three ranges, before and after card use, plus
+# three .data words at 0x5C28/0x5C38/0x5C48 (data unblesses nothing).
 [[recompiler.install_slots]]
-ram_addr = "0x000027B4"         # exceptionHandler: register-save prologue
+ram_addr = "0x00000C88"         # exceptionHandler: register-save prologue
 len      = "0x30"               # shifted two words + an inserted mfc0 v0,Cause
 resume    = "fallthrough"
 
 [[recompiler.install_slots]]
-ram_addr = "0x0000281C"         # stub into exceptionHandlerCardFastTrack
+ram_addr = "0x00000CF0"         # stub into exceptionHandlerCardFastTrack
 len      = "0x10"               # lui/addiu/jalr/nop over ROM zeros; installed
 resume    = "jalr"              # on the first card access, not at boot
 
 [[recompiler.install_slots]]
-ram_addr = "0x0000357C"         # exceptionHandlerCardFastTrack: the kernel's
+ram_addr = "0x00004780"         # exceptionHandlerCardFastTrack: the kernel's
 len      = "0x10"               # card handler replaced by jr into boot EXE
-resume    = "none"              # 0x8017EAA0 (_patch_card payload)
-
-# NOT declared: the three pad-table words after readPadHighLevel (0x45FC,
-# 0x460C, 0x461C). They are data, not instructions, so they unbless nothing
-# and a range there would only widen what the verifier stops checking.
+resume    = "none"              # (_patch_card payload)
 
 # HLE anchors: only the boot-skip anchor is exported. deliver_event_ret is
 # deliberately ABSENT (0) until the B0 event services are validated against
@@ -134,20 +132,21 @@ resume    = "none"              # 0x8017EAA0 (_patch_card payload)
 # deriving the boot-skip from the anchor-gated call tier silently took the skip
 # away on this image (fixed 2026-07-27).
 #
-# shell_entry_phys was verified against the generated C (2026-07-23):
-#  - startShell (ELF symbol, ROM 0xBFC074DC) ends `lui $t9,0x8003; jr $t9`
-#    (0xBFC07534/38) — a TAIL jump to the RAM shell copy at 0x80030000
+# shell_entry_phys was verified against the disassembly (2027-01-01):
+#  - startShell (ELF symbol, ROM 0xBFC09610) ends `lui $t9,0x8003; jr $t9`
+#    (0xBFC09650/54) — a TAIL jump to the RAM shell copy at 0x80030000
 #    that goes through the dispatch trampoline, where the hook fires on
 #    the pre-normalize phys 0x00030000;
-#  - $ra at that point is the jal link 0xBFC06EA8 (startShell restores its
+#  - $ra at that point is the jal link 0xBFC090FC in boot (startShell restores its
 #    stack before the tail jump), so the intercept's resume-at-$ra lands
 #    exactly at the shell call's continuation;
-#  - that continuation OVERWRITES $v0 immediately (addiu $v0,$zero,8 — a
-#    boot-progress POST byte), so the intercept's v0=0 is never observed,
+#  - that continuation OVERWRITES $v0 immediately (`b 0xBFC09068` with
+#    `lui $v0,0xbf80` in its slot, then the boot-progress POST byte 8), so
+#    the intercept's v0=0 is never observed,
 #    and the boot proceeds unconditionally to the SYSTEM.CNF/EXE load
 #    (gameMainThunk), exactly the retail LoadRunShell contract the skip
-#    models. The shell's own animation (waitVSync/flip/convexHull in
-#    shell.elf) is the only thing skipped.
+#    models. The shell itself (shello: the boot animation and, without a
+#    disc, its memory card manager and CD player) is the only thing skipped.
 [recompiler.runtime_exports]
 shell_entry_phys = "0x00030000"
 

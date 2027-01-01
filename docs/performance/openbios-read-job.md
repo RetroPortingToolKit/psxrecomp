@@ -6,16 +6,17 @@ to retain the original generated request. Oracle builds also retain the
 generated firmware. Existing CMake caches explicitly set to OFF remain OFF;
 set the option to ON to adopt this default in those build directories.
 The audited OpenBIOS image is
-`be97ad279c0330d4ab77334c922da3c869e5792078bbd321654d02f0303e491e`.
-It replaced `fabe498f...` on 2026-12-09 for the memory card fix
-pcsx-redux/nugget#418. The audited request, `cdromBlockReading` at
-0xBFC03A78-0xBFC03CEB, is byte for byte the same in both images, and the RAM
-words it names (0x2AA0, 0x49CC, 0x49F8, 0x4BD4-0x4BE0) lie below the .sbss
-variables that moved.
+`930eacd7526c93919f0f65c190b38d5447b79122b774b2a857edff735b599f09`, whose
+request, `cdromBlockReading`, is 0xBFC048FC-0xBFC04B47. It replaced
+`be97ad27...` (0xBFC03A78-0xBFC03CEB) on 2027-01-01 and is not the same code:
+a failed seek is now retried within the same ten attempts as a failed read, and
+the registers that hold the count and the budgets differ. The guest frame did
+not change. TestEvent moved to kernel RAM (0x3B50), so its body is checked too
+before a wait is skipped.
 Other BIOS images are unchanged; an unaudited OpenBIOS body fails configuration.
 
-The common blocking CD request takes destination, LBA and sector count in
-a0/a1/a2, returns destination or -1 in v0, and preserves the callee-saved ABI.
+The common blocking CD request takes sector count, LBA and destination in
+a0/a1/a2, returns the count or -1 in v0, and preserves the callee-saved ABI.
 It owns MSF conversion, seek/read submission, retry budgets, completion/error
 checks and return. A0 seek/read/error services and B0 TestEvent still execute
 through the guest vectors. IRQ handlers, event consumption, callbacks and
@@ -25,8 +26,8 @@ DeliverEvent HLE anchor is neither invented nor bypassed.
 After a complete unsuccessful event check, the native request advances to the
 next observable device event, bounded to 16K cycles for host maintenance.
 Intermediate device/audio events still run. This changes polling/timing, not
-the CD-speed or host-loading setting. A modified B0 vector, handler or TestEvent
-table entry disables deadline skipping and keeps calling the guest handler.
+the CD-speed or host-loading setting. A modified B0 vector, handler, TestEvent
+table entry or TestEvent body disables deadline skipping and keeps calling the guest handler.
 No runtime implementation selector or title loader is introduced.
 
 Continuation PCs, retry state and the original 64-byte guest frame are the

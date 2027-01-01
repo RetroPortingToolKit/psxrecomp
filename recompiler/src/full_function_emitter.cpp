@@ -316,6 +316,8 @@ bool FullFunctionEmitter::emit_function(
         // function's continuations in PASS 2.
         out_cross_targets.push_back({target_rom, target_norm, parent_norm});
     };
+    for (const auto& constant : sfr.constant_targets)
+        register_cross_function_target(constant.second);
 
     // Emit function body to a temporary buffer so we can prepend the
     // continuation entry-switch after we know which labels exist.
@@ -804,7 +806,7 @@ bool FullFunctionEmitter::emit_function(
     //    PC (pc&0xC==0, a sequential line crossing). Intra-line followers reached by
     //    fall-through are guaranteed hits (the leader refilled the line to its end) →
     //    no call (+0). The line test must use the runtime PC: a copy window need not
-    //    preserve bits[3:0]. OpenBIOS copies its kernel from ROM 0x1FC1E4D4 to RAM
+    //    preserve bits[3:0]. OpenBIOS copies its kernel from ROM 0x1FC35DFC to RAM
     //    0x500, so a ROM-address test put every line crossing of the kernel one
     //    instruction early (a hit) and left the real crossing uncharged.
     //  - UNCACHED runtime PC (psx_fetch_uncached: the ROM run in place at KSEG1): no
@@ -2933,7 +2935,8 @@ EmitStats FullFunctionEmitter::emit(
         // miss through to the dirty-RAM interpreter, which runs the guest's
         // patched words: the intended path.
         //
-        // Cost paid 2026-09-11: OpenBIOS RAM 0x357C already carried a
+        // Cost paid 2026-09-11: the OpenBIOS of the day, whose card handler ran at
+        // RAM 0x357C, already carried a
         // jal-return continuation from before install slots existed, and
         // declaring the card-handler range there wedged the boot at frame 0.
         // Four more such keys sit inside retail's NOP'd pad-clear range.

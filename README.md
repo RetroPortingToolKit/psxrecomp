@@ -332,7 +332,7 @@ These are the 3 most important folders to be aware of:
 
 Builds support two recompiled BIOS backends: **OpenBIOS** and a compatible
 **retail BIOS**. OpenBIOS is a free, open-source PlayStation BIOS from the
-[PCSX-Redux](https://github.com/grumpycoders/pcsx-redux) project that we're
+[PCSX-Redux](https://github.com/pcsx-redux/nugget) project that we're
 allowed to distribute. It is bundled and runs by default, so you usually do not
 need to provide a BIOS dump. Bring a game disc image (`.cue`/`.bin`, `.iso`, or
 MAME-compatible `.chd`) and play.

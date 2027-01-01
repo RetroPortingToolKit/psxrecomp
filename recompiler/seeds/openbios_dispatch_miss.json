@@ -1,37 +1,39 @@
 {
   "schema": "psxrecomp phase2 seeds",
-  "source": "empirical dispatch-miss loop for the OpenBIOS profile - addresses observed as FAIL-FAST unknown dispatch at runtime, merged by gen_bios_seeds_from_elf.py --extra. Same loop as SCPH1001's dispatch_miss_seeds.json.",
-  "seed_count": 6,
+  "source": "empirical dispatch-miss loop for the OpenBIOS profile - addresses observed as FAIL-FAST unknown dispatch at runtime, merged by gen_bios_seeds_from_elf.py --extra. Same loop as SCPH1001's dispatch_miss_seeds.json. Addresses belong to one image: these are for 930eacd7..., derived again from what each old entry was.",
+  "seed_count": 3,
   "seeds": [
     {
-      "address": "0xBFC095F8",
-      "label": "osDbgPrintf_rodata_guard",
-      "rationale": "Hard-cap osDbgPrintf (0xBFC091EC) before embedded rodata/pointer table; emit walked into SPECIAL 0x3C data and stubbed the whole function (FAIL-FAST rematch OpenBIOS boot)."
+      "address": "0xBFC0C4C0",
+      "label": "MOD_UpdateEffect_next_channel",
+      "rationale": "shello MOD_UpdateEffect (RAM 0x80030EC4): the block after its early return; was 0xBFC0D070 in be97ad27, an empirical FAIL-FAST unknown dispatch"
     },
     {
+      "address": "0xBFC0C4DC",
+      "label": "MOD_UpdateEffect_effect_switch",
+      "rationale": "shello MOD_UpdateEffect (RAM 0x80030EE0): the effect switch behind the range check; was 0xBFC0D08C in be97ad27, an empirical FAIL-FAST unknown dispatch"
+    },
+    {
+      "address": "0xBFC3B514",
+      "label": "dev_tty_action_data_guard",
+      "rationale": "Hard-cap dev_tty_action (0xBFC3B2DC, RAM 0x59E0), which ends in a branch, before the timer handler table at RAM 0x5C18; emit walked on into the data and skipped the whole function. Same role as the guard after osDbgPrintf (0xBFC095F8 in be97ad27), a function upstream replaced."
+    }
+  ],
+  "retired": [
+    {
       "address": "0xBFC0B39C",
-      "label": "miss_BFC0B39C",
-      "rationale": "empirical FAIL-FAST unknown dispatch during OpenBIOS bring-up boot loop"
+      "image": "be97ad27",
+      "reason": "state of the old C shell's checkCD switch; shello has no such function"
     },
     {
       "address": "0xBFC0B3E0",
-      "label": "miss_BFC0B3E0",
-      "rationale": "empirical FAIL-FAST unknown dispatch during OpenBIOS bring-up boot loop"
+      "image": "be97ad27",
+      "reason": "state of the old C shell's checkCD switch; shello has no such function"
     },
     {
       "address": "0xBFC0B410",
-      "label": "miss_BFC0B410",
-      "rationale": "empirical FAIL-FAST unknown dispatch during OpenBIOS bring-up boot loop"
-    },
-    {
-      "address": "0xBFC0D070",
-      "label": "miss_BFC0D070",
-      "rationale": "empirical FAIL-FAST unknown dispatch during OpenBIOS bring-up boot loop"
-    },
-    {
-      "address": "0xBFC0D08C",
-      "label": "miss_BFC0D08C",
-      "rationale": "empirical FAIL-FAST unknown dispatch during OpenBIOS bring-up boot loop"
+      "image": "be97ad27",
+      "reason": "state of the old C shell's checkCD switch; shello has no such function"
     }
   ]
 }

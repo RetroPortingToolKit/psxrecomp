@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <queue>
 #include <set>
@@ -155,6 +156,57 @@ FunctionDiscovery::CFInfo FunctionDiscovery::classify_control_flow(uint32_t raw,
     return info;
 }
 
+// The value a register holds at `pc`, when the straight line of code before it
+// proves one. OpenBIOS's flushCache builds the uncached address of its own next
+// instruction (lui, addiu, lui, or) and jumps there; nothing else names that
+// address, so leaving it unresolved ends the program in its first 100
+// instructions. Nothing is assumed across a control transfer, its delay slot,
+// or a place a branch in [entry, hard_cap) can enter.
+static bool register_constant(const std::function<bool(uint32_t)>& in_bounds,
+                              const std::function<uint32_t(uint32_t)>& fetch,
+                              const std::function<uint32_t(uint32_t, uint32_t)>& direct_target,
+                              uint32_t entry, uint32_t pc, uint8_t reg,
+                              uint32_t& value)
+{
+    constexpr uint32_t kMaxRun = 32;
+    auto is_transfer = [](uint32_t raw) {
+        uint32_t op = raw >> 26, fn = raw & 0x3Fu;
+        return (op >= 1u && op <= 7u) || (op >= 0x14u && op <= 0x17u) ||
+               (op == 0u && (fn == 0x08u || fn == 0x09u || fn == 0x0Cu || fn == 0x0Du));
+    };
+    uint32_t start = pc;
+    for (uint32_t n = 0; n < kMaxRun && start > entry; ++n) {
+        uint32_t before = start - 4;
+        if (is_transfer(fetch(before)) ||
+            (before > entry && is_transfer(fetch(before - 4)))) break;
+        start = before;
+    }
+    for (uint32_t a = entry; in_bounds(a); a += 4) {
+        uint32_t t = direct_target(fetch(a), a);
+        if (t > start && t <= pc) start = t;
+    }
+
+    uint32_t val[32] = {0};
+    bool known[32] = {false};
+    known[0] = true;
+    for (uint32_t a = start; a < pc; a += 4) {
+        uint32_t raw = fetch(a), op = raw >> 26, fn = raw & 0x3Fu;
+        uint32_t rs = (raw >> 21) & 31u, rt = (raw >> 16) & 31u, rd = (raw >> 11) & 31u;
+        uint32_t imm = raw & 0xFFFFu, simm = static_cast<uint32_t>(static_cast<int16_t>(imm));
+        uint32_t dest = 32, out = 0;
+        if (op == 0x0Fu) { dest = rt; out = imm << 16; }
+        else if (op == 0x09u && known[rs]) { dest = rt; out = val[rs] + simm; }
+        else if (op == 0x0Du && known[rs]) { dest = rt; out = val[rs] | imm; }
+        else if (op == 0u && fn == 0x21u && known[rs] && known[rt]) { dest = rd; out = val[rs] + val[rt]; }
+        else if (op == 0u && fn == 0x25u && known[rs] && known[rt]) { dest = rd; out = val[rs] | val[rt]; }
+        if (dest < 32u) { val[dest] = out; known[dest] = true; }
+        else { known[rt] = false; known[rd] = false; }   // whichever of them it writes
+        val[0] = 0; known[0] = true;
+    }
+    value = val[reg];
+    return known[reg];
+}
+
 // ---------------------------------------------------------------------------
 // Single function walk (BFS within function boundaries)
 // ---------------------------------------------------------------------------
@@ -186,6 +238,21 @@ FunctionDiscovery::SingleFunctionResult FunctionDiscovery::walk_function(
     auto fetch = [&](uint32_t addr) -> uint32_t {
         uint32_t offset = addr - base_addr;
         return read_u32_le(rom, offset);
+    };
+
+    auto direct_target = [](uint32_t raw, uint32_t addr) -> uint32_t {
+        return classify_control_flow(raw, addr).target;
+    };
+    // The ROM address a jr/jalr provably reaches (see register_constant).
+    auto constant_target = [&](uint32_t pc, uint8_t reg, uint32_t& target) -> bool {
+        uint32_t value = 0;
+        if (!register_constant(in_bounds, fetch, direct_target, entry, pc, reg, value))
+            return false;
+        value = ram_alias_to_rom(value);
+        target = base_addr + ((value & 0x1FFFFFFFu) - (base_addr & 0x1FFFFFFFu));
+        if ((target & 3u) != 0 || target < base_addr || target > rom_end) return false;
+        result.constant_targets[pc] = target;
+        return true;
     };
 
     // BFS: visit instructions, follow in-function control flow.
@@ -364,6 +431,16 @@ FunctionDiscovery::SingleFunctionResult FunctionDiscovery::walk_function(
                 result.indirect_jumps.push_back(std::move(site));
                 result.exit_types.insert("indirect_jump_recorded_for_1d");
 
+                if (uint32_t target = 0; constant_target(addr, cf.reg, target)) {
+                    if (in_bounds(target)) {
+                        work.push(target);
+                        block_leader_set.insert(target);
+                    } else {
+                        result.escaping_targets.insert(target);
+                    }
+                    break;
+                }
+
                 // --- Jump table resolution ---
                 // Scan backward from jr to detect the pattern:
                 //   SLTIU (count), SLL, LUI, ADDU, LW, jr
@@ -480,6 +557,14 @@ FunctionDiscovery::SingleFunctionResult FunctionDiscovery::walk_function(
                 site.reg = cf.reg;
                 site.kind = "jalr";
                 result.indirect_jumps.push_back(std::move(site));
+                if (uint32_t target = 0; constant_target(addr, cf.reg, target)) {
+                    CallEdge edge;
+                    edge.caller_func = entry;
+                    edge.caller_pc = addr;
+                    edge.callee_addr = target;
+                    edge.in_rom = true;
+                    result.edges.push_back(std::move(edge));
+                }
                 break;
             }
 
