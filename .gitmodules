@@ -34,6 +34,9 @@
 [submodule "external/shared-cores/recomp-compression-core"]
 	path = external/shared-cores/recomp-compression-core
 	url = https://github.com/RetroPortingToolKit/recomp-compression-core.git
+[submodule "external/shared-cores/recomp-remix-api"]
+	path = external/shared-cores/recomp-remix-api
+	url = https://github.com/RetroPortingToolKit/recomp-remix-api.git
 [submodule "external/shared-cores/recomp-vulkan-core"]
 	path = external/shared-cores/recomp-vulkan-core
 	url = https://github.com/RetroPortingToolKit/recomp-vulkan-core.git

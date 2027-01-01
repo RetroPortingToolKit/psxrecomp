@@ -4274,6 +4274,31 @@ extern "C" int psx_mod_current_resource_path(const char* resource_id,
     return 0;
 }
 
+extern "C" int psx_mod_current_package_root(char* out, uint32_t out_size) {
+    using namespace PSXRecompV4;
+    if (out && out_size) out[0] = '\0';
+    if (!out || out_size == 0) return 0;
+    RuntimeMods& s = state();
+    if (!s.initialized || !s.plan.ok || !s.current_plugin) return 0;
+    const ModPackage* package = s.manager.selected_package(s.current_plugin->package_id);
+    if (!package || package->root.empty()) return 0;
+    const std::string text = psx_path::utf8(package->root);
+    if (text.empty() || text.size() + 1 > (size_t)out_size) return 0;
+    std::memcpy(out, text.c_str(), text.size() + 1);
+    return 1;
+}
+
+extern "C" int psx_mod_current_game_id(char* out, uint32_t out_size) {
+    using namespace PSXRecompV4;
+    if (out && out_size) out[0] = '\0';
+    if (!out || out_size == 0) return 0;
+    RuntimeMods& s = state();
+    if (!s.initialized || !s.plan.ok || !s.current_plugin) return 0;
+    if (s.game_id.size() + 1 > (size_t)out_size) return 0;
+    std::memcpy(out, s.game_id.c_str(), s.game_id.size() + 1);
+    return 1;
+}
+
 extern "C" int psx_mod_current_option_value(const char* option_id,
                                              char* out, uint32_t out_size) {
     using namespace PSXRecompV4;

@@ -1320,6 +1320,12 @@ against the executable's directory when the artwork loads, never the current
 working directory, so artwork the title stages beside its binary is found
 however the game was launched.
 
+### Visual Remix packages
+
+`PSX_ENABLE_VISUAL_REMIX` (default off) builds an adapter for data-only remix
+packages that name the trusted plugin `psxrecomp.visual_remix`. See
+[VISUAL_REMIX.md](VISUAL_REMIX.md).
+
 ### Retained-scene loading presentation (native-wide opt-in)
 
 A trusted game plugin can register

@@ -347,6 +347,12 @@ static int ws_gameplay_state_value_count = 0;
  * this many consecutive frames (save/options/memory-card) — reverts to 4:3. */
 #define WS_GTE_GAME_MODE_HYSTERESIS 45u
 void gpu_ws_set_gte_game_mode(int on) { ws_gte_game_mode_cfg = on ? 1 : 0; }
+#ifdef PSX_ENABLE_VISUAL_REMIX
+#define GPU_REMIX_ON() psx_remix_depth_on()   /* an enabled remix package */
+static void gpu_remix_list(int32_t flags);
+#else
+#define GPU_REMIX_ON() 0
+#endif
 void gpu_pgxp_rederive_enable(void);
 void gpu_ws_set_precise_nclip(int on) {
     ws_precise_nclip_cfg = on ? 1 : 0;
@@ -2968,6 +2974,11 @@ void gpu_ws_configure(int aspect_num, int aspect_den,
  * THIS function sets, so gating it on ws_active would never let gameplay
  * start (the first character of a frame would be suppressed forever). */
 void psx_ws_sprite_tag(CPUState* cpu) {
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* Without widescreen no tags are kept, but a remix needs the same fact. */
+    if (!ws_engaged() && GPU_REMIX_ON())
+        psx_remix_depth_tag(GPU_RAM_KEY(cpu->gpr[4]), (uint32_t)s_frame_count);
+#endif
     if (!ws_engaged() || !ws_anchor_addr) return;
     uint32_t key = GPU_RAM_KEY(cpu->gpr[4]);
     if (!key) return;
@@ -4679,6 +4690,9 @@ static void ws_clear_tagged_rect_reveal(int y, int h) {
  * stage art. A stale reveal tile is safer than deleting submitted content. */
 void gpu_ws_begin_linked_list(void) {
     gp0_ot_rank = 0xFFFFu;
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    if (GPU_REMIX_ON()) gpu_remix_list(PSX_REMIX_PRIM_LIST_BEGIN);
+#endif
 }
 
 void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
@@ -4690,6 +4704,9 @@ void gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
 }
 
 void gpu_ws_end_linked_list(void) {
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    if (GPU_REMIX_ON()) gpu_remix_list(PSX_REMIX_PRIM_LIST_END);
+#endif
     gp0_ot_rank = 0xFFFFu;
 }
 
@@ -5587,12 +5604,14 @@ extern int gte_precision_load_word(uint32_t addr, uint32_t packed,
                                    int32_t *x16, int32_t *y16, uint16_t *z);
 
 /* Arm the PGXP dataflow transport for any consumer. Exact NCLIP is an internal
- * sign source only; this does not enable geometry or texture correction. */
+ * sign source only; this does not enable geometry or texture correction.
+ * An enabled remix package only reads the SZ values (gpu_remix_command). */
 void gpu_pgxp_rederive_enable(void) {
     pgxp_set_enabled(s_texture_correction_enabled ||
                      gte_geometry_correction_enabled() ||
                      ws_precise_nclip_cfg ||
-                     s_native_wide_projection_correction);
+                     s_native_wide_projection_correction ||
+                     GPU_REMIX_ON());
 }
 
 void psx_mod_set_native_wide_projection_correction(int enabled) {
@@ -5705,6 +5724,13 @@ uint32_t gpu_texture_correction_hits(void) {
  * caller. */
 static void prepare_precise_triangle(int i0, int i1, int i2,
                                      const int32_t vx[3], const int32_t vy[3]) {
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    if (GPU_REMIX_ON()) {
+        const int op = (int)(gp0_cmd_buf[0] >> 24);
+        const int stride = 1 + ((op >> 2) & 1) + ((op >> 4) & 1);
+        gr_remix_prim(NULL, (i0 - 1) / stride, (i1 - 1) / stride, (i2 - 1) / stride);
+    }
+#endif
     if (gr_backend() == GR_BACKEND_OPENGL) {
         const int indices[3] = {i0,i1,i2};
         int32_t raw_x[3], raw_y[3];
@@ -8556,7 +8582,60 @@ static void gp0_run_command(void) {
     }
 }
 
+#ifdef PSX_ENABLE_VISUAL_REMIX
+/* Describe a drawing command to an enabled remix package: the GTE SZ of each
+ * vertex that a value-checked dataflow shadow ties to its packet word, and the
+ * command's place in the ordering table. Host-side reads only. */
+static void gpu_remix_command(uint8_t opcode) {
+    PsxRemixPrim p;
+    memset(&p, 0, sizeof p);
+    p.rank = gp0_ot_rank;
+    p.h = debug_cpu_ptr ? (int32_t)(debug_cpu_ptr->gte_ctrl[26] & 0xFFFFu) : 0;
+    if (ws_engaged() ? psx_ws_prim_is_tagged()
+                     : gp0_cmd_source_addr != 0xFFFFFFFFu &&
+                       (psx_remix_depth_tagged(GPU_RAM_KEY(gp0_cmd_source_addr - 4u), (uint32_t)s_frame_count) ||
+                        psx_remix_depth_tagged(GPU_RAM_KEY(gp0_cmd_source_addr), (uint32_t)s_frame_count)))
+        p.flags |= PSX_REMIX_PRIM_TAGGED;
+    int stride = 1;
+    if (opcode < 0x40) {
+        p.vertices = (opcode & 8) ? 4 : 3;
+        stride = 1 + ((opcode >> 2) & 1) + ((opcode >> 4) & 1);
+    } else if (opcode < 0x60) {
+        p.vertices = 2;
+        stride = 1 + ((opcode >> 4) & 1);
+    }
+    int32_t x[4] = { 0, 0, 0, 0 }, y[4] = { 0, 0, 0, 0 };
+    for (int i = 0; i < p.vertices; i++) {
+        const int at = 1 + stride * i;
+        const uint32_t word = gp0_cmd_buf[at];
+        int32_t x16, y16;
+        uint16_t sz = 0;
+        parse_vertex(word, &x[i], &y[i]);
+        if (gp0_cmd_source_addr != 0xFFFFFFFFu &&
+            gte_precision_load_word(gp0_cmd_source_addr + (uint32_t)at * 4u, word,
+                                    &x16, &y16, &sz))
+            p.z[i] = sz ? sz : 1;   /* at the camera or behind it */
+    }
+    if (p.vertices == 4) {
+        const int left = x[0] <= x[1] ? 0 : 1, top = y[0] <= y[2] ? 0 : 2;
+        p.corner[0] = top + left;       p.corner[1] = top + !left;
+        p.corner[2] = 2 - top + left;   p.corner[3] = 2 - top + !left;
+    }
+    gr_remix_prim(&p, 0, 0, 0);
+}
+static void gpu_remix_list(int32_t flags) {
+    PsxRemixPrim p;
+    memset(&p, 0, sizeof p);
+    p.flags = flags;
+    p.rank = gp0_ot_rank;
+    gr_remix_prim(&p, 0, 0, 0);
+}
+#endif
+
 static void gp0_dispatch_command(uint8_t opcode) {
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    if (opcode >= 0x20 && opcode < 0x80 && GPU_REMIX_ON()) gpu_remix_command(opcode);
+#endif
     switch (opcode) {
         case 0x00:
         case 0x01:

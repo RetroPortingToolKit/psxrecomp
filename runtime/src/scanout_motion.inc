@@ -366,7 +366,8 @@ static void motion_present(int path, int repeat, int w, int h, int linear,
         !t.midpoint_ns || t.native_ns <= t.midpoint_ns || !t.interval_ns ||
         t.epoch != atomic_load(&s_display_rate_epoch) || s_hold_kind != HOLD_DRAWABLE ||
         w <= 0 || h <= 0 || w != s_hold_tw || h != s_hold_th ||
-        postfx_active() || psx_host_ui_capture_active() || psx_openxr_session_active() ||
+        postfx_active() || GL_REMIX_ACTIVE() || psx_host_ui_capture_active() ||
+        psx_openxr_session_active() ||
         !motion_ready(w,h)) {
         motion.valid = 0;
         layers.armed=layers.pending=0;

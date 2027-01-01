@@ -1,0 +1,24 @@
+# Example Visual Remix package manifest (docs/VISUAL_REMIX.md). Never staged with
+# a build. The mod plugin audit reads it when PSX_ENABLE_VISUAL_REMIX is on.
+format_version = 11
+id = "example.visual-remix"
+version = "1.0.0"
+name = "Example Visual Remix"
+author = "example"
+description = "Shows the game through a Visual Remix scene."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "visual-remix"
+name = "Visual Remix"
+group = "Visual"
+default_enabled = false
+
+[[plugin]]
+feature = "visual-remix"
+id = "psxrecomp.visual_remix"
+netplay = "host_only"

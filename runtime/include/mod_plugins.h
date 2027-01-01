@@ -694,6 +694,13 @@ int psx_mod_feature_set_option(const char* package_id, const char* feature_id,
  */
 int psx_mod_current_resource_path(const char* resource_id,
                                   char* out, uint32_t out_size);
+/* The installed root directory of the package whose trusted plugin is
+ * currently running, and the game id the committed plan was resolved for.
+ * A data-only presentation plugin reads its package's own files from that
+ * root. Both return 0 with out[0] = '\0' outside a plugin callback, without a
+ * committed plan, or when the text does not fit. */
+int psx_mod_current_package_root(char* out, uint32_t out_size);
+int psx_mod_current_game_id(char* out, uint32_t out_size);
 /* Configure the host HD texture pack from this callback's directory resource.
  * Replacements are currently OpenGL-only; dumping also works on software and
  * Vulkan. Configuration is host state, never guest RAM or savestate data.

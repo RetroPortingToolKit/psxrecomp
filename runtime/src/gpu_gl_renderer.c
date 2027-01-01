@@ -109,6 +109,13 @@
 #include "present_thread.h"
 #include "host_deadline.h"
 #include "host_vblank.h"
+#include "psx_remix_depth.h"
+#ifdef PSX_ENABLE_VISUAL_REMIX
+#include "psx_remix.h"   /* optional Visual Remix adapter (gl_remix.inc) */
+#define GL_REMIX_ACTIVE() psx_remix_active()
+#else
+#define GL_REMIX_ACTIVE() 0
+#endif
 
 #ifdef PSX_NO_DEBUG_TOOLS
 #define PRESENT_DIAGNOSTICS 0
@@ -526,7 +533,7 @@ enum {
     RTH_WIDE_DISABLE, RTH_WIDE_CLEAR, RTH_WIDE_CLEAR_MARGINS, RTH_PROJ_TRI,
     RTH_WIDE_RECOVERY, RTH_INTERP_SUSPENDED, RTH_PRESENT_VRAM,
     RTH_PRESENT_WIDE, RTH_STATE, RTH_PEEK, RTH_RING_CAPTURE, RTH_DYN_STEP,
-    RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK,
+    RTH_FRAME, RTH_FG_SRC, RTH_DEPTH, RTH_HD_NOTE, RTH_DITHER, RTH_WIDE_FEEDBACK, RTH_REMIX_PRIM,
     RTH_PRESENTATION_CAPTURE, RTH_VRAM_SYNC_COPY
 };
 /* GP0(A0) whose payload gpu.c is still streaming into its array (the
@@ -1519,6 +1526,17 @@ static float s_bloom = 0.0f;           /* [video] bloom strength (gl_postfx.inc)
 static int   s_bcls_on = 0;            /* draws keep the "may glow" mask (a chain reads it) */
 static int  postfx_active(void);
 static void postfx_present(int fresh, int with_aa, int lx, int ly, int lw, int lh);
+#ifdef PSX_ENABLE_VISUAL_REMIX
+static void gl_remix_present(int path, int dx, int dy, int w, int h,
+                             int lx, int ly, int lw, int lh);
+static void gl_remix_drop(void);
+/* Asked last before an unchanged picture is skipped: with a remix it may be
+ * finished and not shown yet. */
+static int  gl_remix_unshown(void);
+#define GL_REMIX_UNSHOWN() gl_remix_unshown()
+#else
+#define GL_REMIX_UNSHOWN() 0
+#endif
 static void local_pair_present_shared(int *lx, int *ly, int *lw, int *lh);
 static void pres_record(int path, int dx, int dy, int w, int h,
                         int lx, int ly, int lw, int lh) {
@@ -1526,6 +1544,14 @@ static void pres_record(int path, int dx, int dy, int w, int h,
     SDL_GL_GetDrawableSize(s_win, &drawable_w, &drawable_h);
     psx_video_telemetry_compose(PSX_VIDEO_OPENGL, s_out_scale, w, h,
                                drawable_w, drawable_h, lw, lh);
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    /* An enabled remix package works on the composed game image first
+     * (gl_remix.inc). One null check when no package is enabled. */
+    if (path != GL_PRES_BLANK && path != GL_PRES_STEREO && psx_remix_active())
+        gl_remix_present(path, dx, dy, w, h, lx, ly, lw, lh);
+    /* Another kind of picture has no place in the order of the remixed ones. */
+    if (path == GL_PRES_STEREO && psx_remix_active()) gl_remix_drop();
+#endif
     /* The composed game image, before hold-last capture and the OSD: the
      * post-effect chains (bloom, [video] post_shader, AA; gl_postfx.inc). */
     if ((path == GL_PRES_VRAM || path == GL_PRES_WIDE || path == GL_PRES_INTERP || path==GL_PRES_GEOMETRY) && postfx_active())
@@ -4101,6 +4127,9 @@ static int bcls_passes(int semi, int b3d) {
     } while (0)
 
 #include "gl_postfx.inc"
+#ifdef PSX_ENABLE_VISUAL_REMIX
+#include "gl_remix.inc"
+#endif
 
 /* tb_mask / check are the batch's set-mask and the mask-check state it was
  * drawn under; track_stencil lets the canonical pass record deferred stencil
@@ -5838,6 +5867,7 @@ void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
             us[i]=(int)v[i].u; vs[i]=(int)v[i].v;
             col[i*3]=(float)v[i].r; col[i*3+1]=(float)v[i].g; col[i*3+2]=(float)v[i].b;
         }
+        PSX_REMIX_DEPTH(gl_remix_projected(v,xs,ys,texpage,cx,cy,semi));
         gpu_textured_triangle(xs,ys,us,vs,col,texpage,cx,cy,raw,semi,limits);
         precise_consumed();
     }
@@ -5845,6 +5875,7 @@ void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
 }
 
 static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t col) {
+    PSX_REMIX_DEPTH(gl_remix_triangle(x0,y0,x1,y1,x2,y2,NULL));
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
         sw_draw_flat_triangle(x0,y0,x1,y1,x2,y2,col);
@@ -5856,6 +5887,7 @@ static void glb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uin
     precise_consumed();
 }
 static void glb_draw_gouraud_triangle(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1,int x2,int y2,uint32_t c2) {
+    PSX_REMIX_DEPTH(gl_remix_triangle(x0,y0,x1,y1,x2,y2,NULL));
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
         sw_draw_gouraud_triangle(x0,y0,c0,x1,y1,c1,x2,y2,c2);
@@ -5869,6 +5901,7 @@ static void glb_draw_gouraud_triangle(int x0,int y0,uint32_t c0,int x1,int y1,ui
 }
 static void glb_fill_rect(int x,int y,int w,int h,uint16_t c){
     if (pass_refuse_write("fill", x, y, w, h)) return;
+    PSX_REMIX_DEPTH(psx_remix_depth_clear(x, y, w, h, NULL, c));
     if (s_depth_used) DEPTH_REQUEST_CLEAR(DCLR_FILL);   /* PGXP depth: the image under it is gone */
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
@@ -5880,6 +5913,7 @@ static void glb_fill_rect(int x,int y,int w,int h,uint16_t c){
 }
 static void glb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
     if (pass_refuse_write("copy", dx, dy, w, h)) return;
+    PSX_REMIX_DEPTH(psx_remix_depth_copy(sx, sy, dx, dy, w, h));
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
         sw_copy_rect(sx,sy,dx,dy,w,h);
@@ -5889,6 +5923,8 @@ static void glb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
     gpu_copy_rect(sx,sy,dx,dy,w,h);
 }
 static void glb_draw_textured_triangle(int x0,int y0,int u0,int v0,int x1,int y1,int u1,int v1,int x2,int y2,int u2,int v2,uint16_t cx,uint16_t cy,uint16_t tp){
+    PSX_REMIX_DEPTH(gl_remix_triangle(x0,y0,x1,y1,x2,y2,
+                    &(PsxRemixTexture){ {u0,u1,u2}, {v0,v1,v2}, cx, cy, tp }));
     const int native_required = cpu_raster_required();
     if (native_required && !s_hd_native_authority)
         sw_draw_textured_triangle(x0,y0,u0,v0,x1,y1,u1,v1,x2,y2,u2,v2,cx,cy,tp);
@@ -5906,6 +5942,8 @@ static void glb_draw_textured_triangle(int x0,int y0,int u0,int v0,int x1,int y1
     precise_consumed();
 }
 static void glb_draw_shaded_textured_triangle(int x0,int y0,int u0,int v0,uint32_t c0,int x1,int y1,int u1,int v1,uint32_t c1,int x2,int y2,int u2,int v2,uint32_t c2,uint16_t cx,uint16_t cy,uint16_t tp,int raw){
+    PSX_REMIX_DEPTH(gl_remix_triangle(x0,y0,x1,y1,x2,y2,
+                    &(PsxRemixTexture){ {u0,u1,u2}, {v0,v1,v2}, cx, cy, tp }));
     const int native_required = cpu_raster_required();
     if (native_required && !s_hd_native_authority)
         sw_draw_shaded_textured_triangle(x0,y0,u0,v0,c0,x1,y1,u1,v1,c1,x2,y2,u2,v2,c2,cx,cy,tp,raw);
@@ -5923,6 +5961,7 @@ static void glb_draw_shaded_textured_triangle(int x0,int y0,int u0,int v0,uint32
     precise_consumed();
 }
 static void glb_draw_flat_rect(int x,int y,int w,int h,uint16_t c){
+    PSX_REMIX_DEPTH(gl_remix_rect(x,y,w,h,NULL));
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
         sw_draw_flat_rect(x,y,w,h,c);
@@ -5932,6 +5971,7 @@ static void glb_draw_flat_rect(int x,int y,int w,int h,uint16_t c){
     gpu_flat_rect(x,y,w,h,c, s_semi_en?s_semi_mode:-1);
 }
 static void glb_draw_textured_rect(int x,int y,int w,int h,int u,int v,uint16_t cx,uint16_t cy,uint16_t tp){
+    PSX_REMIX_DEPTH(gl_remix_rect(x,y,w,h,&(PsxRemixTexture){ {u,u+w}, {v,v+h}, cx, cy, tp }));
     const int native_required = cpu_raster_required();
     if (native_required && !s_hd_native_authority)
         sw_draw_textured_rect(x,y,w,h,u,v,cx,cy,tp);
@@ -5944,6 +5984,7 @@ static void glb_draw_textured_rect(int x,int y,int w,int h,int u,int v,uint16_t 
     }
 }
 static void glb_draw_textured_rect_scaled(int x,int y,int w,int h,int u0,int v0,int u1,int v1,uint16_t cx,uint16_t cy,uint16_t tp){
+    PSX_REMIX_DEPTH(gl_remix_rect(x,y,w,h,&(PsxRemixTexture){ {u0,u1}, {v0,v1}, cx, cy, tp }));
     const int native_required = cpu_raster_required();
     if (native_required && !s_hd_native_authority)
         sw_draw_textured_rect_scaled(x,y,w,h,u0,v0,u1,v1,cx,cy,tp);
@@ -5956,6 +5997,7 @@ static void glb_draw_textured_rect_scaled(int x,int y,int w,int h,int u0,int v0,
     }
 }
 static void glb_draw_line(int x0,int y0,int x1,int y1,uint16_t c){
+    PSX_REMIX_DEPTH(gl_remix_line(x0,y0,x1,y1));
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
         sw_draw_line(x0,y0,x1,y1,c);
@@ -5965,6 +6007,7 @@ static void glb_draw_line(int x0,int y0,int x1,int y1,uint16_t c){
     gpu_line(x0,y0,rgb555_to_888(c), x1,y1,rgb555_to_888(c), s_semi_en?s_semi_mode:-1);
 }
 static void glb_draw_shaded_line(int x0,int y0,uint32_t c0,int x1,int y1,uint32_t c1){
+    PSX_REMIX_DEPTH(gl_remix_line(x0,y0,x1,y1));
     if (cpu_raster_required()) {
         int faithful = native_draw_begin();
         sw_draw_shaded_line(x0,y0,c0,x1,y1,c1);
@@ -6131,6 +6174,7 @@ static void depth24_upload_policy(void) {
 
 static void glb_vram_write(int x,int y,uint16_t px){
     if (pass_refuse_write("poke", x & (VRAM_W-1), y & (VRAM_H-1), 1, 1)) return;
+    PSX_REMIX_DEPTH(psx_remix_depth_clear(x, y, 1, 1, &px, 0));
     depth24_upload_policy();
     sw_vram_write(x,y,px);
     /* Point pokes are never MDEC frames — always stage to FBO. */
@@ -6139,6 +6183,7 @@ static void glb_vram_write(int x,int y,uint16_t px){
 static uint16_t glb_vram_read(int x,int y){ depth24_upload_policy(); ensure_cpu(); return sw_vram_read(x,y); }
 static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
     if (pass_refuse_write("upload", x, y, w, h)) return;
+    PSX_REMIX_DEPTH(psx_remix_depth_clear(x, y, w, h, d, 0));
     depth24_upload_policy();
     sw_vram_transfer_in(x,y,w,h,d);
     if (s_depth24_skip_up && depth24_is_fb_transfer(x, y, w, h)) {
@@ -7122,6 +7167,9 @@ void gl_renderer_shutdown(void) {
     s_native_surface_enabled=s_native_surface_pending=0;
     gl_renderer_clear_hd_texture_cache();
     pass_resources_release();
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    gl_remix_stop();
+#endif
     if (s_ctx) {
         for (unsigned i = 1; i < 65536u; ++i)
             if (s_bank_tex[i]) glDeleteTextures(1, &s_bank_tex[i]);
@@ -7167,6 +7215,9 @@ void gl_renderer_shutdown(void) {
     s_hold_th = 0;
     post_aa_release();
     postfx_release();
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    gl_remix_release();
+#endif
 }
 
 /* CPU-readout present (24-bit FMV frames and the PSX_GL_FORCE_CPU_PRESENT
@@ -7380,6 +7431,22 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     present_force_consumed();
     s_last_present_path = GL_PRES_CPU;
 }
+
+#ifdef PSX_ENABLE_VISUAL_REMIX
+/* An active remix may have one picture under way when the display goes off:
+ * present it and return 1. */
+int gl_renderer_present_remix_last(void) {
+    if (!s_ctx || !psx_remix_active() || gl_renderer_render_thread_active()) return 0;
+    int ww = 0, wh = 0; SDL_GL_GetDrawableSize(s_win, &ww, &wh);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0, 0, ww, wh); glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
+    if (!gl_remix_present_last()) return 0;
+    hold_capture_drawable();
+    gl_swap_with_osd();
+    s_probe_swap++;
+    return 1;
+}
+#endif
 
 void gl_renderer_present_blank(void) {
     GL_RT_SYNC("present_blank");
@@ -7771,6 +7838,7 @@ static void glb_wide_disable_target(void) { flush_flat_batch(); flush_tex_batch(
  * a scissored glClear with the 1555 color converted to RGBA8 (alpha = bit15). */
 static void glb_wide_clear(int base_x, int y, int h, uint16_t color) {
     if (!s_raster_ok || s_ws_ablate == 1) return;
+    PSX_REMIX_DEPTH(psx_remix_depth_wide_clear(base_x, y, h, 0, 0));
     double t0 = cw_ms(); s_cw_wide_clears++;
     flush_tex_batch();
     hiw_flush_queue();   /* queued wide mirrors land before the clear */
@@ -7804,6 +7872,8 @@ static void glb_wide_clear(int base_x, int y, int h, uint16_t color) {
  * framebuffer. This is an opt-in transition cleanup driven by gpu.c. */
 static void glb_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) {
     if (!s_raster_ok || s_ws_ablate == 1 || g_wide_off <= 0) return;
+    if (sides & 1) PSX_REMIX_DEPTH(psx_remix_depth_wide_clear(base_x, y, h, 0, g_wide_off));
+    if (sides & 2) PSX_REMIX_DEPTH(psx_remix_depth_wide_clear(base_x, y, h, g_wide_w - g_wide_off, g_wide_w));
     double t0 = cw_ms(); s_cw_wide_clears++;
     flush_flat_batch();
     flush_tex_batch();
@@ -10820,7 +10890,8 @@ static float present_alloc_extent(int units, int scale) {
 }
 
 static int presentation_display_unobstructed(void) {
-    return !postfx_active() && !psx_host_ui_capture_active() &&
+    /* A remix works on each composed image, like a post-effect chain. */
+    return !postfx_active() && !GL_REMIX_ACTIVE() && !psx_host_ui_capture_active() &&
         !ov_needs_present() && !s_rth_ov.px[0] && !s_rth_ov.px[1] &&
         !s_rth_ov.px[2] && !s_rth_ov.px[3];
 }
@@ -10893,6 +10964,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
         s_last_dx == disp_x && s_last_dy == disp_y &&
         s_last_dw == w && s_last_dh == h &&
         !present_dirty_test(disp_x, disp_y, disp_x + w - 1, disp_y + h - 1) &&
+        !GL_REMIX_UNSHOWN() &&
         !ov_needs_present() &&
         !psx_present_vsync_owns_cadence() &&
         !gl_renderer_interpolation_owns_cadence()) {
@@ -11124,6 +11196,7 @@ static int present_wide_fbo_impl(int disp_x, int disp_y, int disp_h, int linear,
         s_last_dw == g_wide_w && s_last_dh == disp_h &&
         s_last_wide_shutter == shutter &&
         !present_dirty_test(0, disp_y, VRAM_W - 1, disp_y + disp_h - 1) &&
+        !GL_REMIX_UNSHOWN() &&
         !ov_needs_present() &&
         !psx_present_vsync_owns_cadence() &&
         !gl_renderer_interpolation_owns_cadence()) {
@@ -11783,6 +11856,9 @@ int gl_renderer_present_wide_fbo(int disp_x, int disp_y, int disp_h, int linear)
                                                 WS_SHUTTER_OPEN_FULL);
 }
 
+#ifdef PSX_ENABLE_VISUAL_REMIX
+static void glb_remix_prim(const PsxRemixPrim *prim, int a, int b, int c);
+#endif
 static const GpuRenderBackend GL_BACKEND = {
     .name = "opengl",
     .init = glb_init, .set_scale = glb_set_scale, .scale = glb_scale,
@@ -11815,6 +11891,9 @@ static const GpuRenderBackend GL_BACKEND = {
     .set_depth_triangle = glb_set_depth_triangle,
     .wide_feedback_rect = glb_wide_feedback_rect,
     .display_mode_changed = depth24_upload_policy,
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    .remix_prim = glb_remix_prim,
+#endif
 };
 
 /* ==== Render thread: recording, replay, hand-off ===========================
@@ -12292,6 +12371,27 @@ static void rtb_set_depth_triangle(int en, float z0, float z1, float z2) {
     }
     glb_set_depth_triangle(en, z0, z1, z2);
 }
+#ifdef PSX_ENABLE_VISUAL_REMIX
+static void gl_rth_idle(void *user);
+/* prim NULL: a, b, c are the vertices of the next triangle. */
+static void glb_remix_prim(const PsxRemixPrim *prim, int a, int b, int c) {
+    if (!psx_remix_depth_on()) return;
+    if (!prim) { psx_remix_depth_vertices(a, b, c); return; }
+    psx_remix_depth_prim(prim);
+    /* The present reads the picture back and has to wait for it: let the GPU
+     * draw this list while the game goes on. */
+    if (prim->flags & PSX_REMIX_PRIM_LIST_END) gl_rth_idle(NULL);
+}
+static void rtb_remix_prim(const PsxRemixPrim *prim, int a, int b, int c) {
+    if (rth_record_mode()) {
+        const int32_t v[3] = { a, b, c };
+        if (prim) rth_rec_ints(RTH_REMIX_PRIM, 0, sizeof *prim / 4, (const int32_t *)prim);
+        else rth_rec_ints(RTH_REMIX_PRIM, 1, 3, v);
+        return;
+    }
+    glb_remix_prim(prim, a, b, c);
+}
+#endif
 static void rtb_set_perspective_triangle(int en, float q0, float q1, float q2) {
     if (rth_record_mode()) {
         int32_t v[4] = { en, 0, 0, 0 };
@@ -12542,6 +12642,9 @@ static const GpuRenderBackend GL_RT_BACKEND = {
     .vram_upload_open = rtb_vram_upload_open,
     .wide_feedback_rect = rtb_wide_feedback_rect,
     .display_mode_changed = rtb_display_mode_changed,
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    .remix_prim = rtb_remix_prim,
+#endif
 };
 
 /* ---- replay (render thread) ---------------------------------------------- */
@@ -12598,6 +12701,12 @@ static void gl_rth_exec_inner(void *user, const RtCmd *c, const void *payload) {
         glb_set_depth_triangle(v[0], z[0], z[1], z[2]);
         break;
     }
+#ifdef PSX_ENABLE_VISUAL_REMIX
+    case RTH_REMIX_PRIM:
+        if (c->flags) glb_remix_prim(NULL, v[0], v[1], v[2]);
+        else glb_remix_prim((const PsxRemixPrim *)payload, 0, 0, 0);
+        break;
+#endif
     case RTH_FILL:      glb_fill_rect(v[0], v[1], v[2], v[3], (uint16_t)v[4]); break;
     case RTH_COPY:      glb_copy_rect(v[0], v[1], v[2], v[3], v[4], v[5]); break;
     case RTH_FLAT_TRI:  glb_draw_flat_triangle(v[0], v[1], v[2], v[3], v[4], v[5], (uint16_t)v[6]); break;
