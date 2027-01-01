@@ -894,11 +894,14 @@ def download_url(url: str, dest: Path, token: Optional[str] = None) -> None:
     # spawn).
     import urllib.request
 
+    from https_roots import https_context
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "psxrecomp-toolchain"})
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
+    with urllib.request.urlopen(req, timeout=120, context=https_context()) as resp, \
+            open(dest, "wb") as out:
         shutil.copyfileobj(resp, out)
 
 

@@ -81,6 +81,7 @@ if _TOOLS_DIR not in sys.path:
 # The module that OWNS the cache layout. Everything tag-shaped or path-shaped
 # below is asked of it.
 import compile_overlays as co  # noqa: E402
+from https_roots import https_context  # noqa: E402
 
 
 class StageError(Exception):
@@ -552,7 +553,8 @@ def get_pinned_archive(url, sha256, destination, retries=4, log=print):
         try:
             if os.path.exists(tmp):
                 os.remove(tmp)
-            with urllib.request.urlopen(url, timeout=120) as r, open(tmp, 'wb') as f:
+            with urllib.request.urlopen(url, timeout=120, context=https_context()) as r, \
+                    open(tmp, 'wb') as f:
                 shutil.copyfileobj(r, f)
             got = digest(tmp)
             if got != want:
