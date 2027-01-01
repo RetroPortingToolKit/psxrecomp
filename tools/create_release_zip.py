@@ -10,14 +10,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import os
 from pathlib import Path
 import sys
-import tempfile
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
-from recomp_archive import write_entries
+from recomp_archive import sha256, stage_payload, write_entries
 
 
 def _zip_datetime(path: Path) -> tuple[int, int, int, int, int, int]:
@@ -27,33 +25,30 @@ def _zip_datetime(path: Path) -> tuple[int, int, int, int, int, int]:
     return stamp.year, stamp.month, stamp.day, stamp.hour, stamp.minute, stamp.second
 
 
-def create_release_zip(source: Path, output: Path) -> None:
+def create_release_zip(source: Path, output: Path, *, prefix="", manifest=None) -> None:
     source = source.resolve()
-    output = output.resolve()
+    output = output.absolute()
     if not source.is_dir():
         raise ValueError(f"source is not a directory: {source}")
     try:
-        output.relative_to(source)
+        output.resolve().relative_to(source)
     except ValueError:
         pass
     else:
         raise ValueError("output ZIP must not be inside the staged source tree")
 
     output.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary_name = tempfile.mkstemp(
-        prefix=f".{output.name}.", suffix=".tmp", dir=output.parent
-    )
-    os.close(fd)
-    temporary = Path(temporary_name)
-
-    def entries():
-        files = sorted((path for path in source.rglob("*") if path.is_file()),
-                       key=lambda path: path.relative_to(source).as_posix())
-        for path in files:
-            entry_name = path.relative_to(source).as_posix()
-            if "\\" in entry_name or entry_name.startswith("/"):
-                raise ValueError(f"invalid ZIP entry name: {entry_name!r}")
-            yield entry_name, path
+    names = sorted(path.relative_to(source).as_posix() for path in source.rglob("*") if path.is_file())
+    if any("\\" in name for name in names):
+        raise ValueError("Invalid ZIP entry name")
+    metadata = {}
+    if manifest is not None:
+        metadata = dict(
+            hashes={**manifest["files"], "RELEASE_MANIFEST.json": sha256(source / "RELEASE_MANIFEST.json")},
+            version=manifest["version"],
+            sources={name: manifest[name] for name in ("source_commit", "framework_commit", "recomp_ui_commit")},
+            notices=("bios/OpenBIOS.LICENSE", "licenses/psxrecomp-LICENSE"))
+    data = stage_payload(source, files=names, **metadata)
 
     def entry_info(name, path):
         info = zipfile.ZipInfo(name, _zip_datetime(path))
@@ -62,11 +57,7 @@ def create_release_zip(source: Path, output: Path) -> None:
         info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
         return info
 
-    try:
-        write_entries(temporary, entries(), info_factory=entry_info, level=9, exclusive=False)
-        os.replace(temporary, output)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_entries(output, data, info_factory=entry_info, prefix=prefix, level=9, exclusive=False)
 
 
 def main() -> int:

@@ -119,6 +119,8 @@ case "$ARCHS" in
   *) ARCH_LABEL="$ARCHS";;
 esac
 
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
 STAGE_ROOT="$OUT/stage"
 STAGE="$STAGE_ROOT/$PACKAGE-macos-$ARCH_LABEL"
 APPDIR="$STAGE/$APP_NAME.app"
@@ -369,26 +371,34 @@ echo "---- gates passed ----"
 note "BUILT: $APPDIR"
 
 # ---- archive ----------------------------------------------------------------
+if [ "$DO_ZIP" = "1" ] || [ "$DO_DMG" = "1" ]; then
+    PENDING="$(mktemp -d "$OUT/.package.XXXXXXXX")"
+    trap 'rm -rf -- "$PENDING"' EXIT
+fi
 if [ "$DO_ZIP" = "1" ]; then
     ZIP="$OUT/$PACKAGE-$VERSION-macos-$ARCH_LABEL.zip"
-    rm -f "$ZIP" "$ZIP.sha256"
+    ZIP_NAME="$(basename "$ZIP")"
     # ditto, not zip: it preserves the symlinks and the code signature so the
     # unpacked .app still verifies. A plain `zip` can flatten both.
     ( cd "$STAGE_ROOT" && ditto -c -k --sequesterRsrc --keepParent \
-        "$(basename "$STAGE")" "$ZIP" )
-    ( cd "$OUT" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256" )
+        "$(basename "$STAGE")" "$PENDING/$ZIP_NAME" )
+    ( cd "$PENDING" && unzip -tq "$ZIP_NAME" && shasum -a 256 "$ZIP_NAME" > "$ZIP_NAME.sha256" )
+    mv -f "$PENDING/$ZIP_NAME" "$ZIP"
+    mv -f "$PENDING/$ZIP_NAME.sha256" "$ZIP.sha256"
     note "BUILT: $ZIP"
     note "SHA-256: $(awk '{print $1}' "$ZIP.sha256")"
 fi
 
 if [ "$DO_DMG" = "1" ]; then
     DMG="$OUT/$PACKAGE-$VERSION-macos-$ARCH_LABEL.dmg"
-    rm -f "$DMG"
+    IMAGE="$PENDING/$(basename "$DMG")"
     if command -v create-dmg >/dev/null 2>&1; then
-        create-dmg --volname "$APP_NAME" --app-drop-link 420 180 "$DMG" "$APPDIR" \
-          || hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+        create-dmg --volname "$APP_NAME" --app-drop-link 420 180 "$IMAGE" "$APPDIR" \
+          || hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$IMAGE"
     else
-        hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+        hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$IMAGE"
     fi
+    hdiutil verify "$IMAGE"
+    mv -f "$IMAGE" "$DMG"
     note "BUILT: $DMG"
 fi
