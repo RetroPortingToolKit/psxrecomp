@@ -75,6 +75,12 @@ static bool insn_reads_gpr_cg(uint32_t w, uint32_t r) {
         return rs == r || rt == r;
     return rs == r;
 }
+/* LWL or LWR that completes the register just loaded: the console gives it the new value. */
+static bool forwards_load(uint32_t w, uint32_t r) { const uint32_t op = w >> 26; return (op == 0x22u || op == 0x26u) && ((w >> 16) & 31u) == r && ((w >> 21) & 31u) != r; }
+/* The register a load writes, LWL and LWR too; -1: no load. */
+static int loaded_gpr(uint32_t w) { const uint32_t op = w >> 26, rt = (w >> 16) & 31u; return op == 0x22u || op == 0x26u ? (rt ? static_cast<int>(rt) : -1) : delayed_gpr_dest(w); }
+/* Whether the instruction after a load of r would see, or hand on, the difference. */
+static bool sees_load_delay(uint32_t w, uint32_t r) { return !forwards_load(w, r) && (insn_reads_gpr_cg(w, r) || loaded_gpr(w) == static_cast<int>(r)); }
 
 /* Point a translated delayed write at `temp` instead of cpu->gpr[rt]: the
  * assignment itself and the PGXP hook that reports the written value. */
@@ -2879,6 +2885,8 @@ std::string CodeGenerator::translate_basic_block(
     uint32_t delayed_load_addr = 0u;
     uint32_t delayed_load_dest = 0u;
     bool delayed_load_active = false;
+    uint32_t held_load_addr = 0u, held_load_dest = 0u;       /* the load just before, whose value waits */
+    uint32_t first_half_addr = 0u;                          /* the first of LWL and LWR, just before: the register as it was is kept */
 
     /* Zero-word runs. Discovery reaches the zero-filled BSS and overlay load
      * areas of an EXE image through JAL targets, and each zero word (sll
@@ -3081,7 +3089,31 @@ std::string CodeGenerator::translate_basic_block(
                 ss << config_.indent << fmt::format(
                     "psx_dsl_cookie = dirty_ram_ld_delay_begin(cpu, 0x{:08X}u, 0x{:08X}u);\n",
                     runtime_pc(addr), instr);
+            const uint32_t prev_load_addr = held_load_addr, prev_load_dest = held_load_dest;
+            const bool second_half = first_half_addr != 0u && first_half_addr + 4u == addr;
+            held_load_addr = 0u; first_half_addr = 0u;
+            {
+                const int dest = loaded_gpr(instr);
+                const auto next = exe_.read_word(addr + 4u);
+                if (dest > 0 && next.has_value() && !(delayed_load_active && delayed_load_addr == addr) && sees_load_delay(*next, static_cast<uint32_t>(dest))) {
+                    if ((addr + 4u == exit_branch_addr || addr + 4u <= block.end_addr) && !extra_labels_.count(addr + 4u)) {
+                        held_load_addr = addr; held_load_dest = static_cast<uint32_t>(dest);
+                        if (precision_region_body_) ss << region_flush();
+                        precision_span.barrier();
+                        emitted = fmt::format("    {{ const uint32_t psx_old = cpu->gpr[{}];     /* a load the next instruction does not see yet */\n", dest) + emitted +
+                            fmt::format("\n    psx_new_{} = cpu->gpr[{}]; cpu->gpr[{}] = {}; }}", (addr >> 2) & 1u, dest, dest,
+                                second_half ? fmt::format("psx_new_{}", ((addr >> 2) & 1u) ^ 1u) : std::string("psx_old"));
+                    }
+                } else if (dest > 0 && next.has_value() && !(delayed_load_active && delayed_load_addr == addr) && forwards_load(*next, static_cast<uint32_t>(dest)) &&
+                           addr + 4u <= block.end_addr && !extra_labels_.count(addr + 4u)) {
+                    first_half_addr = addr;
+                    emitted = fmt::format("    psx_new_{} = {};     /* the register before the first half of an unaligned load */\n", (addr >> 2) & 1u,
+                        second_half ? fmt::format("psx_new_{}", ((addr >> 2) & 1u) ^ 1u) : fmt::format("cpu->gpr[{}]", dest)) + emitted;
+                }
+            }
             ss << emitted << "\n";
+            if (prev_load_addr != 0u && prev_load_addr + 4u == addr && !writes_gpr(instr, prev_load_dest))
+                ss << config_.indent << fmt::format("cpu->gpr[{}] = psx_new_{};  /* load-delay writeback */\n", prev_load_dest, (prev_load_addr >> 2) & 1u);
             if (dsl_successor) {
                 ss << config_.indent << fmt::format(
                     "dirty_ram_ld_delay_end(cpu, psx_dsl_cookie, 0x{:08X}u);\n", instr);
@@ -3180,6 +3212,11 @@ std::string CodeGenerator::translate_basic_block(
                 if (cycle_per_insn)
                     emit_pre_timing(block.exit_instr.instruction, config_.indent);
 
+                const bool slot_load = addr == block.start_addr && dsl_flush_at_.count(addr) != 0;      /* a load in the slot of the branch before */
+                if (slot_load) {
+                    if (precision_region_body_) ss << region_flush();
+                    ss << config_.indent << fmt::format("psx_dsl_cookie = dirty_ram_ld_delay_begin(cpu, 0x{:08X}u, 0x{:08X}u);\n", runtime_pc(addr), instr);
+                }
                 // Register-indirect targets are resolved at the jump instruction.
                 // The delay slot may overwrite the source register, so all JR/JALR
                 // paths below consume this pre-delay snapshot.
@@ -3226,6 +3263,11 @@ std::string CodeGenerator::translate_basic_block(
                     }
                 }
 
+                if (slot_load)
+                    ss << config_.indent << fmt::format("dirty_ram_ld_delay_end(cpu, psx_dsl_cookie, 0x{:08X}u);\n", instr);
+                if (held_load_addr != 0u && held_load_addr + 4u == addr && !writes_gpr(instr, held_load_dest))      /* the link of a call wins */
+                    ss << config_.indent << fmt::format("cpu->gpr[{}] = psx_new_{};  /* load-delay writeback */\n", held_load_dest, (held_load_addr >> 2) & 1u);
+                held_load_addr = 0u;
                 // MIPS delay slot handling: emit delay slot instruction BEFORE branch/jump
                 if (block.exit_instr.has_delay_slot) {
                     uint32_t delay_slot_addr = addr + 4;
@@ -4268,7 +4310,7 @@ void CodeGenerator::scan_delay_slot_loads(const ControlFlowGraph& cfg) {
         const uint32_t ds = ex.address + 4u;
         auto dw = exe_.read_word(ds);
         if (!dw.has_value()) continue;
-        const int rt = delayed_gpr_dest(*dw);
+        const int rt = loaded_gpr(*dw);
         if (rt <= 0) continue;
         std::vector<uint32_t> succs{ex.target};
         if (ex.type == ControlFlowType::Branch) succs.push_back(ex.address + 8u);
@@ -4277,11 +4319,10 @@ void CodeGenerator::scan_delay_slot_loads(const ControlFlowGraph& cfg) {
         for (uint32_t succ : succs) {
             if (succ == 0u || succ == ds) continue;
             auto sw = exe_.read_word(succ);
-            if (!sw.has_value() || !insn_reads_gpr_cg(*sw, site.rt)) continue;
+            if (!sw.has_value() || !sees_load_delay(*sw, site.rt)) continue;
             const uint32_t sop = *sw >> 26;
             const bool modelable = cfg.blocks.count(succ) &&
-                !ControlFlowAnalyzer::is_control_flow(*sw) &&
-                delayed_gpr_dest(*sw) != rt &&
+                !(sop >= 0x14u && sop <= 0x17u) &&       /* a branch too: see slot_load */
                 !((sop == 0x22u || sop == 0x26u) && ((*sw >> 16) & 31u) == site.rt);
             if (!modelable) {
                 fmt::print(stderr,
@@ -4305,6 +4346,7 @@ void CodeGenerator::scan_delay_slot_loads(const ControlFlowGraph& cfg) {
 
 std::string CodeGenerator::dsl_decls() const {
     std::string out;
+    out += "    uint32_t psx_new_0 = 0, psx_new_1 = 0; (void)psx_new_0; (void)psx_new_1;\n";
     if (!dsl_sites_.empty())
         out += config_.indent + "uint64_t psx_dsl_cookie = 0; (void)psx_dsl_cookie;\n";
     for (const auto& [ds, site] : dsl_sites_) {

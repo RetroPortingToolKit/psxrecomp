@@ -1010,6 +1010,17 @@ if(BUILD_TESTING)
                 --contracts-only --cc ${CMAKE_C_COMPILER} --cxx ${CMAKE_CXX_COMPILER})
         set_tests_properties(pgxp_deprecated_modes PROPERTIES PROCESSORS 1)
     endif()
+    # R3000A load delay in translated code: a branch or jump right after a load of the
+    # register it reads sees the old value, as the interpreter does. Two authored
+    # functions, no ROM; the generated C is compiled and run.
+    if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING AND NOT APPLE)
+        add_test(NAME branch_load_delay_codegen
+            COMMAND ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_branch_load_delay_codegen.py
+                --recompiler $<TARGET_FILE:psxrecomp-game>
+                --compiler ${CMAKE_C_COMPILER}
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    endif()
     if(Python3_Interpreter_FOUND AND CMAKE_GENERATOR STREQUAL "Ninja")
         add_test(NAME runtime_ipo_configuration
             COMMAND ${Python3_EXECUTABLE}
