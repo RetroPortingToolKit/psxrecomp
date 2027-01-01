@@ -40,6 +40,7 @@ void psx_rfe_mark_escape(void) { ++rfe_calls; }
 
 uint8_t *memory_get_ram_ptr(void) { return ram; }
 uint32_t psx_read_word(uint32_t a) { return peek(a); }
+uint32_t psx_host_read_word(uint32_t a) { return peek(a); }
 /* The vector page and the page of the fixture run in the interpreter. */
 int dirty_ram_is_dirty(uint32_t phys) { return (phys >> 12) == 0u || (phys >> 12) == 0x10u; }
 int psx_is_dispatchable(uint32_t pc) { (void)pc; return 1; }
