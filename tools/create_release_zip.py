@@ -12,8 +12,12 @@ import argparse
 import datetime as dt
 import os
 from pathlib import Path
+import sys
 import tempfile
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_archive import write_entries
 
 
 def _zip_datetime(path: Path) -> tuple[int, int, int, int, int, int]:
@@ -41,25 +45,25 @@ def create_release_zip(source: Path, output: Path) -> None:
     )
     os.close(fd)
     temporary = Path(temporary_name)
+
+    def entries():
+        files = sorted((path for path in source.rglob("*") if path.is_file()),
+                       key=lambda path: path.relative_to(source).as_posix())
+        for path in files:
+            entry_name = path.relative_to(source).as_posix()
+            if "\\" in entry_name or entry_name.startswith("/"):
+                raise ValueError(f"invalid ZIP entry name: {entry_name!r}")
+            yield entry_name, path
+
+    def entry_info(name, path):
+        info = zipfile.ZipInfo(name, _zip_datetime(path))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.create_system = 3
+        info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
+        return info
+
     try:
-        with zipfile.ZipFile(
-            temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
-        ) as archive:
-            files = sorted(
-                (path for path in source.rglob("*") if path.is_file()),
-                key=lambda path: path.relative_to(source).as_posix(),
-            )
-            for path in files:
-                entry_name = path.relative_to(source).as_posix()
-                if "\\" in entry_name or entry_name.startswith("/"):
-                    raise ValueError(f"invalid ZIP entry name: {entry_name!r}")
-                info = zipfile.ZipInfo(entry_name, _zip_datetime(path))
-                info.compress_type = zipfile.ZIP_DEFLATED
-                info.create_system = 3
-                info.external_attr = (path.stat().st_mode & 0xFFFF) << 16
-                with path.open("rb") as source_file, archive.open(info, "w") as target:
-                    while chunk := source_file.read(1024 * 1024):
-                        target.write(chunk)
+        write_entries(temporary, entries(), info_factory=entry_info, level=9, exclusive=False)
         os.replace(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)

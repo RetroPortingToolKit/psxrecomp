@@ -102,20 +102,9 @@ ln -s "$DESKTOP_ID.png" "$APPDIR/.DirIcon"
 # SDL resolves UI resources from the real ELF, rather than writable argv[0].
 ln -s "../share/$PAYLOAD_NAME/assets" "$APPDIR/usr/bin/assets"
 HELPER="$FRAMEWORK/tools/release_stage.py"
-# Official GitHub asset digests checked 2026-10-07 UTC; versioned releases
-# avoid drifting continuous URLs. Asset IDs313839329/324406736 respectively.
-# These releases are not marked immutable; SHA verification remains mandatory.
-LINUXDEPLOY_SHA=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
-APPIMAGETOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-LINUXDEPLOY="$TOOLS/linuxdeploy-x86_64.AppImage"
-APPIMAGETOOL="$TOOLS/appimagetool-x86_64.AppImage"
-"$PY" "$HELPER" fetch-pinned --url https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage \
-  --sha256 "$LINUXDEPLOY_SHA" --destination "$LINUXDEPLOY"
-"$PY" "$HELPER" fetch-pinned --url https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
-  --sha256 "$APPIMAGETOOL_SHA" --destination "$APPIMAGETOOL"
-chmod 0755 "$LINUXDEPLOY" "$APPIMAGETOOL"
+appimage=("$PY" "$FRAMEWORK/external/shared-cores/recomp-platform-core/linux/appimage.py" --cache "$TOOLS")
 export NO_STRIP=1
-"$LINUXDEPLOY" --appimage-extract-and-run --appdir "$APPDIR" \
+"${appimage[@]}" deploy --appdir "$APPDIR" \
   --executable "$APPDIR/usr/bin/$EXE_NAME" --desktop-file "$APPDIR/$DESKTOP_ID.desktop" \
   --icon-file "$APPDIR/$DESKTOP_ID.png"
 if [[ "$PRUNE_LIBS" == 1 ]]; then
@@ -146,8 +135,7 @@ SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]] || { echo "invalid SOURCE_DATE_EPOCH" >&2; exit 2; }
 export SOURCE_DATE_EPOCH
 find "$APPDIR" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
-ARCH=x86_64 "$APPIMAGETOOL" --appimage-extract-and-run \
-  --mksquashfs-opt -processors --mksquashfs-opt "$JOBS" "$APPDIR" "$OUTPUT"
+"${appimage[@]}" pack --processors "$JOBS" "$APPDIR" "$OUTPUT"
 chmod 0755 "$OUTPUT"
 sha256sum "$OUTPUT" > "$OUTPUT.sha256"
 echo "AppImage: $OUTPUT"

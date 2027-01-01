@@ -78,6 +78,9 @@ except ModuleNotFoundError:  # Python < 3.11
 
 TOOLS = Path(__file__).resolve().parent
 FRAMEWORK = TOOLS.parent
+sys.path.insert(0, str(FRAMEWORK / 'external/shared-cores/recomp-platform-core'))
+from recomp_toolchain import executable, prepend_path
+
 sys.path.insert(0, str(TOOLS))
 import runtime_hot_pgo
 from utf8_console import use_utf8_console
@@ -562,26 +565,27 @@ class Toolchain:
         self.env = dict(os.environ)
         if plat == 'windows':
             self.bin = Path(toolchain_bin).resolve()
-            for tool in ('cmake.exe', 'ninja.exe'):
-                if not (self.bin / tool).is_file():
-                    fail('%s missing from %s (pass --toolchain-bin)' % (tool, self.bin))
+
             def native_tool(*names):
-                found = next((self.bin / name for name in names if (self.bin / name).is_file()), None)
-                if not found:
-                    fail('%s missing from %s (pass --toolchain-bin)' % (' or '.join(names), self.bin))
-                return str(found)
-            self.env['PATH'] = str(self.bin) + os.pathsep + self.env.get('PATH', '')
-            self.cmake = str(self.bin / 'cmake.exe')
+                for name in names:
+                    try:
+                        return str(executable(name, self.bin))
+                    except ValueError:
+                        continue
+                fail('%s missing from %s (pass --toolchain-bin)' % (' or '.join(names), self.bin))
+
+            self.env = prepend_path(self.env, self.bin)
+            self.cmake = native_tool('cmake.exe')
             self.gcc = native_tool('gcc.exe', 'clang.exe')
             self.gxx = native_tool('g++.exe', 'clang++.exe')
-            self.make = str(self.bin / 'ninja.exe')
+            self.make = native_tool('ninja.exe')
             self.objdump = native_tool('objdump.exe', 'llvm-objdump.exe')
             self.exe_suffix = '.exe'
         else:
-            for tool in ('cmake', 'gcc', 'g++'):
-                if not shutil.which(tool):
-                    fail('%s not found on PATH' % tool)
-            self.cmake, self.gcc, self.gxx = [shutil.which(tool) for tool in ('cmake', 'gcc', 'g++')]
+            try:
+                self.cmake, self.gcc, self.gxx = [str(executable(tool)) for tool in ('cmake', 'gcc', 'g++')]
+            except ValueError as error:
+                fail(str(error))
             self.make = shutil.which('ninja') or shutil.which('make')
             if not self.make:
                 fail('ninja or make not found on PATH')
