@@ -27,6 +27,7 @@ function(_psxrecomp_add_title_target manifest)
     set(_configured "${CMAKE_CURRENT_BINARY_DIR}/psx-title/${_manifest_name}.cmake")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         "${_data}" "${CMAKE_CURRENT_SOURCE_DIR}/game.toml"
+        "${PSXRECOMP_ROOT}/external/shared-cores/recomp-platform-core/recomp_project.py"
         "${PSXRECOMP_ROOT}/tools/title_project.py"
         "${PSXRECOMP_ROOT}/tools/title_build_data.py")
     execute_process(COMMAND "${Python3_EXECUTABLE}"
