@@ -39,7 +39,6 @@
 #include "psx_cycles.h"
 
 #include <stddef.h>
-#include <string.h>
 
 /* fntrace.c — game-entry handoff latch (drives the boot turbo window). */
 extern int fntrace_is_game_started(void);
@@ -53,7 +52,6 @@ int (*g_psx_bios_hle_hook)(struct CPUState* cpu, uint32_t phys) = NULL;
 static int s_call_hle_on     = 0;   /* service kernel calls in HLE */
 static int s_boot_skip_on    = 0;   /* one-shot shell intercept */
 static int s_shell_skipped   = 0;   /* boot skip already fired */
-static int s_openbios_gaps_on = 0;  /* stand in where OpenBIOS departs from retail */
 
 /* Per-image anchors come from the LINKED recompiled BIOS itself
  * (psx_bios_image, emitted into <stem>_dispatch.c from the BIOS profile's
@@ -287,91 +285,6 @@ static int hle_service_b0(CPUState* cpu, uint32_t fn)
     }
 }
 
-/* ── OpenBIOS gap: B0:55 _get_error(fd) ──────────────────────────────────── */
-
-/* OpenBIOS leaves this slot on its "unimplemented" handler, which dumps the
- * registers and never returns. The state behind the call exists: every open
- * file keeps an errno in the file table at [0x140], size in bytes at [0x144].
- * Final Fantasy Tactics calls it after reading a save header, so any card with
- * a save on it hung at the card check. Return 1 iff serviced. */
-#define KADDR_FCB_BASE  0x80000140u
-#define KADDR_FCB_SIZE  0x80000144u
-#define FCB_STRIDE      0x2Cu
-#define FCB_FLAGS       0x00u   /* 0 = slot free */
-#define FCB_ERRNO       0x18u
-#define PSX_EBADF       9u
-
-/* RAM address of the kernel's B0 table, read from its own code: the vector at
- * 0xB0 loads the dispatcher's address, which starts by loading the table's.
- * 0 when the code has another shape (the guest replaced it). */
-static uint32_t openbios_b0_table(CPUState* cpu)
-{
-    uint32_t vec = cpu->read_word(0x800000B0u);        /* addiu $t0, $0, imm */
-    if ((vec >> 16) != 0x2408u) return 0;
-    uint32_t disp = 0x80000000u | (vec & 0xFFFFu);
-    uint32_t hi = cpu->read_word(disp);                /* lui   $t0, hi */
-    uint32_t lo = cpu->read_word(disp + 4u);           /* addiu $t0, $t0, lo */
-    if ((hi >> 16) != 0x3C08u || (lo >> 16) != 0x2508u) return 0;
-    return 0x80000000u |
-        (((hi << 16) + (uint32_t)(int32_t)(int16_t)lo) & 0x1FFFFFFFu);
-}
-
-static int openbios_get_error(CPUState* cpu)
-{
-    uint32_t table = openbios_b0_table(cpu);
-    if (table == 0) return 0;
-    /* A guest that installed its own routine owns its behavior: kernel RAM
-     * ends at 0x10000, a guest routine lives above it. */
-    if ((cpu->read_word(table + 0x55u * 4u) & 0x1FFFFFFFu) >= 0x10000u) return 0;
-
-    uint32_t base = cpu->read_word(KADDR_FCB_BASE);
-    uint32_t n    = cpu->read_word(KADDR_FCB_SIZE) / FCB_STRIDE;
-    if (base == 0 || n == 0 || n > 0x100u) return 0; /* implausible table => LLE */
-
-    uint32_t fd = cpu->gpr[4];
-    uint32_t file = base + fd * FCB_STRIDE;
-    cpu->gpr[2] = (fd < n && cpu->read_word(file + FCB_FLAGS) != 0u)
-        ? cpu->read_word(file + FCB_ERRNO) : PSX_EBADF;
-    psx_cpu_charge(40u);
-    return 1;
-}
-
-/* ── retail's refusals in the libc writers ───────────────────────────────── */
-
-/* The retail kernel's A0 copy and fill routines do nothing when the guarded
- * pointer is NULL or the length is negative (PSX-SPX, "BIOS Memory
- * Fill/Copy/Compare"). OpenBIOS's ones write anyway, from address 0 upward:
- * over the exception vector and the kernel. A game that relies on the retail
- * refusal then loses its interrupts and stops (measured: a sound-buffer
- * memset(NULL, 0, 0x85E00) at start-up). Return 1 iff the call is one the
- * retail kernel refuses; a call it would perform stays LLE, byte and cycle. */
-static int hle_refused_libc_write(CPUState* cpu, uint32_t fn)
-{
-    uint32_t guarded, len, v0;
-    switch (fn) {
-    case 0x27u: /* bcopy(src, dst, len): retail tests src and returns it */
-    case 0x2Au: /* memcpy(dst, src, len) */
-    case 0x2Cu: /* memmove(dst, src, len) */
-        guarded = cpu->gpr[4]; len = cpu->gpr[6]; v0 = guarded; break;
-    case 0x28u: /* bzero(dst, len) */
-        guarded = cpu->gpr[4]; len = cpu->gpr[5];
-        v0 = (len == 0u || len > 0x7FFFFFFFu) ? 0u : guarded; break;
-    case 0x2Bu: /* memset(dst, byte, len) */
-        guarded = cpu->gpr[4]; len = cpu->gpr[6];
-        v0 = (len == 0u || len > 0x7FFFFFFFu) ? 0u : guarded; break;
-    default:
-        return 0;
-    }
-    if (guarded != 0u && len <= 0x7FFFFFFFu) return 0;
-    /* A guest that installed its own routine owns its behavior: only the
-     * kernel's ROM routine is stood in for. */
-    if ((cpu->read_word(0xA0000200u + fn * 4u) & 0x1FF80000u) != 0x1FC00000u)
-        return 0;
-    cpu->gpr[2] = v0;
-    psx_cpu_charge(24u); /* vector stub, table jump, the two tests */
-    return 1;
-}
-
 /* ── boot shell-skip ─────────────────────────────────────────────────────── */
 
 static int hle_boot_shell_skip(CPUState* cpu)
@@ -400,19 +313,12 @@ static int bios_hle_dispatch(struct CPUState* cpu, uint32_t phys)
     if (phys == 0xB0u) {
         uint32_t fn = cpu->gpr[9]; /* $t1 — the PSY-Q thunk's function number */
         int handled = s_call_hle_on ? hle_service_b0(cpu, fn) : 0;
-        if (!handled && fn == 0x55u && s_openbios_gaps_on)
-            handled = openbios_get_error(cpu);
         hle_record(0xB0u, fn, cpu, handled ? cpu->gpr[2] : 0u,
                    handled ? PSX_HLE_ROUTE_HLE : PSX_HLE_ROUTE_LLE);
         return handled;
     }
-    if (phys == 0xA0u && s_openbios_gaps_on &&
-        hle_refused_libc_write(cpu, cpu->gpr[9])) {
-        hle_record(0xA0u, cpu->gpr[9], cpu, cpu->gpr[2], PSX_HLE_ROUTE_HLE);
-        return 1;
-    }
     if (phys == 0xA0u || phys == 0xC0u) {
-        /* No other A0/C0 services in v1 — observe + fall through. */
+        /* No A0/C0 services implemented in v1 — observe + fall through. */
         hle_record(phys, cpu->gpr[9], cpu, 0u, PSX_HLE_ROUTE_LLE);
         return 0;
     }
@@ -449,13 +355,8 @@ void psx_bios_hle_configure(int call_hle, int boot_skip)
      * shell-skip latch must arm again or peers run the interactive shell and
      * appear hung after netplay lockstep. */
     s_shell_skipped = 0;
-    /* Not an option: a property of the image. Retail refuses these calls
-     * itself, so only OpenBIOS needs it. */
-    s_openbios_gaps_on = psx_bios_image.image_id != NULL &&
-                      strcmp(psx_bios_image.image_id, "OPENBIOS") == 0;
     g_psx_bios_hle_hook =
-        (s_call_hle_on || s_boot_skip_on || s_openbios_gaps_on)
-            ? &bios_hle_dispatch : NULL;
+        (s_call_hle_on || s_boot_skip_on) ? &bios_hle_dispatch : NULL;
 }
 
 int psx_bios_hle_enabled(void)           { return s_call_hle_on; }

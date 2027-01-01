@@ -15,11 +15,11 @@ def main():
     root = Path(__file__).resolve().parents[2]
     source = args.output.resolve() / 'src'
     source.mkdir(parents=True, exist_ok=True)
-    body = '''/* BIOS SHA256: be97ad279c0330d4ab77334c922da3c869e5792078bbd321654d02f0303e491e */
-void OpenBIOS_func_1FC03A78(CPUState* cpu);
-void OpenBIOS_func_1FC03A78(CPUState* cpu) { original_request(cpu); }
-void continuation(CPUState* cpu) { OpenBIOS_func_1FC03A78(cpu); }
-void direct_caller(CPUState* cpu) { OpenBIOS_func_1FC03A78(cpu); }
+    body = '''/* BIOS SHA256: 930eacd7526c93919f0f65c190b38d5447b79122b774b2a857edff735b599f09 */
+void OpenBIOS_func_1FC048FC(CPUState* cpu);
+void OpenBIOS_func_1FC048FC(CPUState* cpu) { original_request(cpu); }
+void continuation(CPUState* cpu) { OpenBIOS_func_1FC048FC(cpu); }
+void direct_caller(CPUState* cpu) { OpenBIOS_func_1FC048FC(cpu); }
 '''
     bios = source / 'OpenBIOS_full.c'
     bios.write_text(body, encoding='utf-8')
@@ -61,9 +61,9 @@ file(WRITE "${{CMAKE_CURRENT_BINARY_DIR}}/selected.txt" "${{_sources}}")
             assert native == (profile == 'ENHANCED' and effective == 'ON' and not other_bios)
             if native:
                 selected = (out / 'psx_execution/fixture/OpenBIOS_read_selected.c').read_text()
-                assert selected == body.replace('void OpenBIOS_func_1FC03A78(CPUState* cpu) {',
-                                                 'void psx_lle_OpenBIOS_func_1FC03A78(CPUState* cpu) {', 1)
-                assert selected.count('OpenBIOS_func_1FC03A78(cpu);') == 2
+                assert selected == body.replace('void OpenBIOS_func_1FC048FC(CPUState* cpu) {',
+                                                 'void psx_lle_OpenBIOS_func_1FC048FC(CPUState* cpu) {', 1)
+                assert selected.count('OpenBIOS_func_1FC048FC(cpu);') == 2
             else:
                 selected = (out / 'selected.txt').read_text()
                 assert 'openbios_read_job.c' not in selected
@@ -80,9 +80,9 @@ file(WRITE "${{CMAKE_CURRENT_BINARY_DIR}}/selected.txt" "${{_sources}}")
     (source / 'RetailBIOS_full.c').write_text('void retail_bios(void) {}\n', encoding='utf-8')
     configure('retail-bios-default', 'ENHANCED', other_bios=True)
     configure('retail-bios-on', 'ENHANCED', 'ON', other_bios=True)
-    bios.write_text(body.replace('be97ad27', '00000000'), encoding='utf-8')
+    bios.write_text(body.replace('930eacd7', '00000000'), encoding='utf-8')
     configure('wrong-image', 'ENHANCED', 'ON', error='audited BIOS image')
-    bios.write_text(body.replace('void OpenBIOS_func_1FC03A78(CPUState* cpu) {',
+    bios.write_text(body.replace('void OpenBIOS_func_1FC048FC(CPUState* cpu) {',
                                  'void missing_read_body(CPUState* cpu) {'), encoding='utf-8')
     configure('missing-body', 'ENHANCED', 'ON', error='exactly one generated read body')
     bios.write_text(body, encoding='utf-8')

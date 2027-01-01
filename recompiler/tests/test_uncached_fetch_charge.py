@@ -25,7 +25,7 @@ instruction's (cycles, give-back cleared) pair must be the same both ways:
            and cached runs (kernel at 0x500+, shell at 0x80030000+) alike.
            Every KSEG1 instruction must carry a fetch naming its own runtime
            PC. Cached runs pin the line-start test to the runtime PC:
-           OpenBIOS copies its kernel from ROM 0x1FC1E4D4 to RAM 0x500, so a
+           OpenBIOS copies its kernel from ROM 0x1FC35DFC to RAM 0x500, so a
            ROM-address test charged each kernel line crossing one
            instruction early (a hit) and missed the real one.
   stubs    The A0/B0/C0 call-vector native stubs charge one fetch per

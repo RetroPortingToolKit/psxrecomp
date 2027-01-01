@@ -145,7 +145,7 @@ public:
     // the guest's patch is. A key inside a range re-enters the compiled body,
     // whose patch-range hook immediately sets pc back to the range start and
     // returns, so the dispatch loop spins forever (observed 2026-09-11: a
-    // pre-existing jal-return continuation at OpenBIOS RAM 0x357C wedged the
+    // pre-existing jal-return continuation at an earlier OpenBIOS's RAM 0x357C wedged the
     // boot at frame 0).
     bool in_install_slot_range(uint32_t ram_pc) const;
 

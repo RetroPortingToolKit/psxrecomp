@@ -20,17 +20,17 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     source = args.generated.read_text(encoding='utf-8')
-    if 'BIOS SHA256: be97ad279c0330d4ab77334c922da3c869e5792078bbd321654d02f0303e491e' not in source:
+    if 'BIOS SHA256: 930eacd7526c93919f0f65c190b38d5447b79122b774b2a857edff735b599f09' not in source:
         raise ValueError('Unaudited BIOS image')
-    matches = list(re.finditer(r'void OpenBIOS_func_1FC03A78\(CPUState\* cpu\)\s*\{', source))
+    matches = list(re.finditer(r'void OpenBIOS_func_1FC048FC\(CPUState\* cpu\)\s*\{', source))
     if len(matches) != 1:
         raise ValueError('Expected one original generated read body')
     start = matches[0].start()
     end = source.find('\nvoid ', start + 1)
     if end < 0:
         raise ValueError('Missing original body boundary')
-    body = source[start:end].replace('void OpenBIOS_func_1FC03A78(',
-                                    'void psx_lle_OpenBIOS_func_1FC03A78(', 1)
+    body = source[start:end].replace('void OpenBIOS_func_1FC048FC(',
+                                    'void psx_lle_OpenBIOS_func_1FC048FC(', 1)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     reference = out / 'read_reference.c'

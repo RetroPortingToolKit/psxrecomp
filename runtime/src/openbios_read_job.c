@@ -6,10 +6,13 @@
 #include "interrupts.h"
 #include "psx_cycles.h"
 
-extern void psx_lle_OpenBIOS_func_1FC03A78(CPUState *cpu);
+extern void psx_lle_OpenBIOS_func_1FC048FC(CPUState *cpu);
 /* Diagnostic totals only; never read by simulation or serialized as job state.
  * started, finished, failed, deadline waits, elapsed deadline-wait cycles. */
 uint64_t g_psx_openbios_read_jobs[5];
+
+/* g_cdEventERR, g_cdEventEND and g_cdEventDNE: the request's event handles. */
+enum { EVENT_ERR = 0x61FC, EVENT_END = 0x6200, EVENT_DNE = 0x6208 };
 
 static void constant(CPUState *cpu, unsigned reg, uint32_t value) {
     cpu->gpr[reg] = value;
@@ -22,6 +25,8 @@ static void constant(CPUState *cpu, unsigned reg, uint32_t value) {
 
 static void call(CPUState *cpu, uint32_t vector, uint32_t selector,
                  uint32_t resume) {
+    /* The image calls through its syscall thunks: li t2,vector; jr t2; li t1. */
+    constant(cpu, 10, vector);
     constant(cpu, 9, selector);
     constant(cpu, 31, resume);
     cpu->pc = vector;
@@ -39,20 +44,33 @@ static void error(CPUState *cpu, uint32_t code, uint32_t resume) {
     call(cpu, 0xA0u, 0xA1u, resume);
 }
 
+static void retry(CPUState *cpu, uint32_t code) {
+    constant(cpu, 19, cpu->gpr[19] - 1u);
+    error(cpu, code, 0xBFC04B38u);
+}
+
 static int stock_event_poll(CPUState *cpu) {
     /* A custom TestEvent/vector may do work on each poll. Keep calling it
      * without deadline skips. Recheck at each wait; callbacks may patch it. */
+    static const uint32_t vector[] = { 0x24080F84u, 0x01000008u, 0u };
     static const uint32_t handler[] = {
-        0x3C080000u, 0x250849CCu, 0x00095080u, 0x01485020u,
+        0x3C080000u, 0x2508600Cu, 0x00095080u, 0x01485020u,
         0x8D4A0000u, 0x240800B0u, 0x01400008u, 0x00000000u
     };
-    if (cpu->read_word(0xB0u) != 0x24082AA0u ||
-        cpu->read_word(0xB4u) != 0x01000008u ||
-        cpu->read_word(0xB8u) != 0u ||
-        (cpu->read_word(0x49F8u) & 0x1FFFFFFFu) != 0x1FC0574Cu)
-        return 0;
+    /* testEvent runs from kernel RAM, so its body can be patched too. */
+    static const uint32_t test_event[] = {
+        0x3084FFFFu, 0x000410C0u, 0x3C030000u, 0x00441023u,
+        0x8C630120u, 0x00021080u, 0x00621821u, 0x8C650004u,
+        0x24044000u, 0x14A40004u, 0x00001025u, 0x24022000u,
+        0xAC620004u, 0x24020001u, 0x03E00008u, 0x00000000u
+    };
+    if ((cpu->read_word(0x6038u) & 0x1FFFFFFFu) != 0x3B50u) return 0;
+    for (unsigned i = 0; i < sizeof(vector) / sizeof(vector[0]); ++i)
+        if (cpu->read_word(0xB0u + i * 4u) != vector[i]) return 0;
     for (unsigned i = 0; i < sizeof(handler) / sizeof(handler[0]); ++i)
-        if (cpu->read_word(0x2AA0u + i * 4u) != handler[i]) return 0;
+        if (cpu->read_word(0xF84u + i * 4u) != handler[i]) return 0;
+    for (unsigned i = 0; i < sizeof(test_event) / sizeof(test_event[0]); ++i)
+        if (cpu->read_word(0x3B50u + i * 4u) != test_event[i]) return 0;
     return 1;
 }
 
@@ -78,16 +96,16 @@ static void wait(CPUState *cpu, uint32_t resume) {
     psx_check_interrupts_at(cpu, resume);
 }
 
-static void finish(CPUState *cpu, uint32_t result) {
+/* s1 holds the sector count for the whole request, or -1 once it failed. */
+static void finish(CPUState *cpu) {
+    uint32_t result = cpu->gpr[17];
     ++g_psx_openbios_read_jobs[1];
     if (result == UINT32_MAX) ++g_psx_openbios_read_jobs[2];
     uint32_t sp = cpu->gpr[29];
     cpu->gpr[31] = cpu->read_word(sp + 60u);
     PGXP_LOAD(0x8FBF003Cu, sp + 60u, cpu->gpr[31]);
-    if (result == cpu->gpr[16]) {
-        cpu->gpr[2] = result;
-        PGXP_ALU(0x02001025u, result, result, 0u);
-    } else constant(cpu, 2, result);
+    cpu->gpr[2] = result;
+    PGXP_ALU(0x02201025u, result, result, 0u);
     for (unsigned i = 0; i < 8; ++i) {
         cpu->gpr[16u + i] = cpu->read_word(sp + 28u + i * 4u);
         PGXP_LOAD(0x8FB0001Cu + (i << 16u) + i * 4u,
@@ -99,17 +117,17 @@ static void finish(CPUState *cpu, uint32_t result) {
 
 static uint32_t bcd(uint32_t value) { return (value / 10u) * 16u + value % 10u; }
 
-void OpenBIOS_func_1FC03A78(CPUState *cpu) {
+void OpenBIOS_func_1FC048FC(CPUState *cpu) {
     uint32_t pc = cpu->pc & 0x1FFFFFFFu;
     /* Coarse native work charge, separate from elapsed device wait time. */
     psx_cpu_charge(32u);
     switch (pc) {
     case 0u:
-    case 0x1FC03A78u: {
+    case 0x1FC048FCu: {
         /* Preserve signed-LBA overflow/negative behavior through the LLE
          * route, before creating a native frame. Normal disc LBAs are >=0. */
         if (cpu->gpr[5] > 0x7FFFFF69u) {
-            psx_lle_OpenBIOS_func_1FC03A78(cpu);
+            psx_lle_OpenBIOS_func_1FC048FC(cpu);
             return;
         }
         ++g_psx_openbios_read_jobs[0];
@@ -128,99 +146,96 @@ void OpenBIOS_func_1FC03A78(CPUState *cpu) {
         cpu->write_byte(sp + 17u, (uint8_t)bcd((lba % 4500u) / 75u));
         cpu->write_byte(sp + 18u, (uint8_t)bcd(lba % 75u));
         constant(cpu, 29, sp);
-        cpu->gpr[16] = cpu->gpr[4];
-        PGXP_ALU(0x00808025u, cpu->gpr[16], cpu->gpr[4], 0u);
-        constant(cpu, 18, 10u);
-        constant(cpu, 19, 0xA0u);
-        constant(cpu, 20, 0x10000u);
+        cpu->gpr[17] = cpu->gpr[4];
+        PGXP_ALU(0x00808825u, cpu->gpr[17], cpu->gpr[4], 0u);
+        constant(cpu, 19, 10u);
+        constant(cpu, 20, 0xBFC00310u);
+        constant(cpu, 16, 0xBFC0040Cu);
+        constant(cpu, 21, 0u);
         goto seek;
     }
-    case 0x1FC03B68u:
+    case 0x1FC04A04u:
+    case 0x1FC04A08u:
     seek:
-        constant(cpu, 17, 99999u);
+        constant(cpu, 18, 99999u);
         goto submit_seek;
-    case 0x1FC03B70u:
+    case 0x1FC04A0Cu:
     submit_seek:
         constant(cpu, 4, cpu->gpr[29] + 16u);
-        call(cpu, 0xA0u, 0x78u, 0xBFC03B78u);
+        call(cpu, 0xA0u, 0x78u, 0xBFC04A14u);
         return;
-    case 0x1FC03B78u:
+    case 0x1FC04A14u:
         if (!cpu->gpr[2]) {
-            constant(cpu, 17, cpu->gpr[17] - 1u);
-            if (cpu->gpr[17]) goto submit_seek;
-            error(cpu, 0x0Bu, 0xBFC03C38u);
+            constant(cpu, 18, cpu->gpr[18] - 1u);
+            if (cpu->gpr[18]) goto submit_seek;
+            error(cpu, 0x0Bu, 0xBFC04AC4u);
             return;
         }
-        constant(cpu, 17, 0xB0u);
-        constant(cpu, 21, 0u);
         constant(cpu, 22, 0u);
         /* fall through */
-    case 0x1FC03B90u:
-        test(cpu, 0x4BE0u, 0xBFC03B9Cu);
+    case 0x1FC04A24u:
+        test(cpu, EVENT_DNE, 0xBFC04A30u);
         return;
-    case 0x1FC03B9Cu:
+    case 0x1FC04A30u:
         if (!cpu->gpr[2]) {
-            test(cpu, 0x4BD4u, 0xBFC03C78u);
+            constant(cpu, 18, 0x10000u);
+            test(cpu, EVENT_ERR, 0xBFC04B04u);
             return;
         }
-        constant(cpu, 17, 99999u);
-        constant(cpu, 22, 0xA0u);
+        constant(cpu, 18, 99999u);
+        constant(cpu, 23, 0xBFC00328u);
         goto submit_read;
-    case 0x1FC03C78u:
-        if (cpu->gpr[2]) error(cpu, 0x0Cu, 0xBFC03C90u);
-        else wait(cpu, 0xBFC03B90u);
+    case 0x1FC04B04u:
+        if (cpu->gpr[2]) retry(cpu, 0x0Cu);
+        else wait(cpu, 0xBFC04A24u);
         return;
-    case 0x1FC03BB4u:
+    case 0x1FC04A44u:
     submit_read:
-        cpu->gpr[4] = cpu->gpr[16];
-        PGXP_ALU(0x02002025u, cpu->gpr[4], cpu->gpr[16], 0u);
+        cpu->gpr[4] = cpu->gpr[17];
+        PGXP_ALU(0x02202025u, cpu->gpr[4], cpu->gpr[17], 0u);
         cpu->gpr[5] = cpu->read_word(cpu->gpr[29] + 72u);
         PGXP_LOAD(0x8FA50048u, cpu->gpr[29] + 72u, cpu->gpr[5]);
         constant(cpu, 6, 0x80u);
-        call(cpu, 0xA0u, 0x7Eu, 0xBFC03BC4u);
+        call(cpu, 0xA0u, 0x7Eu, 0xBFC04A54u);
         return;
-    case 0x1FC03BC4u:
+    case 0x1FC04A54u:
         if (!cpu->gpr[2]) {
-            constant(cpu, 17, cpu->gpr[17] - 1u);
-            if (cpu->gpr[17]) goto submit_read;
-            error(cpu, 0x0Cu, 0xBFC03CB0u);
+            constant(cpu, 18, cpu->gpr[18] - 1u);
+            if (cpu->gpr[18]) goto submit_read;
+            error(cpu, 0x0Cu, 0xBFC04AC4u);
             return;
         }
-        constant(cpu, 17, 0xB0u);
-        constant(cpu, 22, 0u);
         constant(cpu, 23, 0u);
+        constant(cpu, 18, 0u);
         /* fall through */
-    case 0x1FC03BDCu:
-        test(cpu, 0x4BE0u, 0xBFC03BE8u);
+    case 0x1FC04A68u:
+        test(cpu, EVENT_DNE, 0xBFC04A74u);
         return;
-    case 0x1FC03BE8u:
-        if (cpu->gpr[2]) finish(cpu, cpu->gpr[16]);
-        else test(cpu, 0x4BD4u, 0xBFC03BFCu);
+    case 0x1FC04A74u:
+        if (cpu->gpr[2]) finish(cpu);
+        else test(cpu, EVENT_ERR, 0xBFC04A88u);
         return;
-    case 0x1FC03BFCu:
-        if (cpu->gpr[2]) {
-            constant(cpu, 18, cpu->gpr[18] - 1u);
-            error(cpu, 0x16u, 0xBFC03CD0u);
-        } else test(cpu, 0x4BD8u, 0xBFC03C10u);
+    case 0x1FC04A88u:
+        if (cpu->gpr[2]) retry(cpu, 0x16u);
+        else test(cpu, EVENT_END, 0xBFC04A9Cu);
         return;
-    case 0x1FC03C10u:
-        if (cpu->gpr[2]) error(cpu, 0x17u, 0xBFC03C90u);
-        else wait(cpu, 0xBFC03BDCu);
+    case 0x1FC04A9Cu:
+        if (cpu->gpr[2]) error(cpu, 0x17u, 0xBFC04AC4u);
+        else wait(cpu, 0xBFC04A68u);
         return;
-    case 0x1FC03CD0u:
-        if (cpu->gpr[18]) goto seek;
-        error(cpu, 0x0Cu, 0xBFC03CE4u);
+    case 0x1FC04B38u:
+        /* A failed seek and a failed read spend the same ten attempts. */
+        if (cpu->gpr[19]) goto seek;
+        error(cpu, 0x0Cu, 0xBFC04AC4u);
         return;
-    case 0x1FC03C38u:
-    case 0x1FC03C90u:
-    case 0x1FC03CB0u:
-    case 0x1FC03CE4u:
-        finish(cpu, UINT32_MAX);
+    case 0x1FC04AC4u:
+        constant(cpu, 17, UINT32_MAX);
+        finish(cpu);
         return;
     default:
         /* Other original interior entries are not native continuation sites.
          * Their unchanged body remains available (e.g. diagnostic dispatch). */
-        psx_lle_OpenBIOS_func_1FC03A78(cpu);
+        psx_lle_OpenBIOS_func_1FC048FC(cpu);
         return;
     }
 }

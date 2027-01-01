@@ -181,7 +181,7 @@ the shell that way:
 
 | anchor | Beetle | native |
 |---|---|---|
-| OpenBIOS shell entry | `0x80030000` | `0xBFC0A500` |
+| OpenBIOS shell entry | `0x80030000` | `0xBFC0B5FC` |
 | SCPH-1001 shell entry | `0x80030000` | `0xBFC18000` |
 
 A native watch on `0x80030000` records nothing. Kernel windows

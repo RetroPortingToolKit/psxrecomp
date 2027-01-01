@@ -11,20 +11,23 @@ the function at those ROM bytes and its direct-edge closure are emitted again
 with the seed's segment, and the dispatch runs a variant for its exact PC.
 
 OpenBIOS is bundled, so this test runs the real psxrecomp-bios on it with three
-extra seeds (KSEG1 variants of kernel 0x12BC and 0x13F4, and a KSEG0 variant
-of kernel memset 0x540) and checks:
+extra seeds (KSEG1 variants of kernel 0x20AC and 0x21E4, and a KSEG0 variant
+of 0x540) and checks. The image under test is OpenBIOS with a small jump-table
+function written into the zeros below its exception handler, at 0x540: the
+kernel has no jump table of its own that is switched locally. Two plain seeds
+split 0x14CC and 0x2214 off their functions.
   - the home output is unchanged: the variant build only adds lines;
-  - 0x12BC's closure also covers 0x6F8, which it calls with jal (the call
-    targets the KSEG1 PC 0xA00006F8), and 0x70C, which 0x6F8 falls through
-    into; 0x13F4's covers 0x1424, which only its conditional branch at
-    0x1408 reaches;
+  - 0x20AC's closure also covers 0x14C0, which it calls with jal (the call
+    targets the KSEG1 PC 0xA00014C0), and 0x14CC, which 0x14C0 falls through
+    into; 0x21E4's covers 0x2214, which only its conditional branch at
+    0x21F8 reaches;
   - every PC a variant bakes is in its segment: fetch tags, store PCs, links,
     unaligned-access PCs, IRQ resume and fallthrough PCs (the kernel runs at
     KUSEG, so no KUSEG PC of the window may appear);
   - a KSEG1 variant charges a fetch before every instruction (§5.6), while a
     KSEG0 variant keeps the cached line-leader rule;
   - a jump-table case whose value is in another segment than the variant is
-    not a local case (memset's table holds KUSEG PCs), so it is dispatched;
+    not a local case (the table at 0x56C holds KUSEG PCs), so it is dispatched;
   - the dispatch gains an exact-PC variant table (entries and continuations,
     sorted) consulted after the normalized row is found. The emitted lookup
     (normalize(), the variant table, psx_bios_key_home_pc() and
@@ -47,10 +50,12 @@ Usage: python test_bios_segment_variants.py --bios-recompiler <psxrecomp-bios>
 Exit 0 = PASS.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -58,8 +63,30 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 KSEG0, KSEG1 = 0x80000000, 0xA0000000
-VARIANTS = {0xA00012BC: "variant_kseg1_12BC", 0x80000540: "variant_kseg0_540",
-            0xA00013F4: "variant_kseg1_13F4"}
+VARIANTS = {0xA00020AC: "variant_kseg1_20AC", 0x80000540: "variant_kseg0_540",
+            0xA00021E4: "variant_kseg1_21E4"}
+
+# The kernel window, and the function the test puts at RAM 0x540 in it. Its jr
+# latches $t1 while the delay slot writes it, as OpenBIOS's memset used to.
+KERNEL_ROM, KERNEL_RAM = 0xBFC35DFC, 0x500
+SWITCH = [0x30830003,                          # andi  $v1, $a0, 3
+          0x2C610004,                          # sltiu $at, $v1, 4
+          0x3C090000, 0x2529056C,              # la    $t1, 0x56C
+          0x00035080, 0x01495021, 0x8D490000,  # lw    $t1, 0x56C + 4 * $v1
+          0x00000000,
+          0x01200008, 0x30C900FF,              # jr $t1; andi $t1, $a2, 0xFF
+          0x00000000,
+          0x00000588, 0x00000584, 0x00000580, 0x0000057C,
+          0xA0850002, 0xA0850001, 0xA0850000,  # sb    $a1, 2/1/0($a0)
+          0x03E00008, 0x00000000]
+
+
+def kernel_rom(ram):
+    return KERNEL_ROM + ram - KERNEL_RAM
+
+
+SPLITS = {kernel_rom(0x540): "test_switch", kernel_rom(0x14CC): "test_split_14CC",
+          kernel_rom(0x2214): "test_split_2214"}
 
 
 def check(cond, msg):
@@ -67,12 +94,29 @@ def check(cond, msg):
         raise SystemExit("FAIL: " + msg)
 
 
+def test_image(tmp):
+    """OpenBIOS with SWITCH at RAM 0x540; returns (path, sha256)."""
+    with open(os.path.join(ROOT, "bios", "openbios.bin"), "rb") as f:
+        rom = bytearray(f.read())
+    at = kernel_rom(0x540) & 0x7FFFF
+    code = struct.pack("<%dI" % len(SWITCH), *SWITCH)
+    check(not any(rom[at:at + len(code)]), "the image has zeros at RAM 0x540")
+    rom[at:at + len(code)] = code
+    path = os.path.join(tmp, "openbios_switch.bin")
+    with open(path, "wb") as f:
+        f.write(rom)
+    return path, hashlib.sha256(rom).hexdigest()
+
+
 def profile(tmp, seeds_path):
     with open(os.path.join(ROOT, "bios", "OpenBIOS.toml")) as f:
         text = f.read()
+    check(re.search(r'^rom_lo\s*=\s*"0x%08X"' % (KERNEL_ROM & 0x1FFFFFFF), text, re.M),
+          "KERNEL_ROM is the profile's kernel window")
     # TOML literal strings, and function replacements: a Windows path's
     # backslashes are neither TOML nor re.sub escapes.
-    rom = os.path.join(ROOT, "bios", "openbios.bin")
+    rom, sha = test_image(tmp)
+    text = re.sub(r'^sha256\s*=.*$', 'sha256 = "%s"' % sha, text, flags=re.M)
     text = re.sub(r'^seeds\s*=.*$', lambda m: "seeds = '%s'" % seeds_path, text, flags=re.M)
     text = re.sub(r'^rom\s*=.*$', lambda m: "rom = '%s'" % rom, text, flags=re.M)
     path = os.path.join(tmp, "OpenBIOS_variants.toml")
@@ -268,6 +312,9 @@ def main():
 
     with open(os.path.join(ROOT, "recompiler", "seeds", "openbios_elf_seeds.json")) as f:
         seeds = json.load(f)
+    seeds["seeds"] = seeds["seeds"] + [
+        {"address": "0x%08X" % pc, "label": label, "rationale": "test"}
+        for pc, label in SPLITS.items()]
 
     with tempfile.TemporaryDirectory() as tmp:
         base_seeds = os.path.join(tmp, "base.json")
@@ -300,11 +347,11 @@ def main():
         # -- closure and segment of every baked PC ---------------------------
         names = set(re.findall(r"^void (OpenBIOS_func_[0-9A-F]{8})\(CPUState\* cpu\) \{",
                                full, re.M))
-        want = {"OpenBIOS_func_A00012BC", "OpenBIOS_func_A00006F8", "OpenBIOS_func_A000070C",
-                "OpenBIOS_func_80000540", "OpenBIOS_func_A00013F4", "OpenBIOS_func_A0001424"}
-        check(want <= names, "variant bodies, 0x6F8 by jal, 0x70C by fall-through and 0x1424 "
+        want = {"OpenBIOS_func_A00020AC", "OpenBIOS_func_A00014C0", "OpenBIOS_func_A00014CC",
+                "OpenBIOS_func_80000540", "OpenBIOS_func_A00021E4", "OpenBIOS_func_A0002214"}
+        check(want <= names, "variant bodies, 0x14C0 by jal, 0x14CC by fall-through and 0x2214 "
               "by a conditional branch: %s" % sorted(n for n in names if n[14] in "8A"))
-        check("cpu->pc = 0xA00006F8u; return;" in body(full, "OpenBIOS_func_A00012BC"),
+        check("cpu->pc = 0xA00014C0u; return;" in body(full, "OpenBIOS_func_A00020AC"),
               "a KSEG1 variant's jal keeps the KSEG1 top bits")
         pcs = r"(?:psx_icache_fetch\(cpu, |g_debug_last_store_pc = |psx_unaligned_access" \
               r"\(cpu, psx_addr, |psx_check_interrupts_at\(cpu, |cpu->gpr\[\d+\] = |" \
@@ -327,14 +374,14 @@ def main():
             else:
                 check(0 < len(fetches) < len(insns),
                       "%s keeps the cached line-leader rule" % name)
-        memset = body(full, "OpenBIOS_func_80000540")
-        home_memset = body(full, "OpenBIOS_func_00000540")
-        check(re.search(r"case 0x000005[0-9A-F]{2}u:", home_memset) and
-              "jump table" in home_memset,
-              "the home memset switches locally on its KUSEG table values")
-        check(not re.search(r"case 0x000005[0-9A-F]{2}u:", memset) and
-              re.search(r"cpu->pc = (?:psx_jrt_BFC1E574|cpu->gpr\[9\]); return;", memset),
-              "the KSEG0 memset variant dispatches the KUSEG case values")
+        variant = body(full, "OpenBIOS_func_80000540")
+        home = body(full, "OpenBIOS_func_00000540")
+        check(re.search(r"case 0x000005[0-9A-F]{2}u:", home) and
+              "jump table" in home,
+              "the home body switches locally on its KUSEG table values")
+        check(not re.search(r"case 0x000005[0-9A-F]{2}u:", variant) and
+              re.search(r"cpu->pc = (?:psx_jrt_%08X|cpu->gpr\[9\]); return;" % kernel_rom(0x560), variant),
+              "the KSEG0 variant dispatches the KUSEG case values")
 
         # -- dispatch -------------------------------------------------------
         m = re.search(r"segment_variant_table\[(\d+)\] = \{\n(.*?)\n\};", disp, re.S)
@@ -344,12 +391,12 @@ def main():
         check(int(m.group(1)) == len(rows) and [a for a, _ in rows] == sorted(a for a, _ in rows),
               "the variant rows are counted and sorted")
         keys = {a: sym for a, sym in rows}
-        check(keys.get(0xA00012BC) == "OpenBIOS_func_A00012BC" and
-              keys.get(0xA00006F8) == "OpenBIOS_func_A00006F8" and
-              keys.get(0xA000070C) == "OpenBIOS_func_A000070C" and
+        check(keys.get(0xA00020AC) == "OpenBIOS_func_A00020AC" and
+              keys.get(0xA00014C0) == "OpenBIOS_func_A00014C0" and
+              keys.get(0xA00014CC) == "OpenBIOS_func_A00014CC" and
               keys.get(0x80000540) == "OpenBIOS_func_80000540",
               "each variant entry is keyed by its exact runtime PC")
-        check(any(sym.startswith("OpenBIOS_func_A000070C_cont_") and (a & 0xE0000000) == KSEG1
+        check(any(sym.startswith("OpenBIOS_func_A00014CC_cont_") and (a & 0xE0000000) == KSEG1
                   for a, sym in rows),
               "a variant's call returns are exact-PC continuation rows")
         check("psx_bios_hit_body(cpu, addr, phys, dispatch_table[mid].func)(cpu);" in disp and
@@ -369,25 +416,25 @@ def main():
               % (base_got, got))
 
         # -- a variant seed must name a function entry -----------------------
-        r, _, _ = emit_with(args.bios_recompiler, tmp, "bad", seeds, [(0xA0000504, "inside")])
-        check(r.returncode != 0 and "segment-variant seed 0xA0000504" in r.stderr,
+        r, _, _ = emit_with(args.bios_recompiler, tmp, "bad", seeds, [(0xA00020B0, "inside")])
+        check(r.returncode != 0 and "segment-variant seed 0xA00020B0" in r.stderr,
               "a variant seed inside a function body stops the build:\n" + r.stderr[-2000:])
 
         # -- only KUSEG below 0x20000000, KSEG0 and KSEG1 map the window ------
-        for pc in (0x200012BC, 0xC00012BC):
+        for pc in (0x200020AC, 0xC00020AC):
             r, _, _ = emit_with(args.bios_recompiler, tmp, "badseg", seeds, [(pc, "badseg")])
             check(r.returncode != 0 and
                   ("seed 0x%08X (badseg) is in segment 0x%08X, which does not map physical "
                    "memory" % (pc, pc & 0xE0000000)) in r.stderr and
-                  "runs its bytes at 0x000012BC" in r.stderr,
+                  "runs its bytes at 0x000020AC" in r.stderr,
                   "a seed in a segment that does not map physical memory stops the build:\n"
                   + r.stderr[-2000:])
 
         # -- a runtime PC in its window's own segment is no variant request ---
         # It stays a discovery seed, and discovery takes ROM addresses only.
-        r, _, _ = emit_with(args.bios_recompiler, tmp, "same", seeds, [(0x000012BC, "same")])
-        check(r.returncode != 0 and "segment-variant seed 0x000012BC" not in r.stdout and
-              "seed address 0x000012BC (same) is outside ROM range" in r.stderr,
+        r, _, _ = emit_with(args.bios_recompiler, tmp, "same", seeds, [(0x000020AC, "same")])
+        check(r.returncode != 0 and "segment-variant seed 0x000020AC" not in r.stdout and
+              "seed address 0x000020AC (same) is outside ROM range" in r.stderr,
               "a seed in its window's own segment stays a discovery seed:\n"
               + (r.stdout + r.stderr)[-2000:])
 

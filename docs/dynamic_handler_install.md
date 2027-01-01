@@ -123,15 +123,15 @@ libapi, whose `_patch_gte` / `_patch_card` / `_patch_card2` / `_patch_pad`
 routines rewrite kernel RAM during `ResetCallback`. Measured on Breath of Fire
 III (SLPS-00990, SDK 3.70) against both BIOS images, 30 s into a boot, five
 distinct shapes appear — and only the first fits the original one-PC,
-`word != 0` model:
+`word != 0` model (addresses are those of the bundled images):
 
 | Shape | Example | Resume |
 |---|---|---|
-| 4-word `lui/addiu/jalr/nop` stub over ROM **zeros** | retail `0x0CF0`, OpenBIOS `0x281C` | `"jalr"` — the call returns to `+0x10` |
-| 11-word prologue rewrite with an inserted `mfc0 v0, Cause` | retail `0x0C88`, OpenBIOS `0x27B4` | `"fallthrough"` — the patched words ARE the function |
+| 4-word `lui/addiu/jalr/nop` stub over ROM **zeros** | retail and OpenBIOS `0x0CF0` | `"jalr"` — the call returns to `+0x10` |
+| 11-word prologue rewrite with an inserted `mfc0 v0, Cause` | retail and OpenBIOS `0x0C88` | `"fallthrough"` — the patched words ARE the function |
 | 11 words NOP'd (a driver routine removed) | retail `0x4964` | `"fallthrough"` |
 | 5-word `jalr` into game text, `ra` landing word also NOP'd | retail `0x4D98` | `"fallthrough"`, not `+0x10` |
-| 4-word `jr` into game text over **real ROM instructions** | retail `0x6444`, OpenBIOS `0x357C` | `"none"` — a `jr` never comes back |
+| 4-word `jr` into game text over **real ROM instructions** | retail `0x6444`, OpenBIOS `0x4780` | `"none"` — a `jr` never comes back |
 
 The three patched shapes that overwrite real ROM instructions are invisible to
 a zero test, and two of them never return to `ram_addr + 0x10`. That is why a
