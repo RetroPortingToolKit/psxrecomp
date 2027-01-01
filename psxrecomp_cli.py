@@ -654,6 +654,10 @@ def _build_recompiler_targets(
         shutil.rmtree(build_dir, ignore_errors=True)
         build_dir.mkdir(parents=True, exist_ok=True)
 
+    if _build_dir_was_moved(build_dir, src):
+        progress.log(f"This folder was moved since its last build; configuring {build_dir} again")
+        _drop_cmake_state(build_dir)
+
     cache_file = build_dir / "CMakeCache.txt"
     gen: list[str] = []
     if ninja is not None:
@@ -1669,6 +1673,49 @@ def _read_cmake_cache_generator(cache_file: Path) -> str:
     return _read_cmake_cache_entry(cache_file, "CMAKE_GENERATOR")
 
 
+def _same_dir(a: str | Path, b: str | Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def _build_dir_was_moved(build_dir: Path, source_dir: Path) -> bool:
+    """True when CMake configured *build_dir* at another place.
+
+    CMake keeps absolute paths and refuses such a tree ("The current
+    CMakeCache.txt directory ... is different"). The dependency sub-builds are
+    looked at too: a finished setup prunes the main cache and leaves theirs.
+    """
+    cache = build_dir / "CMakeCache.txt"
+    home = _read_cmake_cache_entry(cache, "CMAKE_HOME_DIRECTORY")
+    if home and not _same_dir(home, source_dir):
+        return True
+    for c in (cache, *build_dir.glob("_deps/*-subbuild/CMakeCache.txt")):
+        where = _read_cmake_cache_entry(c, "CMAKE_CACHEFILE_DIR")
+        if where and not _same_dir(where, c.parent):
+            return True
+    return False
+
+
+def _drop_cmake_state(build_dir: Path) -> None:
+    """Remove what CMake and Ninja wrote in *build_dir*, and nothing else.
+
+    A title's build directory is also where the player's game lives: saves/,
+    mods/ (with texture packs), settings.toml and the memory cards stay.
+    """
+    for marker in list(build_dir.rglob("cmake_install.cmake")):
+        if marker.relative_to(build_dir).parts[0] in ("mods", "saves"):
+            continue
+        shutil.rmtree(marker.parent / "CMakeFiles", ignore_errors=True)
+        marker.unlink(missing_ok=True)
+    for name in ("_deps", "CMakeFiles"):
+        shutil.rmtree(build_dir / name, ignore_errors=True)
+    for name in ("CMakeCache.txt", "build.ninja", ".ninja_deps", ".ninja_log",
+                 "compile_commands.json"):
+        (build_dir / name).unlink(missing_ok=True)
+
+
 def _cmake_for_build_dir(build_dir: Path) -> Path:
     """The cmake that configured *build_dir* (CMakeCache CMAKE_COMMAND).
 
@@ -1711,6 +1758,9 @@ def _cmake_configure(
     progress: ProgressReporter,
 ) -> None:
     build_dir.mkdir(parents=True, exist_ok=True)
+    if _build_dir_was_moved(build_dir, project_root):
+        progress.log(f"This folder was moved since its last build; configuring {build_dir} again")
+        _drop_cmake_state(build_dir)
     cache_file = build_dir / "CMakeCache.txt"
     toolchain_bin = resolve_embedded_toolchain_bin(project_root)
     ninja = _tool_in_dir(toolchain_bin, "ninja") or _which_tool("ninja")
@@ -1722,14 +1772,14 @@ def _cmake_configure(
 
     # Prefer Ninja + pack clang when the portable toolchain is on PATH.
     # On Windows, a prior failed configure often leaves CMakeCache stuck on
-    # "NMake Makefiles" with no compiler — wipe that and force Ninja.
+    # "NMake Makefiles" with no compiler — drop CMake's files (never the
+    # directory: the player's saves are in it) and force Ninja.
     gen: list[str] = []
     if ninja is not None:
         cached_gen = _read_cmake_cache_generator(cache_file)
         if cached_gen and cached_gen != "Ninja":
             progress.log(f'Replacing cmake generator "{cached_gen}" with Ninja…')
-            shutil.rmtree(build_dir, ignore_errors=True)
-            build_dir.mkdir(parents=True, exist_ok=True)
+            _drop_cmake_state(build_dir)
         gen = ["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}"]
     elif sys.platform == "win32":
         progress.log(
