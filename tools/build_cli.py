@@ -12,6 +12,9 @@ import sys
 
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "external/shared-cores/recomp-platform-core"))
+from recomp_build import build_command, configure_command, job_count
+
 TOOLS = ("psxrecomp", "psxrecomp-toml", "psxrecomp-game", "psxrecomp-bios",
          "psxrecomp-analyze")
 
@@ -63,6 +66,7 @@ def main() -> int:
     parser.add_argument(
         "--skip-build", action="store_true",
         help="package tools already present in --build-dir")
+    parser.add_argument("--jobs", type=int)
     args = parser.parse_args()
 
     config = "Release" if args.configuration == "release" else "Debug"
@@ -72,21 +76,13 @@ def main() -> int:
     if not args.skip_build:
         if shutil.which("cmake") is None:
             parser.error("CMake is not installed or is not on PATH")
-        source_arg = os.path.relpath(ROOT / "recompiler", ROOT)
-        build_arg = os.path.relpath(build_dir, ROOT)
-        configure = [
-            "cmake", "-S", source_arg, "-B", build_arg,
-            f"-DCMAKE_BUILD_TYPE={config}",
-            "-DPSXRECOMP_STATIC_CLI=ON",
-        ]
+        generator = None
         if not (build_dir / "CMakeCache.txt").exists() and shutil.which("ninja"):
-            configure += ["-G", "Ninja"]
-        run(configure)
-        jobs = str(os.cpu_count() or 2)
-        run([
-            "cmake", "--build", build_arg, "--config", config,
-            "--target", *TOOLS, "--parallel", jobs,
-        ])
+            generator = "Ninja"
+        jobs = job_count(args.jobs, default=os.cpu_count() or 2)
+        run(configure_command("cmake", ROOT / "recompiler", build_dir, ["-DPSXRECOMP_STATIC_CLI=ON"],
+                              generator=generator, config=config))
+        run(build_command("cmake", build_dir, TOOLS, jobs=jobs, config=config))
 
     package = f"psxrecomp-cli-{platform_name()}"
     stage = dist_dir / package
