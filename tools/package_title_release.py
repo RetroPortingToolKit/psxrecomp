@@ -81,6 +81,7 @@ FRAMEWORK = TOOLS.parent
 sys.path.insert(0, str(FRAMEWORK / 'external/shared-cores/recomp-platform-core'))
 from recomp_toolchain import cmake_compiler_args, compiler_name, executable, prepend_path
 from recomp_windows import parse_imports
+from recomp_build import build_command, configure_command, job_count
 
 sys.path.insert(0, str(TOOLS))
 import runtime_hot_pgo
@@ -626,11 +627,11 @@ class Context:
 
 def build_emitters(ctx):
     build = getattr(ctx, 'recompiler_build', None) or ctx.work / 'recompiler'
-    run([ctx.tc.cmake, '-S', FRAMEWORK / 'recompiler', '-B', build, '-G', ctx.tc.generator,
-         '-DCMAKE_BUILD_TYPE=Release'] + native_toolchain_args(ctx.tc),
+    run(configure_command(ctx.tc.cmake, FRAMEWORK / 'recompiler', build, native_toolchain_args(ctx.tc),
+                          generator=ctx.tc.generator, config='Release', env=ctx.tc.env),
         'emitter configure', env=ctx.tc.env)
-    run([ctx.tc.cmake, '--build', build, '--target', 'psxrecomp-game', 'psxrecomp-bios',
-         '-j', ctx.jobs], 'emitter build', env=ctx.tc.env)
+    run(build_command(ctx.tc.cmake, build, ('psxrecomp-game', 'psxrecomp-bios'), jobs=ctx.jobs),
+        'emitter build', env=ctx.tc.env)
     for name in ('psxrecomp-game', 'psxrecomp-bios'):
         if not (build / (name + ctx.tc.exe_suffix)).is_file():
             fail('emitter build did not produce %s' % (build / (name + ctx.tc.exe_suffix)))
@@ -1002,7 +1003,8 @@ def configure_and_build(ctx):
         args += ['-DPSX_PYTHON=%s' % sys.executable,
                  '-DCMAKE_EXE_LINKER_FLAGS=-Wl,--build-id=none',
                  '-DCMAKE_C_COMPILER_LAUNCHER=', '-DCMAKE_CXX_COMPILER_LAUNCHER=']
-    run([ctx.tc.cmake, '-S', ctx.root, '-B', ctx.runtime_build, '-G', ctx.tc.generator] + args,
+    run(configure_command(ctx.tc.cmake, ctx.root, ctx.runtime_build, args,
+                          generator=ctx.tc.generator, config='Release', env=ctx.tc.env),
         'runtime configure', env=ctx.tc.env)
     cache = cmake_cache(ctx.runtime_build)
     if 'CMAKE_PROJECT_INCLUDE' in cache:
@@ -1037,8 +1039,7 @@ def configure_and_build(ctx):
                                reason='Selective PGO requires native GNU C/C++ and Ninja')
         log('Selective PGO unavailable for this toolchain; building the portable unprofiled runtime')
     if ctx.runtime_pgo['status'] != 'selective-use':
-        run([ctx.tc.cmake, '--build', ctx.runtime_build, '--target', ctx.config.runtime_target,
-             '-j', ctx.jobs], 'runtime build', env=ctx.tc.env)
+        run(build_command(ctx.tc.cmake, ctx.runtime_build, ctx.config.runtime_target, jobs=ctx.jobs), 'runtime build', env=ctx.tc.env)
     ctx.cache = cmake_cache(ctx.runtime_build)
     rings = check_diagnostic_rings(ctx, ctx.cache)
     if cmake_bool(ctx.cache['PSX_DEBUG_TOOLS']) != expected_debug_tools(ctx.config, ctx.runtime_pgo, rings):
@@ -2501,7 +2502,7 @@ def parse_args(argv):
     pkg.add_argument('--platform', choices=PLATFORMS + ('all',),
                      help='default: this host; on Windows "linux"/"all" use WSL')
     cores = os.cpu_count() or 4
-    pkg.add_argument('--jobs', type=int, default=max(1, min(6, cores - 2)),
+    pkg.add_argument('--jobs', type=int,
                      help='parallel jobs (default min(6, cores-2))')
     pkg.add_argument('--out-dir', help='artifact directory (default <root>/dist)')
     pkg.add_argument('--work-dir', help='build/stage directory (default <root>/build-package)')
@@ -2540,8 +2541,11 @@ def parse_args(argv):
     if not argv or argv[0] not in ('package', 'package-existing', 'verify', 'check-diagnostics', '-h', '--help'):
         argv = ['package'] + list(argv)
     args = parser.parse_args(argv)
-    if args.command == 'package' and args.jobs < 1:
-        parser.error('--jobs must be positive')
+    if args.command == 'package':
+        try:
+            args.jobs = job_count(args.jobs, default=max(1, min(6, cores - 2)))
+        except ValueError as error:
+            parser.error(str(error))
     return args
 
 
