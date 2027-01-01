@@ -573,6 +573,8 @@ def render_game_toml(p: DiscProbe, *, disc_rel: str, out_dir: str, players: int,
         f'bin_name = "{toml_escape(p.bin_name)}"',
         f'cue_name = "{toml_escape(p.cue_name)}"',
         f'boot_exe = "{toml_escape(p.boot_exe)}"',
+        # Accepts another pressing: other digests, same game program.
+        *([f'known_boot_sha256 = ["{p.boot_exe_sha256}"]'] if p.boot_exe_sha256 else []),
         f"known_sizes = [{p.data_track_size}]",
         "known_md5 = [",
         f'  "{p.data_track_md5}",',

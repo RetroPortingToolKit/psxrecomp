@@ -1499,6 +1499,7 @@ if(BUILD_TESTING)
                 package_title_release
                 shared_library_notices
                 netplay_admission
+                other_pressing
                 package_setup_host_lookup
                 collect_game_misses
                 cursor_writers
