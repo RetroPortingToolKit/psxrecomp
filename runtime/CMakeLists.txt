@@ -2383,6 +2383,15 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_compile_definitions(bios_libc_null_guard_test PRIVATE PSX_OVERLAY_DLL_BUILD)
     add_test(NAME bios_libc_null_guard_test COMMAND bios_libc_null_guard_test)
 
+    # OpenBIOS hangs in B0:55 _get_error, which a game can call after reading a
+    # memory card file. Same hook, same stand-ins as above.
+    add_executable(openbios_get_error_test
+        tests/test_openbios_get_error.c
+        src/bios_hle.c)
+    target_include_directories(openbios_get_error_test PRIVATE include)
+    target_compile_definitions(openbios_get_error_test PRIVATE PSX_OVERLAY_DLL_BUILD)
+    add_test(NAME openbios_get_error_test COMMAND openbios_get_error_test)
+
     # Every func_override failure mode is silent at runtime: a registration
     # that is never consulted, a package override that survives clear-mods
     # (a netplay divergence), a residency guard that corrupts instead of
