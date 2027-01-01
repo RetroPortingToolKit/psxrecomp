@@ -69,6 +69,12 @@ int main(void) {
     display.width=320;display.height=240;
     for(unsigned i=0;i<1024*512;++i)cpu_vram[i]=0x1234;
     for(unsigned i=0;i<64;++i)capture(i,(uint16_t)(0x4000u+i));
+#ifdef EXPECT_RING_OFF
+    /* Player build, no PSX_DISPLAY_RING: no readback and no storage. */
+    assert(peeks==0 && exports==0 && !s_disp_ring_px && !s_disp_ring[10].valid);
+    puts("display history off by default without debug tools passed");
+    return 0;
+#endif
 #if PSX_GPU_DISPLAY_HISTORY
     assert(peeks==0 && exports==0);
 #else

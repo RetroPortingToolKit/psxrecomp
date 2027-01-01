@@ -18,6 +18,16 @@ typedef struct {
     uint64_t gpu_version;
 #endif
 } DispRingEntry;
+/* Without PSX_DISPLAY_RING: a readback of the whole VRAM each frame makes the
+ * CPU wait for the GPU, which costs lost frames once the scene is heavy (high
+ * internal resolution, HD textures). A build without debug tools is what a
+ * setup kit gives its player, whatever the build mode: there the ring is off
+ * and PSX_DISPLAY_RING=1 turns it on. The native GPU history does not wait. */
+#if defined(PSX_NO_DEBUG_TOOLS) && !(defined(PSX_GPU_DISPLAY_HISTORY) && PSX_GPU_DISPLAY_HISTORY)
+#define DISP_RING_DEFAULT 0
+#else
+#define DISP_RING_DEFAULT 2
+#endif
 static PSX_BSS DispRingEntry s_disp_ring[DISP_RING_CAP];
 /* Capture mark state (debug_server_capture_mark / capture_mark). */
 static int      s_capture_frozen = 0;
@@ -75,12 +85,13 @@ static int disp_ring_materialize(DispRingEntry *e) { return e->valid!=0; }
 static void disp_ring_capture(void)
 {
     /* Native GPU history stays enabled by default. The legacy full-VRAM
-     * readback path is opt-in during threaded rendering; explicit overrides
-     * still control both paths, independently of input/replay recording. */
+     * readback path is opt-in during threaded rendering and in builds without
+     * debug tools (DISP_RING_DEFAULT); explicit overrides still control both
+     * paths, independently of input/replay recording. */
     static int enabled = -1;
     if (enabled < 0) {
         const char *e = getenv("PSX_DISPLAY_RING");
-        enabled = (e && *e) ? (*e != '0') : 2;
+        enabled = (e && *e) ? (*e != '0') : DISP_RING_DEFAULT;
     }
     if (!enabled || s_capture_frozen) return;
 #if !defined(PSX_GPU_DISPLAY_HISTORY) || !PSX_GPU_DISPLAY_HISTORY
