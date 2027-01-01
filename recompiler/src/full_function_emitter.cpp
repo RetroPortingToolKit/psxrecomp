@@ -316,6 +316,8 @@ bool FullFunctionEmitter::emit_function(
         // function's continuations in PASS 2.
         out_cross_targets.push_back({target_rom, target_norm, parent_norm});
     };
+    for (const auto& constant : sfr.constant_targets)
+        register_cross_function_target(constant.second);
 
     // Emit function body to a temporary buffer so we can prepend the
     // continuation entry-switch after we know which labels exist.

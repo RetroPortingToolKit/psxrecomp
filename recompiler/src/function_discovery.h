@@ -14,7 +14,9 @@
 //   - Functions are identified by normalized address (addr & 0x1FFFFFFF).
 //   - No function may be emitted twice under the same normalized address.
 //   - Indirect jumps (jr non-$ra, jalr) terminate the walk for that path
-//     and are recorded for Phase 1d. They are NOT resolved.
+//     and are recorded for Phase 1d. Only a register whose value the
+//     instructions before it prove (li/la, then any or/addu) is resolved: it is
+//     a direct J or JAL that the 26-bit target field could not express.
 //   - Every instruction is validated through StrictTranslator. An
 //     unsupported opcode is a hard failure.
 //   - Direct JAL targets outside the ROM range are recorded as edges
@@ -145,6 +147,9 @@ public:
         // target must resolve to a dispatch key, so an escaping target covered
         // by no function's instruction set becomes a new entry.
         std::set<uint32_t>                         escaping_targets;
+        // jr/jalr PC -> the ROM address its register provably holds. The
+        // emitter publishes the register, so each of these needs a dispatch key.
+        std::map<uint32_t, uint32_t>               constant_targets;
     };
 
     static SingleFunctionResult walk_function(
