@@ -7,6 +7,13 @@ namespace PSXRecomp {
 
 ControlFlowAnalyzer::ControlFlowAnalyzer(const PS1Executable& exe) : exe_(exe) {}
 
+bool ControlFlowAnalyzer::is_resumable_break(const PS1Executable& exe, uint32_t addr, uint32_t instr) {
+    if ((instr & 0xFC00003Fu) != 0x0000000Du) return false;
+    const auto before = exe.read_word(addr - 4);
+    return !before || !is_control_flow(*before) ||
+           !analyze_instruction(addr - 4, *before).has_delay_slot;
+}
+
 bool ControlFlowAnalyzer::is_control_flow(uint32_t instr) {
     uint32_t opcode = (instr >> 26) & 0x3F;
 
@@ -513,6 +520,8 @@ ControlFlowGraph ControlFlowAnalyzer::analyze_function(const Function& func) {
             if (after_control < walk_hi) {
                 add_boundary(after_control);
             }
+        } else if (is_resumable_break(exe_, addr, instr)) {
+            add_boundary(addr + 4);  // The guest's handler returns to EPC+4.
         }
     }
     // Build blocks from boundaries

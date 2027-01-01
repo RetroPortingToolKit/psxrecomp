@@ -137,6 +137,11 @@ public:
     // Check if instruction is a branch/jump
     static bool is_control_flow(uint32_t instr);
 
+    // A BREAK outside a branch delay slot. An exception there has EPC on the
+    // BREAK itself and the program resumes at the next word; in a slot both
+    // belong to the branch.
+    static bool is_resumable_break(const PS1Executable& exe, uint32_t addr, uint32_t instr);
+
     // Get branch target address
     static uint32_t get_branch_target(uint32_t pc, uint32_t instr);
 

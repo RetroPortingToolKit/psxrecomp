@@ -178,6 +178,10 @@ extern void psx_unaligned_access(CPUState* cpu, uint32_t addr, uint32_t pc);
 extern void psx_break(CPUState* cpu, uint32_t code, uint32_t pc);
 /* A BREAK in statically compiled game code: counted and logged, not taken. */
 extern void psx_break_static(CPUState* cpu, uint32_t code, uint32_t pc);
+/* The same, outside a delay slot: enters the guest's own exception vector when
+ * it installed one (psx_break_vector.h). Returns 1 with cpu->pc at the vector;
+ * the compiled body must then return to the dispatcher. */
+extern int psx_break_compiled(CPUState* cpu, uint32_t code, uint32_t pc);
 /* Fail-closed native entry guard: a function's CPS entry-switch calls this when
  * dispatched at a PC that is not one of its legal entries (foreign interior PC
  * from a range-ownership mismatch). The function returns without executing; the

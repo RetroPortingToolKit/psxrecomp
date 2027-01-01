@@ -1353,11 +1353,11 @@ void psx_break_guest_vector_stats(uint32_t out[3]) {
     out[2] = s_break_guest_first_code;
 }
 
-/* A BREAK in statically compiled game code or an overlay DLL. A console would
- * take exception 9; a compiled function cannot be re-entered at EPC+4, so the
- * run goes on past it, as it always has, but no longer silently. Compilers
- * emit one on the divide-by-zero side of every division. One log line for each
- * of the first few sites; the run report has the count and the first one. */
+/* A BREAK in statically compiled game code or an overlay DLL that no guest
+ * handler takes. A console would stop in the BIOS; the run goes on past it, as
+ * it always has, but not silently. Compilers emit one on the divide-by-zero
+ * side of every division. One log line for each of the first few sites; the
+ * run report has the count and the first one. */
 static uint32_t s_break_static[3];
 
 void psx_break_static(CPUState* cpu, uint32_t code, uint32_t pc) {
@@ -1369,6 +1369,16 @@ void psx_break_static(CPUState* cpu, uint32_t code, uint32_t pc) {
     if (n_seen == sizeof(seen) / sizeof(seen[0])) return;
     seen[n_seen++] = pc;
     fprintf(stderr, "psxrecomp: BREAK 0x%05X in compiled code at 0x%08X, continuing\n", code, pc);
+}
+
+/* The compiled form of the interpreter's entry: the caller returns to the
+ * dispatcher, which runs the vector and then whatever PC the guest's handler
+ * returns to. EPC+4 is an entry of the compiled body, so no host frame of it
+ * waits for the handler, and a handler may return elsewhere or not at all. */
+int psx_break_compiled(CPUState* cpu, uint32_t code, uint32_t pc) {
+    if (psx_break_enter_guest_vector(cpu, pc)) return 1;
+    psx_break_static(cpu, code, pc);
+    return 0;
 }
 
 /* out[0] BREAKs passed, out[1] the first one's PC, out[2] its 20-bit code. */

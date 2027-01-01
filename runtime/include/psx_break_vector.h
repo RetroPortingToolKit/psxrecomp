@@ -17,11 +17,12 @@
  * 0x10000. The BIOS's own target is in the kernel below that. Any other
  * vector, a plain `j handler` included, is not entered.
  *
- * Only the interpreter calls this, and not for a BREAK in a branch delay slot
- * (EPC and BD would need the branch). A BREAK in statically compiled game code
- * is counted, logged and passed over (psx_break_static, traps.c): its handler
- * would return to EPC+4 in the middle of a compiled function, which is neither
- * an entry nor a call return. In a compiled BIOS it keeps the fatal report.
+ * The interpreter and compiled game code call this, and not for a BREAK in a
+ * branch delay slot (EPC and BD would need the branch). Compiled code leaves
+ * its body for the dispatcher and is entered again at EPC+4
+ * (psx_break_compiled, traps.c); a BREAK that no guest handler takes is
+ * counted, logged and passed over there. In a compiled BIOS a BREAK keeps the
+ * fatal report.
  *
  * The run report counts the entries (`break_guest_vector`, kept in traps.c).
  *
