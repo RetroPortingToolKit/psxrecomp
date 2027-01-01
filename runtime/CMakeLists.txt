@@ -129,10 +129,8 @@ if(BUILD_TESTING)
             list(FILTER _preset_sources EXCLUDE REGEX "common/backends/imgui/launcher_imgui.cpp$")
             set_property(TARGET player_settings_presets_test PROPERTY SOURCES "${_preset_sources}")
             if(WIN32 AND TARGET SDL3::SDL3-shared)
-                add_custom_command(TARGET player_settings_presets_test POST_BUILD
-                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        $<TARGET_FILE:SDL3::SDL3-shared>
-                        $<TARGET_FILE_DIR:player_settings_presets_test>)
+                include("${CMAKE_CURRENT_LIST_DIR}/../external/shared-cores/recomp-platform-core/windows/Runtime.cmake")
+                recomp_copy_runtime_files(player_settings_presets_test "$<TARGET_FILE:SDL3::SDL3-shared>")
             endif()
             add_test(NAME player_settings_presets_test COMMAND player_settings_presets_test
                 "${CMAKE_CURRENT_BINARY_DIR}/player-preset-fixture" "${PSXRECOMP_ROOT}")

@@ -37,3 +37,6 @@
 [submodule "external/shared-cores/recomp-vulkan-core"]
 	path = external/shared-cores/recomp-vulkan-core
 	url = https://github.com/RetroPortingToolKit/recomp-vulkan-core.git
+[submodule "external/shared-cores/recomp-platform-core"]
+	path = external/shared-cores/recomp-platform-core
+	url = https://github.com/RetroPortingToolKit/recomp-platform-core.git

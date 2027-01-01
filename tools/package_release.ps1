@@ -221,9 +221,7 @@ Controller mappings are configurable in input.ini.
 Memory cards are stored in the saves directory.
 "@ | Set-Content -Encoding ASCII (Join-Path $Stage "START_HERE.txt")
 
-if (Test-Path $ZipPath) {
-    Remove-Item -Force $ZipPath
-}
-Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $ZipPath -Force
+. (Join-Path $Root "external/shared-cores/recomp-platform-core/windows/Archive.ps1")
+New-VerifiedReleaseArchive -Stage $Stage -Zip $ZipPath -IncludeEmptyDirectories
 
 Write-Host "Wrote $ZipPath"

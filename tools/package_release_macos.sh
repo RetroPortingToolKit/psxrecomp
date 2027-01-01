@@ -299,9 +299,8 @@ fi
 # Ad-hoc, so it runs locally without a Developer ID. NOT --deep: it descends
 # into the staged data and fails on the mod catalog's versioned directories.
 # Sign the only Mach-O explicitly, then the bundle.
-codesign --force --sign - "$APPDIR/Contents/MacOS/$BIN_NAME" 2>/dev/null
-codesign --force --sign - "$APPDIR" 2>/dev/null
-codesign --verify --deep "$APPDIR" 2>/dev/null \
+python3 "$(dirname "$0")/../external/shared-cores/recomp-platform-core/macos/package_app.py" \
+    --sign-existing --shallow --app "$APPDIR" --binary "$APPDIR/Contents/MacOS/$BIN_NAME" \
     || die "ad-hoc codesign failed; the .app will not launch cleanly"
 note "signed and verified (ad-hoc)"
 
