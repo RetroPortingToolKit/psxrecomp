@@ -420,6 +420,7 @@ static int      s_ld_pend_armed = 0;
 static uint32_t s_ld_step       = 0;  /* exec_one_fetched entries              */
 static int      s_ld_in_delay_slot = 0; /* set by exec_delay_slot for one call */
 static int dirty_ram_same_pc(uint32_t a, uint32_t b);
+static int ld_instruction_writes(uint32_t insn, uint32_t reg);
 
 /* The delay-slot instruction is done (or something else ran first): the load
  * has landed. Restores the loaded value only while it is hidden. */
@@ -470,6 +471,13 @@ uint64_t dirty_ram_ld_delay_begin(CPUState *cpu, uint32_t pc, uint32_t insn) {
         cpu->gpr[s_ld_pend_rt] = s_ld_pend_old;
         psx_pgxp_load_delay_begin(s_ld_pend_rt);
         s_ld_pend_age = LD_HIDING;
+        /* A call that links into rt (`lw ra` in the slot of the branch before
+         * a `jal`): its write comes after the load's and wins. The load lands
+         * when the call's own delay slot starts, so let it land the link. */
+        const int links = op == 3u || (op == 0u && fn == 9u) ||
+            (op == 1u && ((insn >> 16) & 0x1eu) == 0x10u);
+        if (links && ld_instruction_writes(insn, s_ld_pend_rt))
+            s_ld_pend_val = pc + 8u;
         return ((uint64_t)s_ld_pend_seq << 1) | 1u;
     }
     ld_delay_land(cpu);

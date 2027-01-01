@@ -393,6 +393,50 @@ static void test_calls(void) {
           "return site saw a0 = 0x%X (stale delay-slot value?)", cpu.gpr[T3]);
 }
 
+/* A call in the delay slot of a load of its own link register: the call's write
+ * wins, and the loaded value must not come back over it when the call's own
+ * delay slot starts. The BIOS shell of SCPH-5501/5502 does this at 0x80047268:
+ *
+ *     beq  v0, t7, epilogue
+ *     lw   ra, 36(sp)          # for the epilogue; the fall-through calls on
+ *     jal  0x8004ED4C          # with $ra put back to the caller's address, the
+ *                              # callee returned there and the frame leaked
+ */
+static void test_link_register(void) {
+    CPUState cpu;
+    const uint32_t F = CODE + 0x100u, OLD = 0x80030000u, SAVED = 0x80031230u;
+    const uint32_t callee[] = { MOVE(T1, 31), JR(31), NOP };
+    put_code(F, callee, 3);
+    put_word(DATA, SAVED);
+
+    /* In a straight line, then behind a branch that is not taken. */
+    reset(&cpu);
+    const uint32_t line[] = { LW(31, 0, T8), JAL(F), MOVE(T2, 31), NOP };
+    put_code(CODE, line, 4);
+    cpu.gpr[31] = OLD; cpu.gpr[T8] = DATA;
+    uint32_t end = run(&cpu, CODE, CODE + 12, 8);
+    CHECK(end == CODE + 12 && cpu.gpr[T1] == CODE + 12,
+          "jal after lw ra: the callee saw ra = 0x%08X, ended 0x%08X", cpu.gpr[T1], end);
+    CHECK(cpu.gpr[T2] == CODE + 12, "the call's own slot saw ra = 0x%08X", cpu.gpr[T2]);
+
+    reset(&cpu);
+    const uint32_t shell[] = { BGTZ(ZERO, 8), LW(31, 0, T8), JAL(F), NOP, MOVE(T3, ZERO), NOP };
+    put_code(CODE, shell, 6);
+    cpu.gpr[31] = OLD; cpu.gpr[T8] = DATA;
+    end = run(&cpu, CODE, CODE + 16, 8);
+    CHECK(end == CODE + 16 && cpu.gpr[31] == CODE + 16,
+          "jal behind a branch with lw ra in its slot: ra = 0x%08X, ended 0x%08X", cpu.gpr[31], end);
+
+    /* jalr ra, ra: the target is the old value, the link still wins. */
+    reset(&cpu);
+    const uint32_t both[] = { LW(31, 0, T8), r_type(31, 0, 31, 0x09u), NOP, NOP };
+    put_code(CODE, both, 4);
+    cpu.gpr[31] = F; cpu.gpr[T8] = DATA;
+    end = run(&cpu, CODE, CODE + 12, 8);
+    CHECK(end == CODE + 12 && cpu.gpr[T1] == CODE + 12,
+          "jalr ra,ra after lw ra: the callee saw ra = 0x%08X, ended 0x%08X", cpu.gpr[T1], end);
+}
+
 /* SYSCALL in a load's delay slot: the exception drains the pipeline. */
 static void test_syscall_in_slot(void) {
     CPUState cpu; reset(&cpu);
@@ -549,6 +593,7 @@ int main(void) {
     test_branch_in_slot();
     test_conflicts();
     test_calls();
+    test_link_register();
     test_syscall_in_slot();
     test_stale_and_flush();
 #ifndef LOAD_PROVIDER_CONTROL
