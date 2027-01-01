@@ -53,8 +53,8 @@ pst_wire.h:pst_w_bool 08f9595e38b1c601
 pst_wire.h:pst_r_bool 3363140655359672
 pst_wire.h:pst_w_pod d85c3d6d631b16cc
 pst_wire.h:pst_r_pod e03f8d92f4c4267e
-gpu.c:gpu_snap_emit 1a8d35f5523a8065
-gpu.c:gpu_snap_parse 2f8c1c8fa2964b02
+gpu.c:gpu_snap_emit b0628d2a33df12c5
+gpu.c:gpu_snap_parse f589efc08efa6dd3
 gpu.c:gpu_snapshot_bytes 8d01a8be9ee35d3d
 gpu.c:gpu_snapshot_write 89b17627aa039bfa
 gpu.c:gpu_snapshot_read 9067ad3592e4ee68
