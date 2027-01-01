@@ -82,6 +82,7 @@ sys.path.insert(0, str(FRAMEWORK / 'external/shared-cores/recomp-platform-core')
 from recomp_toolchain import cmake_compiler_args, compiler_name, executable, prepend_path
 from recomp_windows import parse_imports
 from recomp_build import build_command, configure_command, job_count
+from recomp_project import read_manifest
 
 sys.path.insert(0, str(TOOLS))
 import runtime_hot_pgo
@@ -190,6 +191,12 @@ def run(command, what, cwd=None, env=None, capture=False):
     return ''.join(captured)
 
 
+def read_declaration(path):
+    if sys.version_info < (3, 11):
+        return tomllib.loads(read_text(path))  # Legacy tomli packaging hosts.
+    return read_manifest(path, format='toml')
+
+
 def read_text(path):
     return Path(path).read_text(encoding='utf-8-sig')
 
@@ -226,7 +233,7 @@ class Config:
         if not self.path.is_file():
             fail('release config not found: %s' % self.path)
         try:
-            data = tomllib.loads(read_text(self.path))
+            data = read_declaration(self.path)
         except (tomllib.TOMLDecodeError, UnicodeError) as error:
             fail('%s: %s' % (self.path, error))
         self._check_keys(data)
@@ -1083,7 +1090,7 @@ def linked_bios_backends(ctx):
     declared = [stem for stem in ctx.cache.get('PSXRECOMP_BIOS_STEMS', '').split(';') if stem]
     if not declared or linked != declared:
         fail('compiled BIOS backends %r do not match declared backends %r; provide the developer images and rebuild in release mode' % (linked, declared))
-    game = tomllib.loads(read_text(ctx.config.game_toml))
+    game = read_declaration(ctx.config.game_toml)
     if not game.get('runtime', {}).get('openbios', True) and not any(s != 'OpenBIOS' for s in linked):
         fail('retail-required title has no compiled retail BIOS backend')
     return linked
@@ -1336,7 +1343,7 @@ def stage_payload(ctx):
     options = config.root / 'game_options.toml'
     if config.ship_game_options and options.is_file():
         copy(options, stage / 'game_options.toml')
-    game = tomllib.loads(read_text(stage / 'game.toml'))
+    game = read_declaration(stage / 'game.toml')
     ctx.game_id = game.get('game', {}).get('id')
     if not ctx.game_id:
         fail('[game] id missing from %s' % config.player_game_toml)
@@ -1666,7 +1673,7 @@ def payload_gates(stage, plat, exe_name):
     if 'seeds' in present:
         # Some original-disc runtimes read their declared seed map after launch.
         # Permit that one data file, never a copied developer seeds directory.
-        game = tomllib.loads(read_text(stage / 'game.toml'))
+        game = read_declaration(stage / 'game.toml')
         seed = game.get('recompiler', {}).get('seeds', '')
         relative = PurePosixPath(seed.replace('\\', '/'))
         declared = stage / relative
@@ -2039,7 +2046,7 @@ def netplay_disc(config, override=None):
     if override:
         disc = Path(override).resolve()
     else:
-        game = tomllib.loads(read_text(config.game_toml)).get('game', {})
+        game = read_declaration(config.game_toml).get('game', {})
         discs = game.get('discs') or [game.get('disc')]
         if not discs[0]:
             fail('%s names no disc; the netplay check starts the packaged program and needs one (--disc)'

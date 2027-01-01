@@ -5,7 +5,9 @@ import argparse
 import json
 from pathlib import Path
 import re
-import tomllib
+import sys
+
+PLATFORM = Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"
 
 # "external": the title ships its own launcher, so recomp-ui is neither
 # fetched, built nor packaged.
@@ -13,14 +15,25 @@ LAUNCHERS = ("recomp-ui", "external")
 DEFAULT_LAUNCHER = "recomp-ui"
 
 
+def _read(root, default, variant):
+    # The standalone declaration inspector also works in a tools-only export.
+    if not (PLATFORM / "recomp_project.py").is_file():
+        import tomllib
+        return tomllib.loads((root / variant).read_text(encoding="utf-8-sig"))
+    if str(PLATFORM) not in sys.path:
+        sys.path.insert(0, str(PLATFORM))
+    from recomp_project import project_data
+    return project_data(root, default, variant=variant)
+
+
 def load_title(root: Path, manifest: str = "title.toml") -> dict:
     root = root.resolve()
-    data = tomllib.loads((root / manifest).read_text(encoding="utf-8"))
+    data = _read(root, "title.toml", manifest)
     if data.get("inherits"):
         parent = root / data.pop("inherits")
         if not parent.resolve().is_relative_to(root):
             raise ValueError("Parent title data must remain in the title repository")
-        base = tomllib.loads(parent.read_text(encoding="utf-8"))
+        base = _read(root, "title.toml", parent)
         for section, values in data.items():
             if isinstance(values, dict):
                 base.setdefault(section, {}).update(values)
@@ -28,7 +41,7 @@ def load_title(root: Path, manifest: str = "title.toml") -> dict:
                 base[section] = values
         data = base
     game_config = data.get("title", {}).get("game_config", "game.toml")
-    game = tomllib.loads((root / game_config).read_text(encoding="utf-8"))
+    game = _read(root, "game.toml", game_config)
     title = data.setdefault("title", {})
     title.setdefault("name", game["game"]["name"])
     title.setdefault("id", game["game"]["id"])

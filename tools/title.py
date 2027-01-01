@@ -9,6 +9,7 @@ import subprocess
 import sys
 from title_project import DEFAULT_LAUNCHER, LAUNCHERS, load_title
 from package_title_release import render_template
+from recomp_project import install_entry
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -51,9 +52,7 @@ def main():
         (root / "game.toml").write_text(config, encoding="utf-8", newline="\n")
         (root / "title.toml").write_text(
             '[title]\nlauncher = ' + json.dumps(args.launcher) + '\n[build]\n', encoding="utf-8")
-        (root / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.20)\nproject(PSXTitle C CXX)\n'
-            'set(PSXRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/psxrecomp" CACHE PATH "Shared engine")\n'
-            'include("${PSXRECOMP_ROOT}/cmake/PsxTitle.cmake")\npsxrecomp_add_title()\n', encoding="utf-8")
+        install_entry(root, ENGINE / "tools/new_project_layout/templates/CMakeLists.txt.in")
         (root / ".gitignore").write_text('build/\ndisc/\nsaves/\n*.mcr\n', encoding="utf-8")
     data = load_title(root, args.manifest)
     if args.command == "add":
