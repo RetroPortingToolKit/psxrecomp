@@ -58,8 +58,16 @@ static void fixture_foreign_flush(void) { ++s_missing_receipt; }
 static uint64_t s_sio_cycles, s_timer_cycles;
 void sio_advance(uint32_t cycles) { s_sio_cycles += cycles; }
 
+/* FNV-1a over (clock, step) of every device step: two runs that serviced the
+ * devices at the same instants have the same value. */
+static uint64_t s_device_trace;
+static void trace_device_step(uint32_t cycles) {
+    s_device_trace = (s_device_trace ^ psx_cycle_count) * 1099511628211ull;
+    s_device_trace = (s_device_trace ^ cycles) * 1099511628211ull;
+}
 void cdrom_advance(uint32_t cycles) {
     s_device_calls++;
+    trace_device_step(cycles);
     if (s_cd_ready) return;
     if (cycles >= s_cd_cycles_remaining) {
         s_cd_cycles_remaining = 0;
@@ -331,7 +339,65 @@ static int gpustat_clock_product(void) {
 }
 #endif
 
+#if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
+/* The guest-cycle profiler exists in developer builds only, so it must not
+ * change when devices are serviced (#1257). */
+extern uint32_t psx_cycle_sample_period;
+extern void (*psx_cycle_sample_hook)(uint64_t, uint32_t);
+static uint64_t s_sampled_periods, s_sample_calls;
+static void count_sample(uint64_t cycle, uint32_t periods) {
+    (void)cycle; s_sampled_periods += periods; s_sample_calls++;
+}
+static uint64_t device_trace_with_sampler(uint32_t period, uint32_t seed) {
+    psx_cycles_reset_for_boot();
+    psx_cycle_sample_period = period;
+    psx_cycle_sample_hook = period ? count_sample : NULL;
+    s_sampled_periods = s_sample_calls = 0;
+    s_vblank_phase = 0; s_cd_ready = 1; s_device_calls = 0;
+    s_device_trace = 1469598103934665603ull;
+    for (uint32_t i = 0; i < 200000u; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        const uint32_t pick = seed >> 24;
+        if (pick < 3u) psx_devices_mmio_sync();
+        else if (pick == 3u) psx_advance_cycles(20000u);
+        else if (pick < 32u) psx_advance_cycles((seed >> 8) % 900u);
+        else psx_advance_cycles(1u + ((seed >> 8) & 7u));
+    }
+    psx_cycle_sample_period = 0; psx_cycle_sample_hook = NULL;
+    return s_device_trace ^ psx_cycle_count;
+}
+static int sampler_leaves_devices_alone(void) {
+    static const uint32_t periods[] = { 1u, 7u, 768u, 4096u, 50000u };
+    for (uint32_t seed = 1; seed <= 4u; ++seed) {
+        const uint64_t plain = device_trace_with_sampler(0u, seed);
+        const uint32_t calls = s_device_calls;
+        for (size_t i = 0; i < sizeof periods / sizeof periods[0]; ++i) {
+            const uint64_t sampled = device_trace_with_sampler(periods[i], seed);
+            if (sampled != plain || s_device_calls != calls) {
+                fprintf(stderr, "FAIL sampler period %u moved device service: %u steps, %u without it\n",
+                        periods[i], s_device_calls, calls);
+                return 1;
+            }
+            /* The first charge (20,000 cycles at most) only arms the sampler. */
+            const uint64_t due = psx_cycle_count / periods[i];
+            if (s_sampled_periods + 20000u / periods[i] + 1u < due || s_sampled_periods > due) {
+                fprintf(stderr, "FAIL sampler period %u credited %llu of %llu periods\n", periods[i],
+                        (unsigned long long)s_sampled_periods, (unsigned long long)due);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+#endif
+
 int main(void) {
+#if !defined(PSX_OBSERVATION_TIME) || !PSX_OBSERVATION_TIME
+    if (sampler_leaves_devices_alone()) return 1;
+    psx_cycles_reset_for_boot();
+    s_vblank_phase = 0; s_cd_ready = 0; s_cd_cycles_remaining = 5;
+    s_dma_ready_cycles = 0; s_device_calls = 0;
+#endif
     /* NULL cpu: this test pins the scheduler boundary, not the CPU-state
      * rewind. psx_cycles_resync_after_restore guards that block on `if (cpu)`. */
     psx_cycles_resync_after_restore(NULL);
