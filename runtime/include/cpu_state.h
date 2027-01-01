@@ -176,6 +176,8 @@ extern uint32_t psx_gte_cmd_latency(uint32_t cmd);  /* cost-1 for the 6-bit op  
 
 extern void psx_unaligned_access(CPUState* cpu, uint32_t addr, uint32_t pc);
 extern void psx_break(CPUState* cpu, uint32_t code, uint32_t pc);
+/* A BREAK in statically compiled game code: counted and logged, not taken. */
+extern void psx_break_static(CPUState* cpu, uint32_t code, uint32_t pc);
 /* Fail-closed native entry guard: a function's CPS entry-switch calls this when
  * dispatched at a PC that is not one of its legal entries (foreign interior PC
  * from a range-ownership mismatch). The function returns without executing; the

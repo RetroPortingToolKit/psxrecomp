@@ -139,7 +139,8 @@
  * branch-delay load before any interrupt/thread handoff can leave the shard. */
 /* v42: the live direct-memory view appends the load-PC word, so DLL loads
  * name their instruction in the main-RAM read watch (cpu_state.h). */
-#define PSX_OVERLAY_ABI_VERSION 42
+/* v43: psx_break_static callback; the emitter calls it at every BREAK. */
+#define PSX_OVERLAY_ABI_VERSION 43
 
 /* Process-lifetime overlay candidate capacity.  Every accepted manifest F
  * record consumes one slot, even when another DLL carries an identical
@@ -427,6 +428,7 @@ typedef struct OverlayCallbacks {
     uint64_t (*ld_delay_begin)(CPUState *, uint32_t, uint32_t);
     void (*ld_delay_end)(CPUState *, uint64_t, uint32_t);
     void (*native_instruction_count_add)(uint32_t count); /* ABI v41, host-only */
+    void (*psx_break_static)(CPUState *cpu, uint32_t code, uint32_t pc); /* ABI v43 */
 } OverlayCallbacks;
 
 #ifdef __cplusplus

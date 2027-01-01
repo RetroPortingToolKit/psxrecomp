@@ -2338,7 +2338,9 @@ std::string CodeGenerator::translate_instruction_core_body(uint32_t addr, uint32
             case 0x0D:                                          // break
                 {
                     uint32_t break_code = (instr >> 6) & 0xFFFFF;
-                    code = fmt::format("/* break({}) — trap, no-op in recompiler */", break_code);
+                    // Counted and logged, then execution goes on (traps.c).
+                    code = fmt::format("psx_break_static(cpu, 0x{:05X}u, 0x{:08X}u);  /* break {} */",
+                                       break_code, runtime_pc(addr), break_code);
                 }
                 break;
             case 0x10: code = translate_mfhi(instr); break;    // mfhi

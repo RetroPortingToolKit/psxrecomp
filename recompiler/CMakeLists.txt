@@ -1369,6 +1369,13 @@ if(BUILD_TESTING)
                     --bios-recompiler $<TARGET_FILE:psxrecomp-bios>
                     --compiler ${CMAKE_C_COMPILER}
             WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        add_test(
+            NAME static_break_codegen
+            COMMAND ${Python3_EXECUTABLE} -B
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_static_break_codegen.py
+                    --recompiler $<TARGET_FILE:psxrecomp-game>
+                    --compiler ${CMAKE_C_COMPILER}
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..)
         # Overlay shards keyed by segment (docs/SEGMENT_AWARE_CODE.md §5.7):
         # capture views, per-segment cache directories and manifests, the real
         # compile_overlays.py driver and the real overlay loader.
