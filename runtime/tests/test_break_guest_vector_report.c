@@ -26,6 +26,7 @@ static uint32_t read_word(uint32_t a) {
     CHECK(a < sizeof(ram) && (a & 3u) == 0u);
     return ram[a / 4u];
 }
+uint32_t psx_host_read_word(uint32_t a) { return read_word(a); }
 static void write_word(uint32_t a, uint32_t v) {
     (void)a; (void)v;
     CHECK(!"entering the guest vector stores nothing in guest memory");
