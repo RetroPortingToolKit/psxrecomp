@@ -1551,10 +1551,7 @@ def package_existing(args):
                           source_commit=ctx.cache.get('PSX_SOURCE_COMMIT'))
     check_build_outputs(ctx)
     stage_payload(ctx)
-    artifact = package_windows(ctx) if plat == 'windows' else package_linux(ctx)
-    verify_artifact(artifact, ctx.config, args.channel, ctx.version,
-                    objdump=ctx.tc.objdump if plat == 'windows' else None, scratch=ctx.work,
-                    disc=args.disc)
+    artifact = package_verified(ctx, args.disc, scratch=ctx.work)
     log('PACKAGED %s' % artifact)
     return 0
 
@@ -1859,20 +1856,10 @@ def package_windows(ctx):
     seal_backend_payloads(ctx)
     bind_execution(ctx, ctx.stage / ctx.exe_name,
                    ctx.stage / (Path(ctx.exe_name).stem + '.execution.json'))
-    write_manifest(ctx, dict(system_dll_imports=imports))
+    from create_release_zip import create_release_zip
+    manifest = write_manifest(ctx, dict(system_dll_imports=imports))
     artifact = ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'windows')
-    for stale in (artifact, Path(str(artifact) + '.sha256')):
-        if stale.exists():
-            stale.unlink()
-    zip_source = ctx.stage
-    if ctx.config.zip_folder:
-        zip_source = ctx.work / 'zip-root'
-        if zip_source.exists():
-            shutil.rmtree(zip_source)
-        zip_source.mkdir(parents=True)
-        shutil.copytree(ctx.stage, zip_source / ctx.config.zip_folder)
-    run([sys.executable, TOOLS / 'create_release_zip.py', '--source', zip_source,
-         '--output', artifact], 'ZIP creation')
+    create_release_zip(ctx.stage, artifact, prefix=ctx.config.zip_folder, manifest=manifest)
     diagnostics_audit(ctx, artifact)
     write_sha256(artifact)
     return artifact
@@ -1950,9 +1937,6 @@ def package_linux(ctx):
                                           (256 - fitted.height) // 2))
             canvas.save(icon, format='PNG')
     artifact = ctx.out_dir / artifact_name(ctx.config, ctx.version, ctx.channel, 'linux')
-    for stale in (artifact, Path(str(artifact) + '.sha256')):
-        if stale.exists() or stale.is_symlink():
-            stale.unlink()
     env = dict(ctx.tc.env, SOURCE_DATE_EPOCH=str(ctx.source_date_epoch),
                PSX_RELEASE_STAGE_PYTHON=sys.executable)
     command = ['bash', TOOLS / 'package_appimage.sh', '--payload', ctx.stage,
@@ -2440,11 +2424,29 @@ def package_platform(ctx, args):
     stage_backend_payloads(ctx, args)
     if args.build_only:
         return None
-    artifact = package_windows(ctx) if plat == 'windows' else package_linux(ctx)
-    verify_artifact(artifact, ctx.config, ctx.channel, ctx.version,
-                    objdump=ctx.tc.objdump if plat == 'windows' else None,
-                    scratch=ctx.work if plat == 'windows' else None, disc=args.disc)
-    return artifact
+    return package_verified(ctx, args.disc, scratch=ctx.work if plat == 'windows' else None)
+
+
+def package_verified(ctx, disc, *, scratch=None):
+    # Keep the public artifact and checksum intact until the engine-specific
+    # checks have also passed. The verifier needs the final filename.
+    destination = ctx.out_dir
+    with tempfile.TemporaryDirectory(prefix='.psx-package-', dir=destination) as directory:
+        windows = ctx.platform == 'windows'
+        ctx.out_dir = Path(directory)
+        try:
+            archive = package_windows(ctx) if windows else package_linux(ctx)
+            verify_artifact(archive, ctx.config, ctx.channel, ctx.version,
+                            objdump=ctx.tc.objdump if windows else None, scratch=scratch, disc=disc)
+        finally:
+            ctx.out_dir = destination
+        final = destination / archive.name
+        sidecar = Path(str(final) + '.sha256')
+        if sidecar.is_dir():
+            fail('Checksum path is a directory: %s' % sidecar)
+        archive.replace(final)
+        Path(str(archive) + '.sha256').replace(sidecar)
+        return final
 
 
 def verify(args):
