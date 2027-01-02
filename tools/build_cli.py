@@ -14,6 +14,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "external/shared-cores/recomp-platform-core"))
 from recomp_build import build_command, configure_command, job_count
+from recomp_archive import write_zip
 
 TOOLS = ("psxrecomp", "psxrecomp-toml", "psxrecomp-game", "psxrecomp-bios",
          "psxrecomp-analyze")
@@ -136,7 +137,7 @@ def main() -> int:
     shutil.copy2(ROOT / "PERMISSIONS.md", stage)
     shutil.copy2(ROOT / "THIRD_PARTY_ATTRIBUTION.md", stage)
 
-    shutil.make_archive(str(archive.with_suffix("")), "zip", dist_dir, package)
+    write_zip(stage, archive, prefix=package)
     print(f"PSXRecomp CLI package: {archive}")
     return 0
 

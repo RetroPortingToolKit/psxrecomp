@@ -126,6 +126,13 @@ TAG_CONSUMER_RE = re.compile(
     r'cg_?tag|CgTag|cache_tag|overlay_cache(?!\w|(\[\[:space:\]\]|\\s|\s)*\*?=)|overlay_toolchain',
     re.I)
 SHARED_SURFACE_RE = re.compile(r'release_overlay_stage|release_stage\.py')
+# Deleting one of these folders from a stage leaves it out of the package; that
+# is not staging it. Only the command's own line is set aside.
+REMOVAL_RE = re.compile(r'^[ \t]*rm -rf [^;&|\n]*$', re.M)
+
+
+def consumes_tag(text):
+    return bool(TAG_CONSUMER_RE.search(REMOVAL_RE.sub('', text)))
 
 
 def check_consumer_detection():
@@ -136,7 +143,12 @@ def check_consumer_detection():
     for example in ('${overlay_cache}', '$overlay_cache', '$Overlay_Cache',
                     'overlay_cache/gcc', 'cache_tag()', '$CgTag', 'cg_tag=foo',
                     'overlay_toolchain'):
-        assert TAG_CONSUMER_RE.search(example), example
+        assert consumes_tag(example), example
+    removal = 'rm -rf "${STAGE}/psxrecomp/overlay_toolchain"'
+    assert not consumes_tag(removal)
+    for example in (removal + ' && cp -r overlay_toolchain "${STAGE}"',
+                    removal + '\ncp -r overlay_toolchain "${STAGE}"'):
+        assert consumes_tag(example), example
 
 
 def _is_scanned(name):
@@ -176,7 +188,7 @@ def scan_root(root, owners=()):
                         offenders.append((rel, lineno, why, line.strip()))
                         break
         if (PACKAGER_RE.match(os.path.basename(path))
-                and TAG_CONSUMER_RE.search(text)
+                and consumes_tag(text)
                 and not SHARED_SURFACE_RE.search(text)):
             packagers.append(rel)
     return offenders, packagers
