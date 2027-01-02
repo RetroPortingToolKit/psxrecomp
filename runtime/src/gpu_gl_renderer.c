@@ -813,8 +813,9 @@ static int           s_hr_alloc = 0;
 static GLuint        s_raw_tex = 0, s_raw_fbo = 0;
 static uint64_t s_pgpu_raw_epoch = 1;
 static void presentation_gpu_shutdown(void);
-/* CPU->VRAM upload staging (native RGBA8). */
-static GLuint        s_up_tex = 0;
+/* 1x1 RGBA8 kept on the HD-texture sampler unit when a batch has no
+ * replacement (a unit must always hold a complete float texture). */
+static GLuint        s_hd_none_tex = 0;
 /* copy_rect staging (hr-sized RGBA8). */
 static GLuint        s_scratch_tex = 0, s_scratch_fbo = 0;
 static int           s_scratch_w = 0, s_scratch_h = 0;
@@ -835,6 +836,10 @@ static GLuint s_blit_prog = 0, s_blit_vao = 0, s_blit_vbo = 0;
 static GLuint s_blit_hi_prog = 0;            /* windowed hi surface blit */
 static GLint  s_uBhSrc = -1, s_uBhPass = -1, s_uBhMaskset = -1, s_uBhSrcDiv = -1;
 static GLint  s_uBhSrcOff = -1, s_uBhShift = -1, s_uBhXoff = -1, s_uBhXhalf = -1;
+/* CPU->VRAM uploads: the raw mirror's 1555 words drawn into the hr surface
+ * and the high-resolution window, converted in the shader (UPLOAD_FS). */
+typedef struct { GLuint prog; GLint src, pass, src_div, src_off, shift, xoff, xhalf; } UploadProg;
+static UploadProg s_upload, s_upload_hi;
 /* Sample-grid shift per surface scale (see GEO_VS): the hr surface at
  * s_hr_scale, the hi window and the wide surfaces at s_out_scale. */
 static float  s_shift_hr = 0.0f, s_shift_hi = 0.0f;
@@ -924,7 +929,6 @@ static GLint s_uBlitSrcDiv = -1, s_uBlitSrcOff = -1;
 static GLint s_uPackHr = -1, s_uPackScale = -1;
 static GLint s_uStencilSrc = -1, s_uStencilOff = -1;
 
-static uint32_t     *s_conv = NULL;        /* RGBA8 staging for uploads      */
 static int           s_gpu_dirty = 0;      /* CPU VRAM array may be stale    */
 
 /* Dirty-rect unions, native VRAM coords, inclusive bounds. */
@@ -957,6 +961,9 @@ static void hiw_mirror_uploads(const DirtyRect *rects, int nrects);
 #define UP_RECTS_MAX 16
 static DirtyRect s_up_rects[UP_RECTS_MAX];
 static int       s_up_nrects = 0;
+/* [0] upload flushes, [1] rects, [2] pixels: always counted. Each pixel is
+ * one 16-bit word sent once; the GPU converts it, so [3], the CPU conversion
+ * time, stays 0. [4] upload and [5] draw time need PSX_RUNTIME_PERF_DIAG. */
 static uint64_t  s_rt_up_diag[6];
 
 static int runtime_upload_diag_enabled(void) {
@@ -2532,6 +2539,26 @@ static const char *BLIT_FS =
     "  frag = vec4(c.rgb, (stp || u_maskset != 0) ? 1.0 : 0.0);\n"
     "}\n";
 
+/* CPU->VRAM uploads: the raw 1555 words just written to the R16UI mirror,
+ * expanded as the PS1 pixel conversion is everywhere (5-bit channel << 3, bit
+ * 15 = alpha). Each value is exact in unorm8, so the surface bytes are those
+ * of a converted RGBA8 upload. Passes as in BLIT_FS. */
+static const char *UPLOAD_FS =
+    "#version 330\n"
+    "out vec4 frag;\n"
+    "uniform usampler2D u_src;\n"
+    "uniform int u_stp_pass;  /* 1=bit15=0 only, 2=bit15=1 only */\n"
+    "uniform int u_src_div;   /* target scale: fragcoord -> native pixel */\n"
+    "uniform ivec2 u_src_off; /* added after the divide, native px */\n"
+    "void main(){\n"
+    "  uint v = texelFetch(u_src, ivec2(gl_FragCoord.xy) / u_src_div + u_src_off, 0).r;\n"
+    "  bool stp = (v & 0x8000u) != 0u;\n"
+    "  if (u_stp_pass == 1 && stp) discard;\n"
+    "  if (u_stp_pass == 2 && !stp) discard;\n"
+    "  uvec3 k = uvec3(v, v >> 5, v >> 10) & 31u;\n"
+    "  frag = vec4(vec3(k << 3u) / 255.0, stp ? 1.0 : 0.0);\n"
+    "}\n";
+
 /* Pack: re-encode the hr FBO into the native R16UI raw mirror. Runs over a
  * native-res viewport with scissor = dirty rect; each native pixel takes the
  * top-left sample of its S*S block (the sample at the exact native coord). */
@@ -2590,13 +2617,6 @@ static GLuint build_program_ex(const char *vs, const char *fs, int dual_source) 
 }
 static GLuint build_program(const char *vs, const char *fs) {
     return build_program_ex(vs, fs, 0);
-}
-
-/* ---- pixel conversion (PS1 1555: bit15=mask, B[14:10] G[9:5] R[4:0]) ---- */
-static inline uint32_t conv_1555_to_rgba8(uint16_t p) {
-    uint32_t r = (p & 0x1F) << 3, g = ((p >> 5) & 0x1F) << 3, b = ((p >> 10) & 0x1F) << 3;
-    uint32_t a = (p >> 15) & 1 ? 0xFF : 0;
-    return r | (g << 8) | (b << 16) | (a << 24);   /* RGBA8 little-endian */
 }
 
 /* ---- mask-bit stencil --------------------------------------------------- *
@@ -2759,7 +2779,7 @@ static void depth_restore_ex(int mode, int tex, int n) {
 static void flush_cpu_upload(void) {
     if (!s_raster_ok || s_up_nrects == 0) return;
     const int diag = runtime_upload_diag_enabled();
-    if (diag) { s_rt_up_diag[0]++; s_rt_up_diag[1] += (uint64_t)s_up_nrects; }
+    s_rt_up_diag[0]++; s_rt_up_diag[1] += (uint64_t)s_up_nrects;
     flush_flat_batch();  /* queued flat GEO before upload mutates VRAM */
     flush_tex_batch();   /* queued textured draws before this upload writes VRAM */
     hiw_flush_queue();   /* ...and their high-resolution-window replay */
@@ -2777,23 +2797,12 @@ static void flush_cpu_upload(void) {
         int x = rects[i].x0, y = rects[i].y0;
         int w = rects[i].x1 - rects[i].x0 + 1;
         int h = rects[i].y1 - rects[i].y0 + 1;
-        if (diag) s_rt_up_diag[2] += (uint64_t)w * (uint64_t)h;
+        s_rt_up_diag[2] += (uint64_t)w * (uint64_t)h;
         coh_record(GL_COH_FLUSH, x, y, x + w - 1, y + h - 1);
 
-        /* RGBA8 staging for the hr quad draw. */
         uint64_t t0 = diag ? SDL_GetPerformanceCounter() : 0;
-        for (int row = 0; row < h; row++) {
-            const uint16_t *src = s_vram + (size_t)(y + row) * VRAM_W + x;
-            uint32_t *dst = s_conv + (size_t)row * w;
-            for (int col = 0; col < w; col++) dst[col] = conv_1555_to_rgba8(src[col]);
-        }
-        if (diag) s_rt_up_diag[3] += SDL_GetPerformanceCounter() - t0;
-        t0 = diag ? SDL_GetPerformanceCounter() : 0;
-        glBindTexture(GL_TEXTURE_2D, s_up_tex);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s_conv);
-
-        /* Raw mirror takes the CPU data directly — current for this rect, so no
-         * pack is needed for uploaded content. */
+        /* The raw mirror takes the CPU data directly: current for this rect, so
+         * no pack is needed for uploaded content, and the quads below read it. */
         glBindTexture(GL_TEXTURE_2D, s_raw_tex);
         glPixelStorei(PSXGL_UNPACK_ROW_LENGTH, VRAM_W);
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h,
@@ -2806,17 +2815,18 @@ static void flush_cpu_upload(void) {
 
     /* Quads into the hr FBO; two passes split by bit15 so the stencil mirror
      * stays exact. gpu.c applied mask set/check per pixel already — no check
-     * here, the data is final. up_tex is VRAM-aligned: src texel = frag/S. */
+     * here, the data is final. The source is the raw mirror, which holds
+     * exactly these words until the next pack or upload: texel = frag/S. */
     uint64_t draw_t0 = diag ? SDL_GetPerformanceCounter() : 0;
     hr_begin(0);
     glDisable(GL_BLEND);
-    p_glUseProgram(s_blit_prog);
+    p_glUseProgram(s_upload.prog);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, s_up_tex);
-    p_glUniform1i(s_uBlitSrc, 0);
-    p_glUniform1i(s_uBlitMaskset, 0);
-    p_glUniform1i(s_uBlitSrcDiv, s_hr_scale);
-    p_glUniform2i(s_uBlitSrcOff, 0, 0);
+    glBindTexture(GL_TEXTURE_2D, s_raw_tex);
+    p_glUniform1i(s_upload.src, 0);
+    p_glUniform1i(s_upload.src_div, s_hr_scale);
+    p_glUniform2i(s_upload.src_off, 0, 0);
+    p_glUniform1f(s_upload.shift, s_shift_hr);
     p_glBindVertexArray(s_blit_vao);
     p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
     for (int i = 0; i < nrects; i++) {
@@ -2830,8 +2840,8 @@ static void flush_cpu_upload(void) {
             fx1, fy0,  fx0, fy1,  fx1, fy1,
         };
         p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
-        plain_stencil(0); p_glUniform1i(s_uBlitPass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
-        plain_stencil(1); p_glUniform1i(s_uBlitPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
+        plain_stencil(0); p_glUniform1i(s_upload.pass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
+        plain_stencil(1); p_glUniform1i(s_upload.pass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
     }
     hr_end();
     hiw_mirror_uploads(rects, nrects);
@@ -3100,15 +3110,20 @@ static void hiw_clear_rect(int x, int y, int w, int h, float r, float g, float b
     }
 }
 
+/* Bind tile T for a blit: its whole surface, scissored, no blending. */
+static void hiw_tile_begin(const HiwTile *T) {
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, T->fbo);
+    glViewport(0, 0, (T->x1 - T->x0) * s_out_scale, VRAM_H * s_out_scale);
+    glEnable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+}
+
 /* Bind the hi blit program for tile T: projection and shift set, the source
  * texture on unit 0. */
 static void hiw_blit_begin(const HiwTile *T, GLuint src_tex, int src_div, int off_x,
                            int off_y, int maskset) {
-    int S = s_out_scale, ww = T->x1 - T->x0;
-    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, T->fbo);
-    glViewport(0, 0, ww * S, VRAM_H * S);
-    glEnable(GL_SCISSOR_TEST);
-    glDisable(GL_BLEND);
+    int ww = T->x1 - T->x0;
+    hiw_tile_begin(T);
     p_glUseProgram(s_blit_hi_prog);
     p_glActiveTexture(PSXGL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, src_tex);
@@ -3132,8 +3147,8 @@ static void blit_quad_verts(int x, int y, int w, int h) {
     p_glBufferData(PSXGL_ARRAY_BUFFER, sizeof verts, verts, PSXGL_STREAM_DRAW);
 }
 
-/* CPU->VRAM uploads into the tiles: the same staged native texels (s_up_tex,
- * VRAM-aligned) drawn at S, texel = frag/S + tile origin. */
+/* CPU->VRAM uploads into the tiles: the same words of the raw mirror drawn at
+ * S, texel = frag/S + tile origin. */
 static void hiw_mirror_uploads(const DirtyRect *rects, int nrects) {
     if (!hiw_on() || nrects <= 0) return;
     hiw_flush_queue();
@@ -3145,12 +3160,26 @@ static void hiw_mirror_uploads(const DirtyRect *rects, int nrects) {
             int x0 = rects[i].x0 > T->x0 ? rects[i].x0 : T->x0;
             int x1 = rects[i].x1 + 1 < T->x1 ? rects[i].x1 + 1 : T->x1;
             if (x1 <= x0) continue;
-            if (!any) { hiw_blit_begin(T, s_up_tex, S, T->x0, 0, 0); any = 1; }
+            if (!any) {
+                hiw_tile_begin(T);
+                p_glUseProgram(s_upload_hi.prog);
+                p_glActiveTexture(PSXGL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, s_raw_tex);
+                p_glUniform1i(s_upload_hi.src, 0);
+                p_glUniform1i(s_upload_hi.src_div, S);
+                p_glUniform2i(s_upload_hi.src_off, T->x0, 0);
+                p_glUniform1f(s_upload_hi.shift, s_shift_hi);
+                p_glUniform1f(s_upload_hi.xoff, (float)(-T->x0));
+                p_glUniform1f(s_upload_hi.xhalf, (float)(T->x1 - T->x0) / 2.0f);
+                p_glBindVertexArray(s_blit_vao);
+                p_glBindBuffer(PSXGL_ARRAY_BUFFER, s_blit_vbo);
+                any = 1;
+            }
             int y = rects[i].y0, h = rects[i].y1 - rects[i].y0 + 1;
             glScissor((x0 - T->x0) * S, y * S, (x1 - x0) * S, h * S);
             blit_quad_verts(x0, y, x1 - x0, h);
-            plain_stencil(0); p_glUniform1i(s_uBhPass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
-            plain_stencil(1); p_glUniform1i(s_uBhPass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
+            plain_stencil(0); p_glUniform1i(s_upload_hi.pass, 1); glDrawArrays(GL_TRIANGLES, 0, 6);
+            plain_stencil(1); p_glUniform1i(s_upload_hi.pass, 2); glDrawArrays(GL_TRIANGLES, 0, 6);
         }
         if (any) hr_end();
     }
@@ -3973,7 +4002,7 @@ static void bind_textured_resources(GLuint source, GLuint palette, GLuint hd) {
     p_glActiveTexture(PSXGL_TEXTURE0 + 1);
     glBindTexture(GL_TEXTURE_2D, palette);
     p_glActiveTexture(PSXGL_TEXTURE0 + 2);
-    glBindTexture(GL_TEXTURE_2D, hd ? hd : s_up_tex);
+    glBindTexture(GL_TEXTURE_2D, hd ? hd : s_hd_none_tex);
     p_glActiveTexture(PSXGL_TEXTURE0);
     if (!sampler_units_once_on()) {
         p_glUniform1i(s_uVram, 0);
@@ -6488,6 +6517,19 @@ static int alloc_hr_targets(int S) {
     return ok;
 }
 
+static int upload_prog_build(UploadProg *u, const char *vs) {
+    u->prog = build_program(vs, UPLOAD_FS);
+    if (!u->prog) return 0;
+    u->src     = p_glGetUniformLocation(u->prog, "u_src");
+    u->pass    = p_glGetUniformLocation(u->prog, "u_stp_pass");
+    u->src_div = p_glGetUniformLocation(u->prog, "u_src_div");
+    u->src_off = p_glGetUniformLocation(u->prog, "u_src_off");
+    u->shift   = p_glGetUniformLocation(u->prog, "u_shift");
+    u->xoff    = p_glGetUniformLocation(u->prog, "u_xoff");    /* BLIT_VS_HI only */
+    u->xhalf   = p_glGetUniformLocation(u->prog, "u_xhalf");
+    return 1;
+}
+
 static int init_gpu_raster(void) {
     /* Effective scale: the request, clamped to what the driver can allocate
      * for the full-VRAM surface and to the memory budget. Logged whenever it
@@ -6565,12 +6607,10 @@ static int init_gpu_raster(void) {
     s_pack_prog = build_program(PACK_VS, PACK_FS);
     s_stencil_prog = build_program(PACK_VS, STENCIL_FS);
     if (!s_geo_prog || !s_tex_prog || !s_blit_prog || !s_pack_prog || !s_stencil_prog ||
-        !s_blit_hi_prog) return 0;
+        !s_blit_hi_prog || !upload_prog_build(&s_upload, BLIT_VS) ||
+        !upload_prog_build(&s_upload_hi, BLIT_VS_HI)) return 0;
 
-    s_conv = (uint32_t *)malloc((size_t)VRAM_W * VRAM_H * sizeof(uint32_t));
-    if (!s_conv) return 0;
-
-    s_up_tex      = make_tex(GL_RGBA8, VRAM_W, VRAM_H, GL_RGBA, GL_UNSIGNED_BYTE);
+    s_hd_none_tex = make_tex(GL_RGBA8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE);
     s_raw_tex     = make_tex(PSXGL_R16UI, VRAM_W, VRAM_H, PSXGL_RED_INTEGER, GL_UNSIGNED_SHORT);
     ++s_pgpu_raw_epoch;
     /* Force the driver's first texture-upload allocation while the renderer is
@@ -6579,7 +6619,7 @@ static int init_gpu_raster(void) {
     {
         const uint32_t zero_rgba = 0;
         const uint16_t zero_raw = 0;
-        glBindTexture(GL_TEXTURE_2D, s_up_tex);
+        glBindTexture(GL_TEXTURE_2D, s_hd_none_tex);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1,
                         GL_RGBA, GL_UNSIGNED_BYTE, &zero_rgba);
         glBindTexture(GL_TEXTURE_2D, s_raw_tex);
@@ -7142,7 +7182,6 @@ void gl_renderer_shutdown(void) {
         SDL_GL_DeleteContext(s_ctx); s_ctx = NULL;
     }
     s_raw_pbo = 0;
-    free(s_conv); s_conv = NULL;
     s_hq_n = 0; s_hq_vn = 0;   /* queued window draws die with the context */
     s_raster_ok = 0;
     /* New context regenerates s_present_tex empty; a stale size makes
