@@ -114,11 +114,12 @@ the program's real instructions, exactly as the game's authors wrote them — th
 (RAM-at-runtime vs disc-at-build-time). We never synthesize "the answer the code
 would have produced."
 
-A `break` that the interpreter executes raises exception code 9 through the
-guest's exception vector when the guest has installed its own stub there
-(`runtime/include/psx_break_vector.h`); one in a branch delay slot or under the
-BIOS's own vector ends the run with a report, as does a `break` in the compiled
-BIOS. A `break` in statically compiled game code is logged and passed over.
+A `break` raises exception code 9 through the guest's exception vector when the
+guest has installed its own stub there (`runtime/include/psx_break_vector.h`).
+Compiled game code leaves its body for the dispatcher and is entered again at
+the word after the `break`, which is a block leader. In a branch delay slot or
+under the BIOS's own vector, a `break` in the interpreter ends the run with a
+report, as does one in the compiled BIOS; compiled game code logs it and goes on.
 The run report counts the vector entries (`break_guest_vector`) and the passed
 ones (`break_static`): the count, and the PC and code of the first.
 

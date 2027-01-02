@@ -2734,6 +2734,7 @@ static void init_callbacks(void) {
 #endif
     s_callbacks.psx_syscall          = psx_syscall;
     s_callbacks.psx_break_static     = psx_break_static;
+    s_callbacks.psx_break_compiled   = psx_break_compiled;
     s_callbacks.psx_native_bad_entry = psx_native_bad_entry;
     s_callbacks.psx_unknown_dispatch = psx_unknown_dispatch;
 #ifdef PSX_NO_DEBUG_TOOLS

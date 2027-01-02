@@ -2344,9 +2344,18 @@ std::string CodeGenerator::translate_instruction_core_body(uint32_t addr, uint32
             case 0x0D:                                          // break
                 {
                     uint32_t break_code = (instr >> 6) & 0xFFFFF;
-                    // Counted and logged, then execution goes on (traps.c).
-                    code = fmt::format("psx_break_static(cpu, 0x{:05X}u, 0x{:08X}u);  /* break {} */",
-                                       break_code, runtime_pc(addr), break_code);
+                    // Counted and logged. A program that installed its own
+                    // exception vector gets the exception: this body leaves
+                    // for the vector and is entered again at EPC+4, a block
+                    // leader (control_flow.cpp). Without one, and in a delay
+                    // slot, execution goes on (traps.c).
+                    const bool resumable =
+                        cps_enabled_ && ControlFlowAnalyzer::is_resumable_break(exe_, addr, instr);
+                    const std::string args = fmt::format("(cpu, 0x{:05X}u, 0x{:08X}u)",
+                                                         break_code, runtime_pc(addr));
+                    code = (resumable ? "if (psx_break_compiled" + args + ") return;"
+                                      : "psx_break_static" + args + ";") +
+                           fmt::format("  /* break {} */", break_code);
                 }
                 break;
             case 0x10: code = translate_mfhi(instr); break;    // mfhi

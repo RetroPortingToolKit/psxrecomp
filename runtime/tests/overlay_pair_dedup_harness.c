@@ -142,6 +142,9 @@ void psx_restore_state_escape(void) {}
 void psx_break_static(CPUState *cpu, uint32_t code, uint32_t pc) {
     (void)cpu; (void)code; (void)pc;
 }
+int psx_break_compiled(CPUState *cpu, uint32_t code, uint32_t pc) {
+    (void)cpu; (void)code; (void)pc; return 0;
+}
 void psx_rfe_mark_escape(void) {}
 int psx_syscall(CPUState *cpu, uint32_t code) {
     (void)cpu; (void)code; return 0;
