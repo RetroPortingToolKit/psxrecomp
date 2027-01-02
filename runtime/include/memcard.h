@@ -101,6 +101,9 @@ int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *da
 /* Store now if anything is not in the file yet, and return once it is. */
 void memcard_flush(int card);
 void memcard_flush_all(void);
+/* memcard_flush_all for an exit handler. 0: a signal stopped this thread inside
+ * the card code, nothing was stored and no other call here may follow. */
+int memcard_flush_at_exit(void);
 /* For the game's own sector writes: copy the card and its tail now, and store
  * the newest copy in the background once the writes pause (250 ms) or have
  * gone on for 3 s. memcard_last_flush_result is then 0 for "accepted"; a tail

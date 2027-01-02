@@ -788,15 +788,20 @@ int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *da
     return c->flush_result;
 }
 
-void memcard_flush_all(void) {
-    /* Also an exit handler, and a signal can end the process (crash_trace.c)
-     * while this very thread holds the lock: then leave instead of hanging. */
+int memcard_flush_at_exit(void) {
+    /* A signal can end the process (crash_trace.c) while this very thread
+     * holds the lock: then leave instead of hanging. */
     int tries = 200;
     while (!store_try_lock()) {
-        if (--tries == 0) return;
+        if (--tries == 0) return 0;
         store_sleep_ms(10);
     }
     store_unlock();
+    memcard_flush_all();
+    return 1;
+}
+
+void memcard_flush_all(void) {
     for (int i = 0; i < MAX_CARDS; i++) {
         memcard_flush(i);
     }
