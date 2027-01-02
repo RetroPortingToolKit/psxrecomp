@@ -79,6 +79,12 @@ const PsxKeyBinds *psx_keybinds_get(void);
 int psx_keybinds_set_session_player(int player, const PsxPlayerBinds *profile);
 void psx_keybinds_clear_session_players(void);
 
+/* Local slots routed to the keyboard (bit 0 = P1). The keys and mouse buttons
+ * they bind belong to them: another slot's keyboard overlay no longer reads
+ * those sources. Sources no keyboard slot binds stay available to every slot.
+ * Sampling policy only; saved bindings never change. Zero clears it. */
+void psx_keybinds_set_keyboard_owners(uint32_t players);
+
 /* Runtime-owned host controls consumed by optional local input capture.
  * Suppression is per source/player, before PSX folding, and lasts through
  * release. It never clears a merged PSX button held by another source. */

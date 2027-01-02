@@ -417,6 +417,29 @@ void psx_keybinds_host_keys(const uint8_t *keys, uint8_t out[SDL_NUM_SCANCODES])
     for (int sc = 1; sc < SDL_NUM_SCANCODES; ++sc)
         if (s_suppressed[0][sc]) out[sc] = 0;
 }
+static uint32_t s_keyboard_owners;
+
+void psx_keybinds_set_keyboard_owners(uint32_t players) {
+    s_keyboard_owners = players & ((1u << PSXKB_MAX_PLAYERS) - 1u);
+}
+
+static int owned_by_keyboard(SDL_Scancode sc, int slot) {
+    if (!s_keyboard_owners || (s_keyboard_owners & (1u << slot))) return 0;
+    for (int p = 0; p < PSXKB_MAX_PLAYERS; ++p) {
+        if (!(s_keyboard_owners & (1u << p))) continue;
+        const PsxPlayerBinds *primary = s_session_active[p]
+            ? &s_session_binds[p] : &s_binds.player[p];
+        for (int i = 0; i < PSXKB_N; ++i) {
+            const size_t offset = s_buttons[i].offset;
+            if (*(const SDL_Scancode *)((const char *)primary + offset) == sc ||
+                (!s_session_active[p] &&
+                 *(const SDL_Scancode *)((const char *)&s_alt_binds.player[p] + offset) == sc))
+                return 1;
+        }
+    }
+    return 0;
+}
+
 static int held_sc(const uint8_t *keys, SDL_Scancode sc, int slot) {
     int down;
     if (PSXKB_IS_MOUSE_SC(sc)) {
@@ -430,7 +453,7 @@ static int held_sc(const uint8_t *keys, SDL_Scancode sc, int slot) {
         if (!down) psx_keybinds_release_control(slot + 1, sc);
         return 0;
     }
-    return down;
+    return down && !owned_by_keyboard(sc, slot);
 }
 
 /* Is the input at button-def index i held for this player, via either its

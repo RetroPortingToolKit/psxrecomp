@@ -70,6 +70,20 @@ inline bool psx_keyboard_seat_should_adopt_pad(int seat, int seat_kind,
     return seat == 0 && seat_kind == 1 && !other_seat_has_pad && !netplay;
 }
 
+/* Local seats whose keyboard binds belong to them alone (bit 0 = P1): routed to
+ * the keyboard, or a keyboard seat that adopted a pad and keeps its binds.
+ * Netplay samples one local player, and dev-any-input shares every source on
+ * purpose, so neither reserves keys. */
+inline unsigned psx_keyboard_owner_seats(const int *seat_kinds,
+                                         const bool *adopted_pads, int seats,
+                                         bool shared_input, bool netplay) {
+    if (shared_input || netplay) return 0;
+    unsigned owners = 0;
+    for (int s = 0; s < seats; ++s)
+        if (seat_kinds[s] == 1 || adopted_pads[s]) owners |= 1u << s;
+    return owners;
+}
+
 /* Steam desktop-layout echo guard: while P1's pad is a physical Valve pad
  * and it has input held (or released within the trailing window), keyboard
  * and mouse input is Steam's synthesized echo of that same press and must

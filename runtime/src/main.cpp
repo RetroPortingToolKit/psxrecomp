@@ -7621,8 +7621,20 @@ static PadSources pad_sources_for(const PlayerInput& p, bool dev_here) {
      * The PSX pad word is active-low and the merge is an AND, so an unpressed
      * source is a no-op: a pad-only player is unaffected. kind==1 already
      * consumes the binds through pad_buttons_for/pad_sticks_for, and applying
-     * them twice is idempotent. */
-    (void)dev_here;
+     * them twice is idempotent.
+     *
+     * A key bound by a keyboard-routed seat is that seat's alone. Every seat
+     * starts with the same default map, so without this the keyboard player's
+     * keys also press buttons on a pad player. */
+    int kinds[PSX_MAX_PLAYERS];
+    bool adopted[PSX_MAX_PLAYERS];
+    const int seats = std::min(g_offline_pad_count, (int)PSX_MAX_PLAYERS);
+    for (int o = 0; o < seats; ++o) {
+        kinds[o] = g_players[o].kind;
+        adopted[o] = g_players[o].adopted_pad;
+    }
+    psx_keybinds_set_keyboard_owners(psx_keyboard_owner_seats(
+        kinds, adopted, seats, dev_here, psx_netplay_active() != 0));
     /* ...except Steam's desktop-layout echo of P1's own Valve pad. */
     s.keybinds = !(&p == &g_players[0] && steam_desktop_echo_guard());
     s.all_pads = dev_here;
