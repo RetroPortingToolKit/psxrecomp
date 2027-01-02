@@ -6164,7 +6164,20 @@ static void glb_vram_transfer_in(int x,int y,int w,int h,const uint16_t *d){
 static void glb_vram_transfer_out(int x,int y,int w,int h,uint16_t *d){ depth24_upload_policy(); ensure_cpu(); sw_vram_transfer_out(x,y,w,h,d); }
 
 /* ---- context init / present -------------------------------------------- */
-static void upload_present_tex(const uint32_t *pixels, int w, int h, int linear) {
+/* What s_present_tex holds (gl_renderer_note_present_serial; 0 = unknown).
+ * upload_present_tex is the texture's only writer, and s_present_w/h are 0
+ * until it has written a new context's texture. */
+static uint64_t s_present_serial_next = 0, s_present_tex_serial = 0;
+static uint64_t s_present_uploads = 0, s_present_uploads_skipped = 0;
+void gl_renderer_note_present_serial(uint64_t serial) {
+    GL_RT_SYNC("present_serial"); s_present_serial_next = serial; }
+void gl_renderer_present_upload_stats(uint64_t *uploads, uint64_t *skipped) {
+    GL_RT_SYNC("present_upload_stats");
+    if (uploads) *uploads = s_present_uploads;
+    if (skipped) *skipped = s_present_uploads_skipped;
+}
+static void upload_present_tex(const uint32_t *pixels, int w, int h, int linear,
+                               uint64_t serial) {
     glBindTexture(GL_TEXTURE_2D, s_present_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
@@ -6172,6 +6185,12 @@ static void upload_present_tex(const uint32_t *pixels, int w, int h, int linear)
      * right edge into garbage (MotK FMV right-strip flicker). */
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (serial && serial == s_present_tex_serial && w == s_present_w && h == s_present_h) {
+        s_present_uploads_skipped++;
+        return;
+    }
+    s_present_tex_serial = serial;
+    s_present_uploads++;
     if (w != s_present_w || h != s_present_h) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
         s_present_w = w; s_present_h = h;
@@ -7272,6 +7291,8 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     const int cpu_shutter_reveal = s_cpu_wide_shutter_reveal;
     const int cpu_shutter_total = s_cpu_wide_shutter_total;
     s_cpu_wide_shutter = 65536u;
+    const uint64_t serial = s_present_serial_next;
+    s_present_serial_next = 0;   /* vouches for this call's pixels only */
     if (!s_ctx) return;
     if (s_present_d24) {
         FmvHdImage hd;
@@ -7334,7 +7355,7 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
                            : -1;          /* AA off: nearest, no shader work */
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
-    upload_present_tex(pixels, src_w, src_h, filt_mode >= 0 ? 1 : 0);
+    upload_present_tex(pixels, src_w, src_h, filt_mode >= 0 ? 1 : 0, serial);
     p_glUseProgram(s_present_prog); p_glUniform1i(s_present_uTex, 0);
     present_set_gamma(s_present_uGamma, 1);
     present_set_sharp(filt_mode, src_w, src_h, lw, lh);

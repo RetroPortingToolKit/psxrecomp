@@ -82,6 +82,15 @@ void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out
  * source rows staged. */
 uint32_t gpu_depth24_stage_scanout(const GpuDisplayInfo* di, uint32_t* buf,
                                    uint32_t w, uint32_t margin);
+/* The same picture, converting only the rows that differ from the previous
+ * call. buf_intact: the caller vouches that nothing has written `buf` since
+ * then (0 converts everything). *serial (never 0 for a staged frame) changes
+ * whenever a pixel of `buf` may have. */
+uint32_t gpu_depth24_restage_scanout(const GpuDisplayInfo* di, uint32_t* buf,
+                                     uint32_t w, uint32_t margin, int buf_intact,
+                                     uint64_t* serial);
+/* Cumulative depth24 rows converted, and rows reused unchanged. */
+void gpu_depth24_stage_stats(uint64_t* rows_converted, uint64_t* rows_reused);
 /* Depth24: RGB columns covered by CPU→VRAM uploads since the last reset.
  * Returns 0 when no uploads yet, crtc_w when coverage is full/unknown-beyond,
  * else the covered RGB width. Present black-fills [limit, crtc_w) without

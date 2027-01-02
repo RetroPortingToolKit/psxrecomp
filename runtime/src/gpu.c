@@ -5349,6 +5349,16 @@ uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* di, uint32_t x, uint32_t y
     return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 
+static int depth24_row_hidden(uint32_t vy) {
+    return !s_d24_rows[vy] && mdec_recently_active(10);
+}
+/* Pixels of a depth24 scanline that lie inside the VRAM row; the rest of the
+ * `count` are black. */
+static uint32_t depth24_row_valid(uint32_t base_byte_x, uint32_t count) {
+    const uint32_t valid = base_byte_x <= 2045u ? (2045u - base_byte_x) / 3u + 1u : 0u;
+    return valid < count ? valid : count;
+}
+
 /* Batch depth24 (FMV) scanline → ARGB. Same semantics as calling
  * gpu_display_pixel_argb(di, x, y) for x in [0, count) (byte-identical
  * output, including the black-fill past the 2048-byte VRAM row), but hoists
@@ -5362,19 +5372,14 @@ uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* di, uint32_t x, uint32_t y
 void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out,
                              uint32_t count) {
     uint32_t vy = (di->display_y + y) & PSX_GPU_VRAM_Y_MASK;
-    if (!s_d24_rows[vy] && mdec_recently_active(10)) {
+    if (depth24_row_hidden(vy)) {
         for (uint32_t x = 0; x < count; x++) out[x] = 0xFF000000u;
         return;
     }
     uint32_t base_byte_x = (di->display_x & 1023u) * 2u;
     const uint16_t* row = vram + (size_t)vy * 1024u;
-    uint32_t valid = 0u;
+    const uint32_t valid = depth24_row_valid(base_byte_x, count);
     uint32_t x;
-
-    if (base_byte_x <= 2045u)
-        valid = (2045u - base_byte_x) / 3u + 1u;
-    if (valid > count)
-        valid = count;
 
     for (x = 0; x < valid; x++) {
         uint32_t byte_x = base_byte_x + x * 3u;
@@ -5390,6 +5395,18 @@ void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out
     }
     for (; x < count; x++)
         out[x] = 0xFF000000u;
+}
+
+/* First of the trailing columns gpu_depth24_stage_scanout blanks (w: none). */
+static uint32_t depth24_trailing_start(const GpuDisplayInfo *di, uint32_t w,
+                                       uint32_t margin) {
+    if (w < 8u || margin == 0u || margin >= w)
+        return w;
+    uint32_t start = w - margin;
+    const uint32_t lim = gpu_depth24_rgb_limit(di->display_x, w);
+    if (lim > 0u && lim < w && lim < start)
+        start = lim;
+    return start;
 }
 
 /* Depth24 present staging, shared by every CPU present path: compose the
@@ -5416,15 +5433,88 @@ uint32_t gpu_depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
     for (uint32_t y = 0; y < rows; y++)
         gpu_depth24_present_row(di, di->screen_source_skip_y + y,
                                 source + (size_t)y * w, w);
-    if (rows == 0u || w < 8u || margin == 0u || margin >= w)
-        return rows;
-    uint32_t start = w - margin;
-    uint32_t lim = gpu_depth24_rgb_limit(di->display_x, w);
-    if (lim > 0u && lim < w && lim < start)
-        start = lim;
+    const uint32_t start = depth24_trailing_start(di, w, margin);
     for (uint32_t y = 0; y < rows; y++)
         for (uint32_t x = start; x < w; x++)
             source[(size_t)y * w + x] = 0xFF000000u;
+    return rows;
+}
+
+/* A movie decodes 15 or so pictures a second and is scanned out 50 or 60
+ * times: most presents would convert the picture already in the buffer again.
+ * gpu_depth24_stage_scanout's output is a function of the layout below, of
+ * each visible row's VRAM bytes and of whether that row is hidden, and of
+ * nothing else. All of it is kept here and compared, so a row is converted
+ * again exactly when what it is made from differs. The bytes themselves are
+ * compared, not a write counter: whoever wrote VRAM (the guest, DMA, a mod, a
+ * save-state load, a rewind), the change is seen. Host state only. */
+static struct {
+    uint32_t *buf;          /* NULL: nothing staged yet */
+    uint32_t w, screen_height, origin_y, display_x, first_y, rows, start;
+    uint64_t serial;        /* changes with any staged pixel */
+    uint8_t  hidden[PSX_GPU_VRAM_HEIGHT];
+    uint8_t  bytes[PSX_GPU_VRAM_HEIGHT][2048];
+} s_d24_staged;
+static uint64_t s_d24_rows_converted, s_d24_rows_reused;
+
+void gpu_depth24_stage_stats(uint64_t *rows_converted, uint64_t *rows_reused) {
+    if (rows_converted) *rows_converted = s_d24_rows_converted;
+    if (rows_reused) *rows_reused = s_d24_rows_reused;
+}
+
+uint32_t gpu_depth24_restage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
+                                     uint32_t w, uint32_t margin, int buf_intact,
+                                     uint64_t *serial) {
+    if (serial) *serial = 0u;
+    if (!di || !buf || w == 0u || di->screen_height == 0u)
+        return 0u;
+    uint32_t rows = 0u;
+    if (di->screen_origin_y < di->screen_height) {
+        rows = di->screen_height - di->screen_origin_y;
+        if (rows > di->height) rows = di->height;
+    }
+    if (rows > PSX_GPU_VRAM_HEIGHT) {   /* never on a PS1 display: no reuse */
+        s_d24_staged.buf = NULL;
+        return gpu_depth24_stage_scanout(di, buf, w, margin);
+    }
+    const uint32_t first_y = di->display_y + di->screen_source_skip_y;
+    const uint32_t start = depth24_trailing_start(di, w, margin);
+    const uint32_t base_byte_x = (di->display_x & 1023u) * 2u;
+    const size_t row_bytes = (size_t)depth24_row_valid(base_byte_x, w) * 3u;
+    const int same = buf_intact && s_d24_staged.buf == buf && s_d24_staged.w == w &&
+        s_d24_staged.screen_height == di->screen_height &&
+        s_d24_staged.origin_y == di->screen_origin_y &&
+        s_d24_staged.display_x == di->display_x && s_d24_staged.first_y == first_y &&
+        s_d24_staged.rows == rows && s_d24_staged.start == start;
+    uint32_t changed = 0u;
+    if (!same) {
+        (void)gpu_depth24_stage_scanout(di, buf, w, margin);
+        s_d24_staged.buf = buf; s_d24_staged.w = w;
+        s_d24_staged.screen_height = di->screen_height;
+        s_d24_staged.origin_y = di->screen_origin_y;
+        s_d24_staged.display_x = di->display_x; s_d24_staged.first_y = first_y;
+        s_d24_staged.rows = rows; s_d24_staged.start = start;
+    }
+    for (uint32_t y = 0; y < rows; y++) {
+        const uint32_t vy = (first_y + y) & PSX_GPU_VRAM_Y_MASK;
+        const uint8_t *src = (const uint8_t *)(vram + (size_t)vy * 1024u) + base_byte_x;
+        const uint8_t hidden = depth24_row_hidden(vy) ? 1u : 0u;
+        if (same && hidden == s_d24_staged.hidden[y] &&
+            (hidden || memcmp(src, s_d24_staged.bytes[y], row_bytes) == 0))
+            continue;
+        if (same) {
+            uint32_t *out = buf + (size_t)(di->screen_origin_y + y) * w;
+            gpu_depth24_present_row(di, di->screen_source_skip_y + y, out, w);
+            for (uint32_t x = start; x < w; x++) out[x] = 0xFF000000u;
+        }
+        s_d24_staged.hidden[y] = hidden;
+        if (!hidden) memcpy(s_d24_staged.bytes[y], src, row_bytes);
+        changed++;
+    }
+    if (!same || changed) s_d24_staged.serial++;
+    s_d24_rows_converted += changed;
+    s_d24_rows_reused += rows - changed;
+    if (serial) *serial = s_d24_staged.serial;
     return rows;
 }
 

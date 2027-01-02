@@ -599,6 +599,12 @@ static void apply_offline_pad_count(int game_players, bool multitap_enabled)
  * PAL active canvas; wide frames can require more than the canonical width. */
 static uint32_t*     sdl_pixel_buf = nullptr;
 static size_t        sdl_pixel_buf_capacity = 0;
+/* sdl_pixel_buf still holds the last depth24 frame staged into it, and that
+ * frame's identity (gpu_depth24_restage_scanout). Every other writer of the
+ * buffer calls depth24_stage_forget(). */
+static bool          s_d24_buf_intact = false;
+static uint64_t      s_d24_buf_serial = 0;
+static void depth24_stage_forget() { s_d24_buf_intact = false; s_d24_buf_serial = 0; }
 static int           sdl_texture_width = 0;
 static int           sdl_texture_height = 0;
 
@@ -1855,6 +1861,7 @@ static bool ensure_sdl_pixel_buf_capacity(size_t pixels) {
         std::fprintf(stderr, "psxrecomp: failed to allocate %zu present pixels\n", pixels);
         return false;
     }
+    depth24_stage_forget();
     sdl_pixel_buf = (uint32_t*)next;
     sdl_pixel_buf_capacity = pixels;
     return true;
@@ -4927,6 +4934,7 @@ static void teardown_game_session_keep_lobby(void) {
     if (s_headless_gl_window) { SDL_DestroyWindow(s_headless_gl_window); s_headless_gl_window = nullptr; }
     if (sdl_pixel_buf) { std::free(sdl_pixel_buf); sdl_pixel_buf = nullptr; }
     sdl_pixel_buf_capacity = 0;
+    depth24_stage_forget();
     /* Rematch must re-run force_sw (and prefer CPU-auth GL present again). */
     s_netplay_sw_gpu_locked = 0;
     s_netplay_gl_present = 0;
@@ -9614,15 +9622,19 @@ static void depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
     if (!di || !buf || w == 0u)
         return;
     /* gpu.c stages the visible rows and black-fills the uncovered trailing
-     * columns (the same code depth24_present_hold_exec_test renders). */
-    const uint32_t rows = gpu_depth24_stage_scanout(
-        di, buf, w, (uint32_t)g_video_depth24_trailing_margin);
+     * columns (the same code depth24_present_hold_exec_test renders),
+     * converting only the rows that changed since the last frame staged. */
+    const uint32_t rows = gpu_depth24_restage_scanout(
+        di, buf, w, (uint32_t)g_video_depth24_trailing_margin,
+        s_d24_buf_intact ? 1 : 0, &s_d24_buf_serial);
+    s_d24_buf_intact = s_d24_buf_serial != 0;
     if (rows == 0u || w < 8u || s_d24_cutover_blank <= 0)
         return;
     s_d24_cutover_blank--;
     const size_t count = (size_t)w * di->screen_height;
     for (size_t i = 0; i < count; i++)
         buf[i] = 0xFF000000u;
+    depth24_stage_forget();
 }
 
 enum {
@@ -12631,6 +12643,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 : (int)di.display_x;
             /* The staging buffer is sized for at most SW_MAX_INTERNAL_SCALE;
              * a GL wide surface at a higher scale falls back to canonical. */
+            depth24_stage_forget();
             int n = ((size_t)sw * (size_t)h * (size_t)s <= sdl_pixel_buf_capacity)
                 ? gr_render_wide_display(sdl_pixel_buf, (int)(sw * sizeof(uint32_t)),
                                          base_x, (int)di.display_y, (int)h)
@@ -12655,6 +12668,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
              * 4× — that preference is offline-only). */
             if (active_scale > 1 && !netplay_cpu_auth_gpu()) {
                 int sw = (int)present_w * active_scale;
+                depth24_stage_forget();
                 gr_render_display_hires(sdl_pixel_buf, (int)(sw * sizeof(uint32_t)),
                                         (int)di.display_x, (int)di.display_y,
                                         (int)present_w, (int)h);
@@ -12664,6 +12678,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                  * (3x the VRAM touches of the 16-bit path below). */
                 depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
             } else {
+                depth24_stage_forget();
                 for (uint32_t y = 0; y < h; y++) {
                     for (uint32_t x = 0; x < present_w; x++) {
                         sdl_pixel_buf[y * present_w + x] = gpu_display_pixel_argb(&di, x, y);
@@ -12675,6 +12690,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         int present_px_w = (int)present_w * active_scale;
         int present_px_h = (int)present_h * active_scale;
         if (game_view && !wide_present) {
+            depth24_stage_forget();
             crop_present_to_game_local_view(sdl_pixel_buf, present_px_w,
                                             active_scale, gv_x, gv_y,
                                             gv_w, gv_h);
@@ -12686,6 +12702,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             crop_present_to_netplay_local_viewport(sdl_pixel_buf,
                                                    &present_px_w,
                                                    present_px_h)) {
+            depth24_stage_forget();   /* cropped in place */
             pin_43 = false;
             local_viewport_crop_applied = true;
         }
@@ -12721,6 +12738,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
          * Set video AA off to get nearest back. */
         gl_renderer_set_fmv_filter(g_video_fmv_filter);
         gl_renderer_note_present_depth24(depth24_frame ? 1 : 0);
+        gl_renderer_note_present_serial(s_d24_buf_serial);
         if (shutter_open < WS_SHUTTER_OPEN_FULL && !pin_43 && !game_view_applied)
             gl_renderer_set_cpu_wide_shutter(shutter_open, ws_nw_extra() / 2, (int)present_w);
         gl_renderer_present(sdl_pixel_buf, src_w, src_h,
