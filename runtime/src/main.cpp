@@ -77,6 +77,7 @@ static bool s_replay_terminal_boundary;
 #include "autocompile.h"
 #include "code_provider.h"
 #include "host_span_ring.h"
+#include "exe_prefetch.h"
 #include "headroom_counters.h"
 #include "live_commands.h"
 #include "stderr_async.h"
@@ -13733,6 +13734,7 @@ static void sdl_vblank_present(void) {
     sync_guest_cadence_to_video_standard();
     NetplayVblankEpilogue ep = sdl_vblank_present_body();
     render_thread_vblank();
+    exe_prefetch_start();   /* once, after the first frame (exe_prefetch.h) */
     /* Selfcheck span-end rewind: after present-body C++ RAII, before any
      * further guest progress. Longjmps on success — keeps every resim load
      * on the same VBlank boundary (BB fast-poll tails forked #2 vs #3). */
