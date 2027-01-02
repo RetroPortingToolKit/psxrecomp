@@ -36,6 +36,8 @@ import shutil
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 import zipfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,6 +53,11 @@ TAG = 'cg10_0e9a4721_gcb4cd6693_f0'
 TAG_SHORT = 'cg10_0e9a4721_gcb4cd6693'
 ARCH = 'linux-x64'
 EXT = '.so'
+
+
+def sha256_of(path):
+    with open(path, 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()
 
 
 def touch(path, content='x'):
@@ -400,23 +407,39 @@ class ToolchainStagingTest(unittest.TestCase):
         with zipfile.ZipFile(self.tcc_zip, 'w') as z:
             z.writestr('tcc/tcc.exe', 'fake')
 
-        self.orig_pins = rs.TOOLCHAIN_PINS['win']
-        self.orig_fetch = rs.get_pinned_archive
-        rs.TOOLCHAIN_PINS['win'] = {
-            'python_url': self.py_zip,
-            'python_sha256': 'unused',
-            'tcc_url': self.tcc_zip,
-            # The fetch is stubbed; the version and hash are the real pin's
-            # because the staged TinyCC notice must name them.
-            'tcc_version': self.orig_pins['tcc_version'],
-            'tcc_sha256': self.orig_pins['tcc_sha256'],
+        # A pin's SHA-256 decides which bytes may enter a release: the fetch and
+        # the extractor both check it. The fixture archives therefore carry
+        # their own hashes and go through both, from file URLs.
+        real = rs.TOOLCHAIN_PINS['win']
+        pins = {
+            'python_url': Path(self.py_zip).as_uri(),
+            'python_sha256': sha256_of(self.py_zip),
+            'tcc_url': Path(self.tcc_zip).as_uri(),
+            'tcc_version': real['tcc_version'],
+            'tcc_sha256': sha256_of(self.tcc_zip),
         }
-        rs.get_pinned_archive = lambda url, _sha, _dest, log=print: url
+        # The staged TinyCC notice must name the archive it ships with.
+        with open(rs.TCC_NOTICE, encoding='utf-8') as f:
+            text = f.read()
+        self.assertIn(real['tcc_sha256'], text)
+        notice = os.path.join(self.tmp, 'tcc-notice.txt')
+        touch(notice, text.replace(real['tcc_sha256'], pins['tcc_sha256']))
+        for patch in (mock.patch.dict(rs.TOOLCHAIN_PINS, win=pins),
+                      mock.patch.object(rs, 'TCC_NOTICE', notice)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def tearDown(self):
-        rs.TOOLCHAIN_PINS['win'] = self.orig_pins
-        rs.get_pinned_archive = self.orig_fetch
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_archive_other_than_the_pinned_one_is_refused(self):
+        for name in ('python', 'tcc'):
+            pins = dict(rs.TOOLCHAIN_PINS['win'], **{name + '_sha256': '0' * 64})
+            with self.subTest(name), mock.patch.dict(rs.TOOLCHAIN_PINS, win=pins), \
+                    self.assertRaisesRegex(rs.StageError, 'SHA-256 mismatch'):
+                rs.stage_toolchain(os.path.join(self.tmp, 'stage-' + name), self.recomp,
+                                   self.tools, self.include, self.cache, platform_tag='win',
+                                   mingw_bin=self.mingw, log=lambda *_a: None)
 
     def test_stages_overlay_dispatch_preamble(self):
         rs.stage_toolchain(self.stage, self.recomp, self.tools, self.include,

@@ -519,8 +519,8 @@ class SelectiveReleasePgoTests(unittest.TestCase):
         with mock.patch.object(ptr, 'run') as commands:
             ptr.build_emitters(ctx)
         configure = commands.call_args_list[0].args[0]
-        self.assertEqual(configure[configure.index('-B') + 1], ctx.recompiler_build)
-        self.assertEqual(configure[configure.index('-S') + 1], ptr.FRAMEWORK / 'recompiler')
+        self.assertEqual(Path(configure[configure.index('-B') + 1]), ctx.recompiler_build)
+        self.assertEqual(Path(configure[configure.index('-S') + 1]), ptr.FRAMEWORK / 'recompiler')
         self.assertIn('-DCMAKE_C_COMPILER=gcc', configure)
         self.assertEqual(commands.call_args_list[1].args[1], 'emitter build')
         self.assertEqual(ctx.recompiler_dir, ctx.recompiler_build)
