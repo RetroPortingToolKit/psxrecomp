@@ -290,6 +290,13 @@ void gl_renderer_set_fmv_chroma_smoothing(int on);
 int  gl_renderer_fmv_chroma_smoothing(void);
 uint64_t gl_renderer_fmv_chroma_frames(void);
 void gl_renderer_note_present_depth24(int d24);
+/* Identity of the pixels the next gl_renderer_present() is given: when it is
+ * the one the present texture already holds, the upload is skipped (the frame
+ * is still drawn and swapped). 0 (the default, and after every present) =
+ * unknown, always upload. */
+void gl_renderer_note_present_serial(uint64_t serial);
+/* Cumulative CPU-present texture uploads, and uploads skipped. */
+void gl_renderer_present_upload_stats(uint64_t *uploads, uint64_t *skipped);
 int  gl_renderer_cpu_auth_dual(void);
 
 /* Post-savestate freeze probe: skip/swap/dirty-mark counters (GL present path).

@@ -9368,14 +9368,23 @@ static void handle_post_aa(int id, const char *json)
 }
 
 /* fmv_chroma: {"cmd":"fmv_chroma"} reads, {"cmd":"fmv_chroma","on":0|1} sets
- * [video] fmv_chroma_smoothing live. Replies the smoothed-present count. */
+ * [video] fmv_chroma_smoothing live. Replies the smoothed-present count and
+ * the 24-bit scanout work done and avoided since boot: rows converted/reused,
+ * picture uploads made/skipped. */
 static void handle_fmv_chroma(int id, const char *json)
 {
     int on = json_get_int(json, "on", -1);
     if (on >= 0) gl_renderer_set_fmv_chroma_smoothing(on);
-    send_fmt("{\"id\":%d,\"ok\":true,\"on\":%d,\"frames\":%llu}", id,
+    uint64_t converted = 0, reused = 0, uploads = 0, skipped = 0;
+    gpu_depth24_stage_stats(&converted, &reused);
+    gl_renderer_present_upload_stats(&uploads, &skipped);
+    send_fmt("{\"id\":%d,\"ok\":true,\"on\":%d,\"frames\":%llu,"
+             "\"rows_converted\":%llu,\"rows_reused\":%llu,"
+             "\"uploads\":%llu,\"uploads_skipped\":%llu}", id,
              gl_renderer_fmv_chroma_smoothing(),
-             (unsigned long long)gl_renderer_fmv_chroma_frames());
+             (unsigned long long)gl_renderer_fmv_chroma_frames(),
+             (unsigned long long)converted, (unsigned long long)reused,
+             (unsigned long long)uploads, (unsigned long long)skipped);
 }
 
 /* texture_lod: {"cmd":"texture_lod"} reads, {"cmd":"texture_lod","mode":0|1,

@@ -64,6 +64,7 @@ typedef struct {
 } Tick;
 
 static uint32_t canvas[PRESENT_W * MAX_ROWS];
+static uint32_t restaged[PRESENT_W * MAX_ROWS];   /* kept across presents */
 
 static uint64_t fnv(const void *p, size_t n) {
     const uint8_t *b = (const uint8_t *)p;
@@ -131,6 +132,19 @@ static int present(uint64_t *frame_hash, int honor_hold) {
     assert(di.screen_height <= MAX_ROWS);
     uint32_t rows = gpu_depth24_stage_scanout(&di, canvas, PRESENT_W, 8u);
     assert(rows > 0u);
+    /* Converting only the changed rows gives the same frame, through movies,
+     * retargets, mode changes and snapshot loads; the serial moves with it. */
+    static uint64_t last_serial = 0, last_hash = 0;
+    uint64_t serial = 0;
+    assert(gpu_depth24_restage_scanout(&di, restaged, PRESENT_W, 8u, 1, &serial) == rows);
+    const size_t staged_bytes = sizeof(uint32_t) * PRESENT_W * di.screen_height;
+    assert(serial != 0 && memcmp(restaged, canvas, staged_bytes) == 0);
+    const uint64_t restaged_hash = fnv(restaged, staged_bytes);
+    assert(serial != last_serial || restaged_hash == last_hash);
+    last_serial = serial; last_hash = restaged_hash;
+    uint64_t again = 0;
+    assert(gpu_depth24_restage_scanout(&di, restaged, PRESENT_W, 8u, 1, &again) == rows);
+    assert(again == serial && memcmp(restaged, canvas, staged_bytes) == 0);
     *frame_hash = fnv(canvas, sizeof(uint32_t) * PRESENT_W * di.screen_height);
     /* Rendering check on the staged frame. */
     const uint32_t stale = 0xFF000000u | (MOVIE_A << 16) | (MOVIE_A << 8) | MOVIE_A;
