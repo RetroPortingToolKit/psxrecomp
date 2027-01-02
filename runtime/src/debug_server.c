@@ -9437,7 +9437,12 @@ static void handle_frame_perf(int id, const char *json)
     double tex_frac = 0.0; gl_renderer_perf_prim_split(&tex_frac);
     uint64_t br[9]; extern void gl_renderer_batch_diag(uint64_t out[9]);
     gl_renderer_batch_diag(br);
+    /* CPU->VRAM uploads since boot. Every pixel is one 16-bit word sent once:
+     * the 4-byte converted copy is gone (saved_bytes = pixels * 4). */
+    uint64_t up[6] = {0};
+    gl_renderer_runtime_diag(up);
     send_fmt("{\"id\":%d,\"ok\":true,\"samples\":%d,\"wide_frames\":%d,\"frames_4_3\":%d,"
+             "\"vram_upload\":{\"flushes\":%llu,\"rects\":%llu,\"pixels\":%llu,\"saved_bytes\":%llu},"
              "\"tex_frac\":%.3f,\"ws_ablate\":%d,"
              "\"batch_diag\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],"
              "\"all\":{\"total_ms_avg\":%.3f,\"total_ms_max\":%.3f,\"emu_cpu_ms_avg\":%.3f,"
@@ -9454,7 +9459,10 @@ static void handle_frame_perf(int id, const char *json)
              "\"scene_gpu_ms_avg\":%.3f,\"scene_gpu_ms_max\":%.3f,\"present_gpu_ms_avg\":%.3f,"
              "\"prims_avg\":%.0f,\"per_prim_us\":%.3f,"
              "\"cpu_flush_ms_avg\":%.3f,\"batches_avg\":%.1f}}",
-             id, na, (int)wide[0], (int)n43[0], tex_frac, gl_renderer_get_ws_ablate(),
+             id, na, (int)wide[0], (int)n43[0],
+             (unsigned long long)up[0], (unsigned long long)up[1],
+             (unsigned long long)up[2], (unsigned long long)(up[2] * 4u),
+             tex_frac, gl_renderer_get_ws_ablate(),
              (unsigned long long)br[0], (unsigned long long)br[1],
              (unsigned long long)br[2], (unsigned long long)br[3],
              (unsigned long long)br[4], (unsigned long long)br[5],
