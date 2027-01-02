@@ -378,15 +378,18 @@ copy_runtime_dir() {
 #
 # Fails closed: if the filter cannot run, packaging stops rather than
 # publishing unfinished work.
-prune_dev_mods() {  # prune_dev_mods <dir of <id>/<version>/manifest.toml>...
-  local python=""
+find_python() {
+  local candidate
   for candidate in python3 python; do
-    if command -v "${candidate}" >/dev/null 2>&1; then python="${candidate}"; break; fi
+    if command -v "${candidate}" >/dev/null 2>&1; then echo "${candidate}"; return 0; fi
   done
-  if [[ -z "${python}" ]]; then
-    echo "error: no python3 on PATH; cannot filter developer-channel mods" >&2
-    exit 1
-  fi
+  echo "error: no python3 on PATH" >&2
+  return 1
+}
+
+prune_dev_mods() {  # prune_dev_mods <dir of <id>/<version>/manifest.toml>...
+  local python
+  python="$(find_python)" || exit 1
   if ! "${python}" "${SCRIPT_DIR}/mod_channel_filter.py" "$@"; then
     echo "error: developer-channel filtering failed" >&2
     exit 1
@@ -491,6 +494,13 @@ copy_tree_filtered "${ROOT}/psxrecomp" "${STAGE}/psxrecomp" \
   --exclude '__pycache__' \
   --exclude 'build' \
   --exclude 'build-*'
+
+# Prebuilt programs that nothing in the pack runs: the repository's sample of
+# a staged overlay toolchain (its emitters lack their MinGW DLLs; the CLI
+# stages a fresh one beside the built game), its download cache, and ELFIO's
+# test samples. After copying, so the rsync and cp paths agree.
+rm -rf "${STAGE}/psxrecomp/overlay_toolchain" "${STAGE}/psxrecomp/.cache" \
+  "${STAGE}/psxrecomp/recompiler/lib/ELFIO/tests"
 
 copy_tree_filtered "${ROOT}/recomp-ui" "${STAGE}/recomp-ui" \
   --exclude '.git' \
@@ -696,6 +706,10 @@ if [[ "${EXE_BASENAME}" == *.exe ]]; then
 fi
 
 find "${STAGE}" -exec touch -c {} + 2>/dev/null || find "${STAGE}" -exec touch {} +
+
+# Refuse a pack whose programs miss a library. zip keeps links' targets and empty folders, so zip writes it.
+python="$(find_python)" || exit 1
+"${python}" "${SCRIPT_DIR}/../external/shared-cores/recomp-platform-core/recomp_closure.py" "${STAGE}"
 
 (
   cd "${STAGE}"
