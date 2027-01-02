@@ -3536,6 +3536,13 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         target_link_libraries(host_sampler_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     endif()
     add_test(NAME host_sampler_test COMMAND host_sampler_test)
+    add_executable(exe_prefetch_test tests/test_exe_prefetch.c
+        src/exe_prefetch.c src/host_span_ring.c)
+    target_include_directories(exe_prefetch_test PRIVATE include)
+    if(UNIX)
+        target_link_libraries(exe_prefetch_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    endif()
+    add_test(NAME exe_prefetch_test COMMAND exe_prefetch_test)
     if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)

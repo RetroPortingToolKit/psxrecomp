@@ -27,6 +27,7 @@
 #include "psx_direct_memory.h"
 #include "savestate.h"
 #include "host_span_ring.h"
+#include "exe_prefetch.h"
 #include "guest_cycle_profile.h"
 #include "host_osd.h"
 #include "psx_video_timing.h"
@@ -5945,7 +5946,8 @@ static void handle_hr_profile_dump(int id, const char *json)
 
 /* host_span_ring / frame_wall_ring - always-on wall-time rings (host_span_ring.h).
  *   {"cmd":"host_span_ring","from":SEQ,"n":N}  spans with seq >= from (default: oldest)
- *     -> {total, oldest, events:[[seq, kind, t0_us, dur_us, frame, emu, arg], ...]}
+ *     -> {total, oldest, exe_prefetch:{state, ranges, bytes, us, error},
+ *         events:[[seq, kind, t0_us, dur_us, frame, emu, arg], ...]}
  *   {"cmd":"frame_wall_ring","from":SEQ,"n":N} per-guest-frame wall stamps
  *     -> {total, oldest, now_us, f:[frame, t_us, interp_insns_lo32, static_checks_lo32, page_faults, io_read_kb, ...]}
  * Both read a window that already happened; nothing is armed. */
@@ -5960,13 +5962,18 @@ static void handle_host_span_ring(int id, const char *json)
     if (n > (int)HOST_SPAN_RING_CAP) n = (int)HOST_SPAN_RING_CAP;
     uint64_t from = from_i >= 0 ? (uint64_t)from_i : oldest;
     if (from < oldest) from = oldest;
-    size_t cap = 160 + (size_t)n * 96;
+    size_t cap = 384 + (size_t)n * 96;
     char *buf = (char *)malloc(cap);
     if (!buf) { send_err(id, "oom"); return; }
+    ExePrefetchStats pf;
+    exe_prefetch_stats(&pf);
     size_t pos = (size_t)snprintf(buf, cap,
-        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"oldest\":%llu,\"now_us\":%llu,\"events\":[",
+        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"oldest\":%llu,\"now_us\":%llu,"
+        "\"exe_prefetch\":{\"state\":\"%s\",\"ranges\":%u,\"bytes\":%llu,\"us\":%llu,\"error\":%u},"
+        "\"events\":[",
         id, (unsigned long long)total, (unsigned long long)oldest,
-        (unsigned long long)host_clock_us());
+        (unsigned long long)host_clock_us(), exe_prefetch_state_name(pf.state), pf.ranges,
+        (unsigned long long)pf.bytes, (unsigned long long)pf.dur_us, pf.error);
     int first = 1, emitted = 0;
     for (uint64_t q = from; q < total && emitted < n && pos + 128 < cap; q++) {
         HostSpan sp;
