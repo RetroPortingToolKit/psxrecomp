@@ -636,6 +636,9 @@ void gl_renderer_draw_projected_triangle(const PSXProjectedVertex vertices[3],
 /* Cumulative textured-batch diagnostics: total, then flushes caused by
  * isolation, blend-mode, mask, filter, backdrop-gate, texture-window, capacity. */
 void gl_renderer_batch_diag(uint64_t out[9]);
+/* Cumulative native-wide centre copies: copies asked for, native rows copied,
+ * native rows left alone because nothing had written them since. */
+void gl_renderer_center_diag(uint64_t out[3]);
 /* Cumulative flushes of non-empty batches by caller source line in
  * gpu_gl_renderer.c (kind 0 textured, 1 flat/gouraud). Returns entries
  * written; diff two reads to attribute a window. */
