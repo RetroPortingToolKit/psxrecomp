@@ -4848,6 +4848,33 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
     return why;
 }
 
+/* A save the game was told is done, but whose file could not be written. The
+ * card stays in memory and the next save, state or exit tries again. */
+static void memcard_store_tick(void) {
+    const int card = memcard_store_poll();
+    if (card < 0) return;
+    const char* path = "";
+    memcard_debug_info(card, &path, nullptr, nullptr, nullptr);
+    std::fprintf(stderr, "psxrecomp: ERROR: memory card %d could not be written: %s\n",
+                 card + 1, path);
+    char text[96];
+    std::snprintf(text, sizeof text,
+                  "Memory card %d could not be written: your last save is not stored", card + 1);
+    host_osd_push(text, 8000);
+}
+
+/* The last chance was the flush just before this. */
+static void report_unsaved_cards(void) {
+    for (int card = 0; card < 2; ++card) {
+        const char* path = "";
+        int dirty = 0;
+        memcard_debug_info(card, &path, nullptr, nullptr, &dirty);
+        if (dirty && path[0])
+            std::fprintf(stderr, "psxrecomp: ERROR: memory card %d was not saved: %s\n",
+                         card + 1, path);
+    }
+}
+
 static void shutdown_runtime(void) {
     input_replay_shutdown();
 #if PSX_BOARD_EXTERNAL
@@ -4864,6 +4891,7 @@ static void shutdown_runtime(void) {
     psx_netplay_shutdown();
     psx_rewind_shutdown();
     memcard_flush_all();
+    report_unsaved_cards();
     /* Stop and join the active external compiler before capture/debug teardown.
      * Otherwise closing the window can leave cmd/python/gcc running against
      * cache and capture files while the main thread performs synchronous
@@ -4900,6 +4928,7 @@ static void teardown_game_session_keep_lobby(void) {
     psx_netplay_shutdown();
     psx_rewind_shutdown();
     memcard_flush_all();
+    report_unsaved_cards();
     if (sdl_audio_device) {
         audio_clear_tracked(sdl_audio_device);
         audio_close_tracked(sdl_audio_device);
@@ -11609,6 +11638,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     }
 #endif
     host_frame_stamp((uint32_t)s_frame_count, (uint32_t)g_dirty_ram_insns_run, stamp_static_checks);
+    memcard_store_tick();
 
     psx_local_mouse_begin(sdl_window, !capture_input_only &&
                          !mouse_seat_configured() && local_mouse_live(override));

@@ -2367,7 +2367,7 @@ static void mc_process_byte(uint8_t tx_byte) {
                 const int file_backed = path && *path;
                 const uint64_t start_us = latency_ring_now_us();
 #endif
-                memcard_flush(mc_slot);
+                memcard_flush_deferred(mc_slot);
                 const int result = memcard_last_flush_result(mc_slot);
 #if PSX_RECORD_GUEST_LATENCY
                 if (file_backed) {
@@ -2378,6 +2378,11 @@ static void mc_process_byte(uint8_t tx_byte) {
                         sio_txn_cur.publish_us = elapsed_us;
                         sio_txn_cur.publish_result = result;
                         sio_txn_cur.publish_row = publish_row;
+                        MemcardStoreStats stored;
+                        memcard_store_stats(&stored);
+                        sio_txn_cur.publish_waiting = stored.waiting_sectors;
+                        sio_txn_cur.publish_stores = stored.stores;
+                        sio_txn_cur.publish_skipped = stored.skipped;
                     }
                 }
 #endif

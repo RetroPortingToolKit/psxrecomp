@@ -64,6 +64,7 @@ int memcard_is_present(int) { return 0; }
 int memcard_read_sector(int, int, uint8_t* buf) { std::memset(buf, 0, 128); return -1; }
 int memcard_write_sector(int, int, const uint8_t*) { return -1; }
 void memcard_flush(int) {}
+void memcard_flush_deferred(int) {}
 int memcard_last_flush_result(int) { return -1; } /* No cards in this fixture. */
 uint64_t psx_cycle_count=0, psx_next_service_cycle=0;
 int psx_in_device_service=0, g_event_step_conservative=0, g_ls_replay_active=0;

@@ -29,6 +29,7 @@
 #include <process.h>
 #include <windows.h>
 #else
+#include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -45,6 +46,7 @@ typedef struct {
     int extension_read_failed;
     int extension_codec_failed;
     int flush_result;
+    int store_failed;   /* the last file store failed: store at once, and tell the game */
     MemcardProblem problem;
 } MemCard;
 
@@ -55,8 +57,11 @@ static MemcardExtensionSave extension_save;
 static MemCard player_cards[MAX_CARDS];
 static int replay_active;
 
+static void settle(int card);
+
 void memcard_set_extension_codec(MemcardExtensionLoad load,
                                 MemcardExtensionSave save) {
+    for (int i = 0; i < MAX_CARDS; ++i) settle(i);
     extension_load = load && save ? load : NULL;
     extension_save = load && save ? save : NULL;
     /* A newly selected codec has not validated any currently mounted card.
@@ -119,19 +124,221 @@ static int load_card_image(int card, FILE* f) {
     return 0;
 }
 
+/* Base and tail as one allocation, as they are at this moment. */
+static uint8_t* card_image(const MemCard* c, const uint8_t* tail, uint32_t size) {
+    if (size && !tail) return NULL;
+    if ((size_t)size > SIZE_MAX - MEMCARD_SIZE) return NULL;
+    uint8_t* image = (uint8_t*)malloc(MEMCARD_SIZE + (size_t)size);
+    if (!image) return NULL;
+    memcpy(image, c->data, MEMCARD_SIZE);
+    if (size) memcpy(image + MEMCARD_SIZE, tail, size);
+    return image;
+}
+
 /* Publish base and tail together. The exclusive temporary is beside the card,
  * so rename never crosses filesystems. Failed writes never replace the card. */
 static int publish_card(const MemCard* c, const uint8_t* tail, uint32_t size) {
-    if (size && !tail) return -1;
-    if ((size_t)size > SIZE_MAX - MEMCARD_SIZE) return -1;
-    const size_t bytes = MEMCARD_SIZE + (size_t)size;
-    uint8_t* snapshot = (uint8_t*)malloc(bytes);
-    if (!snapshot) return -1;
-    memcpy(snapshot, c->data, MEMCARD_SIZE);
-    if (size) memcpy(snapshot + MEMCARD_SIZE, tail, size);
-    const int ok = recomp_atomic_file_store(c->filepath, snapshot, bytes);
-    free(snapshot);
+    uint8_t* image = card_image(c, tail, size);
+    if (!image) return -1;
+    const int ok = recomp_atomic_file_store(c->filepath, image, MEMCARD_SIZE + (size_t)size);
+    free(image);
     return ok ? 0 : -1;
+}
+
+/* ---- the game's own writes, stored by a background thread -----------------
+ * A save is 64 sectors or more, and each one used to replace the whole card
+ * file while the game stood still. memcard_flush_deferred() copies the card
+ * and its tail at each sector, as they are then, and only the newest copy is
+ * stored: one file store for the run of sectors.
+ *
+ * `waiting` is that newest copy. The thread takes it once the writes pause
+ * (STORE_IDLE_MS) or have gone on for STORE_LIMIT_MS, or at once when `urgent`
+ * is set; `storing` is the one it holds. One thread stores one copy at a time,
+ * so an older one never lands after a newer one. `finished` is the result for
+ * the emulation thread, which alone touches MemCard.
+ *
+ * Everything else that reads, replaces or rebinds a card or its file calls
+ * settle() (or wait_stored()) first, and then sees what it always saw. */
+
+/* Sectors of one save follow each other within about 40 ms, and a block takes
+ * under 3 s (15 blocks in under 40 s, see CARD_WRITE_PAUSE_CYCLES in sio.c). */
+#define STORE_IDLE_MS  250u
+#define STORE_LIMIT_MS 3000u
+
+typedef struct {
+    uint8_t* image;          /* NULL: none */
+    size_t size;
+    int coded;               /* the tail came from the extension codec */
+    uint32_t sectors;        /* guest sector writes since the last store */
+    uint64_t first_ms, last_ms;
+    char path[MEMCARD_PATH_MAX];
+} CardCopy;
+typedef struct {
+    CardCopy waiting, finished;
+    int finished_result;     /* of `finished`: 0 or -1 */
+    int storing, urgent;
+} CardStore;
+
+static CardStore stores[MAX_CARDS];   /* under store_lock */
+static MemcardStoreStats store_stats;
+static enum { STORE_THREAD_NONE, STORE_THREAD_RUNS, STORE_THREAD_REFUSED } store_thread;
+static int failed_store_card = -1;    /* emulation thread: not told yet */
+
+#ifdef _WIN32
+static SRWLOCK store_mutex = SRWLOCK_INIT;
+static CONDITION_VARIABLE store_changed = CONDITION_VARIABLE_INIT;
+static void store_lock(void) { AcquireSRWLockExclusive(&store_mutex); }
+static int store_try_lock(void) { return TryAcquireSRWLockExclusive(&store_mutex) != 0; }
+static void store_unlock(void) { ReleaseSRWLockExclusive(&store_mutex); }
+static void store_wake(void) { WakeAllConditionVariable(&store_changed); }
+static void store_wait(uint32_t ms) {
+    SleepConditionVariableSRW(&store_changed, &store_mutex, ms ? ms : INFINITE, 0);
+}
+static uint64_t store_now_ms(void) { return GetTickCount64(); }
+static void store_sleep_ms(unsigned ms) { Sleep(ms); }
+#else
+static pthread_mutex_t store_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t store_changed = PTHREAD_COND_INITIALIZER;
+static void store_lock(void) { pthread_mutex_lock(&store_mutex); }
+static int store_try_lock(void) { return pthread_mutex_trylock(&store_mutex) == 0; }
+static void store_unlock(void) { pthread_mutex_unlock(&store_mutex); }
+static void store_wake(void) { pthread_cond_broadcast(&store_changed); }
+static void store_wait(uint32_t ms) {
+    if (!ms) { pthread_cond_wait(&store_changed, &store_mutex); return; }
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (long)(ms % 1000u) * 1000000L;
+    until.tv_sec += (time_t)(ms / 1000u) + until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    pthread_cond_timedwait(&store_changed, &store_mutex, &until);
+}
+static uint64_t store_now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
+}
+static void store_sleep_ms(unsigned ms) {
+    const struct timespec pause = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
+    nanosleep(&pause, NULL);
+}
+#endif
+
+static int copy_due(const CardStore* s, uint64_t now) {
+    return s->waiting.image && (s->urgent || now - s->waiting.last_ms >= STORE_IDLE_MS ||
+                                now - s->waiting.first_ms >= STORE_LIMIT_MS);
+}
+
+/* Store the waiting copy. Called and returns with the lock held, which is let
+ * go while the file is written. */
+static void store_waiting(CardStore* s) {
+    CardCopy copy = s->waiting;
+    s->waiting.image = NULL;
+    s->waiting.sectors = 0;
+    s->storing = 1;
+    store_unlock();
+    const int ok = recomp_atomic_file_store(copy.path, copy.image, copy.size);
+    store_lock();
+    s->storing = 0;
+    s->urgent = 0;
+    free(s->finished.image);
+    s->finished = copy;
+    s->finished_result = ok ? 0 : -1;
+    ++store_stats.stores;
+    if (!ok) ++store_stats.failures;
+    store_stats.last_sectors = copy.sectors;
+    if (copy.sectors > store_stats.most_sectors) store_stats.most_sectors = copy.sectors;
+    store_wake();
+}
+
+static void store_loop(void) {
+    store_lock();
+    for (;;) {
+        const uint64_t now = store_now_ms();
+        int any = 0;
+        CardStore* due = NULL;
+        for (int i = 0; i < MAX_CARDS; ++i) {
+            any |= stores[i].waiting.image != NULL;
+            if (copy_due(&stores[i], now) &&
+                (!due || stores[i].waiting.last_ms < due->waiting.last_ms)) due = &stores[i];
+        }
+        if (due) store_waiting(due);
+        else store_wait(any ? 50u : 0u);
+    }
+}
+#ifdef _WIN32
+static unsigned __stdcall store_main(void* arg) { (void)arg; store_loop(); return 0; }
+static int start_store_thread(void) {
+    const uintptr_t thread = _beginthreadex(NULL, 0, store_main, NULL, 0, NULL);
+    if (!thread) return 0;
+    CloseHandle((HANDLE)thread);
+    return 1;
+}
+#else
+static void* store_main(void* arg) { (void)arg; store_loop(); return NULL; }
+static int start_store_thread(void) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, store_main, NULL) != 0) return 0;
+    pthread_detach(thread);
+    return 1;
+}
+#endif
+
+/* Return once no copy of this card is waiting or being stored. */
+static void wait_stored(int card) {
+    CardStore* s = &stores[card];
+    store_lock();
+    if (s->waiting.image || s->storing) {
+        const uint64_t start = store_now_ms();
+        ++store_stats.waits;
+        while (s->waiting.image || s->storing) {
+            if (store_thread != STORE_THREAD_RUNS) { store_waiting(s); continue; }
+            s->urgent = 1;
+            store_wake();
+            store_wait(50u);
+        }
+        store_stats.wait_ms += store_now_ms() - start;
+    }
+    store_unlock();
+}
+
+/* Emulation thread: take the result of a finished store into the card, as the
+ * store itself used to. A failed one leaves the card dirty for the next flush,
+ * unless a newer copy is already on its way. */
+static void collect(int card) {
+    CardStore* s = &stores[card];
+    MemCard* c = &cards[card];
+    store_lock();
+    CardCopy copy = s->finished;
+    const int result = s->finished_result;
+    const int newer = s->waiting.image || s->storing;
+    s->finished.image = NULL;
+    store_unlock();
+    if (!copy.image) return;
+    c->store_failed = result != 0;
+    if (result != 0) {
+        failed_store_card = card;
+        c->flush_result = -1;
+        if (!newer) c->dirty = 1;
+        free(copy.image);
+        return;
+    }
+    if (c->flush_result == -1) c->flush_result = 0;   /* an earlier store's */
+    if (copy.coded) {
+        const uint32_t size = (uint32_t)(copy.size - MEMCARD_SIZE);
+        uint8_t* tail = size ? (uint8_t*)malloc(size) : NULL;
+        if (tail) memcpy(tail, copy.image + MEMCARD_SIZE, size);
+        if (tail || !size) {
+            free(c->extension);
+            c->extension = tail;
+            c->extension_size = size;
+        }
+    }
+    free(copy.image);
+}
+
+static void settle(int card) {
+    wait_stored(card);
+    collect(card);
 }
 
 /* XOR checksum of bytes 0x00-0x7E, stored at 0x7F. */
@@ -253,7 +460,7 @@ static FILE* open_card(const char* path, int* missing) {
 
 void memcard_init_slots(const char* dir, const MemcardSlotConfig slots[2]) {
     if (replay_active) return;
-    for (int i = 0; i < MAX_CARDS; ++i) discard_extension(&cards[i]);
+    for (int i = 0; i < MAX_CARDS; ++i) { settle(i); discard_extension(&cards[i]); }
     memset(cards, 0, sizeof(cards));
     memcard_ensure_dir(dir);
 
@@ -305,8 +512,10 @@ void memcard_init(const char* dir) {
     memcard_init_slots(dir, both);
 }
 
+/* These two take a path, which may be a bound card's: its last copy lands first. */
 int memcard_format_file(const char* path) {
     if (!path || !path[0]) return -1;
+    for (int i = 0; i < MAX_CARDS; ++i) wait_stored(i);
     uint8_t* data = (uint8_t*)malloc(MEMCARD_SIZE);
     if (!data) return -1;
     memcard_format(data);
@@ -320,6 +529,7 @@ int memcard_summary_path(const char* path, MemcardSummary* out) {
     memset(out, 0, sizeof(*out));
     out->total_blocks = 15;
     if (!path || !path[0]) return 0;
+    for (int i = 0; i < MAX_CARDS; ++i) wait_stored(i);
 
     FILE* f = fopen(path, "rb");
     if (!f) return 0;
@@ -379,32 +589,41 @@ int memcard_write_sector(int card, int sector, const uint8_t* buf) {
     return 0;
 }
 
+/* The tail that belongs to the card as it is now. *updated is the codec's own
+ * buffer, the caller's to keep or free. 0, or a flush result. */
+static int current_tail(int card, const uint8_t** tail, uint32_t* size, uint8_t** updated) {
+    MemCard* c = &cards[card];
+    *updated = NULL;
+    *tail = c->extension;
+    *size = c->extension_size;
+    if (c->extension_read_failed || c->extension_codec_failed) return -2;
+    if (!extension_save) return 0;
+    uint8_t* made = (uint8_t*)malloc(MEMCARD_EXTENSION_MAX);
+    if (!made) return -1;
+    int count = extension_save(card, c->data, made, MEMCARD_EXTENSION_MAX);
+    if (count < 0 || (uint32_t)count > MEMCARD_EXTENSION_MAX) {
+        free(made);
+        return -2;
+    }
+    *tail = *updated = made;
+    *size = (uint32_t)count;
+    return 0;
+}
+
 void memcard_flush(int card) {
     if (card < 0 || card >= MAX_CARDS) return;
+    settle(card);
     if (!cards[card].dirty) return;
     if (cards[card].filepath[0] == '\0') return;
 
     MemCard* c = &cards[card];
-    uint8_t* updated = NULL;
-    const uint8_t* tail = c->extension;
-    uint32_t size = c->extension_size;
-    if (c->extension_read_failed || c->extension_codec_failed) {
-        c->flush_result = -2;
-        return;
-    }
-    if (extension_save) {
-        updated = (uint8_t*)malloc(MEMCARD_EXTENSION_MAX);
-        if (!updated) { c->flush_result = -1; return; }
-        int count = extension_save(card, c->data, updated, MEMCARD_EXTENSION_MAX);
-        if (count < 0 || (uint32_t)count > MEMCARD_EXTENSION_MAX) {
-            free(updated);
-            c->flush_result = -2;
-            return;
-        }
-        tail = updated;
-        size = (uint32_t)count;
-    }
+    uint8_t* updated;
+    const uint8_t* tail;
+    uint32_t size;
+    c->flush_result = current_tail(card, &tail, &size, &updated);
+    if (c->flush_result != 0) return;
     c->flush_result = publish_card(c, tail, size);
+    c->store_failed = c->flush_result != 0;
     if (c->flush_result == 0) {
         c->dirty = 0;
         if (updated) {
@@ -415,6 +634,69 @@ void memcard_flush(int card) {
         }
     }
     free(updated);
+}
+
+void memcard_flush_deferred(int card) {
+    if (card < 0 || card >= MAX_CARDS) return;
+    MemCard* c = &cards[card];
+    if (!c->dirty || c->filepath[0] == '\0') return;
+    collect(card);
+    /* The file did not take the last store: store now, so that the game gets
+     * the true answer for this sector, until a store works again. */
+    if (c->store_failed) { memcard_flush(card); return; }
+
+    uint8_t* updated;
+    const uint8_t* tail;
+    uint32_t size;
+    c->flush_result = current_tail(card, &tail, &size, &updated);
+    if (c->flush_result != 0) return;
+    uint8_t* image = card_image(c, tail, size);
+    const int coded = updated != NULL;
+    free(updated);
+    if (!image) { c->flush_result = -1; return; }
+
+    store_lock();
+    if (store_thread == STORE_THREAD_NONE)
+        store_thread = start_store_thread() ? STORE_THREAD_RUNS : STORE_THREAD_REFUSED;
+    CardCopy* w = &stores[card].waiting;
+    const uint64_t now = store_now_ms();
+    const int first = w->image == NULL;
+    if (first) w->first_ms = now;
+    else ++store_stats.skipped;
+    free(w->image);
+    w->image = image;
+    w->size = MEMCARD_SIZE + (size_t)size;
+    w->coded = coded;
+    w->last_ms = now;
+    ++w->sectors;
+    ++store_stats.sectors;
+    memcpy(w->path, c->filepath, sizeof w->path);
+    store_stats.waiting_sectors = w->sectors;
+    if (first) store_wake();   /* the thread then looks again by itself */
+    store_unlock();
+    c->dirty = 0;
+}
+
+int memcard_store_poll(void) {
+    for (int i = 0; i < MAX_CARDS; ++i) {
+        store_lock();
+        /* No thread in this process: the run of sectors ends here instead. */
+        if (store_thread == STORE_THREAD_REFUSED && copy_due(&stores[i], store_now_ms()))
+            store_waiting(&stores[i]);
+        const int finished = stores[i].finished.image != NULL;
+        store_unlock();
+        if (finished) collect(i);
+    }
+    const int failed = failed_store_card;
+    failed_store_card = -1;
+    return failed;
+}
+
+void memcard_store_stats(MemcardStoreStats* out) {
+    if (!out) return;
+    store_lock();
+    *out = store_stats;
+    store_unlock();
 }
 
 int memcard_block_files_supported(int card) {
@@ -464,6 +746,7 @@ int memcard_read_block_file(int card, const uint8_t name[20], uint8_t *dst, uint
 int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *data) {
     if (!data || !name || !name[0] || !memcard_block_files_supported(card)) return -1;
     MemCard *c = &cards[card];
+    settle(card);
     if (!replay_active && (!c->filepath[0] || c->dirty || c->extension_read_failed ||
                            c->extension_codec_failed)) return -1;
     int block = find_block_file(c->data, name, 1);
@@ -496,6 +779,14 @@ int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *da
 }
 
 void memcard_flush_all(void) {
+    /* Also an exit handler, and a signal can end the process (crash_trace.c)
+     * while this very thread holds the lock: then leave instead of hanging. */
+    int tries = 200;
+    while (!store_try_lock()) {
+        if (--tries == 0) return;
+        store_sleep_ms(10);
+    }
+    store_unlock();
     for (int i = 0; i < MAX_CARDS; i++) {
         memcard_flush(i);
     }
@@ -514,7 +805,13 @@ int memcard_debug_info(int card, const char **path_out,
     if (magic_out)   { magic_out[0] = cards[card].data[0];
                        magic_out[1] = cards[card].data[1]; }
     if (present_out) *present_out = cards[card].present;
-    if (dirty_out)   *dirty_out   = cards[card].dirty;
+    if (dirty_out) {
+        const CardStore* s = &stores[card];
+        store_lock();
+        *dirty_out = cards[card].dirty || s->waiting.image || s->storing ||
+                     (s->finished.image && s->finished_result != 0);
+        store_unlock();
+    }
     return 0;
 }
 
@@ -542,6 +839,7 @@ int memcard_import_raw(int card, const uint8_t *src) {
     if (cards[card].filepath[0] == '\0') return -1;
     /* The slot is empty because its file could not be used: leave the file. */
     if (cards[card].problem != MEMCARD_PROBLEM_NONE) return -1;
+    settle(card);
     memcpy(cards[card].data, src, MEMCARD_SIZE);
     discard_extension(&cards[card]);
     notify_extension_load(card);
@@ -557,6 +855,7 @@ int memcard_rebind_dir(const char *dir) {
     if (!dir || !dir[0] || replay_active) return -1;
     memcard_ensure_dir(dir);
     for (i = 0; i < MAX_CARDS; i++) {
+        settle(i);
         if (!cards[i].present && cards[i].filepath[0] == '\0')
             continue;
         if (bind_file(&cards[i], NULL, dir) != 0) result = -1;
@@ -571,6 +870,7 @@ int memcard_rebind_dir(const char *dir) {
 int memcard_rebind_paths(const char *path0, const char *path1) {
     int result = 0;
     if (replay_active) return -1;
+    for (int i = 0; i < MAX_CARDS; ++i) settle(i);
     if (path0 && path0[0] && bind_file(&cards[0], path0, NULL) != 0) result = -1;
     if (path1 && path1[0] && bind_file(&cards[1], path1, NULL) != 0) result = -1;
     return result;
@@ -578,6 +878,7 @@ int memcard_rebind_paths(const char *path0, const char *path1) {
 
 int memcard_rebind_path(int card, const char *path) {
     if (card < 0 || card >= MAX_CARDS || replay_active) return -1;
+    settle(card);
     const int named = path && path[0];
     if (named && bind_file(&cards[card], path, NULL) == 0) {
         /* The first flush must not fail on a missing directory (the host's
@@ -607,6 +908,7 @@ int memcard_reload_bound(void) {
     for (i = 0; i < MAX_CARDS; i++) {
         FILE *f;
         int missing;
+        settle(i);
         if (cards[i].filepath[0] == '\0') {
             discard_extension(&cards[i]);
             cards[i].present = 0;

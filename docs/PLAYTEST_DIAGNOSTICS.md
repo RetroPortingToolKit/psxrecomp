@@ -257,6 +257,11 @@ was unavailable at sampling time. Ignore its corresponding value.
 With diagnostic rings, `card_publish_count` and `card_publish_us` count
 file-backed card sector flush attempts and their total host time since the
 previous VBlank. This includes extension encoding and failed attempts.
+The time is what the game waited: the card is copied at each sector and the
+file is stored in the background once the sectors pause. In
+`card-transactions.csv`, `publish_waiting` is the number of sector writes in
+that copy, `publish_stores` the file stores so far, and `publish_skipped` the
+sector writes that needed no store of their own.
 These counters exclude other operations such as card imports.
 
 On normal close, `card-transactions.csv` contains the last 65,536 completed

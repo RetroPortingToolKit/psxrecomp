@@ -160,12 +160,15 @@ void write_card_tail() {
     try {
         std::ofstream out(recording_folder / "card-transactions.csv");
         out.exceptions(std::ios::badbit | std::ios::failbit);
-        out << "txn,slot,command,sector,end_reason,start_us,end_us,publish_row,publish_us,publish_result\n";
+        out << "txn,slot,command,sector,end_reason,start_us,end_us,publish_row,publish_us,publish_result,"
+               "publish_waiting,publish_stores,publish_skipped\n";
         auto emit = [&](const SioTxnEntry& t) {
             out << t.txn_seq << ',' << unsigned(t.slot) << ',' << unsigned(t.cmd) << ','
                 << t.sector << ',' << unsigned(t.end_reason) << ',' << t.start_us << ','
                 << t.end_us << ',' << (t.publish_row == UINT32_MAX ? -1 : int64_t(t.publish_row))
-                << ',' << t.publish_us << ',' << t.publish_result << '\n';
+                << ',' << t.publish_us << ',' << t.publish_result
+                << ',' << t.publish_waiting << ',' << t.publish_stores
+                << ',' << t.publish_skipped << '\n';
         };
         for (uint32_t i = 0; i < n; ++i)
             emit(ring[(head + SIO_TXN_CAP - n + i) % SIO_TXN_CAP]);

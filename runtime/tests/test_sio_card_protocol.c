@@ -583,6 +583,7 @@ static void test_replay_card_write_isolation(void) {
     write_midpoint = finish_replay_mid_write;
     EXPECT_EQ("handoff.write", 138, run_card_write(0, sector, data, rx));
     EXPECT_EQ("handoff.replaced-card", 0x4E, rx[137]);
+    memcard_flush_all();
     f = fopen("test_dir/card1.mcd", "rb");
     EXPECT_EQ("handoff.disk.seek", 0, f ? fseek(f, sector * 128, SEEK_SET) : -1);
     EXPECT_EQ("handoff.disk.read", 128, f ? fread(disk, 1, 128, f) : 0);
@@ -593,6 +594,7 @@ static void test_replay_card_write_isolation(void) {
     memset(data, 0x85, sizeof data);
     EXPECT_EQ("handoff.next.write", 138, run_card_write(0, sector, data, rx));
     EXPECT_EQ("handoff.next.ack", 0x47, rx[137]);
+    memcard_flush_all();   /* the sector is stored in the background */
     f = fopen("test_dir/card1.mcd", "rb");
     EXPECT_EQ("handoff.next.disk.seek", 0, f ? fseek(f, sector * 128, SEEK_SET) : -1);
     EXPECT_EQ("handoff.next.disk.read", 128, f ? fread(disk, 1, 128, f) : 0);

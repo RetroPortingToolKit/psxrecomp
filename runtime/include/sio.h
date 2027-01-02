@@ -374,9 +374,12 @@ typedef enum {
 
 typedef struct {
     uint64_t start_us, end_us;  /* monotonic host clock, zero when unavailable */
-    uint64_t publish_us;        /* synchronous sector flush including extension */
+    uint64_t publish_us;        /* time the game waited: the copy, extension included */
     uint32_t publish_row;       /* next diagnostic VBlank, UINT32_MAX outside recording */
     int32_t publish_result;     /* memcard_last_flush_result, 1 if no disk attempt */
+    uint32_t publish_waiting;   /* sector writes in the copy to be stored, this one included */
+    uint32_t publish_stores;    /* background file stores so far */
+    uint32_t publish_skipped;   /* sector writes so far that needed no store of their own */
     uint32_t txn_seq;        /* monotonic transaction id */
     uint32_t start_byte_seq; /* SIO byte ring seq at first byte of txn */
     uint32_t end_byte_seq;   /* SIO byte ring seq at last byte (inclusive) */

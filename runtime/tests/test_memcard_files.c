@@ -136,6 +136,75 @@ static void test_long_folder_names(void) {
     CHECK(read_file(CARD1, image) == MEMCARD_SIZE && !memcmp(image, before, MEMCARD_SIZE));
 }
 
+static void guest_write(int sector, uint8_t value) {
+    uint8_t bytes[MEMCARD_SECTOR_SIZE];
+    memset(bytes, value, sizeof bytes);
+    CHECK(memcard_write_sector(0, sector, bytes) == 0);
+    memcard_flush_deferred(0);
+}
+
+static int unsaved(void) {
+    int dirty = 0;
+    memcard_debug_info(0, NULL, NULL, NULL, &dirty);
+    return dirty;
+}
+
+static int poll_until_settled(void) {
+    int failed = -1;
+    for (int i = 0; i < 1000 && (failed = memcard_store_poll()) < 0 && unsaved(); ++i)
+        store_sleep_ms(10);
+    return failed;
+}
+
+/* The game's own writes reach the file as one store, newest last, and before
+ * anything else uses the card or its file. */
+static void test_background_store(void) {
+    MemcardStoreStats was, now;
+    remove(CARD1);
+    memcard_init("cards");
+    memcard_store_stats(&was);
+    for (int i = 0; i < 64; ++i) {
+        guest_write(64 + i, (uint8_t)(i + 1));
+        CHECK(memcard_last_flush_result(0) == 0);
+    }
+    CHECK(unsaved());
+    memcard_flush_all();
+    CHECK(!unsaved() && memcard_store_poll() == -1);
+    CHECK(read_file(CARD1, image) == MEMCARD_SIZE);
+    for (int i = 0; i < 64; ++i) CHECK(image[(64 + i) * MEMCARD_SECTOR_SIZE] == i + 1);
+    memcard_store_stats(&now);
+    CHECK(now.sectors - was.sectors == 64 && now.failures == was.failures);
+    CHECK((now.stores - was.stores) + (now.skipped - was.skipped) == 64);
+    CHECK(now.stores - was.stores < 64);
+
+    /* By itself, once the writes pause. */
+    guest_write(64, 0xA1);
+    CHECK(poll_until_settled() == -1 && !unsaved());
+    CHECK(read_file(CARD1, image) == MEMCARD_SIZE && image[64 * MEMCARD_SECTOR_SIZE] == 0xA1);
+
+    /* A reload and a rebind see, and leave behind, the newest card. */
+    guest_write(64, 0xA2);
+    memcard_reload_bound();
+    CHECK(cards[0].data[64 * MEMCARD_SECTOR_SIZE] == 0xA2);
+    guest_write(64, 0xA3);
+    CHECK(memcard_rebind_path(0, "cards/other.mcd") == 0);
+    CHECK(read_file(CARD1, image) == MEMCARD_SIZE && image[64 * MEMCARD_SECTOR_SIZE] == 0xA3);
+
+    /* A failed store is reported, kept for the next flush, and the writes
+     * after it get their real answer until the file can be written again. */
+    memcard_ensure_dir("cards/a-folder");
+    CHECK(memcard_rebind_path(0, "cards/a-folder") == 0);
+    guest_write(64, 0xA4);
+    CHECK(memcard_last_flush_result(0) == 0);
+    CHECK(poll_until_settled() == 0 && unsaved());
+    guest_write(64, 0xA5);
+    CHECK(memcard_last_flush_result(0) == -1 && unsaved());
+    CHECK(memcard_rebind_path(0, CARD1) == 0);
+    guest_write(64, 0xA6);
+    CHECK(memcard_last_flush_result(0) == 0 && !unsaved());
+    CHECK(read_file(CARD1, image) == MEMCARD_SIZE && image[64 * MEMCARD_SECTOR_SIZE] == 0xA6);
+}
+
 int main(void) {
     remove(CARD1);
     remove("cards/card2.mcd");
@@ -144,6 +213,7 @@ int main(void) {
     test_an_empty_file_becomes_a_card();
     test_a_card_that_cannot_be_made();
     test_long_folder_names();
+    test_background_store();
     printf("memory card files: PASS\n");
     return 0;
 }
