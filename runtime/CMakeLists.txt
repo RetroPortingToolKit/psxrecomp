@@ -1507,6 +1507,17 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     find_package(Threads REQUIRED)
     target_link_libraries(hd_texture_pack_test PRIVATE psx_texture_preload Threads::Threads)
     add_test(NAME hd_texture_pack_test COMMAND hd_texture_pack_test)
+    # Drive real MDEC, FMVHD003 workers and texture residency without a GL context.
+    add_executable(embedded_fmv_test tests/test_embedded_fmv.cpp src/gpu_embedded_fmv.cpp
+        src/gpu_fmv_hd.c src/gpu_hd_textures.cpp src/mdec.c
+        src/hd_texture_pack.cpp src/hashed_texture_pack.cpp src/crc32.c)
+    target_include_directories(embedded_fmv_test PRIVATE include ${PSX_SDL_INCLUDE_DIRS})
+    target_compile_definitions(embedded_fmv_test PRIVATE SDL_MAIN_HANDLED PSX_EMBEDDED_FMV=1
+        $<$<BOOL:${PSX_SDL3}>:PSX_SDL3=1>)
+    target_link_libraries(embedded_fmv_test PRIVATE psx_texture_preload
+        psx_texture_image_decode Threads::Threads ${PSX_SDL_LIBRARIES})
+    add_test(NAME embedded_fmv_test COMMAND embedded_fmv_test)
+
     add_executable(hashed_texture_pack_test
         tests/test_hashed_texture_pack.cpp
         src/hashed_texture_pack.cpp)

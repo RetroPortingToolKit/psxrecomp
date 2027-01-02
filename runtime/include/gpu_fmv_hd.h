@@ -1,5 +1,5 @@
 #pragma once
-/* gpu_fmv_hd -- high-definition replacement of FMV movies (24-bit MDEC frames).
+/* gpu_fmv_hd -- high-definition replacement of FMV movies (scanout and embedded RGB555).
  *
  * A pack (<exe>/fmv_hd, or PSX_FMV_HD_DIR) holds one folder per movie:
  *   index.bin   FMVHD003 header, then one sig_w x sig_h luminance signature
@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 typedef struct FmvHdIndexHeader {
-    char     magic[8];      /* "FMVHD002" */
+    char     magic[8];      /* "FMVHD003" or legacy "FMVHD002" */
     uint32_t frames;        /* source frames */
     uint32_t sig_w, sig_h;  /* signature size */
     uint32_t sub;           /* HD frames per source frame (1 = no interpolation) */
@@ -54,6 +54,19 @@ typedef struct FmvHdTimeline {
     int32_t delivered_lba;      /* last sector delivered to guest */
     uint32_t decode_serial;     /* guest MDEC colour-decode ordinal */
 } FmvHdTimeline;
+
+/* RGB555 movies drawn as textures. The guest supplies the unmodified MDEC
+ * macroblock stream. No display coordinates participate in the binding. */
+typedef struct FmvHdTile {
+    int movie, source, width, height, row_major;
+} FmvHdTile;
+int gpu_fmv_hd_has_tiles(void);
+void gpu_fmv_hd_preload_tiles(int stream_lba);
+int gpu_fmv_hd_matches_tile_size(int stream_lba, int width, int height);
+int gpu_fmv_hd_identify_tile(const uint8_t *blocks, uint32_t bytes,
+                             int stream_lba, int delivered_lba, FmvHdTile *tile);
+/* Render owner only. Pixels are valid until the next acquire. */
+int gpu_fmv_hd_tile_image(const FmvHdTile *tile, FmvHdImage *out);
 
 /* A presented 24-bit frame (32-bit BGRA, src_w x src_h, content_w useful columns or 0).
  * Returns 1 and fills *out when an HD frame replaces it. Called by the presenter. */

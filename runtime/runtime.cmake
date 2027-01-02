@@ -472,6 +472,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/present_thread.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu_gl_renderer.c
     ${PSXRECOMP_ROOT}/runtime/src/gpu_fmv_hd.c
+    ${PSXRECOMP_ROOT}/runtime/src/gpu_embedded_fmv.cpp
     ${PSXRECOMP_ROOT}/runtime/src/gl_batch_policy_lle.c
     ${PSXRECOMP_ROOT}/runtime/src/gl_batch_policy_hle.c
     ${PSXRECOMP_ROOT}/runtime/src/gl_batch_policy_select.c
@@ -1956,6 +1957,11 @@ function(psxrecomp_add_runtime_target target)
         ${generated_sources}
         ${PSXRT_EXTRAS_SOURCES}
     )
+    # Standalone GPU fixtures have neither the disc nor the MDEC pipeline.
+    set_property(SOURCE
+        "${PSXRECOMP_ROOT}/runtime/src/gpu.c"
+        "${PSXRECOMP_ROOT}/runtime/src/gpu_hd_textures.cpp"
+        APPEND PROPERTY COMPILE_DEFINITIONS PSX_EMBEDDED_FMV=1)
     if(_ov_static_present)
         psxrecomp_overlay_static_job_pool(${target})
     endif()

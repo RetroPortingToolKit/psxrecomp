@@ -1191,6 +1191,35 @@ static int rect_intersects(const DirtyRect *r, int x0, int y0, int x1, int y1) {
     return !(x1 < r->x0 || x0 > r->x1 || y1 < r->y0 || y0 > r->y1);
 }
 
+/* The movie can be the only reason for temporarily handing native VRAM
+ * to the software renderer. Do not quantize the whole presentation on
+ * return. Track touched areas, including copies and alternating buffers. */
+static DirtyRect s_movie_damage[8];
+
+static void movie_damage(int x0, int y0, int x1, int y1) {
+    /* On overflow merge into the first rectangle. Never lose coverage. */
+    DirtyRect *slot = s_movie_damage;
+    for (size_t i = 0; i < sizeof s_movie_damage / sizeof *slot; ++i) {
+        DirtyRect *r = &s_movie_damage[i];
+        if (!r->set) slot = r;
+        if (rect_intersects(r, x0, y0, x1, y1)) { slot = r; break; }
+    }
+    rect_add(slot, x0, y0, x1, y1);
+}
+
+static void movie_transfer(int sx, int sy, int dx, int dy, int w, int h) {
+    if (s_hd_native_authority != GL_HD_TEXTURE_MOVIE_ONLY) return;
+    int copied = 0;
+    for (size_t i = 0; i < sizeof s_movie_damage / sizeof *s_movie_damage; ++i) {
+        DirtyRect *r = &s_movie_damage[i];
+        if (!r->set) continue;
+        if (sx >= 0 && rect_intersects(r, sx, sy, sx+w-1, sy+h-1)) copied = 1;
+        if ((sx < 0 || !s_mask_check) && dx <= r->x0 && dy <= r->y0 &&
+            dx+w > r->x1 && dy+h > r->y1) rect_clear(r);
+    }
+    if (copied) movie_damage(dx, dy, dx+w-1, dy+h-1);
+}
+
 /* ---- exact pending-upload rect list (see s_up_rects comment) ------------- */
 static void flush_cpu_upload(void);   /* fwd: overflow flushes then re-adds */
 
@@ -2780,6 +2809,7 @@ static void flush_cpu_upload(void) {
         if (diag) s_rt_up_diag[2] += (uint64_t)w * (uint64_t)h;
         coh_record(GL_COH_FLUSH, x, y, x + w - 1, y + h - 1);
 
+        movie_transfer(-1, 0, x, y, w, h);
         /* RGBA8 staging for the hr quad draw. */
         uint64_t t0 = diag ? SDL_GetPerformanceCounter() : 0;
         for (int row = 0; row < h; row++) {
@@ -3533,7 +3563,7 @@ static void ensure_cpu(void) {
 
 static uint64_t s_scene_prims = 0;     /* frame_perf: scene primitives submitted (pre double-draw) */
 static uint64_t s_scene_prims_tex = 0; /* frame_perf: of which textured (vs flat geometry)         */
-static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
+static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured, int hd) {
     s_scene_prims++;
     int x0 = xs[0], x1 = xs[0], y0 = ys[0], y1 = ys[0];
     for (int i = 1; i < n; i++) {
@@ -3555,6 +3585,8 @@ static void mark_prim_dirty(const int *xs, const int *ys, int n, int textured) {
     if (y0 < s_area_y1) y0 = s_area_y1;
     if (x1 > s_area_x2) x1 = s_area_x2;
     if (y1 > s_area_y2) y1 = s_area_y2;
+    if (hd && s_hd_native_authority == GL_HD_TEXTURE_MOVIE_ONLY)
+        movie_damage(x0, y0, x1, y1);
     rect_add(&s_pack_dirty, x0, y0, x1, y1);
     if (s_out_scale > 1) rect_add(&s_stencil_stale, x0, y0, x1, y1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x0, y0, x1, y1);
@@ -4996,7 +5028,7 @@ static void gpu_geometry(GLenum mode, const int *xs, const int *ys,
                          const uint32_t *cs, int n, int semi) {
     flush_tex_batch();   /* flat prim: drain textured draws first (order + program) */
     flush_cpu_upload();  /* also drains flat batch if an upload was pending */
-    mark_prim_dirty(xs, ys, n, 0 /* flat */);
+    mark_prim_dirty(xs, ys, n, 0 /* flat */, 0);
     /* Sub-pixel positions only describe a 3-vertex projected triangle. */
     const int precise = s_pc_valid && mode == GL_TRIANGLES && n == 3;
 
@@ -5286,7 +5318,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             else gpu_hd_textures_note_applied();
         }
     }
-    mark_prim_dirty(xs, ys, 3, 1 /* textured */);
+    mark_prim_dirty(xs, ys, 3, 1 /* textured */, hd_tex != 0);
 
     /* Append to the textured batch. Flush first if this prim's blend/mask/twin
      * differ from the open batch, or the buffer is full. Under mask checking,
@@ -5514,6 +5546,7 @@ static void fill_segment(int x, int y, int w, int h, float r, float g, float b) 
     glClearStencil(0);
     glStencilMask(0xFF);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    movie_transfer(-1, 0, x, y, w, h);
     rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x, y, x + w - 1, y + h - 1);
 }
@@ -5613,6 +5646,7 @@ static void gpu_copy_rect(int sx,int sy,int dx,int dy,int w,int h) {
     hr_end();
     hiw_mirror_copy(sx, sy, dx, dy, w, h);   /* scratch still holds the 1x source */
 
+    movie_transfer(sx, sy, dx, dy, w, h);
     rect_add(&s_pack_dirty, dx, dy, dx + w - 1, dy + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, dx, dy, dx + w - 1, dy + h - 1);
     if (!cpu_vram_authoritative())
@@ -7449,29 +7483,47 @@ void gl_renderer_set_cpu_auth_dual(int on) {
 void gl_renderer_set_hd_texture_mode(int on) {
     /* Drain the GPU-authoritative stream before switching authority. */
     GL_RT_SYNC("set_hd_texture_mode");
-    on = on ? 1 : 0;
+    if (on != GL_HD_TEXTURE_MOVIE_ONLY) on = !!on;
     s_hd_authority_pending = 0;
     if (on && !s_hd_native_authority && s_rth_a0_open && s_raster_ok) {
-        s_hd_authority_pending = 1;
+        s_hd_authority_pending = on;
         return;
     }
     if (on == s_hd_native_authority) return;
+    int resume_gpu = 0;
     if (s_raster_ok) {
         flush_flat_batch(); flush_tex_batch(); flush_cpu_upload(); hiw_flush_queue();
-        if (on) ensure_cpu();
-        else {
+        if (on == GL_HD_TEXTURE_MOVIE_ONLY && s_hd_native_authority) {
+            /* Closing a regular texture session during a movie must
+             * discard all old pack pixels before tracking movie bounds. */
+            gl_renderer_restage_vram_after_savestate();
+        } else if (on) ensure_cpu();
+        else if (s_hd_native_authority == GL_HD_TEXTURE_MOVIE_ONLY &&
+                 !s_depth24_skip_up && !ctx_depth24()) {
+            for (size_t i = 0; i < sizeof s_movie_damage / sizeof *s_movie_damage; ++i) {
+                const DirtyRect *r = &s_movie_damage[i];
+                if (r->set) up_add(r->x0, r->y0, r->x1, r->y1);
+            }
+            flush_cpu_upload();
+            /* Repack from the preserved surface before the next sample
+             * or guest readback. Its other pixels may differ from SW VRAM. */
+            rect_add(&s_pack_dirty, 0, 0, VRAM_W - 1, VRAM_H - 1);
+            resume_gpu = !s_cpu_auth_dual;
+        } else {
             /* Return GPU authority only after replacing the presentation
              * image with native VRAM; an HD frame must never be read back. */
             gl_renderer_restage_vram_after_savestate();
         }
     }
+    memset(s_movie_damage, 0, sizeof s_movie_damage);
     s_hd_native_authority = on;
     /* An A0 still streaming keeps its hold (s_rth_a0_open): the context was
      * just taken above, and eligibility keeps it until the commit. */
     /* Smooth motion restarts its lists: their draws resolve textures under
      * the authority they were recorded in. */
 
-    s_gpu_dirty = 0; rect_clear(&s_cpu_dirty);
+    s_gpu_dirty = resume_gpu; rect_clear(&s_cpu_dirty);
+    if (resume_gpu) rect_add(&s_cpu_dirty, 0, 0, VRAM_W - 1, VRAM_H - 1);
     if (on) s_selected_bank_tex = 0;
 }
 
@@ -12257,7 +12309,7 @@ static void rtb_init(uint16_t *vram) {
     if (s_rth_on) s_rth_vram_pub = vram;
     s_rth_a0_open = 0;   /* a reset abandons an incomplete A0 */
     glb_init(vram);
-    if (s_hd_authority_pending) gl_renderer_set_hd_texture_mode(1);
+    if (s_hd_authority_pending) gl_renderer_set_hd_texture_mode(s_hd_authority_pending);
     if (s_rth_on && !rt_held()) rth_rebind_vram(s_rth_vram_priv);
 }
 static void rtb_set_scale(int sc) { GL_RT_SYNC("set_scale"); glb_set_scale(sc); }
@@ -12389,7 +12441,7 @@ static void hd_note_exec(int op, int x, int y, int w, int h, int sx, int sy) {
 /* After the upload/draw it follows, in command order, against s_vram. */
 static void rtb_vram_upload_open(int open) {
     s_rth_a0_open = open;
-    if (!open && s_hd_authority_pending) gl_renderer_set_hd_texture_mode(1);
+    if (!open && s_hd_authority_pending) gl_renderer_set_hd_texture_mode(s_hd_authority_pending);
     /* gpu.c streams the payload into its array and reads it back for
      * mask-checked words: under HD authority take the context so that array
      * holds every earlier native draw, and keep it until the commit

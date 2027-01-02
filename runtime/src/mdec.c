@@ -664,6 +664,9 @@ static void append_color_macroblock(const int16_t *crblk, const int16_t *cbblk,
 static volatile uint32_t g_mdec_decode_count = 0;
 uint32_t mdec_get_decode_count(void) { return g_mdec_decode_count; }
 
+static MdecRgb555Observer s_rgb555_observer;
+void mdec_set_rgb555_observer(MdecRgb555Observer observer) { s_rgb555_observer = observer; }
+
 static void execute_decode(void) {
     uint32_t pos = 0;
     uint32_t end = mdec.input_count;
@@ -709,6 +712,9 @@ static void execute_decode(void) {
     /* FMV detector: stamp colour (15/24-bit) decodes only — streamed video.
      * The 4/8-bit luma path above is texture decompression, not video. */
     mdec_last_color_decode_cycle = psx_cycle_count;
+    if (s_rgb555_observer && mdec.output_depth == 3 && !mdec.output_signed &&
+        mdec.output_size && mdec.output_size == mdec.decode_macroblocks * 512u)
+        s_rgb555_observer(mdec.output, mdec.output_size);
     trace_event(MDEC_EVT_DECODE_DONE, mdec.output_size);
 }
 

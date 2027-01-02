@@ -1,4 +1,7 @@
 #include "psx_path_utf8.h"
+#ifdef PSX_EMBEDDED_FMV
+#include "gpu_embedded_fmv.hpp"
+#endif
 #include "gpu_hd_textures.h"
 #include "gpu_gl_renderer.h"
 #include "hd_texture_pack.h"
@@ -8,7 +11,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <vector>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -363,6 +365,19 @@ void dump_query(const HdTextureDrawQuery& query, int semi) {
 }
 }
 
+// Standalone graphics fixtures do not link the MDEC subsystem.
+#ifndef PSX_EMBEDDED_FMV
+namespace embedded_fmv {
+constexpr bool enabled() { return false; }
+constexpr bool armed() { return false; }
+}
+#endif
+
+static int hd_mode(bool textures) {
+    if (textures) return 1;
+    return embedded_fmv::armed() ? GL_HD_TEXTURE_MOVIE_ONLY : 0;
+}
+
 static int configure_pack(const char* root, int replacements,
                           int dump, char* error, size_t capacity) {
     if (error && capacity) error[0] = 0;
@@ -472,7 +487,7 @@ static int configure_pack(const char* root, int replacements,
         }
         /* This also flushes all queued users before old replacement textures
          * and pixel leases may be destroyed. */
-        gl_renderer_set_hd_texture_mode(next->replacements || next->dump);
+        gl_renderer_set_hd_texture_mode(hd_mode(next->replacements || next->dump));
         gl_renderer_clear_hd_texture_cache();
         session = std::move(next); ++generation;
         HashedTexturePackInfo info{};
@@ -522,7 +537,7 @@ extern "C" void gpu_hd_textures_set_fallback(const char* root) {
 }
 extern "C" void gpu_hd_textures_shutdown(void) {
     fallback_root.clear();
-    gl_renderer_set_hd_texture_mode(0);
+    gl_renderer_set_hd_texture_mode(hd_mode(false));
     gl_renderer_clear_hd_texture_cache();
     session.reset(); ++generation;
 }
@@ -542,7 +557,7 @@ extern "C" void gpu_hd_textures_set_dump_enabled(int enabled) {
             session->dump_error = error; session->dump_failed = true; return;
         }
     }
-    gl_renderer_set_hd_texture_mode(session->replacements || enabled);
+    gl_renderer_set_hd_texture_mode(hd_mode(session->replacements || enabled));
     session->dump = enabled != 0;
     session->dump_failed = false;
 }
@@ -556,7 +571,7 @@ extern "C" void gpu_hd_textures_toggle_preview(void) {
 extern "C" int gpu_hd_textures_native_preview(void) { return session && session->native_preview; }
 extern "C" int gpu_hd_textures_replacements_enabled(void) { return session && session->replacements; }
 extern "C" int gpu_hd_textures_dump_enabled(void) { return session && session->dump; }
-extern "C" int gpu_hd_textures_active(void) { return session && (session->replacements || session->dump); }
+extern "C" int gpu_hd_textures_active(void) { return embedded_fmv::armed() || (session && (session->replacements || session->dump)); }
 extern "C" void gpu_hd_textures_get_diag(GpuHdTextureDiag* out) {
     if (!out) return;
     *out = {};
@@ -596,10 +611,19 @@ extern "C" void gpu_hd_textures_note_gl_cache(int eviction) {
 }
 extern "C" void gpu_hd_textures_bind_vram(const uint16_t* vram) { native_vram = vram; }
 extern "C" void gpu_hd_textures_suppress_dumps(int on) { dumps_suppressed = on != 0; }
-extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) { native_vram = vram; gpu_hd_textures_reset_tracking(); }
+extern "C" void gpu_hd_textures_set_vram(const uint16_t* vram) {
+    native_vram = vram;
+#ifdef PSX_EMBEDDED_FMV
+    embedded_fmv::attach(vram != nullptr);
+#endif
+    gpu_hd_textures_reset_tracking();
+}
 extern "C" void gpu_hd_textures_reset_tracking(void) {
+    if (session || embedded_fmv::enabled()) gl_renderer_clear_hd_texture_cache();
+#ifdef PSX_EMBEDDED_FMV
+    embedded_fmv::reset();
+#endif
     if (!session) return;
-    gl_renderer_clear_hd_texture_cache();
     session->compositions.clear(); session->composition_bytes = 0;
     session->copy_pending = false;
     hd_texture_pack_reset_tracking(session->beetle);
@@ -611,6 +635,10 @@ extern "C" void gpu_hd_textures_begin_upload(int x, int y, int width, int height
     gpu_hd_textures_invalidate(x, y, width, height);
 }
 extern "C" void gpu_hd_textures_begin_copy(int sx, int sy, int dx, int dy, int width, int height) {
+#ifdef PSX_EMBEDDED_FMV
+    embedded_fmv::begin_copy(sx, sy, dx, dy, width, height,
+                             session && session->replacements && session->hashed_count);
+#endif
     if (!session || !native_vram) return;
     session->copy_pending = false;
     if (width < 1 || width > 1024 || height < 1 || height > 512) { gpu_hd_textures_reset_tracking(); return; }
@@ -623,6 +651,9 @@ extern "C" void gpu_hd_textures_begin_copy(int sx, int sy, int dx, int dy, int w
     session->copy_pending |= carried;
 }
 extern "C" void gpu_hd_textures_end_copy(void) {
+#ifdef PSX_EMBEDDED_FMV
+    embedded_fmv::end_copy(native_vram);
+#endif
     if (!session || !session->copy_pending) return;
     session->copy_pending = false;
     hd_texture_pack_end_copy(session->beetle, native_vram, kVramWords);
@@ -666,6 +697,9 @@ extern "C" int gpu_hd_textures_residency_load(const uint8_t* data, size_t size) 
                                                size - kResidencyHeader);
 }
 extern "C" void gpu_hd_textures_invalidate(int x, int y, int width, int height) {
+#ifdef PSX_EMBEDDED_FMV
+    embedded_fmv::invalidate(x, y, width, height);
+#endif
     if (!session || width < 1 || height < 1) return;
     if (width > 1024 || height > 512) { gpu_hd_textures_reset_tracking(); return; }
     hd_texture_pack_invalidate(session->beetle, x & 1023, y & 511, width, height);
@@ -686,6 +720,9 @@ static void readmit(const LearnedRects::Rect& r) {
 }
 extern "C" void gpu_hd_textures_track_upload(int x, int y, int width, int height,
                                              const uint16_t* words) {
+#ifdef PSX_EMBEDDED_FMV
+    embedded_fmv::uploaded(x, y, width, height, native_vram);
+#endif
     (void)words;
     if (!session || !native_vram || width < 1 || width > 1024 || height < 1 || height > 512) return;
     if (width == 1024 && height == 512) { gpu_hd_textures_reset_tracking(); return; }
@@ -805,6 +842,39 @@ static int acquire_beetle(const HdTextureDrawQuery& query, GpuHdTextureImage* im
     image->alpha_mode = match.entry.palette_hash == HD_TEXTURE_PALETTE_INDEXED ? 5 : 1;
     return 1;
 }
+#ifdef PSX_EMBEDDED_FMV
+/* A copy inherits a replacement only for a complete, unambiguous C16
+ * upload. Require the post-mask destination (including STP) to have its
+ * exact pack hash. Source and destination writes revoke the placement. */
+int embedded_fmv::acquire_still(const StillCopy& s, int bx, int by, int semi,
+                                GpuHdTextureImage *out) {
+    if (!session || !session->replacements || !session->hashed_count || !native_vram) return 0;
+    const int px = std::min(s.sx & ~63, 768), py = s.sy & 256;
+    const int u = s.sx - px, v = s.sy - py;
+    const int limits[] = {u, v, u + s.w - 1, v + s.h - 1};
+    HdTextureDrawQuery q{};
+    if (!make_query(256 | (py >> 4) | (px >> 6), 0, 0, limits, 0, q)) return 0;
+    HashedTextureMatch match{};
+    size_t n = 0;
+    if (hashed_texture_pack_match_parts(session->hashed, &q, semi, &match, 1, &n) !=
+        HD_TEXTURE_LOOKUP_FOUND || n != 1) return 0;
+    const auto& key = match.key;
+    if (key.kind != HASHED_TEXTURE_UPLOAD || key.depth != 2 ||
+        key.source_width_words != s.w || key.source_height != s.h ||
+        key.width != s.w || key.height != s.h || match.origin_u != u || match.origin_v != v ||
+        match.clip_width != s.w || match.clip_height != s.h ||
+        hashed_texture_hash_rect(native_vram, kVramWords, s.x, s.y, s.w, s.h) != key.source_hash) return 0;
+    std::unique_ptr<Lease> lease;
+    if (!acquire_hashed(q, semi, out, true, lease)) { *out = {}; return 0; }
+    out->origin_u = s.x - bx;
+    out->origin_v = s.y - by;
+    out->generation = generation;
+    out->lease = lease.release();
+    ++session->diag.ready_draws;
+    return 1;
+}
+#endif
+
 static int acquire_draw(uint16_t tp, uint16_t cx, uint16_t cy,
                                             const int limits[4], uint32_t window,
                                             int semi, GpuHdTextureImage* image, bool allow_gl_cache) {
@@ -833,7 +903,12 @@ extern "C" int gpu_hd_textures_acquire_draw(uint16_t tp, uint16_t cx, uint16_t c
 }
 extern "C" int gpu_hd_textures_acquire_gl_draw(uint16_t tp, uint16_t cx, uint16_t cy,
     const int limits[4], uint32_t window, int semi, GpuHdTextureImage* image) {
-    return acquire_draw(tp, cx, cy, limits, window, semi, image, true);
+    const int hit = acquire_draw(tp, cx, cy, limits, window, semi, image, true);
+#ifdef PSX_EMBEDDED_FMV
+    if (!hit && embedded_fmv::enabled() && !gpu_hd_textures_native_preview())
+        return embedded_fmv::acquire(tp, limits, window, semi, native_vram, generation, image);
+#endif
+    return hit;
 }
 extern "C" void gpu_hd_textures_release_image(GpuHdTextureImage* image) {
     if (!image) return;

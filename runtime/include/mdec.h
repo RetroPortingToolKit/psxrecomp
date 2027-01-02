@@ -7,6 +7,9 @@
 extern "C" {
 #endif
 
+/* Guest-thread observer. The borrowed bytes expire on return. */
+typedef void (*MdecRgb555Observer)(const uint8_t *, uint32_t);
+void mdec_set_rgb555_observer(MdecRgb555Observer observer);
 void mdec_init(void);
 uint32_t mdec_read(uint32_t addr);
 void mdec_write(uint32_t addr, uint32_t value);

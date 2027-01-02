@@ -74,6 +74,8 @@ static uint64_t s_cur_since = 0;          /* guest cycle at the last source-fram
 static FmvHdTimeline s_last_timeline;
 static int s_have_timeline;
 static uint64_t s_hd_frames = 0, s_queries = 0, s_misses = 0;
+static uint8_t *s_tile_pixels;
+static size_t s_tile_cap;
 static uint8_t *s_shown = NULL;           /* copy of the presented HD frame */
 static size_t s_shown_cap = 0;
 static int s_shown_w = 0, s_shown_h = 0;
@@ -323,6 +325,7 @@ void gpu_fmv_hd_shutdown(void) {
     if (s_cond) SDL_DestroyCond(s_cond);
     if (s_mutex) SDL_DestroyMutex(s_mutex);
     s_cond = NULL; s_mutex = NULL;
+    free(s_tile_pixels); s_tile_pixels = NULL; s_tile_cap = 0;
     free(s_shown); s_shown = NULL;
     s_shown_cap = s_decoded_bytes = s_index_bytes = 0;
     s_shown_w = s_shown_h = s_nmovies = s_init = s_stopping = 0;
@@ -374,6 +377,156 @@ static Slot *slot_for(int movie, int frame, int request) {
     s->movie = movie; s->frame = frame; s->state = 1; s->used = ++s_clock;
     SDL_CondSignal(s_cond);
     return s;
+}
+
+/* Only bound, smaller-than-display sources on a single texture page. */
+static int tile_eligible(const Movie *m) {
+    const FmvHdIndexHeader *h = &m->h;
+    return m->bound_stream && h->src_w && h->src_w <= 256 &&
+        h->src_h && h->src_h <= 256 && h->sig_w <= h->src_w && h->sig_h <= h->src_h &&
+        h->disp_w >= h->src_w && h->disp_h >= h->src_h &&
+        (h->disp_w > h->src_w || h->disp_h > h->src_h);
+}
+
+int gpu_fmv_hd_has_tiles(void) {
+    init_once();
+    if (s_enabled)
+        for (int i = 0; i < s_nmovies; ++i)
+            if (tile_eligible(&s_movies[i])) return 1;
+    return 0;
+}
+
+int gpu_fmv_hd_matches_tile_size(int stream_lba, int width, int height) {
+    if (!s_enabled || width <= 0 || width > 256 || height <= 0 || height > 256) return 0;
+    int count = 0;
+    for (int i = 0; i < s_nmovies; ++i) {
+        const Movie *m = &s_movies[i];
+        if (tile_eligible(m) && m->h.src_w == (unsigned)width && m->h.src_h == (unsigned)height &&
+            stream_lba >= m->h.stream_lba_lo && stream_lba <= m->h.stream_lba_hi)
+            ++count;
+    }
+    return count == 1;
+}
+
+/* Bound search work and tolerate half a second of decoder lag at 2x. */
+enum { TILE_LOOKBACK = 8, TILE_MAX_LAG_SECTORS = 75 };
+
+/* Queue subframe zero only. A seek can hide the initial decode latency,
+ * but cannot establish a match or authorize a draw. */
+static void queue_tiles(int movie, int first) {
+    const FmvHdIndexHeader *h = &s_movies[movie].h;
+    SDL_LockMutex(s_mutex);
+    for (int i = first; i < (int)h->frames && i < first + FMV_RING / 4; ++i)
+        slot_for(movie, i * (int)h->sub, 1);
+    SDL_UnlockMutex(s_mutex);
+}
+
+void gpu_fmv_hd_preload_tiles(int stream_lba) {
+    if (!s_enabled || stream_lba < 0) return;
+    int match = -1;
+    for (int i = 0; i < s_nmovies; ++i) {
+        const Movie *m = &s_movies[i];
+        if (!tile_eligible(m) || stream_lba < m->h.stream_lba_lo ||
+            stream_lba > m->h.stream_lba_hi) continue;
+        if (match >= 0) return;
+        match = i;
+    }
+    if (match >= 0) queue_tiles(match, 0);
+}
+
+/* MDEC emits complete 16x16 macroblocks, including padding. Some uploaders
+ * consume columns, others rows. Retain the successful layout for VRAM proof. */
+static void tile_signature(const uint8_t *blocks, const FmvHdIndexHeader *h,
+                           int rows, uint8_t *out) {
+    const unsigned w = h->src_w, height = h->src_h;
+    const unsigned nx = (w + 15) / 16, ny = (height + 15) / 16;
+    for (unsigned j = 0; j < h->sig_h; ++j) {
+        unsigned top = j * height / h->sig_h, bottom = (j + 1) * height / h->sig_h;
+        for (unsigned i = 0; i < h->sig_w; ++i) {
+            unsigned left = i * w / h->sig_w, right = (i + 1) * w / h->sig_w;
+            unsigned sum = 0;
+            for (unsigned y = top; y < bottom; ++y)
+                for (unsigned x = left; x < right; ++x) {
+                    unsigned mb = rows ? y / 16 * nx + x / 16 : x / 16 * ny + y / 16;
+                    unsigned at = 2 * (mb * 256 + (y & 15) * 16 + (x & 15));
+                    unsigned p = blocks[at] | (unsigned)blocks[at + 1] << 8;
+                    sum += (77 * (p & 31) + 150 * ((p >> 5) & 31) + 29 * ((p >> 10) & 31)) >> 5;
+                }
+            *out++ = (uint8_t)(sum / ((right - left) * (bottom - top)));
+        }
+    }
+}
+
+/* The CD reader can run ahead of the decoder. Only consider already
+ * delivered starts from this SetLoc, at most eight frames / 0.5 s at 2x.
+ * Keep full precision: rounding the mean first loses subtle motion. */
+int gpu_fmv_hd_identify_tile(const uint8_t *blocks, uint32_t bytes,
+                             int stream_lba, int delivered_lba, FmvHdTile *tile) {
+    if (!s_enabled || !blocks || !tile || stream_lba < 0 || delivered_lba < stream_lba)
+        return 0;
+    int found = 0;
+    for (int m = 0; m < s_nmovies; ++m) {
+        const Movie *movie = &s_movies[m];
+        const FmvHdIndexHeader *h = &movie->h;
+        if (!tile_eligible(movie) || stream_lba < h->stream_lba_lo ||
+            stream_lba > h->stream_lba_hi ||
+            ((h->src_w + 15) / 16) * ((h->src_h + 15) / 16) * 512 != bytes) continue;
+        int lo = 0, hi = (int)h->frames;
+        while (lo < hi) {
+            int mid = lo + (hi - lo) / 2;
+            if (movie->frame_lbas[mid] <= delivered_lba) lo = mid + 1;
+            else hi = mid;
+        }
+        const unsigned n = h->sig_w * h->sig_h;
+        unsigned best = FMV_ACCEPT_GLOBAL * n + 1;
+        int frame = -1, layout = 0;
+        for (int rows = 0; rows < 2; ++rows) {
+            uint8_t sig[64 * 64];
+            tile_signature(blocks, h, rows, sig);
+            /* When identical poses repeat, prefer the latest delivered
+             * start. Never look ahead to a sector the guest has not read. */
+            for (int i = lo - 1; i >= 0 && i >= lo - TILE_LOOKBACK; --i) {
+                if (delivered_lba - movie->frame_lbas[i] > TILE_MAX_LAG_SECTORS) break;
+                const uint8_t *ref = movie->sigs + (size_t)i * n;
+                unsigned error = 0;
+                for (unsigned k = 0; k < n; ++k) error += (unsigned)abs(sig[k] - ref[k]);
+                if (error < best) { best = error; frame = i; layout = rows; }
+            }
+        }
+        if (frame < 0) continue;
+        if (found) return 0; /* multiple movies with overlapping stream keys */
+        found = 1;
+        *tile = (FmvHdTile){m, frame, (int)h->src_w, (int)h->src_h, layout};
+    }
+    if (!found) return 0;
+    queue_tiles(tile->movie, tile->source);
+    return 1;
+}
+
+int gpu_fmv_hd_tile_image(const FmvHdTile *tile, FmvHdImage *out) {
+    if (!s_enabled || !out || !tile || tile->movie < 0 || tile->movie >= s_nmovies)
+        return 0;
+    const Movie *m = &s_movies[tile->movie];
+    if (tile->source < 0 || (unsigned)tile->source >= m->h.frames) return 0;
+    int frame = tile->source * (int)m->h.sub;
+    SDL_LockMutex(s_mutex);
+    Slot *slot = slot_for(tile->movie, frame, 1);
+    int ok = 0;
+    if (slot && slot->state == 2 && slot->rgba) {
+        /* Do not return a worker-owned pointer across the mutex boundary. */
+        size_t count = (size_t)slot->w * slot->h * 4;
+        if (count > s_tile_cap) {
+            uint8_t *next = (uint8_t *)realloc(s_tile_pixels, count);
+            if (next) { s_tile_pixels = next; s_tile_cap = count; }
+        }
+        if (count <= s_tile_cap) {
+            memcpy(s_tile_pixels, slot->rgba, count);
+            *out = (FmvHdImage){s_tile_pixels, slot->w, slot->h, 0};
+            ok = 1;
+        }
+    }
+    SDL_UnlockMutex(s_mutex);
+    return ok;
 }
 
 static unsigned s_dbg_best = ~0u;
