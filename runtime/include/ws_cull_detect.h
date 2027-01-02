@@ -62,6 +62,114 @@ static inline int psx_ws_cull_is_slt_imm(uint32_t w, const uint32_t *set, int n)
     return psx_ws_cull_imm_in(w & 0xFFFFu, set, n);
 }
 
+/* ---- Loop bounds ----------------------------------------------------------
+ * `for (x = 0; x < 320; x += 16)` ends with the same compare as a reject:
+ *
+ *          addiu v, x, 16
+ *          move  x, v
+ *          slti  v, x, W
+ *          bnez  v, top
+ *
+ * Widening that one runs extra passes, and the loop then writes past whatever
+ * it fills (Vigilante 8's screen fade builds 2 * 20 * 15 tiles in a buffer of
+ * exactly that size). A projected X is loaded or computed from a vertex. It is
+ * never the loop's own counter, so the compare is a loop bound, and stays
+ * vanilla, when
+ *   - its result decides whether the loop goes round again, and
+ *   - the compared value is a register that this loop only ever moves on by a
+ *     constant (through copies and 16-bit narrowing as well).
+ * The search reaches PSX_WS_LOOP_REACH words each way, so the recompiler (whole
+ * function) and the interpreter (window) give the same answer. */
+#define PSX_WS_LOOP_REACH 120
+
+/* The register an instruction writes, 0 for none that matters here. */
+static inline uint32_t psx_ws_insn_dest(uint32_t w) {
+    uint32_t op = w >> 26, rt = (w >> 16) & 0x1Fu;
+    if (op == 0x00u) {
+        uint32_t fn = w & 0x3Fu;
+        return fn == 0x08u || (fn >= 0x18u && fn <= 0x1Bu) ? 0u : (w >> 11) & 0x1Fu;
+    }
+    if (op == 0x01u) return (rt & 0x10u) ? 31u : 0u;                /* bltzal, bgezal */
+    if (op == 0x03u) return 31u;                                    /* jal */
+    if (op >= 0x08u && op <= 0x0Fu) return rt;                      /* immediate forms */
+    if (op >= 0x10u && op <= 0x13u) return (w & 0x02000000u) || ((w >> 21) & 0x1Cu) ? 0u : rt;
+    return op >= 0x20u && op <= 0x26u ? rt : 0u;                    /* loads */
+}
+
+/* Index a PC-relative branch or `j` at words[i] goes to; -1 when it is neither. */
+static inline int psx_ws_branch_target(const uint32_t *words, int i, uint32_t base_pc) {
+    uint32_t w = words[i], op = w >> 26;
+    if (op == 0x02u)
+        return (int)(((w & 0x03FFFFFFu) << 2) - (base_pc & 0x0FFFFFFCu)) / 4;
+    if (op == 0x01u || (op >= 0x04u && op <= 0x07u))
+        return i + 1 + (int)(int16_t)(uint16_t)w;
+    return -1;
+}
+
+/* Follow `reg`, as it stands before words[at], back to the value it had on entry
+ * to the pass that starts at `top`. Returns the register that held it, with the
+ * constants added on the way in *step, or 0 when anything else went into it. */
+static inline uint32_t psx_ws_loop_origin(const uint32_t *words, int top, int at,
+                                          uint32_t reg, int32_t *step) {
+    *step = 0;
+    for (int i = at - 1; reg && i >= top; i--) {
+        uint32_t w = words[i], op = w >> 26, fn = w & 0x3Fu;
+        uint32_t rs = (w >> 21) & 0x1Fu, rt = (w >> 16) & 0x1Fu;
+        if (psx_ws_insn_dest(w) != reg) continue;
+        if (op == 0x08u || op == 0x09u) {                           /* addi, addiu */
+            *step += (int32_t)(int16_t)(uint16_t)w;
+            reg = rs;
+        } else if (op == 0x00u && (fn == 0x21u || fn == 0x25u) && (!rs || !rt)) {
+            reg = rs | rt;                                          /* move */
+        } else if (op == 0x00u && (fn == 0x00u || fn == 0x02u || fn == 0x03u) &&
+                   ((w >> 6) & 0x1Fu) == 16u) {
+            reg = rt;                                               /* sll, srl, sra 16 */
+        } else if (op == 0x0Cu && (w & 0xFFFFu) == 0xFFFFu) {
+            reg = rs;                                               /* andi 0xFFFF */
+        } else {
+            return 0;
+        }
+    }
+    return reg;
+}
+
+/* Is the slti/sltiu at words[idx] the bound of a counted loop? */
+static inline int psx_ws_is_loop_bound(const uint32_t *words, int n, int idx,
+                                       uint32_t base_pc) {
+    int lo = idx > PSX_WS_LOOP_REACH ? idx - PSX_WS_LOOP_REACH : 0;
+    int hi = n - idx > PSX_WS_LOOP_REACH ? idx + PSX_WS_LOOP_REACH : n - 1;
+    uint32_t flag = (words[idx] >> 16) & 0x1Fu, x = (words[idx] >> 21) & 0x1Fu;
+    int top = -1, last = -1;
+    for (int b = idx + 1; flag && b <= idx + 3 && b < hi; b++) {
+        uint32_t w = words[b], op = w >> 26;
+        if ((op == 0x04u || op == 0x05u) && (w & 0x03FF0000u) == (flag << 21)) {
+            int to = psx_ws_branch_target(words, b, base_pc);
+            if (op == 0x05u && to <= idx) {                         /* bnez flag, top */
+                top = to;
+                last = b + 1;
+            } else if (op == 0x04u && to > b) {                     /* beqz flag, out */
+                for (int k = b + 1; k < hi && k < to; k++) {
+                    int back = psx_ws_branch_target(words, k, base_pc);
+                    if (back >= lo && back <= idx) { top = back; last = k + 1; }
+                }
+            }
+            break;
+        }
+        if (psx_ws_insn_dest(w) == flag) break;
+    }
+    if (top < lo) return 0;
+    int32_t step;
+    x = psx_ws_loop_origin(words, top, idx, x, &step);
+    if (!x) return 0;
+    int counts = 0;
+    for (int i = top; i <= last; i++) {
+        if (psx_ws_insn_dest(words[i]) != x) continue;
+        if (psx_ws_loop_origin(words, top, i + 1, x, &step) != x) return 0;
+        counts |= step != 0;
+    }
+    return counts;
+}
+
 /* Screen-extent signature over an instruction window: at least one W compare
  * AND one H compare (slti or sltiu). Pure — identical verdicts on the
  * recompiler's full-function scan and the runtime's ±window scan. */

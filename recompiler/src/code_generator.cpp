@@ -2078,7 +2078,9 @@ std::string CodeGenerator::translate_instruction_core_body(uint32_t addr, uint32
     // than culled at the 320 boundary. Same shape as an explicit range_site but
     // applied by signature — no per-address list. (Reached only when the addr is
     // not already an explicit cull site, which returns above.)
-    if (ws_auto_cull_func_ && (opcode == 0x0B || opcode == 0x0A)) {  // sltiu / slti
+    // The bound of a counted loop has the same shape and stays vanilla.
+    if (ws_auto_cull_func_ && (opcode == 0x0B || opcode == 0x0A) &&  // sltiu / slti
+        !ws_cull_loop_pcs_.count(addr)) {
         uint16_t uimm = get_imm16_u(instr);
         if (psx_ws_cull_imm_in(uimm, config_.ws_cull_w_imms.data(),
                                (int)config_.ws_cull_w_imms.size())) {
@@ -3873,8 +3875,10 @@ int CodeGenerator::detect_cull_bltz_sites(const ControlFlowGraph& cfg) {
     // addresses (ws_cull_detect.h idioms 2/3). Only meaningful when the
     // function already qualified (ws_auto_cull_func_). Build a contiguous word
     // image over the function range (same approach as detect_backdrop_windows)
-    // so the structural classifier sees cross-block context.
+    // so the structural classifier sees cross-block context. The same image
+    // tells which width compares only bound a counted loop (ws_cull_loop_pcs_).
     ws_cull_bltz_pcs_.clear();
+    ws_cull_loop_pcs_.clear();
     if (!ws_auto_cull_func_) return 0;
     uint32_t lo = cfg.function_start, hi = cfg.function_end;
     if (hi <= lo || (hi - lo) > 0x40000u) return 0;   // sanity bound
@@ -3885,11 +3889,17 @@ int CodeGenerator::detect_cull_bltz_sites(const ControlFlowGraph& cfg) {
         words.push_back(io.has_value() ? *io : 0u);
     }
     int n = (int)words.size();
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < n; i++) {
+        const uint32_t pc = lo + (uint32_t)i * 4u;
         if (psx_ws_cull_bltz_here(words.data(), n, i,
                                   config_.ws_cull_w_imms.data(),
                                   (int)config_.ws_cull_w_imms.size()))
-            ws_cull_bltz_pcs_.insert(lo + (uint32_t)i * 4u);
+            ws_cull_bltz_pcs_.insert(pc);
+        else if (psx_ws_cull_is_slt_imm(words[i], config_.ws_cull_w_imms.data(),
+                                        (int)config_.ws_cull_w_imms.size()) &&
+                 psx_ws_is_loop_bound(words.data(), n, i, lo))
+            ws_cull_loop_pcs_.insert(pc);
+    }
     return (int)ws_cull_bltz_pcs_.size();
 }
 

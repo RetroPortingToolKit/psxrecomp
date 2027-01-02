@@ -745,6 +745,59 @@ void bltz_precedence_with_auto_screen_x(bool overlay_mode) {
           "bltz_sites wins over screen_x_sites under auto_screen_x");
 }
 
+// The bound of a counted loop has the shape of a right-edge reject. Widening it
+// runs extra passes that write past what the loop fills (Vigilante 8's screen
+// fade builds 2 * 20 * 15 tiles in a buffer of exactly that size).
+void loop_bounds_stay_vanilla(bool overlay_mode) {
+    constexpr uint32_t kHeight = 0x288200F0u;      // slti v0,a0,0xF0 (the signature)
+    constexpr uint32_t kBnezTop = 0x14400000u;     // bnez v0,...
+    const auto widened = [&](const std::vector<uint32_t>& words) {
+        PSXRecomp::CodeGenConfig config{};
+        config.overlay_mode = overlay_mode;
+        config.ws_auto_screen_x_cull = true;
+        config.ws_cull_w_imms = {0x140u};
+        config.ws_cull_h_imms = {0xF0u};
+        return has_text(generate_words(words, config).full_code, "psx_ws_cull_slti");
+    };
+    const auto back = [](uint32_t branch, int words) {
+        return branch | static_cast<uint16_t>(-words);
+    };
+    // x + 16 through another register, as in the fade's tile loop.
+    check(!widened({0x00009021u,                   // move  s2,zero
+                    0x26420010u,                   // top: addiu v0,s2,16
+                    0xA4720000u,                   // sh    s2,0(v1)
+                    0x00409021u,                   // move  s2,v0
+                    0x2A420140u,                   // slti  v0,s2,0x140
+                    back(kBnezTop, 5), 0x24630028u,
+                    kHeight, 0x03E00008u, 0u}),
+          "a loop over x with a fixed step keeps its bound");
+    // A 16-bit counter, moved on in the delay slot.
+    check(!widened({0x00102400u,                   // top: sll  a0,s0,16
+                    0x00042403u,                   // sra   a0,a0,16
+                    0x28820140u,                   // slti  v0,a0,0x140
+                    back(kBnezTop, 4), 0x26100001u,
+                    kHeight, 0x03E00008u, 0u}),
+          "a 16-bit loop counter keeps its bound");
+    // Tested at the top, closed by `j`.
+    check(!widened({0x2A020140u,                   // top: slti v0,s0,0x140
+                    0x10400004u, 0u,               // beqz  v0,out
+                    0xA4700000u,                   // sh    s0,0(v1)
+                    0x08004000u, 0x26100010u,      // j top; addiu s0,s0,16
+                    kHeight, 0x03E00008u, 0u}),
+          "a loop that is tested at its top keeps its bound");
+    // Real rejects: a loaded X in a loop over vertices, and one outside a loop.
+    check(widened({0x84900000u,                    // top: lh s0,0(a0)
+                   0x2A020140u,                    // slti  v0,s0,0x140
+                   back(kBnezTop, 3), 0x24840004u,
+                   kHeight, 0x03E00008u, 0u}),
+          "a loaded X is still a reject inside a loop");
+    check(widened({0x26100010u,                    // addiu s0,s0,16
+                   0x2A020140u,                    // slti  v0,s0,0x140
+                   0x10400002u, 0u, 0u,            // beqz  v0,out
+                   kHeight, 0x03E00008u, 0u}),
+          "a compare outside a loop is still a reject");
+}
+
 void guarded_nclip_branches() {
     PSXRecomp::CodeGenConfig config{};
     config.ws_cull_nclip_exact_sites.insert(kBase);
@@ -1151,6 +1204,8 @@ int main(int argc, char** argv) {
     sxy_runtime_math();
     bltz_precedence_with_auto_screen_x(false);
     bltz_precedence_with_auto_screen_x(true);
+    loop_bounds_stay_vanilla(false);
+    loop_bounds_stay_vanilla(true);
     guarded_nclip_branches();
 
     sxy_read_sites();

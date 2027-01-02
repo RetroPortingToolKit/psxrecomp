@@ -353,6 +353,10 @@ runtime interpreter use, so the verdict cannot drift. Knowing that 22 of Tomba's
 functions are already handled without any per-address list is the most useful
 thing to learn before hand-listing anything.
 
+A width compare that only ends a counted loop (`for (x = 0; x < 320; x += 16)`)
+looks the same but is never widened or proposed: extra passes write past what
+the loop fills.
+
 **bias/range pairs**, the masked-u16 X window:
 
 ```

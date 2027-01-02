@@ -53,6 +53,7 @@ static void board_native_required(CPUState *cpu, uint32_t pc) {
 #endif
 #include "gpu.h"   /* psx_ws_is_backdrop_site / psx_ws_backdrop_x (interp hook) */
 #include "ws_backdrop_detect.h"  /* shared backdrop-window detector (auto_backdrop) */
+#include "ws_cull_detect.h"      /* psx_ws_is_loop_bound (auto_screen_x) */
 #include "lockstep.h"
 #include "starvation_ring.h"
 #include "fntrace.h"  /* fntrace_is_game_started / fntrace_mark_game_started */
@@ -813,7 +814,10 @@ static int ws_cull_site(uint32_t pc) {
     int n = 0;
     for (uint32_t a = lo; a + 4u <= hi && n < (int)(2 * WIN + 1); a += 4u)
         words[n++] = fetch_word(a);
-    int flag = psx_ws_func_has_screen_cull(words, n);
+    /* The bound of a counted loop has the same shape as a reject. Widening it
+     * makes the loop write past what it fills (ws_cull_detect.h). */
+    int flag = psx_ws_func_has_screen_cull(words, n) &&
+               !psx_ws_is_loop_bound(words, n, (int)((phys - lo) / 4u), lo);
     cache[slot].pc = pc; cache[slot].gen = g_dirty_ram_code_gen;
     cache[slot].word = fetch_word(phys); cache[slot].flag = (int8_t)flag;
     return flag;

@@ -217,11 +217,24 @@ WsScanResult scan_widescreen(const PS1Executable& exe,
     if (out.w_imms.empty() || out.h_imms.empty()) return out;   // nothing to key off
 
     // ---- pass 2: screen-extent funnels (auto_screen_x coverage) ------------
+    // A width compare that only bounds a counted loop is never widened, so a
+    // function that has no other one is not covered either.
+    auto loop_bound = [](const auto& fw, size_t i) {
+        return psx_ws_is_loop_bound(fw.words.data(), static_cast<int>(fw.words.size()),
+                                    static_cast<int>(i), fw.addr) != 0;
+    };
     for (const auto& fw : fns) {
-        if (psx_ws_cull_scan(fw.words.data(), static_cast<int>(fw.words.size()),
-                             out.w_imms.data(), static_cast<int>(out.w_imms.size()),
-                             out.h_imms.data(), static_cast<int>(out.h_imms.size())))
-            out.extent_funcs.push_back(fw.addr);
+        if (!psx_ws_cull_scan(fw.words.data(), static_cast<int>(fw.words.size()),
+                              out.w_imms.data(), static_cast<int>(out.w_imms.size()),
+                              out.h_imms.data(), static_cast<int>(out.h_imms.size())))
+            continue;
+        for (size_t i = 0; i < fw.words.size(); ++i)
+            if (psx_ws_cull_is_slt_imm(fw.words[i], out.w_imms.data(),
+                                       static_cast<int>(out.w_imms.size())) &&
+                !loop_bound(fw, i)) {
+                out.extent_funcs.push_back(fw.addr);
+                break;
+            }
     }
     const std::set<uint32_t> extent(out.extent_funcs.begin(), out.extent_funcs.end());
 
@@ -323,7 +336,7 @@ WsScanResult scan_widescreen(const PS1Executable& exe,
             bool keyed = false;
             for (uint32_t wi : out.w_imms)
                 if (uimm_of(w) == wi) keyed = true;
-            if (!keyed) continue;
+            if (!keyed || loop_bound(fw, i)) continue;
             const uint32_t pc = fw.addr + static_cast<uint32_t>(i * 4);
             bool already = false;
             for (const auto& c : out.candidates)

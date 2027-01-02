@@ -61,6 +61,7 @@ set(PSXRECOMP_CODEGEN_HASH_SRCS
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/include/function_analysis.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/include/basic_block.h
     ${PSXRECOMP_CODEGEN_HASH_ROOT}/recompiler/include/code_generator.h
+    ${PSXRECOMP_CODEGEN_HASH_ROOT}/runtime/include/ws_cull_detect.h
 
     # --- Root policy ------------------------------------------------------------
     # compile_overlays.py decides which captured PCs become walk roots, alias

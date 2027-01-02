@@ -1031,10 +1031,48 @@ static void test_cull_window(void) {
     CHECK(g_psx_ws_cull_window_n == 0, "window sites cleared");
 }
 
+/* auto_screen_x: a loaded X is rejected at the widened edge, the bound of a
+ * counted loop is not moved (ws_cull_edge_codegen_test covers the same pair in
+ * native code). */
+static void test_auto_screen_x_loop_bound(void) {
+    static const uint32_t tiles[] = {
+        0x26420010u,            /* top: addiu v0,s2,16 */
+        0xA4720000u,            /* sh    s2,0(v1) */
+        0x00409021u,            /* move  s2,v0 */
+        0x2A420140u,            /* slti  v0,s2,0x140 */
+        0x1440FFFBu, 0u,        /* bnez  v0,top */
+        0x288200F0u };          /* slti  v0,a0,0xF0: the height compare */
+    static const uint32_t verts[] = {
+        0x84920000u,            /* top: lh s2,0(a0) */
+        0x24840004u, 0u,
+        0x2A420140u, 0x1440FFFBu, 0u, 0x288200F0u };
+    const uint32_t w = 0x140u, h = 0xF0u, loop = CODE + 0x400, real = CODE + 0xC00;
+    CPUState cpu;
+    memset(&cpu, 0, sizeof cpu);
+    memset(test_ram, 0, sizeof test_ram);
+    for (int i = 0; i < 7; i++) {
+        put_word(loop + 4u * (uint32_t)i, tiles[i]);
+        put_word(real + 4u * (uint32_t)i, verts[i]);
+    }
+    gpu_ws_set_cull_imms(&w, 1, &h, 1);
+    gpu_ws_set_auto_hooks(1, 0);
+    for (int m = 0; m <= 53; m += 53) {
+        gpu_ws_set_margin_override(m);
+        cpu.gpr[18] = 336;
+        CHECK(load(&cpu, real + 12, verts[3]) == (m ? 1u : 0u), "loaded X, m=%d", m);
+        CHECK(load(&cpu, loop + 12, tiles[3]) == 0u, "loop bound moved, m=%d", m);
+        cpu.gpr[18] = 304;
+        CHECK(load(&cpu, loop + 12, tiles[3]) == 1u, "last tile dropped, m=%d", m);
+    }
+    gpu_ws_set_margin_override(0);
+    gpu_ws_set_auto_hooks(0, 0);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) s_capture_path = argv[1];
     test_store();
     test_helpers();
+    test_auto_screen_x_loop_bound();
     test_interpreter();
     test_screen_x_precedence();
     test_screen_x_bgez_hi();

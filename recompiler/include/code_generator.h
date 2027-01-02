@@ -513,6 +513,10 @@ private:
     // lists it. Cleared per function.
     std::set<uint32_t> ws_cull_bltz_pcs_;
 
+    // Width compares of the current function that end a counted loop instead of
+    // rejecting a primitive (psx_ws_is_loop_bound). auto_screen_x leaves them alone.
+    std::set<uint32_t> ws_cull_loop_pcs_;
+
     // True iff the function's instruction stream contains both a screen-width
     // reject (`sltiu …,0x140` or `…,0x141`) and a screen-height reject
     // (`sltiu …,0xE0` or `…,0xF1`) — the uniform GTE per-vertex trivial-reject.
@@ -529,7 +533,8 @@ private:
     // Populate ws_backdrop_sites_ from the shared psx_ws_find_backdrop_windows()
     // detector over this function's instruction words; returns the window count.
     int detect_backdrop_windows(const ControlFlowGraph& cfg);
-    // Populate ws_cull_bltz_pcs_ (LEFT-edge funnel bltz addresses) for the
+    // Populate ws_cull_bltz_pcs_ (LEFT-edge funnel bltz addresses) and
+    // ws_cull_loop_pcs_ (width compares that only bound a loop) for the
     // current function; no-op unless ws_auto_cull_func_ is set.
     int detect_cull_bltz_sites(const ControlFlowGraph& cfg);
 
