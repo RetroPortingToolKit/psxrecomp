@@ -281,10 +281,87 @@ void check_unsettled_ownership() {
     if (open) std::fprintf(stderr, "  %d of 400 generated programs left open\n", open);
 }
 
+// The same kind of program with data behind it (#1130, Micro Machines V3): a
+// call that never returns runs on into the data, and a seed names a data word.
+// Every word looks like some instruction to a walk that does not ask.
+void check_data_is_not_code() {
+    using PSXRecomp::FunctionAnalyzer;
+    const size_t text = 2048u;
+    const uint32_t jr_ra = 0x03E00008u, addiu = 0x24420001u;
+    const uint32_t code_words = 0x140u, data_words = 0x4000u;
+    const uint32_t quit = kLoad + 0x480u, last = kLoad + 0x4F0u,
+                   data = kLoad + code_words * 4u;
+    uint32_t state = 11300u;
+    auto random = [&]() {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    int holes = 0, missing = 0, open = 0, order = 0;
+    size_t owned = 0;
+    for (int program = 0; program < 40; program++) {
+        auto image = make_exe_buffer((code_words + data_words) * 4u);
+        auto put = [&](uint32_t pc, uint32_t word) { put32(image, text + pc - kLoad, word); };
+        // The program above, often enough that no stray branch settles it.
+        std::vector<uint32_t> seeds = {last}, functions = {last, quit};
+        for (uint32_t a = kLoad + 0x100u; a < quit; a += 0x40u) {
+            const uint32_t back = a + 0x10u, t = a + 0x20u, far = a + 0x28u;
+            put(a, beqz(a, far));
+            put(a + 0x8u, jr_ra);
+            put(back, jal(t));
+            put(back + 0x8u, jr_ra);
+            put(t, jr_ra);
+            put(far, jump(back));
+            seeds.push_back(a);
+            functions.insert(functions.end(), {a, back, t, far});
+        }
+        put(quit, jump(quit));                 // for (;;);
+        put(last, addiu);
+        put(last + 0x4u, jal(quit));           // the data follows its delay slot
+        put(last + 0x8u, 0u);
+        for (uint32_t i = 0; i < data_words; i++) {
+            uint32_t word = (random() << 12) ^ random();
+            // Calls and jumps that stay inside the image, as in a real one.
+            if (word >> 27 == 1u) word = (word & 0xFC000000u) |
+                ((kLoad >> 2) & 0x03FFFFFFu) + (word & (data_words - 1u));
+            put32(image, text + (code_words + i) * 4u, word);
+        }
+        put(last + 0xCu, 0xFFFFFFFFu);
+        const auto exe = parse(image);
+        seeds.push_back(data + random() % data_words * 4u);
+        const std::vector<uint32_t> reversed(seeds.rbegin(), seeds.rend());
+        for (bool guard : {false, true}) {
+            FunctionAnalyzer analyzer(exe);
+            const auto result = analyzer.analyze_exact_entries(seeds, {}, {}, guard);
+            const Bodies b = bodies(result);
+            for (const auto& [start, end] : b.range)
+                for (uint32_t pc = start; pc < end; pc += 4u)
+                    holes += !FunctionAnalyzer::is_valid_mips_word(*exe.read_word(pc));
+            for (uint32_t entry : functions)
+                missing += !b.range.count(entry) && !b.alias.count(entry);
+            owned += result.exact_reachable_pcs.size();
+            uint32_t previous_end = 0;
+            for (const auto& [start, end] : b.range) {
+                open += start < previous_end;
+                previous_end = end;
+            }
+            order += !same_partition(result, analyzer.analyze_exact_entries(
+                reversed, {}, {}, guard));
+        }
+    }
+    CHECK(holes == 0, "no function covers a word that is not an instruction");
+    CHECK(missing == 0, "the program in front of the data keeps every function");
+    CHECK(open == 0, "functions beside data do not overlap");
+    CHECK(order == 0, "data does not make the partition depend on seed order");
+    CHECK(owned < 80u * 256u, "data is not walked as code");
+    std::printf("data: %d unsupported words owned, %zu words owned in 80 runs\n",
+                holes, owned);
+}
+
 }  // namespace
 
 int main() {
     check_unsettled_ownership();
+    check_data_is_not_code();
     if (failures) {
         std::fprintf(stderr, "ownership_convergence_test: %d failure(s)\n", failures);
         return 1;
