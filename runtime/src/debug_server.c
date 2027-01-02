@@ -9437,6 +9437,8 @@ static void handle_frame_perf(int id, const char *json)
     double tex_frac = 0.0; gl_renderer_perf_prim_split(&tex_frac);
     uint64_t br[9]; extern void gl_renderer_batch_diag(uint64_t out[9]);
     gl_renderer_batch_diag(br);
+    uint64_t ctr[3];
+    gl_renderer_center_diag(ctr);   /* since boot, not per sampled frame */
     send_fmt("{\"id\":%d,\"ok\":true,\"samples\":%d,\"wide_frames\":%d,\"frames_4_3\":%d,"
              "\"tex_frac\":%.3f,\"ws_ablate\":%d,"
              "\"batch_diag\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu],"
@@ -9449,7 +9451,8 @@ static void handle_frame_perf(int id, const char *json)
              "\"mirror_gpu_ms_avg\":%.3f,\"mirror_gpu_ms_max\":%.3f,\"canon_gpu_ms_avg\":%.3f,"
              "\"mirror_passes_avg\":%.1f,\"mirror_pass_us\":%.3f,"
              "\"cpu_flush_ms_avg\":%.3f,\"cpu_wide_ms_avg\":%.3f,\"batches_avg\":%.1f,"
-             "\"wide_sets_avg\":%.1f,\"fbo_creates_avg\":%.2f},"
+             "\"wide_sets_avg\":%.1f,\"fbo_creates_avg\":%.2f,"
+             "\"center_copies\":%llu,\"center_rows\":%llu,\"center_rows_kept\":%llu},"
              "\"a4_3\":{\"n\":%d,\"total_ms_avg\":%.3f,\"emu_cpu_ms_avg\":%.3f,"
              "\"scene_gpu_ms_avg\":%.3f,\"scene_gpu_ms_max\":%.3f,\"present_gpu_ms_avg\":%.3f,"
              "\"prims_avg\":%.0f,\"per_prim_us\":%.3f,"
@@ -9464,6 +9467,8 @@ static void handle_frame_perf(int id, const char *json)
              (int)wide[0], wide[1], wide[3], wide[5], wide[6], wide[7], wide[9], wpp,
              wide[10], wide[11], wcanon, wide[12], wmpp,
              wide[13], wide[14], wide[15], wide[16], wide[17],
+             (unsigned long long)ctr[0], (unsigned long long)ctr[1],
+             (unsigned long long)ctr[2],
              (int)n43[0], n43[1], n43[3], n43[5], n43[6], n43[7], n43[9], npp,
              n43[13], n43[15]);
 }

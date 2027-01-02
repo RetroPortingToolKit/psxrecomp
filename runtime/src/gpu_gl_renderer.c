@@ -1116,6 +1116,9 @@ static int wide_index(GLuint fbo) {
  * decisions ask the presented surface, not the live view state. */
 static int s_wide_viewed[WIDE_MAX_SURF];
 static int wide_surface_center_is_canonical(GLuint fbo);
+static void ctr_mark(int i, int x0, int y0, int x1, int y1);   /* see s_ctr_stale */
+static void ctr_mark_rows(int i, int y0, int y1);
+static void ctr_mark_all(int i);
 static void wide_note_viewed(void) {
     const int i = wide_index(g_wide_cur);
     if (i >= 0) s_wide_viewed[i] = view_enabled;
@@ -1142,10 +1145,12 @@ static void wst_clear(int i) { s_wst_x0[i] = s_wst_y0[i] = s_wst_x1[i] = s_wst_y
  * apart, canonical VRAM px) into surface `fbo`, shifted by dx and stretched
  * by (scale, centre) exactly as GEO_VS/TEX_VS do; check: the mask check it
  * was drawn under (checked draws keep the stencil equal to alpha). The bbox
- * is widened by 2 px each way for sub-pixel positions and line quads. */
+ * is widened by 2 px each way for sub-pixel positions and line quads. Any
+ * mirror draw, checked or not, may paint the centre too, so its rows are
+ * spliced from the canonical surface again (ctr_mark_rows). */
 static void wst_note_draw(GLuint fbo, const float *v, int n, int stride,
                           int dx, float scale, float centre, int check) {
-    if (check || n <= 0) return;
+    if (n <= 0) return;
     int i = wide_index(fbo);
     if (i < 0) return;
     float lo = v[0], hi = v[0], ylo = v[1], yhi = v[1];
@@ -1154,6 +1159,8 @@ static void wst_note_draw(GLuint fbo, const float *v, int n, int stride,
         if (x < lo) lo = x; if (x > hi) hi = x;
         if (y < ylo) ylo = y; if (y > yhi) yhi = y;
     }
+    ctr_mark_rows(i, (int)floorf(ylo) - 2, (int)ceilf(yhi) + 2);
+    if (check) return;
     if (scale != 1.0f) {   /* monotonic in x: transform the ends */
         float t[2] = { lo, hi };
         for (int k = 0; k < 2; k++) {
@@ -1358,6 +1365,54 @@ static int present_dirty_test(int x0, int y0, int x1, int y1) {
     return 0;
 }
 
+/* ---- which canonical tiles each native-wide centre still has to take ------
+ * wide_blit_center copies the canonical 4:3 columns over a wide surface's
+ * centre before every read of that surface. A tile row whose canonical pixels
+ * and whose centre pixels have both stayed put since that surface's last copy
+ * already holds what the copy would write, so only the rows marked here are
+ * copied. Per surface, one bit per 16x16 canonical tile. A bit is set by
+ * every write to either side:
+ *   canonical (hr) surface, for all surfaces (i < 0): draws, uploads and
+ *     copies (coh_record), fills per wrapped segment (fill_segment), the
+ *     24-bit exit clear (depth24_clear_skipped_fb), render-pass rollback and
+ *     restore (pass_journal_rollback, transaction_restore_ex);
+ *   the surface's own centre: mirror draws (wst_note_draw), the full-width
+ *     overlay rect (gpu_flat_rect), clears (glb_wide_clear), feedback copies
+ *     (glb_wide_feedback_rect), a render pass's restored band;
+ *   everything, when what a tile maps to changes: a new surface, a new centre
+ *     offset, a new scale or canonical surface (dyn_apply, init), a new
+ *     high-resolution tile (hiw_alloc_tile), the mirror-ablation probe.
+ * Cleared only by the copy itself. Presents do not clear it: a surface shown
+ * later still owes its copy. It is host state about GL surfaces: nothing here
+ * is guest-visible, saved or part of the netplay state. */
+static uint64_t s_ctr_stale[WIDE_MAX_SURF][PRES_ROWS];
+static uint64_t s_ctr_splices, s_ctr_rows, s_ctr_rows_kept;   /* see gl_renderer_center_diag */
+
+static void ctr_mark(int i, int x0, int y0, int x1, int y1) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= VRAM_W) x1 = VRAM_W - 1;
+    if (y1 >= VRAM_H) y1 = VRAM_H - 1;
+    if (x0 > x1 || y0 > y1) return;
+    const uint64_t mask = (~0ull << (x0 / PRES_TILE)) & (~0ull >> (63 - x1 / PRES_TILE));
+    for (int ty = y0 / PRES_TILE; ty <= y1 / PRES_TILE; ty++) {
+        if (i >= 0) { s_ctr_stale[i][ty] |= mask; continue; }
+        for (int k = 0; k < WIDE_MAX_SURF; k++) s_ctr_stale[k][ty] |= mask;
+    }
+}
+static void ctr_mark_rows(int i, int y0, int y1) {
+    if (i >= 0) ctr_mark(i, 0, y0, VRAM_W - 1, y1);
+}
+static void ctr_mark_all(int i) { ctr_mark(i, 0, 0, VRAM_W - 1, VRAM_H - 1); }
+/* A canonical draw's clipped bbox. A line quad, a seam-expanded edge (up to 1
+ * px) and the sample shift reach past the integer bbox, never past the draw
+ * area's scissor. */
+static void ctr_mark_draw(int x0, int y0, int x1, int y1) {
+    x0 -= 2; y0 -= 2; x1 += 2; y1 += 2;
+    ctr_mark(-1, x0 < s_area_x1 ? s_area_x1 : x0, y0 < s_area_y1 ? s_area_y1 : y0,
+             x1 > s_area_x2 ? s_area_x2 : x1, y1 > s_area_y2 ? s_area_y2 : y1);
+}
+
 static void present_force_consumed(void) {
     if (s_force_present_remaining > 0)
         s_force_present_remaining--;
@@ -1494,6 +1549,9 @@ static void coh_record(int kind, int x0, int y0, int x1, int y1) {
     if (kind == GL_COH_FLUSH || kind == GL_COH_FILL ||
         kind == GL_COH_COPY || kind == GL_COH_DRAW)
         present_dirty_rect(x0, y0, x1, y1, 1);
+    /* Fills mark their wrapped segments themselves (fill_segment). */
+    if (kind == GL_COH_DRAW) ctr_mark_draw(x0, y0, x1, y1);
+    else if (kind == GL_COH_FLUSH || kind == GL_COH_COPY) ctr_mark(-1, x0, y0, x1, y1);
 }
 
 uint64_t gl_renderer_coh_total(void) {
@@ -3321,6 +3379,7 @@ static const HiwTile *hiw_alloc_tile(int nx0, int nx1, unsigned drop) {
     nt->x0 = nx0; nt->x1 = nx1; nt->tex = tex; nt->rb = rb; nt->fbo = fbo;
     s_hiw_n = n + 1;
     s_hiw_grows++;
+    ctr_mark_all(-1);   /* the centres now read this tile */
     rebuild_target_stencil_tiled(fbo, W, H, 0, 0, W, H);
     fprintf(stdout, "psxrecomp: GL high-resolution window x=[%d,%d) at %dx: %dx%d "
             "(%llu MiB; %d tile%s)\n", nx0, nx1, S, W, H,
@@ -5474,6 +5533,7 @@ static void gpu_flat_rect(int x,int y,int w,int h,uint16_t c555,int semi) {
             wide_stencil_ready();
             hiw_flush_queue();   /* windowed: queued wide mirrors land first */
             if (!s_mask_check) wst_add(wide_index(g_wide_cur), 0, y, g_wide_w, y + h);
+            ctr_mark_rows(wide_index(g_wide_cur), y, y + h - 1);
             hr_begin(0);
             gl_perf_mirror_begin();
             wide_flat_rect_direct(0, y, g_wide_w, h, c555, semi);
@@ -5514,6 +5574,7 @@ static void fill_segment(int x, int y, int w, int h, float r, float g, float b) 
     glClearStencil(0);
     glStencilMask(0xFF);
     glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    ctr_mark(-1, x, y, x + w - 1, y + h - 1);
     rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
     if (!cpu_vram_authoritative()) rect_add(&s_cpu_dirty, x, y, x + w - 1, y + h - 1);
 }
@@ -6090,6 +6151,7 @@ static void depth24_clear_skipped_fb(void) {
         s_gpu_dirty = 1; /* The clear must reach an immediate CPU read too. */
     }
     present_dirty_rect(x0, y0, x1, y1, 1);
+    ctr_mark(-1, x0, y0, x1, y1);
     rect_clear(&s_d24_skip_fb);
 }
 
@@ -6775,6 +6837,7 @@ static int init_gpu_raster(void) {
         s_wide_viewed[i] = 0;
     }
     g_wide_w = 0; g_wide_off = 0; g_wide_cur = 0; g_wide_cur_base = 0;
+    ctr_mark_all(-1);
 
     s_raster_ok = 1;
     dyn_context_ready();
@@ -7715,6 +7778,7 @@ static GLuint wide_fbo_for(int base_x) {
             s_wide_base[i] = base_x;
             s_dyn_wide_y0[i] = s_dyn_wide_y1[i] = 0;   /* nothing presented yet */
             wst_clear(i);   /* colour and stencil cleared together */
+            ctr_mark_all(i);
             return s_wide_fbo[i];
         }
     }
@@ -7746,6 +7810,7 @@ static void glb_wide_configure(int wide_w, int offset) {
                                            : gpu_ws_local_split_source_width();
     if (wide_w <= 0) { wide_free_all(); g_wide_w = 0; g_wide_off = 0; s_cw_wide_ms += cw_ms() - t0; return; }
     if (wide_w != g_wide_w) { wide_free_all(); s_wide_refused_logged = 0; }
+    if (offset != g_wide_off) ctr_mark_all(-1);   /* the centre moved */
     g_wide_w = wide_w;
     g_wide_off = offset;
     s_cw_wide_ms += cw_ms() - t0;
@@ -7782,6 +7847,7 @@ static void glb_wide_clear(int base_x, int y, int h, uint16_t color) {
     if (y0 < 0) y0 = 0;
     if (y1 > H) y1 = H;
     if (y1 <= y0) return;
+    ctr_mark_rows(wide_index(fbo), y, y + h - 1);
     float r, g, b;
     c5_to_float(color, &r, &g, &b);
     float a = (color >> 15) & 1 ? 1.0f : 0.0f;
@@ -7948,6 +8014,7 @@ static void glb_wide_feedback_rect(int src_base, int src_x, int src_y, int dst_x
     p_glUseProgram(0);
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
     wst_add(wide_index(g_wide_cur), dl, dst_y, dl + w, dst_y + h);
+    ctr_mark_rows(wide_index(g_wide_cur), dst_y, dst_y + h - 1);
 }
 
 /* Present source: read the wide FBO for the displayed buffer (base_x) into the
@@ -8026,6 +8093,7 @@ static int glb_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh,
     for (int i = 0; i < WIDE_MAX_SURF; i++)
         if (s_wide_fbo[i] && s_wide_base[i] == base_x) { fbo = s_wide_fbo[i]; break; }
     if (!fbo) return 0;
+    flush_flat_batch();  /* its rows are marked already: land it before they are copied */
     flush_tex_batch();
     flush_cpu_upload();
     hiw_flush_queue();   /* windowed: queued wide mirrors */
@@ -8335,7 +8403,8 @@ int gl_renderer_perf_latest_gpu(double *scene_ms, double *present_ms,
 
 /* Native-wide mirror ablation (perf attribution): see s_ws_ablate. */
 void gl_renderer_set_ws_ablate(int mode) {
-    GL_RT_SYNC("set_ws_ablate"); s_ws_ablate = (mode >= 0 && mode <= 3) ? mode : 0; }
+    GL_RT_SYNC("set_ws_ablate"); s_ws_ablate = (mode >= 0 && mode <= 3) ? mode : 0;
+    ctr_mark_all(-1);   /* a probe mode draws where nothing is marked */ }
 int  gl_renderer_get_ws_ablate(void)     { return s_ws_ablate; }
 
 /* Retired temporal-presentation ABI. These entry points never allocate,
@@ -8694,6 +8763,7 @@ static void pass_journal_rollback(void) {
         pass_blit(j->hr_fbo, s_hr_fbo, 0, 0, x * S, y * S, w * S, h * S,
                   GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         pass_blit(j->raw_fbo, s_raw_fbo, 0, 0, x, y, w, h, GL_COLOR_BUFFER_BIT);
+        ctr_mark(-1, x, y, x + w - 1, y + h - 1);
     }
     render_pass_journal_rollback(&s_pj_cpu, s_vram, VRAM_W);
 }
@@ -8807,7 +8877,9 @@ static void transaction_restore_ex(int keep_color) {
               s_pass_w * S, s_pass_h * S, hr_bits);
     pass_blit(s_pb_raw_fbo, s_raw_fbo, 0, 0, s_pass_x, s_pass_y, s_pass_w,
               s_pass_h, GL_COLOR_BUFFER_BIT);
+    ctr_mark(-1, s_pass_x, s_pass_y, s_pass_x + s_pass_w - 1, s_pass_y + s_pass_h - 1);
     if (s_pb_wide_src && s_pb_wide_src == pass_wide_fbo_for(s_pass_x)) {
+        ctr_mark_rows(wide_index(s_pb_wide_src), s_pass_y, s_pass_y + s_pass_h - 1);
         pass_blit(s_pb_wide_fbo, s_pb_wide_src, 0, 0, 0, s_pass_y * S,
                   g_wide_w * S, s_pass_h * S, hr_bits);
         /* The backed-up stencil may predate a rebuild inside the pass. */
@@ -10985,18 +11057,67 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
                                  WS_SHUTTER_OPEN_FULL, 0, 0);
 }
 
+/* Cumulative centre copies: out[0] copies asked for, out[1] native rows
+ * copied, out[2] native rows already current and left alone (out[1] + out[2]
+ * = the whole VRAM height per copy). */
+void gl_renderer_center_diag(uint64_t out[3]) {
+    GL_RT_SYNC("center_diag");
+    out[0] = s_ctr_splices; out[1] = s_ctr_rows; out[2] = s_ctr_rows_kept;
+}
+
+/* Native rows [y0, y1) of the centre copy, from the tile `in` or from every
+ * source that holds the columns (see wide_blit_center). */
+static void wide_blit_center_rows(GLuint wide_fbo, int base_x, int native_w,
+                                  const HiwTile *in, GLbitfield bits, int y0, int y1) {
+    int S = s_out_scale;
+    /* Colour only: the centre's stencil is left behind (see s_wst_*). */
+    wst_add(wide_index(wide_fbo), g_wide_off, y0, g_wide_off + native_w, y1);
+    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, wide_fbo);
+    glDisable(GL_SCISSOR_TEST);
+    if (!s_hiw) {
+        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
+        p_glBlitFramebuffer(base_x * S, y0 * S, (base_x + native_w) * S, y1 * S,
+                            g_wide_off * S, y0 * S, (g_wide_off + native_w) * S, y1 * S,
+                            bits, GL_NEAREST);
+        return;
+    }
+    /* Windowed high-resolution mode: the centre comes from a tile at S (grown
+     * to it on first sight). Columns no tile holds are the 1x surface,
+     * upscaled; tiles overwrite the columns they hold. */
+    int cx0 = base_x, cx1 = base_x + native_w, R = s_hr_scale;
+    if (!in) {
+        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
+        p_glBlitFramebuffer(cx0 * R, y0 * R, cx1 * R, y1 * R,
+                            g_wide_off * S, y0 * S, (g_wide_off + native_w) * S, y1 * S,
+                            bits, GL_NEAREST);
+    }
+    for (int t = 0; t < s_hiw_n; t++) {
+        const HiwTile *T = in ? in : &s_hiw_t[t];
+        int h0 = cx0 > T->x0 ? cx0 : T->x0, h1 = cx1 < T->x1 ? cx1 : T->x1;
+        if (h1 > h0) {
+            p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, T->fbo);
+            p_glBlitFramebuffer((h0 - T->x0) * S, y0 * S, (h1 - T->x0) * S, y1 * S,
+                                (g_wide_off + h0 - cx0) * S, y0 * S,
+                                (g_wide_off + h1 - cx0) * S, y1 * S,
+                                bits, GL_NEAREST);
+        }
+        if (in) break;
+    }
+}
+
 /* Native-wide fast path: authoritatively copy the canonical 4:3 framebuffer
- * into the wide surface's CENTRE columns [g_wide_off, g_wide_off+native_w) for
- * the displayed Y band, so the per-prim mirror could skip every centre-only
- * prim (the dominant native-wide GPU saving). The reveal margins were already
- * produced by the mirror; this leaves them untouched. One FBO->FBO blit,
- * x-translated by the reveal offset. No-op when s_wide_fast is off (then the
- * mirror drew the full surface, as before). Shared by both present paths. */
+ * into the wide surface's CENTRE columns [g_wide_off, g_wide_off+native_w), so
+ * the per-prim mirror could skip every centre-only prim (the dominant
+ * native-wide GPU saving). The reveal margins were already produced by the
+ * mirror; this leaves them untouched. FBO->FBO blits, x-translated by the
+ * reveal offset. No-op when s_wide_fast is off (then the mirror drew the full
+ * surface, as before). Shared by both present paths, which land every queued
+ * draw and upload first. */
 static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h) {
     if (!wide_surface_center_is_canonical(wide_fbo) || g_wide_w <= 0) return;
     int native_w = g_wide_w - 2 * g_wide_off;
-    if (native_w <= 0) return;
-    int S = s_out_scale;
+    const int wi = wide_index(wide_fbo);
+    if (native_w <= 0 || wi < 0) return;
     (void)disp_y; (void)disp_h;
     /* The mask's bits (stencil bit 1) of the centre are not copied (a
      * depth-stencil blit costs the CPU milliseconds on macOS): the mask takes
@@ -11004,55 +11125,36 @@ static void wide_blit_center(GLuint wide_fbo, int base_x, int disp_y, int disp_h
      * high-resolution tiles are the exception: there the centre comes from
      * tiles and the bits travel with it. */
     const GLbitfield bits = GL_COLOR_BUFFER_BIT | (s_bcls_on && s_hiw ? GL_STENCIL_BUFFER_BIT : 0);
-    /* Colour only: the centre's stencil is left behind (see s_wst_*). */
-    wst_add(wide_index(wide_fbo), g_wide_off, 0, g_wide_off + native_w, VRAM_H);
-    /* Copy the canonical framebuffer column into the wide surface CENTRE over the
-     * FULL VRAM height, not just the current display band [disp_y, disp_y+disp_h].
+    /* Cover the FULL VRAM height, not just the current display band
+     * [disp_y, disp_y+disp_h]: every row that changed since this surface's last
+     * copy (s_ctr_stale), wherever it is, and no row that did not.
      * The wide surface holds BOTH vertical double-buffer bands (Ape flips
      * display_y 0<->256), and the game's draw area / display band can differ per
-     * scene (the cityscape intro exposed rows outside disp_h). Copying the whole
-     * column makes the wide CENTRE bit-identical to what the full mirror would
-     * have drawn there for every band, so nothing the present reads is ever left
-     * black. The margins (x outside the centre) are untouched. */
-    if (s_hiw) {
-        /* Windowed high-resolution mode: the centre comes from a tile at S
-         * (grown to it on first sight). Columns no tile holds are the 1x
-         * surface, upscaled; tiles overwrite the columns they hold. */
-        int cx0 = base_x, cx1 = base_x + native_w;
-        const HiwTile *in = hiw_ensure(cx0, cx1);
-        int R = s_hr_scale;
-        glDisable(GL_SCISSOR_TEST);
-        p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, wide_fbo);
-        if (!in) {
-            p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
-            p_glBlitFramebuffer(cx0 * R, 0, cx1 * R, VRAM_H * R,
-                                g_wide_off * S, 0, (g_wide_off + native_w) * S, VRAM_H * S,
-                                bits, GL_NEAREST);
-        }
-        for (int t = 0; t < s_hiw_n; t++) {
-            const HiwTile *T = in ? in : &s_hiw_t[t];
-            int h0 = cx0 > T->x0 ? cx0 : T->x0, h1 = cx1 < T->x1 ? cx1 : T->x1;
-            if (h1 > h0) {
-                p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, T->fbo);
-                p_glBlitFramebuffer((h0 - T->x0) * S, 0, (h1 - T->x0) * S, VRAM_H * S,
-                                    (g_wide_off + h0 - cx0) * S, 0,
-                                    (g_wide_off + h1 - cx0) * S, VRAM_H * S,
-                                    bits, GL_NEAREST);
-            }
-            if (in) break;
-        }
-        p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
-        p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
-        return;
+     * scene (the cityscape intro exposed rows outside disp_h). The wide CENTRE
+     * is then bit-identical to what the full mirror would have drawn there for
+     * every band, so nothing the present reads is ever left black. The margins
+     * (x outside the centre) are untouched. */
+    /* Before the rows are read: a new tile marks them all. */
+    const HiwTile *in = s_hiw ? hiw_ensure(base_x, base_x + native_w) : NULL;
+    const int cx0 = base_x < 0 ? 0 : base_x;
+    const int cx1 = (base_x + native_w > VRAM_W ? VRAM_W : base_x + native_w) - 1;
+    /* Every row while the mask's stencil bits travel with the copy (a stencil
+     * rebuild marks nothing) or a mirror-ablation probe draws out of place. */
+    const int all = s_ws_ablate != 0 || (bits & GL_STENCIL_BUFFER_BIT) != 0;
+    const uint64_t cols = cx0 > cx1 ? 0 : (~0ull << (cx0 / PRES_TILE)) &
+                                          (~0ull >> (63 - cx1 / PRES_TILE));
+    s_ctr_splices++;
+    int copied = 0;
+    for (int r = 0; r < PRES_ROWS;) {
+        int e = r;
+        while (e < PRES_ROWS && (all || (s_ctr_stale[wi][e] & cols))) s_ctr_stale[wi][e++] &= ~cols;
+        if (e == r) { r++; continue; }
+        wide_blit_center_rows(wide_fbo, base_x, native_w, in, bits, r * PRES_TILE, e * PRES_TILE);
+        copied += (e - r) * PRES_TILE;
+        r = e;
     }
-    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, s_hr_fbo);
-    p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, wide_fbo);
-    glDisable(GL_SCISSOR_TEST);
-    p_glBlitFramebuffer(base_x * S, 0,
-                        (base_x + native_w) * S, VRAM_H * S,
-                        g_wide_off * S, 0,
-                        (g_wide_off + native_w) * S, VRAM_H * S,
-                        bits, GL_NEAREST);
+    s_ctr_rows += (uint64_t)copied;
+    s_ctr_rows_kept += (uint64_t)(VRAM_H - copied);
     p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER, 0);
     p_glBindFramebuffer(PSXGL_DRAW_FRAMEBUFFER, 0);
 }
@@ -11635,6 +11737,7 @@ static int dyn_apply(int snew) {
     if (s_mask_check) rebuild_mask_stencils();
     s_pb_valid = 0;
     for (int r = 0; r < PRES_ROWS; r++) s_present_dirty[r] = ~0ull;
+    ctr_mark_all(-1);
     const uint64_t t6 = SDL_GetPerformanceCounter();
     dyn_stats_lock();
     s_dyn_stats.steps++;
