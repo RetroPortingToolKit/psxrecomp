@@ -18,6 +18,12 @@ void* iso_open(const char* path) {
         delete reader;
         return nullptr;
     }
+    /* The drive's position is the gap's only reader a game can see. Disc
+     * identity and mod donors open the image themselves and keep the CUE's own
+     * layout. */
+    if (const int gaps = reader->FindUnnamedGaps())
+        std::fprintf(stderr, "cdrom: the CUE names no gaps; %d audio track(s) have two seconds of "
+                             "silence in front, used as their gap (index 0)\n", gaps);
     return reader;
 }
 

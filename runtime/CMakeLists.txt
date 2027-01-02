@@ -2902,6 +2902,16 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     target_link_libraries(cdrom_getlocp_track_test PRIVATE chdr-static)
     add_test(NAME cdrom_getlocp_track_test COMMAND cdrom_getlocp_track_test)
 
+    # A cue without its INDEX 00 lines answers and plays as the full one.
+    add_executable(cdrom_unnamed_gaps_test
+        tests/test_cdrom_unnamed_gaps.c
+        src/iso_reader_c.cpp
+        src/iso_reader.cpp
+        src/cue_sheet.cpp)
+    target_include_directories(cdrom_unnamed_gaps_test PRIVATE include src ${PSXRECOMP_ROOT}/recompiler/include)
+    target_link_libraries(cdrom_unnamed_gaps_test PRIVATE chdr-static)
+    add_test(NAME cdrom_unnamed_gaps_test COMMAND cdrom_unnamed_gaps_test)
+
     add_executable(cdrom_resident_sector_test tests/test_cdrom_resident_sector.c)
     target_include_directories(cdrom_resident_sector_test PRIVATE include src)
     add_test(NAME cdrom_resident_sector_test COMMAND cdrom_resident_sector_test)
