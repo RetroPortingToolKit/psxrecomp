@@ -30,6 +30,8 @@ int gl_renderer_texture_banks_supported(void);
 void gl_renderer_forget_texture_bank_range(uint16_t first, uint32_t count);
 /* HD texture presentation uses an independent native SW VRAM authority.
  * Both entry points drain pending draws before changing or deleting textures. */
+/* A transient movie-only session must leave unrelated GPU detail intact. */
+enum { GL_HD_TEXTURE_MOVIE_ONLY = 2 };
 void gl_renderer_set_hd_texture_mode(int enabled);
 void gl_renderer_clear_hd_texture_cache(void);
 /* Drain the presenter before reading its HD movie diagnostics. */

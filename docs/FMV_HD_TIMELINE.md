@@ -58,3 +58,74 @@ pin this optional feature. A pack author must
 record the source-frame sector table from the title's own stream, including
 any prefetch behavior; if the table is wrong, the native scanout is the safe
 fallback.
+
+## Movies sampled as RGB555 textures
+
+The OpenGL renderer can substitute an unsigned 15-bit MDEC frame used as a
+direct-colour texture. The game still decodes, uploads and draws its own
+primitives. Their screen positions, clipping, ordering, native mask and STP
+semantics are preserved. Neither VRAM nor the audio path is rewritten.
+Each match selects HD image `source_index * sub`. Repeated draws of the same
+texture never advance playback.
+
+The movie index, CD prefetch and unrelated decodes leave the renderer
+alone. Without an ordinary texture pack, only a matching MDEC command
+enables the existing native software VRAM mirror. Its 5-bit arithmetic
+can round differently from OpenGL. Switching at startup would change
+background textures even when no movie ever plays. The observer is installed
+only on OpenGL. A matched decode drains earlier render commands before
+recording its first eligible upload. This keeps a queued upload of the
+previous frame from counting towards a repeated pose.
+
+A seek or a full reset retires the movie on the first idle vblank,
+even with an ordinary texture pack active. In a movie-only session
+this returns control to GL. To prevent HD pixels from reaching guest reads without
+quantizing the whole display, it restores only the conservative bounds of
+movie draws and their VRAM copies. The renderer tracks eight rectangles,
+merging on overflow and dropping completely overwritten regions. The raw
+mirror is repacked before the next sample or readback. A transition into
+24-bit display retains the normal full restage. Ordinary texture sessions
+keep their existing authority and addressing rules.
+
+Use the existing FMVHD003 directory, index, inclusive stream start range and
+per-frame sector table. Set `src_w` and `src_h` to the visible rectangle within
+the macroblock grid and `disp_w` and `disp_h` to the native display dimensions.
+The source must fit on a single 256 by 256 texture page and be smaller than
+the display on at least one axis. Screen offsets play no role in texture
+recognition. Each signature cell covers integer pixel bounds computed by
+flooring its two grid edges. Average the per-pixel luminance
+`(77 * r5 + 150 * g5 + 29 * b5) >> 5`, discarding the fractional part.
+The high bit is excluded from luminance but included in the VRAM check.
+
+For one complete MDEC command, the matcher tries both row and column
+macroblock order. It checks up to eight already delivered frame starts
+within 75 sectors of the CD read head. The lowest absolute error wins
+within one movie, preferring the latest delivered start on a tie within a
+layout. Multiple matching movies are ambiguous. Prefetching images after
+SetLoc cannot authorize a draw.
+
+The adapter keeps four pending decodes, the last 256 uploads and four
+verified placements. Whole uploads and strips ending on a corner can bind
+only after the entire source was written and every visible word matches
+the decode. Accepting the latest decode also retires older identical
+payloads. A complete VRAM copy is checked again after masking. A seek
+retires pending work. An unchanged, previously drawn frame can remain on
+screen while the next stream starts. Writes revoke overlapping placements
+and full restages forget them. A menu still copied before the first decode
+can retain its own HD replacement only for a unique matching stream and
+size, an exact full C16 upload match and an unchanged destination.
+
+Ordinary texture matches take precedence. Windowed or wrapping samples,
+indexed textures, incomplete uploads, ambiguous movies and unavailable
+images do not receive a movie substitution. If the first draw misses the
+decoder, the placement stays native until another verified upload, avoiding
+mixed triangles. Embedded playback needs neither new pack fields nor a
+game-specific plugin.
+
+The `embedded_fmv_test` CTest target uses synthetic MDEC commands, two tiny
+PNG images and an authored index. It exercises DMA output, source selection,
+copy and overwrite behavior, stream changes, preview, repeated poses,
+queued uploads, resets, teardown with a loaded pack and non-GL fallback.
+Run it alongside `gpu_fmv_hd_test` for the 24-bit scanout path.
+The hidden-context `gl_hd_texture_pack_test` checks movie-only teardown,
+including copy feedback, guest readback and an untouched RGBA8 sample.

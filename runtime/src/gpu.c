@@ -25,6 +25,7 @@
 #include "gpu_primitive_reject.h"
 #include "gpu_sw_renderer.h"
 #include "gpu_vram_dirty.h"
+#include "gpu_hd_textures.h"
 #include "gpu_render.h"
 #include "ws_view_anchor.h"
 #include "ws_shutter.h"
@@ -5130,6 +5131,9 @@ void gpu_vblank_flush_present(void) {
 }
 
 void gpu_vblank_tick(void) {
+#ifdef PSX_EMBEDDED_FMV
+    gpu_hd_textures_movie_tick();
+#endif
     lcf ^= 1;
     gpu_timeline_note(GTL_VBLANK, lcf, 0);
     /* GPUSTAT.13 (interlace FIELD): on real hardware this alternates per

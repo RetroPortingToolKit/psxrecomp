@@ -52,6 +52,11 @@ void gpu_hd_textures_observe_draw(uint16_t texpage, uint16_t clut_x,
                                  uint16_t clut_y, const int limits[4],
                                  uint32_t texture_window, int semitransparent);
 
+#ifdef PSX_EMBEDDED_FMV
+/* Publish CD stream changes from the guest thread. */
+void gpu_hd_textures_movie_tick(void);
+#endif
+
 /* Native VRAM and residency hooks. A full restage resets identity rather than
  * pretending a savestate is an original texture upload. */
 void gpu_hd_textures_set_vram(const uint16_t* vram);

@@ -846,6 +846,40 @@ static void side_by_side_scene(const char* root) {
     check(!ready,"identical uploads that do not line up stay native");
 }
 
+/* Exercise the transient authority path with the existing small HD
+ * replacement. A full restage would destroy the unrelated RGBA8 sample. */
+static void movie_authority(void) {
+    gl_renderer_set_hd_texture_mode(0);
+    gl_renderer_set_hd_texture_mode(GL_HD_TEXTURE_MOVIE_ONLY);
+    state();
+    gr_vram_transfer_in(512,0,4,4,source_words);
+    wait_ready(0);
+    gr_fill_rect(0,0,32,32,0x03e0);
+    gr_draw_textured_rect(4,4,4,4,0,0,0,0,texture_page);
+    capture();
+    check(sample(16,16)[0]>200,"movie surrogate was substituted");
+    gr_copy_rect(4,4,20,20,4,4);
+    uint16_t word = 0;
+    check(gl_renderer_fbo_peek(4,4,1,1,&word) && word==0x03e0,"movie feedback is native");
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,s_hr_fbo);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(s_hr_scale,s_hr_scale,1,1);
+    glClearColor(19.0f/255,40.0f/255,19.0f/255,0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER,0);
+    gl_renderer_set_hd_texture_mode(0);
+    uint8_t pixel[4];
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,s_hr_fbo);
+    glReadPixels(s_hr_scale,s_hr_scale,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+    p_glBindFramebuffer(PSXGL_READ_FRAMEBUFFER,0);
+    check(pixel[0]==19 && pixel[1]==40 && pixel[2]==19,"movie exit preserves other GL colours");
+    check(gl_renderer_fbo_peek(4,4,1,1,&word) && word==0x03e0,"movie exit restores native words");
+    check(gl_renderer_fbo_peek(20,20,1,1,&word) && word==0x03e0,"copied movie stays native");
+    check(gr_vram_read(1,1)==0x08a2,"native readback repacks the preserved GL sample");
+    gl_renderer_set_hd_texture_mode(1);
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && !strcmp(argv[1],"--native-baseline")) {
         char* native_args[]={"hd-baseline","4","twin","1"};
@@ -869,6 +903,7 @@ int main(int argc,char** argv) {
     check(gpu_hd_textures_configure(argv[1],1,1,error,sizeof(error)),error);
     gl_renderer_set_swap_interval(0);
     if(!gl_renderer_init_context(win)) return 2;
+    if(!s_hiw) movie_authority();
     if(s_hiw) check(hiw_ensure(0,64)!=NULL,"high-resolution window allocated before draws");
     state(); gr_vram_transfer_in(512,0,4,4,source_words);
     wait_ready(0); wait_ready(1);
