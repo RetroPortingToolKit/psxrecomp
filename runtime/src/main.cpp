@@ -3366,7 +3366,15 @@ static void write_cached_path(const char* argv0, const char* filename,
 }
 
 /* Nobody is at the screen: never block on a modal dialog or a file picker. */
-static bool frontend_unattended() { return g_headless || g_hidden_window; }
+static bool frontend_unattended() {
+    if (g_headless || g_hidden_window) return true;
+    /* recomp-ui's hidden launcher check, and a run that ends by itself. */
+    if (std::getenv("LNG_SCRIPT") && std::getenv("LNG_TEST_HIDDEN")) return true;
+    const char* finite = std::getenv("PSX_BENCH_EXIT");
+    if (finite && std::strcmp(finite, "1") == 0) return true;
+    const char* driver = SDL_GetCurrentVideoDriver();
+    return driver && (!std::strcmp(driver, "dummy") || !std::strcmp(driver, "offscreen"));
+}
 
 /* The last warning shown to the player, and how many there have been. A
  * refused start reports the box its own check has just shown. */
@@ -4848,6 +4856,48 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
     return why;
 }
 
+/* A save the game was told is done, but whose file could not be written. The
+ * card stays in memory and the next save, state or exit tries again. */
+static void memcard_store_tick(void) {
+    const char* path = "";
+    const int card = memcard_store_poll(&path);
+    if (card < 0) return;
+    std::fprintf(stderr, "psxrecomp: ERROR: memory card %d could not be written: %s\n",
+                 card + 1, path);
+    char text[96];
+    std::snprintf(text, sizeof text,
+                  "Memory card %d could not be written: your last save is not stored", card + 1);
+    host_osd_push(text, 8000);
+}
+
+/* The flush just before this was the last chance. Always logged; the box only
+ * where somebody can answer it (launcher_warning). */
+static void report_unsaved_cards(bool box = true) {
+    std::string lost[2];
+    const char* path = "";
+    for (int card; (card = memcard_store_poll(&path)) >= 0;) lost[card] = path;
+    for (int card = 0; card < 2; ++card) {
+        int dirty = 0;
+        memcard_debug_info(card, &path, nullptr, nullptr, &dirty);
+        if (dirty && path[0] && memcard_last_flush_result(card) == -1) lost[card] = path;
+    }
+    std::string text;
+    for (int card = 0; card < 2; ++card)
+        if (!lost[card].empty())
+            text += "The last save on memory card " + std::to_string(card + 1) +
+                    " could not be written. The file keeps what it had before.\n" +
+                    lost[card] + "\n\n";
+    if (text.empty()) return;
+    text.resize(text.size() - 2);
+    if (box) launcher_warning("A save could not be written", text);
+    else std::fprintf(stderr, "psxrecomp: ERROR: %s\n", text.c_str());
+}
+
+/* Every exit() that did not come through shutdown_runtime. */
+static void flush_cards_at_exit(void) {
+    if (memcard_flush_at_exit()) report_unsaved_cards(false);
+}
+
 static void shutdown_runtime(void) {
     input_replay_shutdown();
 #if PSX_BOARD_EXTERNAL
@@ -4864,6 +4914,7 @@ static void shutdown_runtime(void) {
     psx_netplay_shutdown();
     psx_rewind_shutdown();
     memcard_flush_all();
+    report_unsaved_cards();
     /* Stop and join the active external compiler before capture/debug teardown.
      * Otherwise closing the window can leave cmd/python/gcc running against
      * cache and capture files while the main thread performs synchronous
@@ -4900,6 +4951,7 @@ static void teardown_game_session_keep_lobby(void) {
     psx_netplay_shutdown();
     psx_rewind_shutdown();
     memcard_flush_all();
+    report_unsaved_cards();
     if (sdl_audio_device) {
         audio_clear_tracked(sdl_audio_device);
         audio_close_tracked(sdl_audio_device);
@@ -11609,6 +11661,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     }
 #endif
     host_frame_stamp((uint32_t)s_frame_count, (uint32_t)g_dirty_ram_insns_run, stamp_static_checks);
+    memcard_store_tick();
 
     psx_local_mouse_begin(sdl_window, !capture_input_only &&
                          !mouse_seat_configured() && local_mouse_live(override));
@@ -24430,7 +24483,7 @@ session_reboot:
         replay_product_hash();
     }
     if (!rematch_session) {
-        std::atexit(memcard_flush_all);
+        std::atexit(flush_cards_at_exit);
         /* Persist the game's native OPTION settings on any exit path (belt-and-
          * suspenders; save-on-change already persists them live). No-op if not yet
          * armed, so it can't overwrite the saved file with boot defaults. */

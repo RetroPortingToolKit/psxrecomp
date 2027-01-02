@@ -1339,6 +1339,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
                         slot, (unsigned)pc);
             }
             if (savestate_slot_path(slot, path, sizeof(path))) {
+                memcard_flush_all();   /* the card file is as old as the state */
                 /* Save the exact resume PC (cpu->pc is 0 mid-block; resume_pc is
                  * the block leader the interrupt path would resume at). */
                 CPUState snap = *cpu;
@@ -1377,6 +1378,7 @@ void savestate_poll(CPUState* cpu, uint32_t resume_pc) {
          * abandoned safely before consuming a pending restore. */
         const uint32_t pc = savestate_resolve_resume_pc(cpu, resume_pc);
         if (!psx_irq_resume_context_snapshot_safe_at(pc)) return;
+        memcard_flush_all();   /* what the game saved stays saved */
         int slot = s_load_pending;
         int loaded = 0;
         const int quiet = s_load_blob_quiet && s_load_blob;

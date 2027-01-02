@@ -7526,6 +7526,8 @@ static void handle_mc_status(int id, const char *json)
     char p0_json[1024], p1_json[1024];
     uint8_t m0[2] = {0,0}, m1[2] = {0,0};
     int pres0 = 0, pres1 = 0, dirty0 = 0, dirty1 = 0;
+    MemcardStoreStats st;
+    memcard_store_stats(&st);
     memcard_debug_info(0, &p0, m0, &pres0, &dirty0);
     memcard_debug_info(1, &p1, m1, &pres1, &dirty1);
     json_escape_string(p0_json, sizeof(p0_json), p0);
@@ -7534,7 +7536,9 @@ static void handle_mc_status(int id, const char *json)
              "\"slot0\":{\"present\":%s,\"dirty\":%s,\"path\":\"%s\","
              "\"magic\":\"%c%c\",\"magic_hex\":\"%02X%02X\",\"flush_result\":%d},"
              "\"slot1\":{\"present\":%s,\"dirty\":%s,\"path\":\"%s\","
-             "\"magic\":\"%c%c\",\"magic_hex\":\"%02X%02X\",\"flush_result\":%d}}",
+             "\"magic\":\"%c%c\",\"magic_hex\":\"%02X%02X\",\"flush_result\":%d},"
+             "\"store\":{\"sectors\":%u,\"stores\":%u,\"skipped\":%u,\"failures\":%u,"
+             "\"last_sectors\":%u,\"most_sectors\":%u,\"waits\":%u,\"wait_ms\":%llu}}",
              id,
              pres0 ? "true" : "false", dirty0 ? "true" : "false", p0_json,
              (m0[0] >= 0x20 && m0[0] < 0x7F) ? m0[0] : '?',
@@ -7543,7 +7547,9 @@ static void handle_mc_status(int id, const char *json)
              pres1 ? "true" : "false", dirty1 ? "true" : "false", p1_json,
              (m1[0] >= 0x20 && m1[0] < 0x7F) ? m1[0] : '?',
              (m1[1] >= 0x20 && m1[1] < 0x7F) ? m1[1] : '?',
-             m1[0], m1[1], memcard_last_flush_result(1));
+             m1[0], m1[1], memcard_last_flush_result(1),
+             st.sectors, st.stores, st.skipped, st.failures,
+             st.last_sectors, st.most_sectors, st.waits, (unsigned long long)st.wait_ms);
 }
 
 static void handle_spu_status(int id, const char *json)

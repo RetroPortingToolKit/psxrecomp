@@ -98,8 +98,35 @@ int memcard_read_block_file(int card, const uint8_t name[20], uint8_t *dst, uint
 int memcard_store_block_file(int card, const uint8_t name[20], const uint8_t *data);
 
 /* Flush pending writes to disk */
+/* Store now if anything is not in the file yet, and return once it is. */
 void memcard_flush(int card);
 void memcard_flush_all(void);
+/* memcard_flush_all for an exit handler. 0: a signal stopped this thread inside
+ * the card code, nothing was stored and no other call here may follow. */
+int memcard_flush_at_exit(void);
+/* For the game's own sector writes: copy the card and its tail now, and store
+ * the newest copy in the background once the writes pause (250 ms) or have
+ * gone on for 3 s. memcard_last_flush_result is then 0 for "accepted"; a tail
+ * the codec rejects is still refused at once. After a store that failed, each
+ * write is stored at once again and answered with its real result, until one
+ * works. Every other call here waits for the copy to land first. */
+void memcard_flush_deferred(int card);
+/* Once per VBlank, emulation thread: a card (0 or 1) whose background store
+ * failed and has not been made good since, each failure once, or -1. *path is
+ * the file, until the next call. The card stays dirty and the next flush tries
+ * again. */
+int memcard_store_poll(const char **path);
+typedef struct {
+    uint32_t sectors;          /* guest sector writes accepted                */
+    uint32_t stores;           /* background file stores, failed ones included */
+    uint32_t skipped;          /* sector writes that needed no store of their own */
+    uint32_t failures;
+    uint32_t waiting_sectors;  /* in the copy, as of the last sector write     */
+    uint32_t last_sectors, most_sectors;   /* in one store                     */
+    uint32_t waits;            /* callers that had to wait for a store         */
+    uint64_t wait_ms;
+} MemcardStoreStats;
+void memcard_store_stats(MemcardStoreStats *out);
 
 /* Check if card is present */
 int memcard_is_present(int card);

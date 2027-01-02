@@ -3964,7 +3964,8 @@ if(BUILD_TESTING)
     add_library(sio_test_stubs STATIC
         tests/sio_stubs/latency_ring_stub.c
         tests/sio_stubs/host_read_stub.c
-        tests/sio_stubs/memcard_debug_stub.c)
+        tests/sio_stubs/memcard_debug_stub.c
+        tests/sio_stubs/memcard_store_stub.c)
     target_include_directories(sio_test_stubs PRIVATE include)
     foreach(fixture
             sio_dualshock_p2_p3_test sio_dualshock_config_replies_test

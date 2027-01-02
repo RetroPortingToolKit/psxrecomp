@@ -26,6 +26,7 @@ int memcard_is_present(int slot) { (void)slot;return 0; }
 int memcard_read_sector(int slot,int sector,uint8_t *buf) { (void)slot;(void)sector;memset(buf,0,128);return 0; }
 int memcard_write_sector(int slot,int sector,const uint8_t *buf) { (void)slot;(void)sector;(void)buf;return 0; }
 void memcard_flush(int slot) { (void)slot; }
+void memcard_flush_deferred(int slot) { (void)slot; }
 int memcard_last_flush_result(int slot) { (void)slot; return 0; }
 static int failures;
 static void check(int ok, const char *what) { if (!ok) { printf("FAIL: %s\n", what); failures++; } }
