@@ -182,7 +182,9 @@ typedef struct {
 static CardStore stores[MAX_CARDS];   /* under store_lock */
 static MemcardStoreStats store_stats;
 static enum { STORE_THREAD_NONE, STORE_THREAD_RUNS, STORE_THREAD_REFUSED } store_thread;
-static int failed_store_card = -1;    /* emulation thread: not told yet */
+/* Emulation thread: the file a store failed on, until the caller of
+ * memcard_store_poll is told or a later store reaches that same file. */
+static char failed_path[MAX_CARDS][MEMCARD_PATH_MAX];
 
 #ifdef _WIN32
 static SRWLOCK store_mutex = SRWLOCK_INIT;
@@ -316,13 +318,14 @@ static void collect(int card) {
     if (!copy.image) return;
     c->store_failed = result != 0;
     if (result != 0) {
-        failed_store_card = card;
+        memcpy(failed_path[card], copy.path, sizeof copy.path);
         c->flush_result = -1;
         if (!newer) c->dirty = 1;
         free(copy.image);
         return;
     }
     if (c->flush_result == -1) c->flush_result = 0;   /* an earlier store's */
+    if (strcmp(failed_path[card], copy.path) == 0) failed_path[card][0] = '\0';
     if (copy.coded) {
         const uint32_t size = (uint32_t)(copy.size - MEMCARD_SIZE);
         uint8_t* tail = size ? (uint8_t*)malloc(size) : NULL;
@@ -625,6 +628,7 @@ void memcard_flush(int card) {
     c->flush_result = publish_card(c, tail, size);
     c->store_failed = c->flush_result != 0;
     if (c->flush_result == 0) {
+        if (strcmp(failed_path[card], c->filepath) == 0) failed_path[card][0] = '\0';
         c->dirty = 0;
         if (updated) {
             free(c->extension);
@@ -677,7 +681,8 @@ void memcard_flush_deferred(int card) {
     c->dirty = 0;
 }
 
-int memcard_store_poll(void) {
+int memcard_store_poll(const char** path) {
+    static char told[MEMCARD_PATH_MAX];
     for (int i = 0; i < MAX_CARDS; ++i) {
         store_lock();
         /* No thread in this process: the run of sectors ends here instead. */
@@ -687,9 +692,14 @@ int memcard_store_poll(void) {
         store_unlock();
         if (finished) collect(i);
     }
-    const int failed = failed_store_card;
-    failed_store_card = -1;
-    return failed;
+    for (int i = 0; i < MAX_CARDS; ++i) {
+        if (!failed_path[i][0]) continue;
+        memcpy(told, failed_path[i], sizeof told);
+        failed_path[i][0] = '\0';
+        if (path) *path = told;
+        return i;
+    }
+    return -1;
 }
 
 void memcard_store_stats(MemcardStoreStats* out) {

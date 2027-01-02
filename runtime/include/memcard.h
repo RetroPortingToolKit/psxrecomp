@@ -108,10 +108,11 @@ void memcard_flush_all(void);
  * write is stored at once again and answered with its real result, until one
  * works. Every other call here waits for the copy to land first. */
 void memcard_flush_deferred(int card);
-/* Once per VBlank, emulation thread: the card (0 or 1) whose background store
- * failed since the last call, or -1. The card stays dirty and the next flush
- * tries again. */
-int memcard_store_poll(void);
+/* Once per VBlank, emulation thread: a card (0 or 1) whose background store
+ * failed and has not been made good since, each failure once, or -1. *path is
+ * the file, until the next call. The card stays dirty and the next flush tries
+ * again. */
+int memcard_store_poll(const char **path);
 typedef struct {
     uint32_t sectors;          /* guest sector writes accepted                */
     uint32_t stores;           /* background file stores, failed ones included */

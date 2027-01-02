@@ -4851,10 +4851,9 @@ static const char* netplay_start_failure(int nrc, const PsxNetplayConfig& cfg) {
 /* A save the game was told is done, but whose file could not be written. The
  * card stays in memory and the next save, state or exit tries again. */
 static void memcard_store_tick(void) {
-    const int card = memcard_store_poll();
-    if (card < 0) return;
     const char* path = "";
-    memcard_debug_info(card, &path, nullptr, nullptr, nullptr);
+    const int card = memcard_store_poll(&path);
+    if (card < 0) return;
     std::fprintf(stderr, "psxrecomp: ERROR: memory card %d could not be written: %s\n",
                  card + 1, path);
     char text[96];
@@ -4863,16 +4862,25 @@ static void memcard_store_tick(void) {
     host_osd_push(text, 8000);
 }
 
-/* The last chance was the flush just before this. */
+/* The flush just before this was the last chance. */
 static void report_unsaved_cards(void) {
+    std::string lost[2];
+    const char* path = "";
+    for (int card; (card = memcard_store_poll(&path)) >= 0;) lost[card] = path;
     for (int card = 0; card < 2; ++card) {
-        const char* path = "";
         int dirty = 0;
         memcard_debug_info(card, &path, nullptr, nullptr, &dirty);
-        if (dirty && path[0])
-            std::fprintf(stderr, "psxrecomp: ERROR: memory card %d was not saved: %s\n",
-                         card + 1, path);
+        if (dirty && path[0] && memcard_last_flush_result(card) == -1) lost[card] = path;
     }
+    std::string text;
+    for (int card = 0; card < 2; ++card)
+        if (!lost[card].empty())
+            text += "The last save on memory card " + std::to_string(card + 1) +
+                    " could not be written. The file keeps what it had before.\n" +
+                    lost[card] + "\n\n";
+    if (text.empty()) return;
+    text.resize(text.size() - 2);
+    launcher_warning("A save could not be written", text);
 }
 
 static void shutdown_runtime(void) {

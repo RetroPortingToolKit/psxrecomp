@@ -151,7 +151,7 @@ static int unsaved(void) {
 
 static int poll_until_settled(void) {
     int failed = -1;
-    for (int i = 0; i < 1000 && (failed = memcard_store_poll()) < 0 && unsaved(); ++i)
+    for (int i = 0; i < 1000 && (failed = memcard_store_poll(NULL)) < 0 && unsaved(); ++i)
         store_sleep_ms(10);
     return failed;
 }
@@ -169,7 +169,7 @@ static void test_background_store(void) {
     }
     CHECK(unsaved());
     memcard_flush_all();
-    CHECK(!unsaved() && memcard_store_poll() == -1);
+    CHECK(!unsaved() && memcard_store_poll(NULL) == -1);
     CHECK(read_file(CARD1, image) == MEMCARD_SIZE);
     for (int i = 0; i < 64; ++i) CHECK(image[(64 + i) * MEMCARD_SECTOR_SIZE] == i + 1);
     memcard_store_stats(&now);
@@ -197,6 +197,7 @@ static void test_background_store(void) {
     guest_write(64, 0xA4);
     CHECK(memcard_last_flush_result(0) == 0);
     CHECK(poll_until_settled() == 0 && unsaved());
+    CHECK(memcard_store_poll(NULL) == -1);   /* said once */
     guest_write(64, 0xA5);
     CHECK(memcard_last_flush_result(0) == -1 && unsaved());
     CHECK(memcard_rebind_path(0, CARD1) == 0);
